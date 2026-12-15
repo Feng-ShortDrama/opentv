@@ -70,6 +70,7 @@ import {
   ProjectStore,
 } from './projects/store.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
+import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import {
@@ -127,6 +128,7 @@ export interface ServerOptions {
   host?: string;
   projectsDir?: string;
   templatesPath?: string;
+  prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   configPath?: string;
   webDistDir?: string;
   enableWatcher?: boolean;
@@ -224,7 +226,7 @@ export async function createServer(
 
   const store = new ProjectStore(options.projectsDir);
   await store.ensureRoot();
-  const templateStore = new TemplateStore(options.templatesPath);
+  const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
 
   const watcher = new ProjectWatcher(250);
   store.onWrite = (projectId: string) => {
@@ -1440,8 +1442,20 @@ export async function createServer(
     const category =
       (c.req.query('category') as WorkflowTemplate['category'] | undefined) ||
       undefined;
-    const templates = await templateStore.listTemplates(category);
+    const locale = c.req.query('locale') || undefined;
+    const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+    const templates = await templateStore.listTemplates(category, { locale, refresh });
     return c.json({ templates });
+  });
+
+  app.get('/api/templates/status', async (c) => {
+    const status = await templateStore.getCatalogStatus();
+    return c.json(status);
+  });
+
+  app.post('/api/templates/refresh', async (c) => {
+    const status = await templateStore.refreshCatalog();
+    return c.json(status);
   });
 
   app.post('/api/templates', async (c) => {
@@ -1468,11 +1482,12 @@ export async function createServer(
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
+      locale?: string;
     };
     const result = await templateStore.instantiateProject(
       store,
       body.templateId,
-      { name: body.name },
+      { name: body.name, locale: body.locale },
     );
     if (options.enableWatcher !== false) {
       watcher.watchProject(result.project);
@@ -1497,12 +1512,13 @@ export async function createServer(
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
+      locale?: string;
     };
     const result = await templateStore.instantiateCanvas(
       store,
       projectId,
       body.templateId,
-      { name: body.name },
+      { name: body.name, locale: body.locale },
     );
     const project = await store.getProject(projectId);
     emitEvent({

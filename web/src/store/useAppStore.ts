@@ -641,7 +641,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listTemplates().then((templates) => {
+        api.listTemplates({ locale: get().locale }).then((templates) => {
           set({ templates });
         }).catch(() => undefined),
       ]);
@@ -1695,7 +1695,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshTemplates: async () => {
     try {
-      const templates = await api.listTemplates();
+      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
       set({ templates });
     } catch {
       // ignore if backend initializing
