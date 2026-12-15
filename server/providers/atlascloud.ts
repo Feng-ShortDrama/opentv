@@ -966,6 +966,7 @@ export async function generateAtlasImage(opts: {
 }
 
 export async function generateAtlasVideo(opts: {
+  referenceOnly?: boolean;
   baseUrl?: string;
   apiKey: string;
   model: string;
@@ -1031,7 +1032,9 @@ export async function generateAtlasVideo(opts: {
       payload.refers = encodedRefs;
     } else if (model.includes('minimax/h3') && model.includes('reference-to-video')) {
       payload.refers = encodedRefs;
-    } else if (schema?.start_image_url && encodedRefs.length >= 2) {
+    } else if (opts.referenceOnly && schema?.start_image_url && !schema.reference_images) {
+      throw new Error('当前视频模型仅支持首尾帧，请选择支持多参考图的视频模型。');
+    } else if (!opts.referenceOnly && schema?.start_image_url && encodedRefs.length >= 2) {
       payload.start_image_url = payload.start_image_url ?? encodedRefs[0];
       payload.end_image_url = payload.end_image_url ?? encodedRefs[1];
     } else {

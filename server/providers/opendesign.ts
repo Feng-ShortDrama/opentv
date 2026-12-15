@@ -1,20 +1,46 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
   parseTrackingUuid,
   type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
-import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import type {
+  AccountStatus,
+  ModelCapabilities,
+  ModelCatalogWarning,
+  ModelDescriptor,
+  ModelModality,
+  ModelOutputProfile,
+  ModelParamSpec,
+} from '../../shared/types.ts';
+import {
+  findResolutionMatch,
+  getActiveImageProfiles,
+  getAllowedDurations,
+  getAllowedResolutions,
+  isVideoResolution,
+  normalizeImageResolution,
+  pickClosestDuration,
+} from '../../shared/model-capabilities.ts';
+import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
-import { createLinkCatalog, LinkError, linkRoot } from './link.ts';
+import {
+  createLinkCatalog,
+  isLinkTextOutputModel,
+  LinkError,
+  linkRoot,
+  parseUpstreamAvailability,
+} from './link.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
@@ -74,12 +100,19 @@ interface PendingLoginState {
 }
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
-let cachedModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
+let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
+let loadCatalog = createLinkCatalog();
+
 export function clearOpenDesignCaches(): void {
+  cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
+  pendingBalance = null;
+  loadCatalog = createLinkCatalog();
 }
 
 export function getCachedAccountUserId(): string | null {
@@ -87,8 +120,13 @@ export function getCachedAccountUserId(): string | null {
   return cachedStatus.status.userId ?? null;
 }
 
+function resolveHomeDir(): string {
+  const envHome = process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME;
+  return envHome?.trim() || os.homedir();
+}
+
 function sharedOpenDesignCredentialsDir(): string {
-  const home = os.homedir();
+  const home = resolveHomeDir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'OpenDesign', 'account', 'credentials');
   }
@@ -132,7 +170,7 @@ async function resolveActiveCredentials(): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
-  const defaultAmrDir = process.env.AMR_HOME || path.join(os.homedir(), '.amr');
+  const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
   const defaultProfile = await readVelaConfigAt(defaultAmrDir);
   if (defaultProfile?.controlKey && !defaultProfile.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
@@ -193,6 +231,39 @@ async function runVelaWhoami(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+// Fetch only on demand so a slow or older CLI never delays sign-in or model discovery.
+async function readAvailableBalance(account: AccountStatus): Promise<number | null> {
+  try {
+    const bin = await resolveVelaBinary();
+    if (!bin) return null;
+    const { amrHome, profile } = await resolveActiveCredentials();
+    if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getAccountBalanceUsd(): Promise<number | null> {
+  const account = await getAccountStatus();
+  if (!account.signedIn || !account.connectorInstalled) return null;
+  if (pendingBalance?.account !== account) {
+    pendingBalance = { account, result: readAvailableBalance(account) };
+  }
+  const request = pendingBalance;
+  const amount = await request.result;
+  if (pendingBalance === request) pendingBalance = null;
+  return cachedStatus?.status === account ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -453,11 +524,256 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
   return getAccountStatus(true);
 }
 
-function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
-  if (row.enabled === false) return null;
+function parseProfileGroup(group: unknown): {
+  profiles: ModelOutputProfile[];
+  defaultProfile?: ModelOutputProfile;
+} {
+  if (!group || typeof group !== 'object') return { profiles: [] };
+  const obj = group as Record<string, unknown>;
+  const rawList = Array.isArray(obj.profiles) ? obj.profiles : [];
+  const profiles: ModelOutputProfile[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const aspectRatio = typeof rec.aspect_ratio === 'string' ? rec.aspect_ratio.trim() : '';
+    const resolution = typeof rec.resolution === 'string' ? rec.resolution.trim() : '';
+    if (aspectRatio && resolution) {
+      profiles.push({ aspectRatio, resolution });
+    }
+  }
+  let defaultProfile: ModelOutputProfile | undefined;
+  if (obj.default && typeof obj.default === 'object') {
+    const def = obj.default as Record<string, unknown>;
+    const aspectRatio = typeof def.aspect_ratio === 'string' ? def.aspect_ratio.trim() : '';
+    const resolution = typeof def.resolution === 'string' ? def.resolution.trim() : '';
+    if (aspectRatio && resolution) {
+      defaultProfile = { aspectRatio, resolution };
+    }
+  }
+  return { profiles, defaultProfile };
+}
+
+function parseOpenDesignCapabilities(
+  caps: Record<string, unknown>,
+  modality: ModelModality,
+): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
+  const result: ModelCapabilities = {};
+  const defaults: Record<string, string | number | boolean> = {};
+
+  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+    result.maxInputImages = caps.max_input_images;
+  }
+
+  if (caps.durations && typeof caps.durations === 'object') {
+    const d = caps.durations as Record<string, unknown>;
+    const values = Array.isArray(d.values)
+      ? Array.from(
+          new Set(
+            d.values
+              .map((v) => (typeof v === 'number' ? v : Number(v)))
+              .filter((v) => Number.isFinite(v) && v > 0),
+          ),
+        ).sort((a, b) => a - b)
+      : [];
+    if (values.length > 0) {
+      result.durations = values;
+      const def = typeof d.default === 'number' && values.includes(d.default) ? d.default : values[0];
+      result.defaultDuration = def;
+      defaults.durationSec = def;
+    }
+  }
+
+  if (caps.resolutions && typeof caps.resolutions === 'object') {
+    const r = caps.resolutions as Record<string, unknown>;
+    const values = Array.isArray(r.values)
+      ? Array.from(new Set(r.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+      : [];
+    if (values.length > 0) {
+      result.resolutions = values;
+      const def = typeof r.default === 'string' && values.includes(r.default.trim()) ? r.default.trim() : values[0];
+      result.defaultResolution = def;
+      defaults.resolution = def;
+    }
+  }
+
+  if (caps.ratios && typeof caps.ratios === 'object') {
+    const r = caps.ratios as Record<string, unknown>;
+    const values = Array.isArray(r.values)
+      ? Array.from(new Set(r.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+      : [];
+    if (values.length > 0) {
+      result.aspectRatios = values;
+      const def = typeof r.default === 'string' && values.includes(r.default.trim()) ? r.default.trim() : values[0];
+      result.defaultAspectRatio = def;
+      defaults.aspectRatio = def === 'adaptive' ? 'auto' : def;
+    }
+  }
+
+  if (modality === 'image') {
+    if (caps.sizes && typeof caps.sizes === 'object') {
+      const s = caps.sizes as Record<string, unknown>;
+      const values = Array.isArray(s.values)
+        ? Array.from(new Set(s.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+        : [];
+      if (values.length > 0 && !result.resolutions?.length) {
+        result.resolutions = values;
+        const def = typeof s.default === 'string' && values.includes(s.default.trim()) ? s.default.trim() : values[0];
+        result.defaultResolution = def;
+        defaults.resolution = def;
+      }
+    }
+
+    if (caps.profiles && typeof caps.profiles === 'object') {
+      const p = caps.profiles as Record<string, unknown>;
+      const gen = parseProfileGroup(p.generations);
+      const edit = parseProfileGroup(p.edits);
+      if (gen.profiles.length > 0) {
+        result.imageProfiles = gen.profiles;
+        if (gen.defaultProfile) result.defaultImageProfile = gen.defaultProfile;
+        if (!result.resolutions?.length) {
+          result.resolutions = Array.from(new Set(gen.profiles.map((pr) => pr.resolution)));
+        }
+        if (!result.aspectRatios?.length) {
+          result.aspectRatios = Array.from(new Set(gen.profiles.map((pr) => pr.aspectRatio)));
+        }
+        if (gen.defaultProfile) {
+          result.defaultResolution = gen.defaultProfile.resolution;
+          result.defaultAspectRatio = gen.defaultProfile.aspectRatio;
+          defaults.resolution = gen.defaultProfile.resolution;
+          defaults.aspectRatio = gen.defaultProfile.aspectRatio;
+        }
+      }
+      if (edit.profiles.length > 0) {
+        result.imageEditProfiles = edit.profiles;
+        if (edit.defaultProfile) result.defaultImageEditProfile = edit.defaultProfile;
+      }
+    }
+  }
+
+  const hasCapabilities = Object.keys(result).length > 0;
+  const hasDefaults = Object.keys(defaults).length > 0;
+  return {
+    ...(hasCapabilities ? { capabilities: result } : {}),
+    ...(hasDefaults ? { defaultParams: defaults } : {}),
+  };
+}
+
+// Video models whose output geometry follows the input first_frame/last_frame image;
+// AMR enforces omitting `ratio` or setting `ratio: "adaptive"` when frame inputs are attached.
+const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
+  'wan-2.7',
+  'doubao-seedance-2-5-260628',
+  'doubao-seedance-2-5-flash-261115',
+  'kling-4.5-preview',
+]);
+
+// Video models that always generate native audio and reject `generate_audio: false`.
+const ALWAYS_ON_AUDIO_VIDEO_MODELS = new Set(['magi-2']);
+
+// Video models whose AMR input schema does not accept a `generate_audio` field.
+const NO_AUDIO_PARAM_VIDEO_MODELS = new Set(['wan-2.7']);
+
+// Video models known to produce native audio output.
+const NATIVE_AUDIO_VIDEO_MODELS = new Set([
+  'doubao-seedance-2-5-260628',
+  'doubao-seedance-2-5-flash-261115',
+  'magi-2',
+  'wan-2.7',
+  'happywan',
+]);
+
+function buildOpenDesignParamSpecs(
+  modelId: string,
+  modality: ModelModality,
+  kind: string,
+  capabilities?: ModelCapabilities,
+  defaultParams?: Record<string, string | number | boolean>,
+): ModelParamSpec[] {
+  const specs: ModelParamSpec[] = [];
+
+  if (capabilities?.aspectRatios?.length) {
+    const mappedRatios = Array.from(
+      new Set(capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r))),
+    );
+    const followsFirstFrame = modality === 'video' && FIRST_FRAME_RATIO_VIDEO_MODELS.has(modelId);
+    specs.push({
+      key: 'aspectRatio',
+      label: 'Aspect Ratio',
+      type: 'select',
+      options: mappedRatios,
+      ...(typeof defaultParams?.aspectRatio === 'string' ? { defaultValue: defaultParams.aspectRatio } : {}),
+      ...(followsFirstFrame
+        ? {
+            description:
+              'Mapped to AMR "ratio" for text-to-video. When a first_frame/last_frame image is provided, output follows the input image ratio ("adaptive").',
+          }
+        : modality === 'video'
+          ? { description: 'Mapped to AMR "ratio" parameter.' }
+          : {}),
+    });
+  }
+
+  if (capabilities?.resolutions?.length) {
+    specs.push({
+      key: 'resolution',
+      label: 'Resolution',
+      type: 'select',
+      options: [...capabilities.resolutions],
+      ...(typeof defaultParams?.resolution === 'string' ? { defaultValue: defaultParams.resolution } : {}),
+    });
+  }
+
+  if (modality === 'video' && capabilities?.durations?.length) {
+    const sorted = [...capabilities.durations].sort((a, b) => a - b);
+    const contiguous = sorted.length > 4 && sorted.every((v, i) => v === sorted[0] + i);
+    specs.push({
+      key: 'durationSec',
+      label: 'Duration (seconds)',
+      type: contiguous ? 'number' : 'select',
+      ...(contiguous
+        ? { min: sorted[0], max: sorted[sorted.length - 1], step: 1 }
+        : { options: sorted }),
+      ...(typeof defaultParams?.durationSec === 'number' ? { defaultValue: defaultParams.durationSec } : {}),
+    });
+  }
+
+  if (modality === 'video' && !NO_AUDIO_PARAM_VIDEO_MODELS.has(modelId) && !ALWAYS_ON_AUDIO_VIDEO_MODELS.has(modelId)) {
+    if (NATIVE_AUDIO_VIDEO_MODELS.has(modelId)) {
+      specs.push({
+        key: 'generateAudio',
+        label: 'Generate Audio',
+        type: 'boolean',
+        defaultValue: true,
+      });
+    }
+  }
+
+  if (kind === 'audio' || kind === 'audio_speech') {
+    specs.push({
+      key: 'voice',
+      label: 'Voice ID',
+      type: 'string',
+      description: 'Provider voice identifier for text-to-speech synthesis.',
+    });
+  } else if (kind === 'audio_music') {
+    specs.push({
+      key: 'durationSec',
+      label: 'Duration (seconds)',
+      type: 'number',
+      min: 3,
+      max: 600,
+      step: 1,
+    });
+  }
+
+  return specs;
+}
+
+export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
   const modelId = typeof row.model === 'string' ? row.model.trim() : '';
   const kind = typeof row.kind === 'string' ? row.kind.trim() : '';
   if (!modelId) return null;
+  const { available, disabledReason } = parseUpstreamAvailability(row);
 
   let modality: ModelModality | null = null;
   const categories: string[] = [];
@@ -481,6 +797,7 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
   }
 
   const caps = row.capabilities && typeof row.capabilities === 'object' ? (row.capabilities as Record<string, unknown>) : {};
+  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality);
   const recommended = Array.isArray(row.recommended_capabilities)
     ? row.recommended_capabilities.filter((v): v is string => typeof v === 'string')
     : [];
@@ -491,6 +808,37 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
     (typeof row.llm_description === 'string' && row.llm_description.trim()) ||
     (typeof row.description === 'string' && row.description.trim()) ||
     undefined;
+
+  const supportsReferenceImages =
+    caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0);
+  const supportsFirstLastFrame =
+    modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2;
+  const supportsVideoInput =
+    modality === 'video' && typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0;
+  const supportsAudioOutput =
+    modality === 'audio' || (modality === 'video' && NATIVE_AUDIO_VIDEO_MODELS.has(modelId));
+
+  const supportedModes: string[] = [];
+  if (modality === 'image') {
+    supportedModes.push('text-to-image');
+    if (supportsReferenceImages) supportedModes.push('image-to-image');
+  } else if (modality === 'video') {
+    supportedModes.push('text-to-video');
+    if (supportsReferenceImages) supportedModes.push('image-to-video');
+    if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
+    if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
+      supportedModes.push('reference-to-video');
+    }
+  } else if (kind === 'audio_music') {
+    supportedModes.push('text-to-music');
+  } else if (kind === 'audio_sound_effects') {
+    supportedModes.push('text-to-sound-effects');
+  } else {
+    supportedModes.push('text-to-speech');
+  }
+
+  const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
 
   return {
     id: `opendesign:${modelId}`,
@@ -503,12 +851,16 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
     ...(description ? { description: description.slice(0, 500) } : {}),
     costTier: 'standard',
     priceLabel: 'OpenDesign Cloud',
-    supportsReferenceImages: caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0),
-    supportsFirstLastFrame: modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2,
+    supportedModes,
+    ...(capabilities ? { capabilities } : {}),
+    ...(defaultParams ? { defaultParams } : {}),
+    ...(paramSpecs.length > 0 ? { paramSpecs } : {}),
+    ...(supportsAudioOutput ? { supportsAudioOutput: true } : {}),
+    supportsReferenceImages,
+    supportsFirstLastFrame,
+    ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
   };
 }
-
-const loadCatalog = createLinkCatalog();
 
 async function requireLinkProfile() {
   const profile = await getAgentLinkProfile();
@@ -516,43 +868,145 @@ async function requireLinkProfile() {
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
 
-export async function listOpenDesignTextModels(refresh = false, signal?: AbortSignal): Promise<ModelDescriptor[]> {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
-  try {
-    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
-    return data.map(({ id, name, default: isDefault }) => ({
-      id: 'opendesign:' + id,
-      name: name || id,
-      displayName: name || id,
+function buildOpenDesignTextModels(
+  data: Awaited<ReturnType<typeof loadCatalog>>['data'],
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+): ModelDescriptor[] {
+  const excluded = options?.excludeModelIds;
+  const failClosedUntyped = Boolean(options?.failClosedUntyped);
+  const models: ModelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const item of data) {
+    const rawId = item.id.trim();
+    if (!rawId) continue;
+    const prefixedId = `opendesign:${rawId}`;
+    if (seen.has(prefixedId)) continue;
+    if (!isLinkTextOutputModel(item)) continue;
+    if (excluded?.has(rawId) || excluded?.has(prefixedId)) continue;
+    const isUntyped = !item.architecture?.output_modalities?.length;
+    if (isUntyped && failClosedUntyped) continue;
+    seen.add(prefixedId);
+
+    const { available, disabledReason } = parseUpstreamAvailability(item as unknown as Record<string, unknown>);
+    models.push({
+      id: prefixedId,
+      name: item.name || rawId,
+      displayName: item.name || rawId,
       providerId: 'opendesign-account',
       providerKind: 'opendesign-account',
       modality: 'text',
-      isDefault,
+      ...(available && item.default ? { isDefault: true } : {}),
       categories: ['LLM'],
       costTier: 'standard',
       priceLabel: 'OpenDesign Cloud',
-    }));
+      ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
+    });
+  }
+  return models;
+}
+
+export async function listOpenDesignTextModels(
+  refresh = false,
+  signal?: AbortSignal,
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+): Promise<ModelDescriptor[]> {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    let excludeModelIds = options?.excludeModelIds;
+    let failClosedUntyped = Boolean(options?.failClosedUntyped);
+    const hasUntypedEntry = data.some((item) => !item.architecture?.output_modalities?.length);
+    if (!excludeModelIds && hasUntypedEntry) {
+      const mediaResult = await listOpenDesignMediaModelsDetailed(false);
+      if (mediaResult.warning) {
+        failClosedUntyped = true;
+      } else if (mediaResult.models.length > 0) {
+        excludeModelIds = new Set(mediaResult.models.map((m) => m.id));
+      }
+    }
+    return buildOpenDesignTextModels(data, { excludeModelIds, failClosedUntyped });
   } catch (error) {
     signal?.throwIfAborted();
     throw error instanceof LinkError ? error : new LinkError();
   }
 }
 
-export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality, signal?: AbortSignal): Promise<ModelDescriptor[]> {
-  const [media, text] = await Promise.all([
-    modality === 'text' ? [] : listOpenDesignMediaModels(forceRefresh),
-    modality && modality !== 'text' ? [] : listOpenDesignTextModels(forceRefresh, signal).catch(() => { signal?.throwIfAborted(); return []; }),
-  ]);
-  return [...media, ...text];
-}
+export async function listOpenDesignModelsWithWarnings(
+  forceRefresh = false,
+  modality?: ModelModality,
+  signal?: AbortSignal,
+): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+  const warnings: ModelCatalogWarning[] = [];
+  const wantsText = !modality || modality === 'text';
 
-async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
-  if (!forceRefresh && cachedModels && Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS) {
-    return cachedModels.models;
+  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh);
+  const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
+    ? (async () => {
+        const profile = await getAgentLinkProfile();
+        if (!profile) return null;
+        if (!profile.runtimeKey) {
+          warnings.push({
+            providerId: 'opendesign-account',
+            modality: 'text',
+            code: 'missing_runtime_key',
+            message: 'OpenDesign credentials are missing runtimeKey; sign in again to sync text models.',
+          });
+          return null;
+        }
+        try {
+          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, { refresh: forceRefresh, signal });
+          return data;
+        } catch (error) {
+          signal?.throwIfAborted();
+          warnings.push({
+            providerId: 'opendesign-account',
+            modality: 'text',
+            code: 'text_catalog_failed',
+            message: error instanceof LinkError ? error.message : 'Failed to load OpenDesign text models.',
+          });
+          return null;
+        }
+      })()
+    : Promise.resolve(null);
+
+  const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
+  if (mediaResult.warning) {
+    warnings.push(mediaResult.warning);
   }
 
+  const mediaIds = new Set(mediaResult.models.map((m) => m.id));
+  const filteredText = linkData
+    ? buildOpenDesignTextModels(linkData, {
+        excludeModelIds: mediaIds,
+        failClosedUntyped: Boolean(mediaResult.warning),
+      })
+    : [];
+  const combined = modality === 'text'
+    ? filteredText
+    : wantsText
+      ? [...mediaResult.models, ...filteredText]
+      : mediaResult.models.filter((m) => m.modality === modality);
+
+  return { models: combined, warnings };
+}
+
+export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality);
+  return models;
+}
+
+async function listOpenDesignMediaModelsDetailed(
+  forceRefresh: boolean,
+): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
+  const epoch = cacheEpoch;
   const auth = await getOpenDesignBearer();
-  if (!auth) return [];
+  if (!auth) return { models: [] };
+
+  const key = createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.token])).digest('hex');
+  const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
+  if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
+    return { models: matchingCache.models };
+  }
 
   try {
     const res = await fetch(`${auth.apiUrl}${OPENDESIGN_MODELS_PATH}`, {
@@ -564,20 +1018,57 @@ async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDe
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
-      return cachedModels?.models ?? [];
+      return {
+        models: matchingCache?.models ?? [],
+        warning: {
+          providerId: 'opendesign-account',
+          code: 'media_catalog_failed',
+          message: `Failed to load OpenDesign media models (HTTP ${res.status}).`,
+        },
+      };
     }
     const json = (await res.json()) as { models?: unknown[] };
     const rows = Array.isArray(json?.models) ? json.models : [];
-    const models = rows
-      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-      .map(normalizeOpenDesignRow)
-      .filter((m): m is ModelDescriptor => m !== null);
+    const seen = new Set<string>();
+    const models: ModelDescriptor[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const normalized = normalizeOpenDesignRow(row as Record<string, unknown>);
+      if (!normalized || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      models.push(normalized);
+    }
 
-    cachedModels = { fetchedAt: Date.now(), models };
-    return models;
+    if (epoch === cacheEpoch) {
+      cachedModels = { key, fetchedAt: Date.now(), models };
+    }
+    return { models };
   } catch {
-    return cachedModels?.models ?? [];
+    return {
+      models: matchingCache?.models ?? [],
+      warning: {
+        providerId: 'opendesign-account',
+        code: 'media_catalog_failed',
+        message: 'Failed to load OpenDesign media models.',
+      },
+    };
   }
+}
+
+async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh);
+  return models;
+}
+
+export function deriveOpenDesignUploadKeys(
+  taskKey: string,
+  slot: string,
+): { initKey: string; commitKey: string } {
+  const prefix = `${taskKey.trim()}-${slot}`;
+  return {
+    initKey: `${prefix}-init`,
+    commitKey: `${prefix}-commit`,
+  };
 }
 
 async function uploadOpenDesignReference(
@@ -585,6 +1076,8 @@ async function uploadOpenDesignReference(
   token: string,
   input: string | Buffer,
   signal?: AbortSignal,
+  taskKey?: string,
+  slot = 'upload',
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -604,14 +1097,15 @@ async function uploadOpenDesignReference(
     mimeType = mimeTypeFromPath(input);
   }
 
-  const headers = {
+  const { initKey, commitKey } = deriveOpenDesignUploadKeys(taskKey?.trim() || randomUUID(), slot);
+  const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
   };
 
   const createRes = await fetch(`${apiBase}/api/v1/media/uploads`, {
     method: 'POST',
-    headers,
+    headers: { ...baseHeaders, 'Idempotency-Key': initKey },
     body: JSON.stringify({ size_bytes: bytes.length, mime_type: mimeType }),
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -635,7 +1129,7 @@ async function uploadOpenDesignReference(
 
   const commitRes = await fetch(`${apiBase}/api/v1/media/uploads/${encodeURIComponent(created.asset_id)}/commit`, {
     method: 'POST',
-    headers,
+    headers: { ...baseHeaders, 'Idempotency-Key': commitKey },
     body: '{}',
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -643,6 +1137,31 @@ async function uploadOpenDesignReference(
     throw new Error(`OpenDesign upload commit failed (HTTP ${commitRes.status})`);
   }
   return created.asset_id;
+}
+
+export class OpenDesignMediaError extends Error {
+  readonly status: number;
+  readonly billing?: LinkBilling;
+  readonly authExpired?: boolean;
+
+  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
+    const summary = errText.slice(0, 300);
+    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    this.status = status;
+    if (status === 402) {
+      this.billing = {
+        code: 'insufficient_balance',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge',
+      };
+    } else if (status === 403) {
+      this.billing = {
+        code: 'tier_limit_exceeded',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=plan',
+      };
+    } else if (status === 401) {
+      this.authExpired = true;
+    }
+  }
 }
 
 function stripProviderPrefix(modelId: string): string {
@@ -676,32 +1195,119 @@ async function pollOpenDesignTask(
   throw new Error('OpenDesign media generation timed out');
 }
 
+export function buildOpenDesignImagePayload(
+  opts: {
+    modelId: string;
+    prompt: string;
+    aspectRatio?: string;
+    resolution?: string;
+    uploadedAssetIds?: string[];
+  },
+  modelDesc?: ModelDescriptor,
+): Record<string, unknown> {
+  const uploaded = opts.uploadedAssetIds ?? [];
+  const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
+  const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
+
+  let output: { aspect_ratio: string; resolution: string } | undefined;
+  let size: string | undefined;
+  const requestedAspect = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio.trim() : undefined;
+  const requestedRes = normalizeImageResolution(opts.resolution);
+
+  if (profiles.length > 0) {
+    if (requestedAspect) {
+      const byAspect = profiles.filter((p) => p.aspectRatio === requestedAspect);
+      if (byAspect.length > 0) {
+        const exact = requestedRes
+          ? byAspect.find((p) => p.resolution.toLowerCase() === requestedRes.toLowerCase())
+          : undefined;
+        const picked =
+          exact ??
+          (defaultProfile ? byAspect.find((p) => p.resolution === defaultProfile.resolution) : undefined) ??
+          byAspect[0];
+        output = { aspect_ratio: picked.aspectRatio, resolution: picked.resolution };
+      } else {
+        const fallback = defaultProfile ?? profiles[0];
+        output = { aspect_ratio: fallback.aspectRatio, resolution: fallback.resolution };
+      }
+    } else if (requestedRes) {
+      const byRes = profiles.filter((p) => p.resolution.toLowerCase() === requestedRes.toLowerCase());
+      if (byRes.length > 0) {
+        const picked =
+          (defaultProfile ? byRes.find((p) => p.aspectRatio === defaultProfile.aspectRatio) : undefined) ??
+          byRes[0];
+        output = { aspect_ratio: picked.aspectRatio, resolution: picked.resolution };
+      }
+    }
+  } else if (requestedAspect) {
+    const allowedRes = getAllowedResolutions('image', modelDesc, requestedAspect, modeHint);
+    const safeRes =
+      findResolutionMatch(allowedRes, requestedRes) ??
+      (modelDesc?.capabilities?.defaultResolution && !isVideoResolution(modelDesc.capabilities.defaultResolution)
+        ? modelDesc.capabilities.defaultResolution
+        : undefined) ??
+      (allowedRes[0] && !isVideoResolution(allowedRes[0]) ? allowedRes[0] : '1K');
+    output = { aspect_ratio: requestedAspect, resolution: safeRes };
+  } else if (requestedRes) {
+    const publishedRes = (modelDesc?.capabilities?.resolutions ?? []).filter(
+      (r) => !isVideoResolution(r),
+    );
+    if (publishedRes.length > 0) {
+      size =
+        findResolutionMatch(publishedRes, requestedRes) ??
+        findResolutionMatch(publishedRes, modelDesc?.capabilities?.defaultResolution) ??
+        publishedRes[0];
+    }
+  }
+
+  return {
+    model: opts.modelId,
+    prompt: opts.prompt,
+    ...(uploaded.length ? { images: uploaded } : {}),
+    ...(output ? { output } : size ? { size } : {}),
+  };
+}
+
 export async function generateOpenDesignImage(opts: {
   model: string;
   prompt: string;
   aspectRatio?: string;
   resolution?: string;
   referenceImages?: Array<string | Buffer>;
+  idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+  const taskKey = opts.idempotencyKey?.trim() || randomUUID();
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': taskKey,
+  };
 
   const uploaded = opts.referenceImages?.length
-    ? await Promise.all(opts.referenceImages.map((r) => uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal)))
+    ? await Promise.all(
+        opts.referenceImages.map((r, idx) =>
+          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, taskKey, `ref-${idx}`),
+        ),
+      )
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const payload: Record<string, unknown> = {
-    model: modelId,
-    prompt: opts.prompt,
-    ...(uploaded.length ? { images: uploaded } : {}),
-    ...(opts.aspectRatio && opts.aspectRatio !== 'auto'
-      ? { output: { aspect_ratio: opts.aspectRatio, resolution: opts.resolution || '1k' } }
-      : {}),
-  };
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const payload = buildOpenDesignImagePayload(
+    {
+      modelId,
+      prompt: opts.prompt,
+      aspectRatio: opts.aspectRatio,
+      resolution: opts.resolution,
+      uploadedAssetIds: uploaded,
+    },
+    modelDesc,
+  );
 
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
@@ -711,7 +1317,7 @@ export async function generateOpenDesignImage(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign image submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('image', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -729,41 +1335,216 @@ export async function generateOpenDesignImage(opts: {
   return { urls, taskId: submitted.task_id };
 }
 
+function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
+  if (frames && references) {
+    const conflict = videoFrameReferenceError(`opendesign:${modelId}`, model);
+    if (conflict) throw new Error(conflict);
+  }
+  const limit = model?.capabilities?.maxInputImages;
+  if (limit !== undefined && frames + references > limit) {
+    throw new Error(`${model?.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`);
+  }
+}
+
+export function buildOpenDesignVideoPayload(
+  opts: {
+    modelId: string;
+    prompt: string;
+    images?: Array<{ asset_id: string; role: string }>;
+    videos?: Array<{ asset_id: string; role: string }>;
+    duration?: number;
+    resolution?: string;
+    aspectRatio?: string;
+    generateAudio?: boolean;
+  },
+  modelDesc?: ModelDescriptor,
+): Record<string, unknown> {
+  const caps = modelDesc?.capabilities;
+  const images = opts.images ?? [];
+  const videos = opts.videos ?? [];
+  const frameCount = images.filter((img) => img.role === 'first_frame' || img.role === 'last_frame').length;
+  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc);
+
+  let effectiveDuration = opts.duration;
+  if (caps?.durations?.length) {
+    const allowedDurations = getAllowedDurations(modelDesc);
+    if (effectiveDuration !== undefined && !allowedDurations.includes(effectiveDuration)) {
+      effectiveDuration = pickClosestDuration(allowedDurations, effectiveDuration, caps.defaultDuration);
+    }
+  }
+
+  let effectiveResolution = opts.resolution;
+  if (caps?.resolutions?.length) {
+    const allowedRes = getAllowedResolutions('video', modelDesc);
+    if (effectiveResolution) {
+      effectiveResolution =
+        findResolutionMatch(allowedRes, effectiveResolution) ??
+        findResolutionMatch(allowedRes, caps.defaultResolution) ??
+        allowedRes[0];
+    }
+  }
+
+  // AMR /api/v1/media/videos/tasks expects `ratio` (not `aspect_ratio`).
+  // For models whose first-frame geometry controls output dimensions, AMR enforces
+  // omitting `ratio` or sending `ratio: "adaptive"` when frame inputs are attached.
+  let effectiveRatio: string | undefined;
+  const trimmedAspect = opts.aspectRatio?.trim();
+  const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
+  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
+    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
+  } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
+  } else if (trimmedAspect) {
+    if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
+      effectiveRatio = trimmedAspect;
+    } else if (caps.defaultAspectRatio && caps.defaultAspectRatio !== 'adaptive') {
+      effectiveRatio = caps.defaultAspectRatio;
+    }
+  }
+
+  // Respect per-model `generate_audio` wire constraints so AMR never rejects valid requests.
+  // Models without native audio controls (e.g. kling-4.5-preview) have supportsAudioOutput unset/false
+  // and reject `generate_audio: false`.
+  let effectiveGenerateAudio: boolean | undefined = opts.generateAudio;
+  if (
+    NO_AUDIO_PARAM_VIDEO_MODELS.has(opts.modelId) ||
+    (modelDesc ? modelDesc.supportsAudioOutput !== true : !NATIVE_AUDIO_VIDEO_MODELS.has(opts.modelId))
+  ) {
+    effectiveGenerateAudio = undefined;
+  } else if (ALWAYS_ON_AUDIO_VIDEO_MODELS.has(opts.modelId) && effectiveGenerateAudio === false) {
+    effectiveGenerateAudio = undefined;
+  }
+
+  return {
+    model: opts.modelId,
+    prompt: opts.prompt,
+    ...(images.length ? { images } : {}),
+    ...(videos.length ? { videos } : {}),
+    ...(effectiveDuration ? { duration: effectiveDuration } : {}),
+    ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
+    ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
+    ...(effectiveGenerateAudio !== undefined ? { generate_audio: effectiveGenerateAudio } : {}),
+  };
+}
+
+export function dedupeOpenDesignVideoReferenceImages(opts: {
+  image?: string | Buffer;
+  lastImage?: string | Buffer;
+  referenceImages?: Array<string | Buffer>;
+}): Array<string | Buffer> {
+  if (!opts.referenceImages?.length) return [];
+  const sameInput = (a: string | Buffer | undefined, b: string | Buffer): boolean => {
+    if (a === undefined) return false;
+    if (typeof a === 'string' && typeof b === 'string') return a === b;
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return a.equals(b);
+    return false;
+  };
+  const deduped: Array<string | Buffer> = [];
+  for (const ref of opts.referenceImages) {
+    if (sameInput(opts.image, ref) || sameInput(opts.lastImage, ref)) continue;
+    if (deduped.some((existing) => sameInput(existing, ref))) continue;
+    deduped.push(ref);
+  }
+  return deduped;
+}
+
 export async function generateOpenDesignVideo(opts: {
   model: string;
   prompt: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
+  referenceImages?: Array<string | Buffer>;
+  video?: string | Buffer;
   duration?: number;
   resolution?: string;
   aspectRatio?: string;
   generateAudio?: boolean;
+  idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+  const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
+  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
+  const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
+  const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
+  checkVideoImages(modelId, frameCount, referenceCount);
+  const auth = await getOpenDesignBearer();
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
+  const taskKey = opts.idempotencyKey?.trim() || randomUUID();
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': taskKey,
+  };
 
+  const videos: Array<{ asset_id: string; role: string }> = [];
+  if (opts.video) {
+    const vidId = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.video,
+      opts.signal,
+      taskKey,
+      'video-ref',
+    );
+    videos.push({ asset_id: vidId, role: 'reference' });
+  }
+
+  // When an input reference video is supplied without a separate lastImage (V2V stylization, e.g. HappyWan),
+  // attach the accompanying image as a style `reference` so it doesn't conflict with video-conditioned motion.
   const images: Array<{ asset_id: string; role: string }> = [];
   if (opts.image) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.image, opts.signal);
-    images.push({ asset_id: id, role: 'first_frame' });
+    const id = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.image,
+      opts.signal,
+      taskKey,
+      'first-frame',
+    );
+    images.push({ asset_id: id, role: treatFirstImageAsStyleRef ? 'reference' : 'first_frame' });
   }
   if (opts.lastImage) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.lastImage, opts.signal);
+    const id = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.lastImage,
+      opts.signal,
+      taskKey,
+      'last-frame',
+    );
     images.push({ asset_id: id, role: 'last_frame' });
   }
+  // Never re-upload first/last frame paths as redundant `reference` entries;
+  // workflow executor includes frame paths inside `referenceImagePaths`, which
+  // otherwise causes AMR models with max_input_images=2 (e.g. Kling 4.5) to HTTP 400.
+  if (uniqueRefs.length) {
+    const refIds = await Promise.all(
+      uniqueRefs.map((ref, idx) =>
+        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, taskKey, `ref-${idx}`),
+      ),
+    );
+    for (const id of refIds) {
+      images.push({ asset_id: id, role: 'reference' });
+    }
+  }
 
-  const payload: Record<string, unknown> = {
-    model: modelId,
-    prompt: opts.prompt,
-    ...(images.length ? { images } : {}),
-    ...(opts.duration ? { duration: opts.duration } : {}),
-    ...(opts.resolution ? { resolution: opts.resolution } : {}),
-    ...(opts.aspectRatio && opts.aspectRatio !== 'auto' ? { aspect_ratio: opts.aspectRatio } : {}),
-    ...(opts.generateAudio !== undefined ? { generate_audio: opts.generateAudio } : {}),
-  };
+  const payload = buildOpenDesignVideoPayload(
+    {
+      modelId,
+      prompt: opts.prompt,
+      images,
+      videos,
+      duration: opts.duration,
+      resolution: opts.resolution,
+      aspectRatio: opts.aspectRatio,
+      generateAudio: opts.generateAudio,
+    },
+    modelDesc,
+  );
 
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
@@ -773,13 +1554,13 @@ export async function generateOpenDesignVideo(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign video submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  await pollOpenDesignTask(taskUrl, auth.token, 300_000, opts.signal);
+  await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal);
 
   const contentRes = await fetch(`${taskUrl}/content`, {
     headers: { Authorization: `Bearer ${auth.token}` },
@@ -799,12 +1580,17 @@ export async function generateOpenDesignAudio(opts: {
   voice?: string;
   duration?: number;
   categories?: string[];
+  idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
+  };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
   const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
   const isMusic = cats.includes('music') || modelId.includes('music');
@@ -839,7 +1625,7 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign audio submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('audio', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

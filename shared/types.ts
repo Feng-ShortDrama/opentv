@@ -1,3 +1,22 @@
+import type {
+  AgentApproval,
+  AgentChoiceCard,
+  AgentChoiceCardResponse,
+  AgentDiscoveryKind,
+  AgentErrorCode,
+  AgentFileOperation,
+  AgentMessagePhase,
+  AgentModelOption,
+  AgentPermissionMode,
+  AgentSessionState,
+  AgentToolEvent,
+  AgentTurnActivity,
+  AgentTurnFeedback,
+  AgentUsage,
+} from './agent-types.ts';
+
+export * from './agent-types.ts';
+
 export type NodeType =
   | 'text'
   | 'script'
@@ -67,6 +86,7 @@ export interface ProjectMetadata {
   totalCostUsd: number;
   entities?: StoryEntity[];
   tags?: string[];
+  sourceTemplateId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -191,7 +211,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   providerId?: string;
   mode?: string;
   aspectRatio?: AspectRatio;
-  resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
+  resolution?: string;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -208,9 +228,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
+  stale?: boolean;
+  staleReason?: string;
+  staleSince?: string;
   speakerVoice?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
@@ -372,6 +396,25 @@ export interface ModelParamSpec {
   description?: string;
 }
 
+export interface ModelOutputProfile {
+  aspectRatio: string;
+  resolution: string;
+}
+
+export interface ModelCapabilities {
+  maxInputImages?: number;
+  durations?: number[];
+  defaultDuration?: number;
+  resolutions?: string[];
+  defaultResolution?: string;
+  aspectRatios?: string[];
+  defaultAspectRatio?: string;
+  imageProfiles?: ModelOutputProfile[];
+  imageEditProfiles?: ModelOutputProfile[];
+  defaultImageProfile?: ModelOutputProfile;
+  defaultImageEditProfile?: ModelOutputProfile;
+}
+
 export interface ModelDescriptor {
   id: string;
   name: string;
@@ -388,12 +431,22 @@ export interface ModelDescriptor {
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
   paramSpecs?: ModelParamSpec[];
+  capabilities?: ModelCapabilities;
   aliases?: string[];
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
   isDefault?: boolean;
   featured?: boolean;
+  available?: boolean;
+  disabledReason?: string;
+}
+
+export interface ModelCatalogWarning {
+  providerId: string;
+  modality?: ModelModality;
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  message: string;
 }
 
 export interface AccountStatus {
@@ -418,18 +471,30 @@ export interface LocalAgentInfo {
   version?: string;
   auth?: 'ready' | 'missing' | 'unknown';
   models: string[];
+  modelItems?: AgentModelOption[];
   supportsMcp: boolean;
   isCustom?: boolean;
   argsTemplate?: string[];
   description?: string;
   website?: string;
   loginHint?: string;
+  checkedAt?: string;
+  connectedAt?: string;
+  discoveryError?: string;
+  discovery?: AgentDiscoveryKind;
+  modelFlag?: string;
+  effortFlag?: string;
+  acpArgs?: string[];
+  acpFallbacks?: string[][];
+  acpBin?: string;
+  icon?: string;
 }
 
 export interface UserSettingsConfig {
   defaultAgent?: {
     agentId: string;
     modelId?: string;
+    reasoning?: string;
   };
   defaultModels?: {
     text?: string;
@@ -438,6 +503,7 @@ export interface UserSettingsConfig {
     audio?: string;
   };
   followUpBehavior?: 'steer' | 'queue';
+  permissionMode?: AgentPermissionMode;
   autoGenerateMultimodal?: boolean;
   telemetryEnabled?: boolean;
   defaultAspectRatio?: AspectRatio;
@@ -460,20 +526,9 @@ export interface AgentTurnError {
   details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
-export interface AgentConfirmation {
-  projectId: string;
-  sessionId: string;
-  requestId: string;
-  toolName: string;
-  title: string;
-  detail: string;
-}
-
 export interface AgentMessage {
-  thinking?: string;
-  turnError?: AgentTurnError;
   id: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
@@ -482,18 +537,63 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   streaming?: boolean;
+  status?: 'streaming' | 'completed';
+  phase?: AgentMessagePhase;
+  durationMs?: number;
+  toolEvent?: AgentToolEvent;
+  choiceCard?: AgentChoiceCard;
+  choiceCardStreaming?: boolean;
+  choiceCardResponse?: AgentChoiceCardResponse;
+  selectedNodeIds?: string[];
 }
 
 export type AgentExecutionMode = 'auto' | 'plan' | 'canvas-only';
 
+export interface AgentQueuedMessage {
+  id: string;
+  requestId: string;
+  content: string;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  mentions?: MentionItem[];
+  attachments?: AssetRef[];
+  selectedNodeIds?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AgentSession {
+  turnError?: AgentTurnError;
+  canUndoDeletion?: boolean;
   id: string;
   projectId: string;
   canvasId?: string;
   title: string;
+  titleCustomized?: boolean;
+  pinned?: boolean;
   agentId: string;
   modelId: string;
+  reasoning?: string;
   mode: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  state?: AgentSessionState;
+  threadId?: string;
+  engineSwitchHistory?: string;
+  compactedSummary?: string;
+  compactedAt?: number;
+  turnActivity?: AgentTurnActivity;
+  queuedMessages?: AgentQueuedMessage[];
+  approvals?: AgentApproval[];
+  turnChangedFiles?: Record<string, AgentFileOperation[]>;
+  turnFeedback?: Record<string, AgentTurnFeedback>;
+  lastTurnDurationMs?: number;
+  lastTurnUsage?: AgentUsage;
+  lastTurnId?: string;
+  error?: string;
+  errorCode?: AgentErrorCode;
   messages: AgentMessage[];
   createdAt: string;
   updatedAt: string;
@@ -515,7 +615,7 @@ export interface WorkflowJob {
 }
 
 export interface MentionItem {
-  kind: 'model' | 'node' | 'asset' | 'file';
+  kind: 'model' | 'node' | 'asset' | 'file' | 'entity';
   id: string;
   label: string;
   sublabel?: string;
@@ -561,10 +661,12 @@ export type AppEventType =
   | 'job:progress'
   | 'agent:thinking'
   | 'agent:confirm'
+  | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'
   | 'agent:done'
-  | 'agent:error';
+  | 'agent:error'
+  | 'agent:session';
 
 export interface AppEvent {
   type: AppEventType;

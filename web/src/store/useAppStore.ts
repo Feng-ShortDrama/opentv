@@ -1,13 +1,39 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
+import { summarizeAgentSession } from '@shared/agent-utils';
+import { selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { pollBrowserLogin } from './login-poll';
+import {
+  computeAlignedPositions,
+  findDownstreamNodeIds,
+  getStaleNodeIds,
+  markDownstreamStale,
+  type AlignMode,
+} from '@shared/canvas-graph';
+import {
+  canConnectPorts,
+  getNodeInputPorts,
+  reconcileEdgesForNodeMode,
+  resolveConnectionPlan,
+} from '@shared/canvas-ports';
+import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import {
+  applyNodeOverrides,
+  validateCanvasNodeInputs,
+  validateCanvasWorkflowInputs,
+} from '@shared/node-validation';
 import type {
   AccountStatus,
-  AgentConfirmation,
-  AgentTurnError,
+  AgentChoiceCardResponse,
   AgentExecutionMode,
+  AgentFollowUpMode,
+  AgentPermissionMode,
   AgentSession,
+  AgentTaskSummary,
   AgentToolCall,
+  AgentTurnFeedback,
   AppEvent,
   AspectRatio,
   AssetItem,
@@ -20,6 +46,7 @@ import type {
   LocalAgentInfo,
   MaterialPreset,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   NodeType,
@@ -47,6 +74,13 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import { classifyNodeError } from '../utils/monetization';
+import {
+  needsProviderSetupForAgent,
+  needsProviderSetupForNode,
+  needsProviderSetupForWorkflow,
+} from '../utils/providerReadiness';
+import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -120,7 +154,8 @@ export type ModalState =
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
-  | { kind: 'sculta-3d'; initialAssetPath?: string };
+  | { kind: 'sculta-3d'; initialAssetPath?: string }
+  | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface ToastItem {
   id: string;
@@ -154,6 +189,67 @@ const STORAGE_LOCALE = 'opentv.locale';
 const STORAGE_PRESETS = 'opentv.userPresets';
 const STORAGE_CANVAS_INPUT = 'opentv.canvasInputMode';
 const STORAGE_CANVAS_SCROLLBARS = 'opentv.canvasScrollbarMode';
+const STORAGE_CANVAS_MINIMAP = 'opentv.canvasMinimapVisible';
+
+const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
+  'prompt',
+  'negativePrompt',
+  'dialogueText',
+  'model',
+  'providerId',
+  'mode',
+  'aspectRatio',
+  'resolution',
+  'durationSec',
+  'generateAudio',
+  'voiceId',
+  'speakerVoice',
+  'audioTrackKind',
+  'seed',
+  'presets',
+  'inputAssets',
+  'scriptShots',
+  'outputAssets',
+  'outputText',
+];
+
+function isFieldEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function patchChangesStaleKeys(
+  prevData: CanvasNodeData,
+  patch: Partial<CanvasNodeData>,
+): { changed: boolean; isInputEdit: boolean } {
+  let changed = false;
+  let isInputEdit = false;
+  for (const key of STALE_TRIGGER_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    if (!isFieldEqual(prevData[key], patch[key])) {
+      changed = true;
+      if (key !== 'outputAssets' && key !== 'outputText') {
+        isInputEdit = true;
+      }
+    }
+  }
+  return { changed, isInputEdit };
+}
+
+function readStoredMinimapVisible(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_CANVAS_MINIMAP) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function readStoredTheme(): ThemeMode {
   try {
@@ -254,7 +350,12 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     label: labels[nodeType],
     nodeType,
     status: 'idle',
-    ...(nodeType === 'audio' ? {} : { aspectRatio, resolution: '720p' }),
+    ...(nodeType === 'audio'
+      ? {}
+      : {
+          aspectRatio,
+          resolution: nodeType === 'image' ? '1K' : '720p',
+        }),
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
@@ -262,15 +363,29 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.image;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-image';
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.video;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'image-to-video';
     base.durationSec = 5;
     base.generateAudio = false;
+    Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.audio;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-speech';
   }
   return base;
@@ -279,71 +394,9 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
 let loginAttempt = 0;
+let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
-
-type PendingConfirmation = AgentConfirmation & { expiresAt: number };
-
-function visibleSession(state: AppState, request: AgentConfirmation) {
-  return state.route === 'workspace' && state.agentDock !== 'closed' &&
-    state.activeProjectId === request.projectId &&
-    state.activeSessionId[request.projectId] === request.sessionId;
-}
-
-// A session read may overlap a new turn, a stream update, or a terminal event.
-// Preserve live text (the on-disk placeholder may still be empty) and UI-only metadata.
-function mergeSessions(before: AgentSession[], current: AgentSession[], remote: AgentSession[]) {
-  const snapshot = new Map(before.map((session) => [session.id, session]));
-  const local = new Map(current.map((session) => [session.id, session]));
-  const result = remote.map((session) => {
-    const previous = local.get(session.id);
-    if (!previous) return session;
-    local.delete(session.id);
-    const last = previous.messages.at(-1);
-    const incoming = session.messages.at(-1);
-    const changed = snapshot.get(session.id) !== previous;
-    if (changed && (last?.id !== incoming?.id || !last?.streaming)) return previous;
-    if (last?.streaming) {
-      if (last.id !== incoming?.id) return previous;
-      if (incoming.streaming) {
-        // Fill gaps without rewinding live events or losing the optimistic user's id.
-        const tools = new Map(last.toolCalls?.map((tool) => [tool.id, tool]));
-        for (const tool of incoming.toolCalls ?? []) {
-          const current = tools.get(tool.id);
-          if (!current || current.status === 'running') tools.set(tool.id, tool);
-        }
-        const messages = [...previous.messages];
-        messages[messages.length - 1] = {
-          ...last,
-          content: incoming.content.length > last.content.length ? incoming.content : last.content,
-          toolCalls: [...tools.values()],
-        };
-        return { ...previous, messages };
-      }
-    }
-    return mergeAgentMessages(previous, session);
-  });
-  const pending = [...local.values()].filter((item) =>
-    snapshot.get(item.id) !== item || item.messages.at(-1)?.streaming);
-  return [...pending, ...result];
-}
-
-function mergeAgentMessages(previous: AgentSession, session: AgentSession): AgentSession {
-  const local = new Map(previous.messages.map((message) => [message.id, message]));
-  return {
-    ...session,
-    messages: session.messages.map((message) => {
-      const cached = local.get(message.id);
-      if (!cached?.thinking && !cached?.turnError) return message;
-      return {
-        ...message,
-        thinking: cached.thinking ?? message.thinking,
-        turnError: cached.turnError ?? message.turnError,
-        content: cached.turnError ? cached.content : message.content,
-      };
-    }),
-  };
-}
 
 export interface AppState {
   theme: ThemeMode;
@@ -364,6 +417,9 @@ export interface AppState {
   canvases: Record<string, CanvasDocument>;
   selectedNodeId: string | null;
   selectedNodeIds: string[];
+  selectedEdgeIds: string[];
+  clipboard: { nodes: CanvasNode[]; edges: CanvasEdge[] } | null;
+  minimapVisible: boolean;
 
   projectAssets: Record<string, AssetItem[]>;
   allAssets: AssetItem[];
@@ -371,12 +427,16 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelsLoaded: boolean;
+  modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
+  customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
-  confirmations: PendingConfirmation[];
-  answerConfirmation: (request: PendingConfirmation, approved: boolean | undefined) => void;
   activeSessionId: Record<string, string>;
+  agentTasks: AgentTaskSummary[];
+  focusNodeId: string | null;
+  filePreview: { projectId: string; path: string; line?: number } | null;
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
   templates: WorkflowTemplate[];
@@ -396,6 +456,8 @@ export interface AppState {
   syncState: 'synced' | 'syncing' | 'error';
   modal: ModalState;
   toasts: ToastItem[];
+  sessionExpired: boolean;
+  pendingCheckoutRefresh: boolean;
 
   defaultAspectRatio: AspectRatio;
   defaultResolution: '720p' | '1080p';
@@ -441,6 +503,7 @@ export interface AppState {
     launchAgent?: boolean;
     agentId?: string;
     modelId?: string;
+    reasoning?: string;
   }) => Promise<ProjectMetadata>;
   updateProject: (
     projectId: string,
@@ -467,23 +530,40 @@ export interface AppState {
       position?: { x: number; y: number };
       data?: Partial<CanvasNodeData>;
       connectFromId?: string;
+      connectToId?: string;
+      sourceHandle?: string | null;
+      targetHandle?: string | null;
     },
   ) => CanvasNode | undefined;
   updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean) => void;
   deleteNode: (nodeId: string) => void;
+  deleteNodes: (nodeIds: string[]) => void;
+  deleteEdges: (edgeIds: string[]) => void;
+  deleteElements: (nodeIds: string[], edgeIds: string[]) => void;
   duplicateNode: (nodeId: string) => CanvasNode | undefined;
+  duplicateSelectedNodes: (explicitIds?: string[]) => CanvasNode[];
+  copySelectedNodes: (explicitIds?: string[]) => number;
+  pasteClipboardNodes: (anchorFlowPos?: { x: number; y: number }) => CanvasNode[];
+  alignSelectedNodes: (
+    mode: AlignMode,
+    measured: Record<string, { width?: number; height?: number }>,
+  ) => void;
   branchNode: (nodeId: string) => CanvasNode | undefined;
   connectNodes: (source: string, target: string, sourceHandle?: string | null, targetHandle?: string | null) => void;
   selectNode: (nodeId: string | null) => void;
   setSelectedNodeIds: (ids: string[]) => void;
+  setSelectedEdgeIds: (ids: string[]) => void;
+  toggleMinimap: () => void;
   saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
-  pushHistorySnapshot: () => void;
+  pushHistorySnapshot: (explicitSnapshot?: CanvasHistorySnapshot) => void;
   undo: () => void;
   redo: () => void;
 
   runNode: (nodeId: string, overrides?: Record<string, unknown>) => Promise<void>;
   runWorkflow: (nodeIds?: string[]) => Promise<void>;
+  runStaleNodes: () => Promise<void>;
+  runFromNode: (nodeId: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
@@ -526,7 +606,7 @@ export interface AppState {
   saveProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
+  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
@@ -535,20 +615,101 @@ export interface AppState {
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
-  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
-  setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
+  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
+  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
+  setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
+  inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
   setSettingsSection: (section: SettingsSection) => void;
   closeSettings: () => void;
 
+  loadAgentTasks: () => Promise<void>;
   loadSessions: (projectId: string) => Promise<void>;
   createSession: (
     projectId: string,
-    opts?: { title?: string; agentId?: string; modelId?: string; mode?: AgentExecutionMode },
+    opts?: {
+      title?: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
   ) => Promise<AgentSession>;
   setActiveSession: (projectId: string, sessionId: string) => void;
+  updateAgentSession: (
+    projectId: string,
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
+  ) => Promise<AgentSession | null>;
+  deleteAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  startAgentTurn: (
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
+    },
+  ) => Promise<void>;
+  stopAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  approveAgentAction: (
+    projectId: string,
+    sessionId: string,
+    approvalId: string,
+    decision: 'approve' | 'deny' | 'session',
+  ) => Promise<void>;
+  enqueueAgentMessage: (
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+    },
+  ) => Promise<void>;
+  updateQueuedAgentMessage: (
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+    content: string,
+  ) => Promise<void>;
+  deleteQueuedAgentMessage: (projectId: string, sessionId: string, queueId: string) => Promise<void>;
+  sendQueuedAgentMessageNow: (projectId: string, sessionId: string, queueId: string) => Promise<void>;
+  compactAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  rateAgentTurn: (
+    projectId: string,
+    sessionId: string,
+    messageId: string,
+    feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
+  ) => Promise<void>;
+  openAgentTask: (projectId: string, sessionId: string) => Promise<void>;
+  requestFocusNode: (nodeId: string | null) => void;
+  openFilePreview: (projectId: string, filePath: string, line?: number) => void;
+  closeFilePreview: () => void;
   sendAgentMessage: (
     projectId: string,
     sessionId: string,
@@ -556,10 +717,14 @@ export interface AppState {
       content: string;
       agentId?: string;
       modelId?: string;
+      reasoning?: string;
       mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
       mentions?: MentionItem[];
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
     },
   ) => Promise<void>;
 
@@ -579,6 +744,9 @@ export interface AppState {
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
+  markCheckoutOutbound: () => void;
+  clearSessionExpired: () => void;
+  handleReturnFromCheckout: () => Promise<void>;
 
   handleAppEvent: (event: AppEvent) => void;
 }
@@ -619,6 +787,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   canvases: {},
   selectedNodeId: null,
   selectedNodeIds: [],
+  selectedEdgeIds: [],
+  clipboard: null,
+  minimapVisible: readStoredMinimapVisible(),
 
   projectAssets: {},
   allAssets: [],
@@ -626,11 +797,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelsLoaded: false,
+  modelWarnings: [],
   accountStatus: null,
   localAgents: [],
+  customAgents: [],
   sessions: {},
-  confirmations: [],
   activeSessionId: {},
+  agentTasks: [],
+  focusNodeId: null,
+  filePreview: null,
   jobs: [],
   mcpConfig: null,
   templates: [],
@@ -650,6 +826,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   syncState: 'synced',
   modal: null,
   toasts: [],
+  sessionExpired: false,
+  pendingCheckoutRefresh: false,
 
   defaultAspectRatio: '9:16',
   defaultResolution: '720p',
@@ -710,8 +888,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
         get().refreshModels(),
-        api.listLocalAgents().then((localAgents) => {
-          set({ localAgents });
+        get().refreshAgents(),
+        api.listAgentTasks().then((agentTasks) => {
+          set({ agentTasks });
         }).catch(() => undefined),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
@@ -783,7 +962,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   goHome: () => {
     workspaceNavSeq += 1;
-    set({ route: 'home', homeTab: 'home', activeProjectId: null });
+    set({ route: 'home', homeTab: 'home', activeProjectId: null, viewMode: 'canvas' });
   },
 
   syncHomeRoute: (homeTab) => {
@@ -872,9 +1051,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             : [...state.openProjectIds, projectId],
           activeProjectId: projectId,
           activeCanvasId: targetCanvasId,
+          viewMode: 'canvas',
           canvases: canvasMap,
           selectedNodeId: null,
           selectedNodeIds: [],
+          selectedEdgeIds: [],
           syncState: 'synced',
           canUndo: (state.historyPast[key]?.length ?? 0) > 0,
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
@@ -914,6 +1095,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         selectedNodeIds: [],
         canUndo: false,
         canRedo: false,
+        viewMode: 'canvas',
         route: 'home',
       });
       return { wasActive, nextProjectId: null, nextCanvasId: null };
@@ -927,8 +1109,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeCanvasId: nextCanvasId,
       selectedNodeId: null,
       selectedNodeIds: [],
+      selectedEdgeIds: [],
       canUndo: nextKey ? (state.historyPast[nextKey]?.length ?? 0) > 0 : false,
       canRedo: nextKey ? (state.historyFuture[nextKey]?.length ?? 0) > 0 : false,
+      viewMode: 'canvas',
     });
     return { wasActive, nextProjectId: nextActive, nextCanvasId };
   },
@@ -957,6 +1141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -981,11 +1166,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         (await get().createSession(project.id, {
           agentId: input.agentId,
           modelId: input.modelId,
+          reasoning: input.reasoning,
         }));
-      void get().sendAgentMessage(project.id, session.id, {
+      void get().startAgentTurn(project.id, session.id, {
         content: input.initialPrompt.trim(),
         agentId: input.agentId,
         modelId: input.modelId,
+        reasoning: input.reasoning,
         mode: 'auto',
       });
     }
@@ -1015,6 +1202,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         openProjectIds: state.openProjectIds.filter((id) => id !== projectId),
         activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
         route: state.activeProjectId === projectId ? 'home' : state.route,
+        viewMode: state.activeProjectId === projectId ? 'canvas' : state.viewMode,
       }));
       return true;
     } catch (err) {
@@ -1034,6 +1222,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -1065,9 +1254,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
+          viewMode: 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
           selectedNodeIds: [],
+          selectedEdgeIds: [],
           syncState: 'synced',
           canUndo: (state.historyPast[key]?.length ?? 0) > 0,
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
@@ -1094,6 +1285,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
         activeCanvasId: canvas.id,
+        viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         selectedNodeId: null,
         selectedNodeIds: [],
@@ -1141,16 +1333,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     return projects.find((p) => p.id === activeProjectId);
   },
 
-  pushHistorySnapshot: () => {
+  pushHistorySnapshot: (explicitSnapshot) => {
     const { activeProjectId, activeCanvasId, canvases, historyPast } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
-    if (!current) return;
-    const snap: CanvasHistorySnapshot = structuredClone({
-      nodes: current.nodes,
-      edges: current.edges,
-    });
+    if (!current && !explicitSnapshot) return;
+    const snap: CanvasHistorySnapshot = explicitSnapshot
+      ? structuredClone(explicitSnapshot)
+      : structuredClone({
+          nodes: current!.nodes,
+          edges: current!.edges,
+        });
     const nextPast = [...(historyPast[key] ?? []), snap].slice(-50);
     set((state) => ({
       historyPast: { ...state.historyPast, [key]: nextPast },
@@ -1197,6 +1391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         canRedo: nextFuture.length > 0,
         selectedNodeIds: nextSelected,
         selectedNodeId: nextSelected[0] ?? null,
+        selectedEdgeIds: [],
       };
     });
     void get().saveActiveCanvas();
@@ -1239,6 +1434,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         canRedo: nextFuture.length > 0,
         selectedNodeIds: nextSelected,
         selectedNodeId: nextSelected[0] ?? null,
+        selectedEdgeIds: [],
       };
     });
     void get().saveActiveCanvas();
@@ -1273,17 +1469,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     const current = canvases[key];
     if (!current) return;
     if (recordHistory) get().pushHistorySnapshot();
-    set({
+    const validEdgeIds = new Set(edges.map((e) => e.id));
+    set((state) => ({
       canvases: {
-        ...canvases,
+        ...state.canvases,
         [key]: { ...current, edges, updatedAt: new Date().toISOString() },
       },
-    });
+      selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
+    }));
     if (persist) void get().saveActiveCanvas();
   },
 
   addNode: (nodeType, opts) => {
-    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio } = get();
+    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio, locale } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
@@ -1309,13 +1507,78 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     };
 
+    let nextNodes: CanvasNode[] = [...current.nodes, newNode];
     const nextEdges = [...current.edges];
     if (opts?.connectFromId) {
+      const sourceNode = current.nodes.find((n) => n.id === opts.connectFromId);
+      const check = sourceNode
+        ? canConnectPorts(
+            sourceNode.type,
+            opts.sourceHandle,
+            newNode.type,
+            opts.targetHandle,
+            newNode.data.mode,
+          )
+        : null;
       nextEdges.push({
-        id: `edge-${opts.connectFromId}-${id}`,
+        id: `edge-${opts.connectFromId}-${id}-${Date.now().toString(36)}`,
         source: opts.connectFromId,
         target: id,
+        sourceHandle: check?.resolvedSourceHandle ?? opts.sourceHandle ?? null,
+        targetHandle: check?.resolvedTargetHandle ?? opts.targetHandle ?? null,
       });
+    }
+    if (opts?.connectToId) {
+      const targetNode = current.nodes.find((n) => n.id === opts.connectToId);
+      const check = targetNode
+        ? canConnectPorts(
+            newNode.type,
+            opts.sourceHandle,
+            targetNode.type,
+            opts.targetHandle,
+            targetNode.data.mode,
+          )
+        : null;
+      const resolvedTargetHandle = check?.resolvedTargetHandle ?? opts.targetHandle ?? null;
+      if (targetNode && resolvedTargetHandle) {
+        const tgtPort = getNodeInputPorts(targetNode.type, targetNode.data.mode).find(
+          (p) => p.id === resolvedTargetHandle,
+        );
+        if (tgtPort && !tgtPort.multiple) {
+          for (let i = nextEdges.length - 1; i >= 0; i--) {
+            if (
+              nextEdges[i].target === opts.connectToId &&
+              (nextEdges[i].targetHandle ?? null) === resolvedTargetHandle
+            ) {
+              nextEdges.splice(i, 1);
+            }
+          }
+        }
+      }
+      nextEdges.push({
+        id: `edge-${id}-${opts.connectToId}-${Date.now().toString(36)}`,
+        source: id,
+        target: opts.connectToId,
+        sourceHandle: check?.resolvedSourceHandle ?? opts.sourceHandle ?? null,
+        targetHandle: resolvedTargetHandle,
+      });
+      const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
+      const nowIso = new Date().toISOString();
+      nextNodes = nextNodes.map((n) =>
+        n.id === opts.connectToId && n.data.status === 'completed'
+          ? {
+              ...n,
+              data: {
+                ...n.data,
+                stale: true,
+                staleReason: reason,
+                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+              },
+            }
+          : n,
+      );
+      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
+      nextNodes = marked.nodes;
     }
 
     set((state) => ({
@@ -1323,70 +1586,312 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...state.canvases,
         [key]: {
           ...current,
-          nodes: [...current.nodes, newNode],
+          nodes: nextNodes,
           edges: nextEdges,
           updatedAt: new Date().toISOString(),
         },
       },
       selectedNodeId: id,
       selectedNodeIds: [id],
+      selectedEdgeIds: [],
     }));
     void get().saveActiveCanvas();
     return newNode;
   },
 
   updateNode: (nodeId, dataPatch, persist = true) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
     if (!current) return;
+    const existingNode = current.nodes.find((n) => n.id === nodeId);
+    if (!existingNode) return;
 
-    const nextNodes = current.nodes.map((n) =>
-      n.id === nodeId ? { ...n, data: { ...n.data, ...dataPatch } } : n,
+    const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
+    const anyChanged = patchKeys.some((k) => !isFieldEqual(existingNode.data[k], dataPatch[k]));
+    if (!anyChanged) return;
+
+    const { changed: staleChanged, isInputEdit } = patchChangesStaleKeys(
+      existingNode.data,
+      dataPatch,
     );
-    set({
-      canvases: {
-        ...canvases,
-        [key]: { ...current, nodes: nextNodes, updatedAt: new Date().toISOString() },
-      },
+    const modeChanged =
+      Object.prototype.hasOwnProperty.call(dataPatch, 'mode') &&
+      existingNode.data.mode !== dataPatch.mode;
+
+    const nowIso = new Date().toISOString();
+    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const shouldMarkSelfStale =
+      persist &&
+      isInputEdit &&
+      existingNode.data.status === 'completed' &&
+      !Object.prototype.hasOwnProperty.call(dataPatch, 'stale') &&
+      !Object.prototype.hasOwnProperty.call(dataPatch, 'status');
+
+    let nextNodes = current.nodes.map((n) => {
+      if (n.id !== nodeId) return n;
+      const mergedData: CanvasNodeData = {
+        ...n.data,
+        ...dataPatch,
+        ...(shouldMarkSelfStale
+          ? {
+              stale: true,
+              staleReason: selfReason,
+              staleSince:
+                n.data.stale && n.data.staleReason === selfReason ? n.data.staleSince : nowIso,
+            }
+          : {}),
+      };
+      return { ...n, data: mergedData };
     });
-    if (persist) void get().saveActiveCanvas();
-  },
 
-  deleteNode: (nodeId) => {
-    const { activeProjectId, activeCanvasId, canvases, selectedNodeId } = get();
-    if (!activeProjectId || !activeCanvasId) return;
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const current = canvases[key];
-    if (!current) return;
+    let nextEdges = current.edges;
+    let removedIncompatible = 0;
+    if (modeChanged) {
+      const updatedTarget = nextNodes.find((n) => n.id === nodeId)!;
+      const nodesMap = new Map(nextNodes.map((n) => [n.id, n]));
+      const reconciled = reconcileEdgesForNodeMode(updatedTarget, current.edges, nodesMap);
+      nextEdges = reconciled.edges;
+      removedIncompatible = reconciled.removedCount;
+    }
 
-    get().pushHistorySnapshot();
-    const nextNodes = current.nodes.filter((n) => n.id !== nodeId);
-    const nextEdges = current.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+    if (persist && staleChanged) {
+      const sourceLabel = existingNode.data.label || nodeId;
+      const marked = markDownstreamStale(
+        nextNodes,
+        nextEdges,
+        [nodeId],
+        locale === 'zh-CN' ? `上游「${sourceLabel}」已修改` : `Upstream "${sourceLabel}" updated`,
+        nowIso,
+      );
+      nextNodes = marked.nodes;
+    }
+
+    const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: new Date().toISOString() },
+        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: nowIso },
       },
-      selectedNodeId: selectedNodeId === nodeId ? null : selectedNodeId,
-      selectedNodeIds: state.selectedNodeIds.filter((id) => id !== nodeId),
+      ...(nextEdges !== current.edges
+        ? { selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)) }
+        : {}),
     }));
+    if (removedIncompatible > 0) {
+      get().pushToast(
+        locale === 'zh-CN'
+          ? `切换模式后已自动移除 ${removedIncompatible} 条不兼容连线`
+          : `Removed ${removedIncompatible} incompatible connection(s) for new mode`,
+        'info',
+      );
+    }
+    if (persist) void get().saveActiveCanvas();
+  },
+
+  deleteElements: (nodeIds, edgeIds) => {
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
+    if (!activeProjectId || !activeCanvasId) return;
+    if (nodeIds.length === 0 && edgeIds.length === 0) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return;
+
+    const removeNodeSet = new Set(nodeIds);
+    const removeEdgeSet = new Set(edgeIds);
+    const hasNodeHit = current.nodes.some((n) => removeNodeSet.has(n.id));
+    const removedEdges = current.edges.filter(
+      (e) => removeEdgeSet.has(e.id) || removeNodeSet.has(e.source) || removeNodeSet.has(e.target),
+    );
+    if (!hasNodeHit && removedEdges.length === 0) return;
+
+    get().pushHistorySnapshot();
+    const nowIso = new Date().toISOString();
+    const survivingEdges = current.edges.filter(
+      (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
+    );
+    const affectedTargets = Array.from(
+      new Set(
+        removedEdges
+          .map((e) => e.target)
+          .filter((tid) => !removeNodeSet.has(tid)),
+      ),
+    );
+    const reason =
+      hasNodeHit && removedEdges.length > 0
+        ? locale === 'zh-CN'
+          ? '上游节点或连线已移除'
+          : 'Upstream node or connection removed'
+        : locale === 'zh-CN'
+          ? '上游连线已断开'
+          : 'Upstream connection removed';
+
+    let nextNodes = current.nodes
+      .filter((n) => !removeNodeSet.has(n.id))
+      .map((n) => {
+        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              stale: true,
+              staleReason: reason,
+              staleSince:
+                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+            },
+          };
+        }
+        return n;
+      });
+    if (affectedTargets.length > 0) {
+      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
+    }
+
+    const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
+    set((state) => {
+      const nextSelectedNodes = state.selectedNodeIds.filter((id) => !removeNodeSet.has(id));
+      return {
+        canvases: {
+          ...state.canvases,
+          [key]: { ...current, nodes: nextNodes, edges: survivingEdges, updatedAt: nowIso },
+        },
+        selectedNodeId: nextSelectedNodes[0] ?? null,
+        selectedNodeIds: nextSelectedNodes,
+        selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
+      };
+    });
     void get().saveActiveCanvas();
   },
 
+  deleteNode: (nodeId) => {
+    get().deleteElements([nodeId], []);
+  },
+
+  deleteNodes: (nodeIds) => {
+    get().deleteElements(nodeIds, []);
+  },
+
+  deleteEdges: (edgeIds) => {
+    get().deleteElements([], edgeIds);
+  },
+
   duplicateNode: (nodeId) => {
+    const duplicated = get().duplicateSelectedNodes([nodeId]);
+    return duplicated[0];
+  },
+
+  copySelectedNodes: (explicitIds) => {
     const canvas = get().getActiveCanvas();
-    const target = canvas?.nodes.find((n) => n.id === nodeId);
-    if (!target) return undefined;
-    return get().addNode(target.type, {
-      position: { x: target.position.x + 48, y: target.position.y + 48 },
-      data: {
-        ...target.data,
-        label: `${target.data.label} (Copy)`,
-        status: 'idle',
-      },
+    if (!canvas) return 0;
+    const ids = explicitIds && explicitIds.length > 0 ? explicitIds : get().selectedNodeIds;
+    if (ids.length === 0) return 0;
+    const idSet = new Set(ids);
+    const nodes = canvas.nodes.filter((n) => idSet.has(n.id));
+    if (nodes.length === 0) return 0;
+    const edges = canvas.edges.filter((e) => idSet.has(e.source) && idSet.has(e.target));
+    set({ clipboard: structuredClone({ nodes, edges }) });
+    return nodes.length;
+  },
+
+  pasteClipboardNodes: (anchorFlowPos) => {
+    const { activeProjectId, activeCanvasId, canvases, clipboard, locale } = get();
+    if (!activeProjectId || !activeCanvasId || !clipboard || clipboard.nodes.length === 0) return [];
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return [];
+
+    get().pushHistorySnapshot();
+    const minX = Math.min(...clipboard.nodes.map((n) => n.position.x));
+    const minY = Math.min(...clipboard.nodes.map((n) => n.position.y));
+    const offsetX = anchorFlowPos ? anchorFlowPos.x - minX : 48;
+    const offsetY = anchorFlowPos ? anchorFlowPos.y - minY : 48;
+    const idMap = new Map<string, string>();
+    const suffix = locale === 'zh-CN' ? ' (副本)' : ' (Copy)';
+
+    const pastedNodes: CanvasNode[] = clipboard.nodes.map((src, idx) => {
+      const nextId = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      idMap.set(src.id, nextId);
+      const clonedData = structuredClone(src.data);
+      return {
+        ...structuredClone(src),
+        id: nextId,
+        position: {
+          x: Math.round(src.position.x + offsetX),
+          y: Math.round(src.position.y + offsetY),
+        },
+        data: {
+          ...clonedData,
+          label: `${clonedData.label}${suffix}`,
+          status: 'idle',
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
+          errorMessage: undefined,
+        },
+      };
     });
+
+    const pastedEdges: CanvasEdge[] = clipboard.edges
+      .map((e, idx) => {
+        const s = idMap.get(e.source);
+        const t = idMap.get(e.target);
+        if (!s || !t) return null;
+        return {
+          ...structuredClone(e),
+          id: `edge-${s}-${t}-${idx}-${Date.now().toString(36)}`,
+          source: s,
+          target: t,
+        };
+      })
+      .filter((e): e is CanvasEdge => e !== null);
+
+    const pastedIds = pastedNodes.map((n) => n.id);
+    set((state) => ({
+      canvases: {
+        ...state.canvases,
+        [key]: {
+          ...current,
+          nodes: [...current.nodes, ...pastedNodes],
+          edges: [...current.edges, ...pastedEdges],
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      selectedNodeId: pastedIds[0] ?? null,
+      selectedNodeIds: pastedIds,
+      selectedEdgeIds: [],
+    }));
+    void get().saveActiveCanvas();
+    return pastedNodes;
+  },
+
+  duplicateSelectedNodes: (explicitIds) => {
+    const count = get().copySelectedNodes(explicitIds);
+    if (count === 0) return [];
+    return get().pasteClipboardNodes();
+  },
+
+  alignSelectedNodes: (mode, measured) => {
+    const { activeProjectId, activeCanvasId, canvases, selectedNodeIds } = get();
+    if (!activeProjectId || !activeCanvasId || selectedNodeIds.length < 2) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return;
+
+    const aligned = computeAlignedPositions(current.nodes, selectedNodeIds, measured, mode);
+    if (aligned.size === 0) return;
+
+    get().pushHistorySnapshot();
+    const nextNodes = current.nodes.map((n) => {
+      const pos = aligned.get(n.id);
+      return pos ? { ...n, position: { x: Math.round(pos.x), y: Math.round(pos.y) } } : n;
+    });
+    set((state) => ({
+      canvases: {
+        ...state.canvases,
+        [key]: { ...current, nodes: nextNodes, updatedAt: new Date().toISOString() },
+      },
+    }));
+    void get().saveActiveCanvas();
   },
 
   branchNode: (nodeId) => {
@@ -1407,6 +1912,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...structuredClone(target.data),
         label: `${target.data.label} (Branch B)`,
         status: 'idle',
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+        errorMessage: undefined,
         outputAssets: undefined,
         outputText: undefined,
         takeHistory: undefined,
@@ -1440,35 +1949,84 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   connectNodes: (source, target, sourceHandle, targetHandle) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId || source === target) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
     if (!current) return;
 
-    const exists = current.edges.some(
-      (e) =>
-        e.source === source &&
-        e.target === target &&
-        (e.sourceHandle ?? null) === (sourceHandle ?? null) &&
-        (e.targetHandle ?? null) === (targetHandle ?? null),
+    const srcNode = current.nodes.find((n) => n.id === source);
+    const tgtNode = current.nodes.find((n) => n.id === target);
+    if (!srcNode || !tgtNode) return;
+
+    const nodesById = new Map(current.nodes.map((n) => [n.id, n]));
+    const plan = resolveConnectionPlan(
+      current.edges,
+      srcNode,
+      tgtNode,
+      sourceHandle,
+      targetHandle,
+      nodesById,
     );
-    if (exists) return;
+    if (plan.status === 'invalid') {
+      get().pushToast(
+        (locale === 'zh-CN' ? plan.check.reasonZh : plan.check.reasonEn) ??
+          (locale === 'zh-CN' ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
+        'warning',
+      );
+      return;
+    }
+    if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
       target,
-      sourceHandle: sourceHandle ?? null,
-      targetHandle: targetHandle ?? null,
+      sourceHandle: plan.resolvedSourceHandle,
+      targetHandle: plan.resolvedTargetHandle,
     };
 
+    const replaceSet = new Set(plan.replaceEdgeIds);
+    const baseEdges =
+      replaceSet.size > 0
+        ? current.edges.filter((e) => !replaceSet.has(e.id))
+        : current.edges;
+    const nextEdges = [...baseEdges, newEdge];
+
+    const reason =
+      locale === 'zh-CN'
+        ? `已接入上游「${srcNode.data.label}」`
+        : `Connected upstream "${srcNode.data.label}"`;
+    const nowIso = new Date().toISOString();
+    let nextNodes = current.nodes.map((n) =>
+      n.id === target && n.data.status === 'completed'
+        ? {
+            ...n,
+            data: {
+              ...n.data,
+              stale: true,
+              staleReason: reason,
+              staleSince:
+                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+            },
+          }
+        : n,
+    );
+    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+
+    const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: { ...current, edges: [...current.edges, newEdge], updatedAt: new Date().toISOString() },
+        [key]: {
+          ...current,
+          nodes: nextNodes,
+          edges: nextEdges,
+          updatedAt: nowIso,
+        },
       },
+      selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
     }));
     void get().saveActiveCanvas();
   },
@@ -1479,13 +2037,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (
       state.selectedNodeId === nodeId &&
       state.selectedNodeIds.length === nextIds.length &&
-      state.selectedNodeIds[0] === nextIds[0]
+      state.selectedNodeIds[0] === nextIds[0] &&
+      state.selectedEdgeIds.length === 0
     ) {
       return;
     }
     set({
       selectedNodeId: nodeId,
       selectedNodeIds: nextIds,
+      selectedEdgeIds: [],
     });
   },
 
@@ -1509,6 +2069,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedNodeIds: filteredIds,
       selectedNodeId: nextPrimary,
     });
+  },
+
+  setSelectedEdgeIds: (ids) => {
+    const state = get();
+    const active =
+      state.activeProjectId && state.activeCanvasId
+        ? state.canvases[canvasKey(state.activeProjectId, state.activeCanvasId)]
+        : undefined;
+    const validSet = active ? new Set(active.edges.map((e) => e.id)) : null;
+    const filteredIds = validSet ? ids.filter((id) => validSet.has(id)) : ids;
+    if (
+      filteredIds.length === state.selectedEdgeIds.length &&
+      filteredIds.every((id, i) => id === state.selectedEdgeIds[i])
+    ) {
+      return;
+    }
+    set({ selectedEdgeIds: filteredIds });
+  },
+
+  toggleMinimap: () => {
+    const next = !get().minimapVisible;
+    try {
+      localStorage.setItem(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ minimapVisible: next });
   },
 
   saveActiveCanvas: async (immediate = false) => {
@@ -1540,55 +2127,67 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
 
-    // Block empty text nodes before saving/creating any job
-    if (targetNode?.type === 'text') {
-      const promptText = String(
-        (overrides?.prompt as string | undefined) ?? targetNode.data.prompt ?? '',
-      ).trim();
-      const presets = targetNode.data.presets;
-      const hasPreset = Boolean(
-        presets &&
-          (presets.styleId ||
-            presets.paletteId ||
-            presets.compositionId ||
-            presets.rhythmId ||
-            presets.cameraId ||
-            (presets.characterIds && presets.characterIds.length > 0)),
-      );
-      const upstreamIds = new Set(
-        (currentCanvas?.edges ?? [])
-          .filter((e) => e.target === nodeId)
-          .map((e) => e.source),
-      );
-      const hasUpstreamContent = (currentCanvas?.nodes ?? []).some((n) => {
-        if (!upstreamIds.has(n.id)) return false;
-        if (n.type === 'text' || n.type === 'script' || n.type === 'director') {
-          return Boolean(
-            (n.data.outputText || n.data.prompt || '').trim() ||
-              (n.data.scriptShots && n.data.scriptShots.length > 0),
-          );
-        }
-        return false;
+    // Validate required inputs by nodeType + mode BEFORE provider setup modal,
+    // saving canvas, optimistic running state, or creating any job.
+    const activeEntities = get().getActiveProject()?.entities;
+    if (targetNode) {
+      const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
+        overrides,
+        locale,
+        entities: activeEntities,
       });
-      if (!promptText && !hasPreset && !hasUpstreamContent) {
-        get().pushToast(
-          locale === 'zh-CN'
-            ? '请先填写文本内容、选择预设或连接有内容的上游节点'
-            : 'Enter text, choose a preset, or connect an upstream node with content first',
-          'warning',
-        );
+      if (validationIssue) {
+        get().pushToast(validationIssue.message, 'warning');
         return;
       }
     }
 
+    const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-node',
+            nodeId,
+            overrides,
+            nodeType: targetNode?.type,
+            nodeTitle:
+              typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
+                ? targetNode.data.title
+                : targetNode?.data.label,
+          },
+        },
+      });
+      return;
+    }
+
+    const prevStatus = targetNode?.data.status ?? 'idle';
+    const prevErrorMessage = targetNode?.data.errorMessage;
+    const prevStale = targetNode?.data.stale;
+    const prevStaleReason = targetNode?.data.staleReason;
+    const prevStaleSince = targetNode?.data.staleSince;
+
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
-    get().updateNode(nodeId, { status: 'running', errorMessage: undefined }, false);
+    get().updateNode(
+      nodeId,
+      {
+        status: 'running',
+        errorMessage: undefined,
+        errorCode: undefined,
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+      },
+      false,
+    );
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
       if (res.canvas) {
@@ -1607,15 +2206,61 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Node execution failed';
-      get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
+      if (missing) void get().refreshModels({ refresh: true });
+      const msg = missing
+        ? missingAccountModelMessage(missing, locale === 'zh-CN')
+        : err instanceof Error ? err.message : 'Node execution failed';
+      const isValidationError = detail?.code === 'node_validation_error';
+      if (isValidationError) {
+        get().updateNode(
+          nodeId,
+          {
+            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+            errorMessage: prevErrorMessage,
+            stale: prevStale,
+            staleReason: prevStaleReason,
+            staleSince: prevStaleSince,
+          },
+          false,
+        );
+        get().pushToast(msg, 'warning');
+        return;
+      }
+      const errorCode = classifyNodeError(err);
+      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
+      if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
+        set({ sessionExpired: true });
+      }
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId } = get();
+    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    const activeCanvas = get().getActiveCanvas();
+    const activeEntities = get().getActiveProject()?.entities;
+    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities);
+    if (validationIssue) {
+      get().pushToast(validationIssue.message, 'warning');
+      return;
+    }
+    const activeNodes = activeCanvas?.nodes ?? [];
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-workflow',
+            nodeIds,
+          },
+        },
+      });
+      return;
+    }
     await get().saveActiveCanvas(true);
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
@@ -1637,6 +2282,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
+  },
+
+  runStaleNodes: async () => {
+    const canvas = get().getActiveCanvas();
+    if (!canvas) return;
+    const staleIds = getStaleNodeIds(canvas.nodes);
+    if (staleIds.length === 0) {
+      get().pushToast(
+        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        'info',
+      );
+      return;
+    }
+    await get().runWorkflow(staleIds);
+  },
+
+  runFromNode: async (nodeId) => {
+    const canvas = get().getActiveCanvas();
+    if (!canvas) return;
+    const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
+    await get().runWorkflow([nodeId, ...downstream]);
   },
 
   stitchCanvas: async (opts) => {
@@ -1814,14 +2480,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       template_id: templateId,
     });
     const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
-    const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
+    const stampedProject = { ...project, sourceTemplateId: project.sourceTemplateId ?? templateId };
+    const targetCanvasId = canvas?.id ?? stampedProject.activeCanvasId ?? stampedProject.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
-      projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
+      projects: [stampedProject, ...state.projects.filter((p) => p.id !== stampedProject.id)],
       openProjectIds: state.openProjectIds.includes(project.id)
         ? state.openProjectIds
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -1850,6 +2518,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
         activeCanvasId: canvas.id,
+        viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         selectedNodeId: null,
         selectedNodeIds: [],
@@ -1973,23 +2642,62 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshModels: async (opts) => {
     const request = ++modelRequest;
     try {
-      const models = await api.listModels(opts);
+      const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models });
+        set({ models, modelsLoaded: true, modelWarnings: warnings });
       }
+      return true;
     } catch {
       // keep existing catalog
+      return false;
     }
   },
 
   refreshAccount: async (refresh) => {
     try {
       const accountStatus = await api.getAccountStatus(refresh);
-      set({ accountStatus });
+      set((state) => ({
+        accountStatus,
+        sessionExpired: accountStatus.signedIn ? false : state.sessionExpired,
+      }));
       syncTrackingIdentity(accountStatus);
       await get().refreshModels({ refresh });
     } catch {
       // ignore
+    }
+  },
+
+  markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
+  clearSessionExpired: () => set({ sessionExpired: false }),
+  handleReturnFromCheckout: async () => {
+    if (!get().pendingCheckoutRefresh) return;
+    set({ pendingCheckoutRefresh: false });
+    // An active browser login already refreshes on the same focus event.
+    if (stopLoginPoll?.isActive()) return;
+    const attempt = loginAttempt;
+    const prev = get().accountStatus;
+    try {
+      const next = await api.getAccountStatus(true);
+      if (attempt !== loginAttempt) return;
+      set((state) => ({
+        accountStatus: next,
+        sessionExpired: next.signedIn ? false : state.sessionExpired,
+      }));
+      syncTrackingIdentity(next);
+      await get().refreshModels({ refresh: true });
+      const changed =
+        Boolean(next.signedIn) !== Boolean(prev?.signedIn) ||
+        (next.plan ?? '') !== (prev?.plan ?? '');
+      if (changed && next.signedIn) {
+        get().pushToast(
+          get().locale === 'zh-CN'
+            ? '已同步最新 OpenDesign 套餐权益，可继续生成'
+            : 'Synced your updated OpenDesign plan. Ready to continue.',
+          'success',
+        );
+      }
+    } catch {
+      // ignore transient refresh failure
     }
   },
 
@@ -2002,6 +2710,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    stopLoginPoll?.();
+    set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin({
       hookId,
@@ -2009,35 +2719,36 @@ export const useAppStore = create<AppState>((set, get) => ({
       entryOccurredAt,
     });
     if (attempt !== loginAttempt) return;
-    set({ accountStatus });
+    set({ accountStatus, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
     } else if (!accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      const deadline = Date.now() + 180_000;
-      const checkLogin = async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+      stopLoginPoll = pollBrowserLogin(async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         const status = await api.getAccountStatus(true).catch(() => null);
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
-        if (status?.signedIn) {
-          set({ accountStatus: status });
-          syncTrackingIdentity(status);
-          await get().refreshModels({ refresh: true });
-        } else if (!status?.error && Date.now() < deadline) {
-          window.setTimeout(checkLogin, 2500);
-        }
-      };
-      window.setTimeout(checkLogin, 2500);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
+        if (!status?.signedIn) return Boolean(status?.error);
+        set({ accountStatus: status, sessionExpired: false });
+        syncTrackingIdentity(status);
+        await get().refreshModels({ refresh: true });
+        return true;
+      });
     }
   },
 
   logoutOpenDesign: async () => {
+    stopLoginPoll?.();
     ++loginAttempt;
+    set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
-      set({ accountStatus });
+      set((state) => ({
+        accountStatus,
+        modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
+      }));
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
@@ -2048,19 +2759,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshAgents: async (refresh) => {
     try {
       const localAgents = await api.listLocalAgents(refresh);
-      set({ localAgents });
+      set({ localAgents: selectableAgents(localAgents), customAgents: localAgents.filter(a => a.isCustom) });
     } catch {
       // ignore
     }
   },
 
   addCustomAgent: async (agent) => {
-    const agents = await api.saveCustomAgent(agent);
-    if (Array.isArray(agents) && agents.length > 0) {
-      set({ localAgents: agents });
-    } else {
-      await get().refreshAgents(true);
-    }
+    await api.saveCustomAgent(agent);
+    await get().refreshAgents();
   },
 
   deleteCustomAgent: async (agentId) => {
@@ -2102,22 +2809,61 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
+      return true;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
     }
   },
 
   setDefaultModel: async (modality, modelId) => {
-    const prev = get().userSettings.defaultModels ?? {};
-    await get().updateUserSettings({
-      defaultModels: { ...prev, [modality]: modelId },
+    const target =
+      get().models.find((m) => m.id === modelId && m.modality === modality) ??
+      get().models.find((m) => m.id === modelId);
+    if (target && !isModelAvailable(target)) {
+      const isZh = get().locale === 'zh-CN';
+      get().pushToast(
+        target.disabledReason
+          || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
+        'warning',
+      );
+      return false;
+    }
+    return get().updateUserSettings({
+      defaultModels: { [modality]: modelId },
     });
   },
 
-  setDefaultAgent: async (agentId, modelId) => {
+  setDefaultAgent: async (agentId, modelId, reasoning) => {
     await get().updateUserSettings({
-      defaultAgent: { agentId, ...(modelId ? { modelId } : {}) },
+      defaultAgent: {
+        agentId: agentId || 'opentv-native',
+        ...(modelId ? { modelId } : {}),
+        ...(reasoning ? { reasoning } : {}),
+      },
     });
+  },
+
+  inspectLocalAgent: async (agentId) => {
+    try {
+      const inspected = await api.inspectAgent(agentId);
+      set((state) => ({
+        localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
+      }));
+      return inspected;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '检查 Agent 失败', 'error');
+      return null;
+    }
+  },
+
+  loadAgentTasks: async () => {
+    try {
+      const agentTasks = await api.listAgentTasks();
+      set({ agentTasks });
+    } catch {
+      // ignore
+    }
   },
 
   addCustomAgentModel: async (agentId, modelId) => {
@@ -2202,37 +2948,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  answerConfirmation: (request, approved) => {
-    if (!get().confirmations.includes(request)) return;
-    const accept = approved === true && visibleSession(get(), request);
-    set((state) => ({ confirmations: state.confirmations.filter((item) => item !== request) }));
-    // The server denies unanswered requests after 120 seconds.
-    if (approved === undefined || Date.now() >= request.expiresAt) return;
-    void api.confirmAgentTool(request.projectId, request.sessionId, request.requestId, accept).catch((error) => {
-      if (error instanceof ApiError && [404, 409, 410].includes(error.status)) return;
-      get().pushToast(get().locale === 'zh-CN' ? '未能提交确认结果' : 'Could not send your decision', 'error');
-    });
-  },
-
   loadSessions: async (projectId) => {
-    const before = get().sessions[projectId] ?? [];
     try {
-      const remote = await api.listAgentSessions(projectId);
-      set((state) => {
-        const list = mergeSessions(before, state.sessions[projectId] ?? [], remote);
-        const active = state.activeSessionId[projectId];
-        return {
-          sessions: { ...state.sessions, [projectId]: list },
-          activeSessionId: {
-            ...state.activeSessionId,
-            [projectId]: list.some((s) => s.id === active) ? active : list[0]?.id ?? '',
-          },
-          confirmations: state.confirmations.filter((item) =>
-            item.projectId !== projectId || list.some((s) => s.id === item.sessionId && s.messages.at(-1)?.streaming)),
-        };
-      });
+      const list = await api.listAgentSessions(projectId);
+      set((state) => ({
+        sessions: { ...state.sessions, [projectId]: list.map(item => {
+          const current = state.sessions[projectId]?.find(s => s.id === item.id);
+          return current && current.updatedAt > item.updatedAt ? current : item;
+        }) },
+        activeSessionId: {
+          ...state.activeSessionId,
+          [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
+        },
+      }));
     } catch {
-      // Retain local messages while offline.
+      // ignore
     }
   },
 
@@ -2241,12 +2971,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...opts,
       canvasId: get().activeCanvasId ?? undefined,
     });
+    const projectName = get().projects.find((p) => p.id === projectId)?.name;
+    const summary = summarizeAgentSession(session, projectName);
     set((state) => ({
       sessions: {
         ...state.sessions,
         [projectId]: [session, ...(state.sessions[projectId] ?? [])],
       },
       activeSessionId: { ...state.activeSessionId, [projectId]: session.id },
+      agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
     }));
     return session;
   },
@@ -2257,9 +2990,241 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   },
 
+  updateAgentSession: async (projectId, sessionId, patch) => {
+    try {
+      const session = await api.updateAgentSession(projectId, sessionId, patch);
+      const projectName = get().projects.find((p) => p.id === projectId)?.name;
+      const summary = summarizeAgentSession(session, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+        agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)].sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        }),
+      }));
+      return session;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '更新会话失败', 'error');
+      return null;
+    }
+  },
+
+  deleteAgentSession: async (projectId, sessionId) => {
+    try {
+      await api.deleteAgentSession(projectId, sessionId);
+      set((state) => {
+        const remaining = (state.sessions[projectId] ?? []).filter((s) => s.id !== sessionId);
+        const curActive = state.activeSessionId[projectId];
+        return {
+          sessions: { ...state.sessions, [projectId]: remaining },
+          activeSessionId: {
+            ...state.activeSessionId,
+            [projectId]: curActive === sessionId ? remaining[0]?.id ?? '' : curActive,
+          },
+          agentTasks: state.agentTasks.filter((t) => t.id !== sessionId),
+        };
+      });
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '删除会话失败', 'error');
+    }
+  },
+
+  startAgentTurn: async (projectId, sessionId, payload) => {
+    const targetCanvasId =
+      (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
+      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
+      get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
+      undefined;
+    try {
+      const res = await api.startAgentTurn(projectId, sessionId, {
+        ...payload,
+        canvasId: targetCanvasId,
+      });
+      if (res.session) {
+        const projectName = get().projects.find((p) => p.id === projectId)?.name;
+        const summary = summarizeAgentSession(res.session, projectName);
+        set((state) => ({
+          sessions: {
+            ...state.sessions,
+            [projectId]: (state.sessions[projectId] ?? []).some((s) => s.id === sessionId)
+              ? (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId && !(s.updatedAt > res.session.updatedAt) ? res.session : s))
+              : [res.session, ...(state.sessions[projectId] ?? [])],
+          },
+          agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)],
+        }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '发送消息失败';
+      get().pushToast(msg, 'error');
+    }
+  },
+
+  stopAgentSession: async (projectId, sessionId) => {
+    try {
+      const session = await api.stopAgentSession(projectId, sessionId);
+      const projectName = get().projects.find((p) => p.id === projectId)?.name;
+      const summary = summarizeAgentSession(session, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+        agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '停止任务失败', 'error');
+    }
+  },
+
+  approveAgentAction: async (projectId, sessionId, approvalId, decision) => {
+    try {
+      const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId && s.approvals?.some(a => a.id === approvalId) ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '确认操作失败', 'error');
+    }
+  },
+
+  enqueueAgentMessage: async (projectId, sessionId, payload) => {
+    try {
+      const session = await api.enqueueAgentMessage(projectId, sessionId, payload);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '加入队列失败', 'error');
+    }
+  },
+
+  updateQueuedAgentMessage: async (projectId, sessionId, queueId, content) => {
+    try {
+      const session = await api.updateQueuedAgentMessage(projectId, sessionId, queueId, content);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '更新排队消息失败', 'error');
+    }
+  },
+
+  deleteQueuedAgentMessage: async (projectId, sessionId, queueId) => {
+    try {
+      const session = await api.deleteQueuedAgentMessage(projectId, sessionId, queueId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '移除排队消息失败', 'error');
+    }
+  },
+
+  sendQueuedAgentMessageNow: async (projectId, sessionId, queueId) => {
+    try {
+      const res = await api.sendQueuedAgentMessageNow(projectId, sessionId, queueId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId && !(s.updatedAt > res.session.updatedAt) ? res.session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '立即发送失败', 'error');
+    }
+  },
+
+  compactAgentSession: async (projectId, sessionId) => {
+    try {
+      const session = await api.compactAgentSession(projectId, sessionId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+      get().pushToast('已压缩会话上下文', 'success');
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '压缩上下文失败', 'error');
+    }
+  },
+
+  rateAgentTurn: async (projectId, sessionId, messageId, feedback) => {
+    try {
+      const session = await api.rateAgentTurn(projectId, sessionId, messageId, feedback);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '提交反馈失败', 'error');
+    }
+  },
+
+  openAgentTask: async (projectId, sessionId) => {
+    if (get().activeProjectId !== projectId || get().route !== 'workspace') {
+      await get().openProject(projectId);
+    }
+    await get().loadSessions(projectId);
+    set((state) => ({
+      route: 'workspace',
+      activeSessionId: { ...state.activeSessionId, [projectId]: sessionId },
+      agentDock: state.agentDock === 'closed' ? 'sidebar' : state.agentDock,
+    }));
+  },
+
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
+
+  openFilePreview: (projectId, filePath, line) => set({ filePreview: { projectId, path: filePath, line } }),
+
+  closeFilePreview: () => set({ filePreview: null }),
+
   sendAgentMessage: async (projectId, sessionId, payload) => {
+    const currentSession = (get().sessions[projectId] ?? []).find((s) => s.id === sessionId);
+    const effectiveAgentId = payload.agentId ?? currentSession?.agentId;
+    if (
+      needsProviderSetupForAgent(
+        effectiveAgentId,
+        get().accountStatus,
+        get().providers,
+        get().bootstrapped,
+      )
+    ) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'agent-message',
+            projectId,
+            sessionId,
+            content: payload.content,
+            agentId: effectiveAgentId,
+            modelId: payload.modelId ?? currentSession?.modelId,
+            mode: payload.mode ?? currentSession?.mode,
+          },
+        },
+      });
+      return;
+    }
     const now = new Date().toISOString();
-    if (get().sessions[projectId]?.find((s) => s.id === sessionId)?.messages.at(-1)?.streaming) return;
     const tempUserId = `msg-u-${Date.now()}`;
     const tempAssistantId = `msg-a-${Date.now() + 1}`;
 
@@ -2309,34 +3274,34 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...payload,
         canvasId: targetCanvasId,
       });
-      // A synchronous turn may finish without SSE. Ignore a late receipt for an older turn.
-      set((state) => {
-        const list = state.sessions[projectId] ?? [];
-        const current = list.find((item) => item.id === sessionId);
-        if (!current || current.messages.at(-2)?.id !== tempUserId) return state;
-        let updated: AgentSession;
-        if ('session' in res) {
-          updated = mergeAgentMessages(current, res.session);
-          const last = updated.messages.at(-1);
-          if (last?.role === 'assistant' && last.streaming) {
-            updated.messages[updated.messages.length - 1] = { ...last, streaming: false };
-          }
-        } else {
-          // An early SSE frame may already have bound the server id.
-          if (current.messages.at(-1)?.id !== tempAssistantId ||
-              typeof res.messageId !== 'string' || !res.messageId.trim()) return state;
-          updated = {
-            ...current,
-            messages: current.messages.map((m) => m.id === tempAssistantId ? { ...m, id: res.messageId } : m),
-          };
-        }
-        return {
-          sessions: { ...state.sessions, [projectId]: list.map((item) => item === current ? updated : item) },
-          confirmations: 'session' in res ? state.confirmations.filter((item) =>
-            item.projectId !== projectId || item.sessionId !== sessionId) : state.confirmations,
-        };
-      });
+      if (res.session) {
+        set((state) => ({
+          sessions: {
+            ...state.sessions,
+            [projectId]: (state.sessions[projectId] ?? []).map((s) =>
+              s.id === sessionId && !(s.updatedAt > res.session.updatedAt) ? res.session : s,
+            ),
+          },
+        }));
+      }
+      if (targetCanvasId) {
+        void api
+          .getCanvas(projectId, targetCanvasId)
+          .then((c) => {
+            set((state) => ({
+              canvases: {
+                ...state.canvases,
+                [canvasKey(projectId, targetCanvasId)]: c,
+              },
+            }));
+          })
+          .catch(() => {});
+      }
+      void get().refreshProjectAssets(projectId);
     } catch (err) {
+      // Discovery may have replaced the startup catalog while the picker was open.
+      // Read its cached result without re-running probes or replaying the user's turn.
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
@@ -2413,6 +3378,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected' && state.activeProjectId) {
+      void state.loadSessions(state.activeProjectId);
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
@@ -2490,134 +3459,145 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    if (event.type === 'connected') {
-      const projects = new Set(Object.keys(state.sessions).filter((id) =>
-        state.sessions[id].some((session) => session.messages.at(-1)?.streaming)));
-      if (state.activeProjectId) projects.add(state.activeProjectId);
-      for (const id of projects) void state.loadSessions(id);
-      return;
-    }
+    if (
+      (event.type === 'agent:delta' || event.type === 'agent:tool' || event.type === 'agent:done' || event.type === 'agent:error') &&
+      event.projectId &&
+      event.sessionId
+    ) {
+      // Managed turns already send authoritative snapshots, including tool results.
+      if (state.sessions[event.projectId]?.find(s => s.id === event.sessionId)?.state) return;
+      const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
+      const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
+      const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
 
-    if (event.type.startsWith('agent:')) {
-      const payload = event.payload ?? {};
-      const projectId = event.projectId ?? payload.projectId;
-      const sessionId = event.sessionId ?? payload.sessionId;
-      if (typeof projectId !== 'string' || typeof sessionId !== 'string') return;
-      const messages = state.sessions[projectId]?.find((session) => session.id === sessionId)?.messages;
-      const last = messages?.at(-1);
-      if (event.type === 'agent:confirm') {
-        const { requestId, toolName, title, detail } = payload;
-        if (typeof requestId !== 'string' || typeof toolName !== 'string' ||
-            typeof title !== 'string' || typeof detail !== 'string') return;
-        if (state.confirmations.some((item) => item.requestId === requestId && item.sessionId === sessionId)) return;
-        const request = { projectId, sessionId, requestId, toolName, title, detail, expiresAt: Date.now() + 120_000 };
-        // SSE broadcasts to every tab. An unrelated tab must not deny another tab's request.
-        const localTurn = messages?.at(-2)?.id?.startsWith('msg-u-') && last?.streaming;
-        if (!visibleSession(state, request) && !localTurn) return;
-        set({ confirmations: [...state.confirmations, request] });
-        if (!visibleSession(state, request)) state.answerConfirmation(request, false);
-        return;
-      }
-      const { delta, error, code } = payload;
-      const messageId = typeof payload.messageId === 'string' && payload.messageId.trim() ? payload.messageId : undefined;
-      // A late terminal frame must not clear confirmations for a newer turn.
-      if (last?.streaming && messageId && last.id && messageId !== last.id &&
-          (!last.id.startsWith('msg-a-') || messages?.some((m) => m.id === messageId))) return;
-      const toolCall = payload.toolCall as AgentToolCall | undefined;
-      const terminal = event.type === 'agent:done' || event.type === 'agent:error';
       set((s) => {
-        const list = s.sessions[projectId] ?? [];
+        const list = s.sessions[event.projectId!] ?? [];
         const updated = list.map((sess) => {
-          if (sess.id !== sessionId) return sess;
+          if (sess.id !== event.sessionId) return sess;
           const msgs = [...sess.messages];
           const lastIdx = msgs.length - 1;
-          if (!last?.streaming || last.role !== 'assistant') return sess;
-          const target = { ...last, id: messageId ?? last.id };
+          if (lastIdx < 0 || msgs[lastIdx].role !== 'assistant') return sess;
+          const target = { ...msgs[lastIdx] };
 
-          if (event.type === 'agent:delta' && typeof delta === 'string') {
-            target.content += delta;
-          } else if (event.type === 'agent:thinking' && typeof delta === 'string') {
-            target.thinking = (target.thinking ?? '') + delta;
+          if (event.type === 'agent:delta' && delta) {
+            target.content = (target.content ?? '') + delta;
           } else if (event.type === 'agent:tool' && toolCall) {
             const existingTools = target.toolCalls ?? [];
             const exists = existingTools.some((tc) => tc.id === toolCall.id);
             target.toolCalls = exists
               ? existingTools.map((tc) => (tc.id === toolCall.id ? toolCall : tc))
               : [...existingTools, toolCall];
-          } else if (terminal) {
+          } else if (event.type === 'agent:done') {
             target.streaming = false;
-            const message = payload.message as { content?: unknown } | undefined;
-            if (event.type === 'agent:done' && typeof message?.content === 'string') {
-              target.content = message.content;
-            }
-            if (event.type === 'agent:error') {
-              target.turnError = {
-                code: typeof code === 'string' ? code : undefined,
-                message: typeof error === 'string' ? error : undefined,
-                details: payload.details as AgentTurnError['details'],
-              };
-            }
+          } else if (event.type === 'agent:error') {
+            target.streaming = false;
+            if (errMsg) target.content = target.content || errMsg;
           }
+
           msgs[lastIdx] = target;
           return { ...sess, messages: msgs };
         });
-        return {
-          sessions: { ...s.sessions, [projectId]: updated },
-          confirmations: terminal ? s.confirmations.filter((item) =>
-            item.projectId !== projectId || item.sessionId !== sessionId) : s.confirmations,
-        };
+        return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
 
-      if (terminal) {
-        void state.loadSessions(projectId);
+      if (event.type === 'agent:done') {
+        void state.loadSessions(event.projectId);
         const sessCanvasId =
           event.canvasId ??
-          state.sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
-          (state.activeProjectId === projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === projectId)?.activeCanvasId;
+          state.sessions[event.projectId]?.find((s) => s.id === event.sessionId)?.canvasId ??
+          (state.activeProjectId === event.projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === event.projectId)?.activeCanvasId;
         if (sessCanvasId) {
           void api
-            .getCanvas(projectId, sessCanvasId)
+            .getCanvas(event.projectId, sessCanvasId)
             .then((c) => {
               set((s) => ({
                 canvases: {
                   ...s.canvases,
-                  [canvasKey(projectId, sessCanvasId)]: c,
+                  [canvasKey(event.projectId!, sessCanvasId)]: c,
                 },
               }));
             })
             .catch(() => {});
         }
-        void state.refreshProjectAssets(projectId);
+        void state.refreshProjectAssets(event.projectId);
+      }
+    }
+
+    if (event.type === 'agent:session' && event.projectId) {
+      const deletedId = event.payload?.deleted ? (event.payload?.sessionId as string | undefined) : undefined;
+      if (deletedId) {
+        set((s) => ({
+          sessions: {
+            ...s.sessions,
+            [event.projectId!]: (s.sessions[event.projectId!] ?? []).filter((sess) => sess.id !== deletedId),
+          },
+          agentTasks: s.agentTasks.filter((t) => t.id !== deletedId),
+        }));
+        return;
+      }
+
+      const incoming = event.payload?.session as AgentSession | undefined;
+      if (!incoming) return;
+      const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
+      const summary = summarizeAgentSession(incoming, projectName);
+
+      set((s) => {
+        const prevList = s.sessions[incoming.projectId] ?? [];
+        const exists = prevList.some((sess) => sess.id === incoming.id);
+        const nextList = exists
+          ? prevList.map((sess) => (sess.id === incoming.id ? incoming : sess))
+          : [incoming, ...prevList];
+        return {
+          sessions: { ...s.sessions, [incoming.projectId]: nextList },
+          agentTasks: [summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)].sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+          }),
+        };
+      });
+
+      if (incoming.state === 'idle' || incoming.state === 'waiting') {
+        const sessCanvasId =
+          incoming.canvasId ??
+          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
+        if (sessCanvasId) {
+          void api
+            .getCanvas(incoming.projectId, sessCanvasId)
+            .then((c) => {
+              set((s) => ({
+                canvases: {
+                  ...s.canvases,
+                  [canvasKey(incoming.projectId, sessCanvasId)]: c,
+                },
+              }));
+            })
+            .catch(() => {});
+        }
+        void state.refreshProjectAssets(incoming.projectId);
       }
     }
   },
 }));
 
-// Also cover navigation and closing the dock while the panel is lazy-loading.
-useAppStore.subscribe((state, previous) => {
-  for (const request of state.confirmations) {
-    if (visibleSession(previous, request) && !visibleSession(state, request)) {
-      state.answerConfirmation(request, false);
-    }
-  }
-});
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => {
-    const state = useAppStore.getState();
-    for (const request of state.confirmations) state.answerConfirmation(request, false);
-  });
-}
-
+export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
+export function useAgentTextModels(agentId: string, selected?: string): {
+  textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
+  selectedModelId: string;
+};
 export function useAgentTextModels(agentId: string, selected?: string) {
+  const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
+  const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
   return useMemo(
-    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
-    [models, providers, signedIn, preferred, selected, agentId],
+    () => agentId === 'opentv-native'
+      ? selectTextModels(models, providers, signedIn, preferred, selected)
+      : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
+    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent],
   );
 }
 
@@ -2629,21 +3609,57 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const findModel = (id?: string) => {
-    if (!id) return;
-    const bareId = id.replace(/^opendesign:/, '');
-    return textModels.find((m) => m.id === id)
-      ?? textModels.find((m) => m.providerKind === 'opendesign-account' && m.id.replace(/^opendesign:/, '') === bareId);
-  };
-  const defaultModel = findModel(preferred)
-    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
-    ?? account ?? textModels[0];
-  const model = findModel(selected) ?? defaultModel;
-  return { textModels, selectedModelId: model?.id ?? '', defaultModelId: defaultModel?.id };
+  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const available = scoped.filter(isModelAvailable);
+  const unavailable = scoped.filter((m) => !isModelAvailable(m));
+  const textModels = [...available, ...unavailable];
+  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? available.find((m) => m.providerKind === 'opendesign-account');
+  const model = available.find((m) => m.id === selected)
+    ?? available.find((m) => m.id === preferred)
+    ?? (atlas && available.find((m) => m.providerId === atlas.id))
+    ?? account ?? available[0];
+  return { textModels, selectedModelId: model?.id ?? '' };
+}
+
+function selectMediaModel(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn: boolean | undefined,
+  modality: 'image' | 'video' | 'audio',
+  preferred?: string,
+): ModelDescriptor | undefined {
+  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
+  if (signedIn && !atlasHasKey) {
+    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
+    if (odModels.length > 0) {
+      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
+      if (fromPreferred) return fromPreferred;
+      const matched = matchOpenDesignModel(
+        preferred ?? '',
+        DEFAULT_MODEL_BY_MODALITY[modality],
+        modality,
+        odModels,
+      );
+      if (matched) return matched;
+      if (modality === 'video') {
+        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
+        if (happywan) return happywan;
+      }
+      if (modality === 'audio') {
+        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+        if (tts) return tts;
+      }
+      return odModels.find((m) => m.isDefault) ?? odModels[0];
+    }
+  }
+  if (preferred) {
+    const found = pool.find((m) => m.id === preferred);
+    if (found) return found;
+  }
+  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
 }
 
 export function useI18n(): TranslationDict {

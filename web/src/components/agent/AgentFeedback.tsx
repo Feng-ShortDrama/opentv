@@ -1,49 +1,7 @@
-import { useEffect } from 'react';
-import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import { safeRechargeUrl } from '@shared/link-billing';
 import type { AgentTurnError } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
-
-export function AgentConfirmDialog() {
-  const request = useAppStore((s) => s.confirmations[0]);
-  const answer = useAppStore((s) => s.answerConfirmation);
-  const zh = useAppStore((s) => s.locale === 'zh-CN');
-  useEffect(() => {
-    if (!request) return;
-    const timer = window.setTimeout(() => answer(request, undefined), Math.max(0, request.expiresAt - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [request, answer]);
-
-  if (!request) return null;
-  return (
-    <Dialog.Root key={request.requestId} open onOpenChange={(open) => {
-      if (!open) answer(request, false);
-    }}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="otv-modal-backdrop" />
-        <Dialog.Popup className="otv-modal otv-modal-sm" style={{
-          position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 101,
-        }}>
-          <div className="otv-modal-header">
-            <Dialog.Title className="otv-modal-title">{request.title}</Dialog.Title>
-          </div>
-          <Dialog.Description className="otv-modal-body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {request.detail}
-          </Dialog.Description>
-          <div className="otv-modal-footer">
-            <Button type="button" variant="secondary" onClick={() => answer(request, false)}>
-              {zh ? '取消' : 'Cancel'}
-            </Button>
-            <Button type="button" variant="primary" onClick={() => answer(request, true)}>
-              {zh ? '确认' : 'Confirm'}
-            </Button>
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
 
 async function openRecharge(url: string) {
   const desktop = window.__OPENTV_DESKTOP__ as {

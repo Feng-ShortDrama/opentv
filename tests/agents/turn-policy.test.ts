@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import { ProjectStore } from '../../server/projects/store.ts';
+import { turnAuthorization, importTurnFiles, requiresConfirmation } from '../../server/agents/turn-policy.ts';
+import { isAgentAssetPath } from '../../shared/agent-import.ts';
+import type { CanvasNode } from '../../shared/types.ts';
+
+test('only the current user command grants its targets once on this canvas', () => {
+  const ids = ['one', 'two', 'three'];
+  const nodes = ids.map(id => ({ id, type: 'video', data: { label: '场景' } })) as CanvasNode[];
+  const run = turnAuthorization('帮我生成这三个视频', ids, nodes, 'active');
+  assert.equal(run('opentv_run_workflow', {}), false);
+  assert.equal(run('opentv_run_node', { nodeId: 'one', canvasId: 'other' }), false);
+  assert.equal(run('opentv_delete_node', { nodeId: 'one' }), false);
+  assert.equal(run('opentv_run_workflow', { nodeIds: ['one', 'extra'] }), false);
+  assert.equal(run('opentv_run_node', { nodeId: 'one' }), true);
+  assert.equal(run('opentv_run_node', { nodeId: 'one' }), false);
+  assert.equal(run('opentv_run_workflow', { nodeIds: ['two', 'three'] }), true);
+  assert.equal(run('opentv_run_node', { nodeId: 'two' }), false);
+  const remove = turnAuthorization('删掉这个节点', ['one'], nodes);
+  assert.equal(remove('opentv_delete_node', { nodeId: 'two' }), false);
+  assert.equal(remove('opentv_delete_node', { nodeId: 'one' }), true);
+  assert.equal(remove('opentv_delete_node', { nodeId: 'one' }), false);
+  for (const phrase of ['不要删除 one', '删除场景', '删除 one？', '如何删除 one', 'delete one if ready', 'say “delete one”']) {
+    assert.equal(turnAuthorization(phrase, ['one'], nodes)('opentv_delete_node', { nodeId: 'one' }), false);
+  }
+  assert.equal(requiresConfirmation('opentv_batch_build_workflow', {}), false);
+  assert.equal(requiresConfirmation('opentv_batch_build_workflow', { replaceExisting: true }), true);
+});
+
+test('direct imports copy named files into assets and reject sensitive or linked inputs', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'turn-files-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(path.join(root, 'projects'));
+  const { project } = await store.createProject({ name: 'Files' });
+  const send = (text: string) => importTurnFiles(store, project.id, text, new AbortController().signal);
+  const file = path.join(root, 'scene one.txt');
+  await writeFile(file, 'first');
+  assert.equal(await send('不要导入 "' + file + '"'), '不要导入 "' + file + '"');
+  const imported = await send('帮我导入 "' + file + '"');
+  assert.ok(!imported.includes(root));
+  const relative = imported.split('"')[1];
+  assert.match(relative, /^assets\//);
+  await writeFile(file, 'changed');
+  assert.equal(await readFile(path.join(project.rootDir, relative), 'utf8'), 'first');
+  for (const sensitive of ['.ssh/a.txt', 'Library/Keychains/example.png', 'credentials.txt',
+    'Chrome/User Data/profile.jpg', '.aws/config.md', '.env', 'id_rsa', 'config.pem', 'tokens.txt']) {
+    assert.equal(isAgentAssetPath(sensitive), false);
+    await assert.rejects(send('import "' + path.join(root, sensitive) + '"'), /拖进对话/);
+  }
+  if (process.platform !== 'win32') {
+    await mkdir(path.join(root, '.ssh'));
+    await writeFile(path.join(root, '.ssh/private.txt'), 'mock');
+    await symlink(path.join(root, '.ssh'), path.join(root, 'linked'));
+    await assert.rejects(send('import ' + path.join(root, 'linked/private.txt')), /拖进对话/);
+  }
+});

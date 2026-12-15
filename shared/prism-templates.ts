@@ -9,6 +9,7 @@ import type {
 } from './types.ts';
 
 export const DEFAULT_PRISM_OPENTV_RESOURCE_ID = '59e8f943-a7b5-4279-a93e-63230b575004';
+export const OPENTV_PRISM_PUBLIC_ORIGIN = 'https://r.open-design.ai';
 export const OPENTV_PRISM_PAGE_ID = 'templates.opentv';
 export const OPENTV_R2_PUBLIC_ORIGIN = 'https://releases.open-design.ai';
 export const OPENTV_R2_BUNDLE_PREFIX = 'open-tv/templates/objects/';
@@ -106,20 +107,8 @@ export interface PrismTemplatePublicationDoc {
   content: Record<string, PrismTemplatePage>;
 }
 
-export function prismPublicOrigin(environment: PrismEnvironment): string {
-  return environment === 'dev' ? 'https://r.powerformer.net' : 'https://r.open-design.ai';
-}
-
-export function prismChannelBaseUrl(environment: PrismEnvironment, resourceId: string): string {
-  return `${prismPublicOrigin(environment)}/resources/${encodeURIComponent(resourceId)}/channels/default/`;
-}
-
-export function prismManifestUrl(environment: PrismEnvironment, resourceId: string): string {
-  return `${prismChannelBaseUrl(environment, resourceId)}manifest.json`;
-}
-
-export function prismMainUrl(environment: PrismEnvironment, resourceId: string): string {
-  return `${prismChannelBaseUrl(environment, resourceId)}main.json`;
+export function prismChannelBaseUrl(origin: string, resourceId: string): string {
+  return `${origin}/resources/${encodeURIComponent(resourceId)}/channels/default/`;
 }
 
 export function r2TemplateBundleUrl(sha256: string, origin = OPENTV_R2_PUBLIC_ORIGIN): string {
@@ -129,17 +118,8 @@ export function r2TemplateBundleUrl(sha256: string, origin = OPENTV_R2_PUBLIC_OR
   return `${origin.replace(/\/+$/, '')}/${OPENTV_R2_BUNDLE_PREFIX}${sha256}.zip`;
 }
 
-export function allowedTemplateMediaOrigins(
-  environment: PrismEnvironment,
-  extraOrigins: string[] = [],
-): Set<string> {
-  const origins = new Set<string>([
-    OPENTV_R2_PUBLIC_ORIGIN,
-    prismPublicOrigin('prod'),
-  ]);
-  if (environment === 'dev') {
-    origins.add(prismPublicOrigin('dev'));
-  }
+export function allowedTemplateMediaOrigins(extraOrigins: string[] = []): Set<string> {
+  const origins = new Set([OPENTV_R2_PUBLIC_ORIGIN, OPENTV_PRISM_PUBLIC_ORIGIN]);
   for (const raw of extraOrigins) {
     try {
       const parsed = new URL(raw);
@@ -221,8 +201,7 @@ export function mapPrismPublicationToTemplates(
   preferredLocale = 'zh-CN',
   extraOrigins: string[] = [],
 ): WorkflowTemplate[] {
-  const env: PrismEnvironment = pub.environment === 'dev' ? 'dev' : 'prod';
-  const trustedOrigins = allowedTemplateMediaOrigins(env, extraOrigins);
+  const trustedOrigins = allowedTemplateMediaOrigins(extraOrigins);
 
   const locales = Object.keys(pub.content);
   const primaryLocale =

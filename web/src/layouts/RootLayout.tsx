@@ -1,7 +1,10 @@
 import { useEffect } from 'react';
+import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
+import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { subscribeEvents } from '../api/sse';
+import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
@@ -33,6 +36,10 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
+  const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
+  const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
+  const handleReturnFromCheckout = useAppStore((s) => s.handleReturnFromCheckout);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
@@ -62,10 +69,13 @@ export function RootLayout() {
       setTheme(initialTheme);
     }
 
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string) => {
+    const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
       if (targetProjectId) {
         const res = await openProject(targetProjectId).catch(() => null);
-        void navigate(buildWorkspacePath(targetProjectId, 'canvas', res?.canvasId), { replace: true });
+        void navigate(
+          buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+          { replace: true },
+        );
         return;
       }
       const state = useAppStore.getState();
@@ -93,10 +103,11 @@ export function RootLayout() {
 
     void bootstrap().then(async () => {
       const pid = initialParams?.get('projectId');
+      const cid = initialParams?.get('canvasId') ?? undefined;
       const tplId = initialParams?.get('templateId');
       const initialView = initialParams?.get('view');
       if (pid) {
-        await openOrCreateDefaultCanvas(pid);
+        await openOrCreateDefaultCanvas(pid, cid);
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
@@ -120,6 +131,17 @@ export function RootLayout() {
 
     const unsub = subscribeEvents((evt) => {
       handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
     });
 
     const onHostMessage = (event: MessageEvent) => {
@@ -129,6 +151,7 @@ export function RootLayout() {
         source?: string;
         view?: string;
         projectId?: string;
+        canvasId?: string;
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
@@ -138,7 +161,7 @@ export function RootLayout() {
       if (data.type === 'opentv:navigate') {
         const nextView = data.view;
         if (nextView === 'canvas') {
-          void openOrCreateDefaultCanvas(data.projectId);
+          void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
           const state = useAppStore.getState();
           void createProject({
@@ -246,17 +269,77 @@ export function RootLayout() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [route, modal, openSettings, closeSettings, closeModal, undo, redo]);
 
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      void handleReturnFromCheckout();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [handleReturnFromCheckout]);
+
   return (
     <div className="otv-app">
-      {!hostChrome && <ProjectTabBar />}
+      <ProjectActionsProvider>
+        {!hostChrome && <ProjectTabBar />}
 
-      <LazyBoundary
-        variant="page"
-        resetKey={location.pathname}
-        onGoHome={() => void navigate('/')}
-      >
-        <Outlet />
-      </LazyBoundary>
+        {sessionExpired && (
+          <div
+            role="status"
+            data-testid="session-expired-bar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 'var(--od-space-12)',
+              padding: 'var(--od-space-8) var(--od-space-16)',
+              background: 'var(--otv-surface-2)',
+              borderBottom: '1px solid var(--otv-border-subtle)',
+              fontSize: 'var(--od-text-xs)',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+              <AlertTriangle size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+              <span>
+                {locale === 'zh-CN'
+                  ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
+                  : 'Your OpenDesign session expired. Your canvas and prompts are safely preserved.'}
+              </span>
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                icon={<LogIn size={12} aria-hidden="true" />}
+                onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
+              >
+                <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={clearSessionExpired}
+              >
+                <span>{locale === 'zh-CN' ? '暂不登录' : 'Not now'}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <LazyBoundary
+          variant="page"
+          resetKey={location.pathname}
+          onGoHome={() => void navigate('/')}
+        >
+          <Outlet />
+        </LazyBoundary>
+      </ProjectActionsProvider>
 
       <LazyModalHost />
 

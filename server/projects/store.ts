@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createWriteStream, existsSync } from 'node:fs';
 import {
+  type FileHandle,
   copyFile,
   lstat,
   mkdir,
@@ -33,6 +35,7 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -506,6 +509,7 @@ export class ProjectStore {
         | 'totalCostUsd'
         | 'entities'
         | 'tags'
+        | 'sourceTemplateId'
       >
     >,
   ): Promise<ProjectMetadata> {
@@ -1130,8 +1134,10 @@ export class ProjectStore {
   ): Promise<void> {
     if (!existsSync(dir)) return;
     const entries = await readdir(dir, { withFileTypes: true });
+    const assetsRoot = path.join(projectRoot, 'assets');
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory() && dir === assetsRoot && entry.name === 'thumbnails') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await this.walkAssetFiles(full, projectRoot, out);
@@ -1295,20 +1301,47 @@ export class ProjectStore {
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
 
-    if (kind === 'image' && !project.coverAssetPath) {
-      await this.updateProject(project.id, { coverAssetPath: relativePath });
-    }
+    await this.ensureProjectCover(project, kind, relativePath, absPath);
 
     return item;
+  }
+
+  private async ensureProjectCover(
+    project: ProjectMetadata,
+    kind: AssetKind,
+    relativePath: string,
+    absPath: string,
+  ): Promise<void> {
+    if (project.coverAssetPath) return;
+    if (kind !== 'image' && kind !== 'video') return;
+    try {
+      const latest = await this.getProject(project.id);
+      if (latest.coverAssetPath) return;
+      if (kind === 'image') {
+        await this.updateProject(project.id, { coverAssetPath: relativePath });
+        return;
+      }
+      const rawStem = path.parse(relativePath).name.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'video';
+      const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
+      const posterAbs = path.join(latest.rootDir, posterRel);
+      this.notifyWrite(latest.id);
+      const ok = await extractVideoPosterFrame(absPath, posterAbs);
+      if (ok) {
+        await this.updateProject(latest.id, { coverAssetPath: posterRel });
+      }
+    } catch {
+      // Best-effort cover generation must never fail asset saving.
+    }
   }
 
   async importAssetFile(
     projectId: string,
     sourceAbsPath: string,
     opts: Omit<SaveAssetBufferOptions, 'buffer'>,
+    opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
-    const info = await stat(sourceAbsPath);
+    const info = opened ? await opened.handle.stat() : await stat(sourceAbsPath);
     if (!info.isFile()) {
       throw new Error(`Source path is not a regular file: ${sourceAbsPath}`);
     }
@@ -1324,7 +1357,22 @@ export class ProjectStore {
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
-    await copyFile(sourceAbsPath, absPath);
+    if (opened) {
+      const destination = path.dirname(absPath);
+      const root = await realpath(project.rootDir);
+      if (path.relative(root, await realpath(destination)) !== path.join('assets', subdir)) {
+        throw new Error('Invalid asset destination');
+      }
+      const output = createWriteStream(absPath, { flags: 'wx' });
+      try {
+        await pipeline(opened.handle.createReadStream({ autoClose: false }), output, { signal: opened.signal });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(absPath, { force: true });
+        throw error;
+      }
+    } else {
+      await copyFile(sourceAbsPath, absPath);
+    }
 
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
@@ -1366,9 +1414,7 @@ export class ProjectStore {
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
 
-    if (kind === 'image' && !project.coverAssetPath) {
-      await this.updateProject(project.id, { coverAssetPath: relativePath });
-    }
+    await this.ensureProjectCover(project, kind, relativePath, absPath);
 
     return item;
   }
@@ -1413,6 +1459,7 @@ export class ProjectStore {
     const index = await this.readAssetIndex(project.rootDir);
     index[normalizedRel] = item;
     await this.writeAssetIndex(project.rootDir, index);
+    await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
   }
 

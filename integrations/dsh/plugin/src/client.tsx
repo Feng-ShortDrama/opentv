@@ -21,6 +21,16 @@ import {
   TemplateRecommendationCard,
   type TemplateRecommendationItem,
 } from './TemplateRecommendationCard.tsx';
+import {
+  OpenTv3DResultCard,
+  OpenTvMediaResultCard,
+  OpenTvPanelPill,
+  OpenTvPickTakeCard,
+  OpenTvProgressCapsuleCard,
+  OpenTvQuickBriefCard,
+  OpenTvStoryboardReviewCard,
+  type DshToolViewProps,
+} from './ChatCards.tsx';
 
 export const name = 'opentv-dsh';
 export const inject = ['slots'];
@@ -55,7 +65,7 @@ interface WorkspaceState {
   reloadNonce: number;
   activeView: string;
   projectCount: number;
-  pendingNavigate: { view: string; projectId?: string; seq: number } | null;
+  pendingNavigate: { view: string; projectId?: string; canvasId?: string; seq: number } | null;
 }
 
 export interface ActionCardRegistration {
@@ -256,10 +266,11 @@ function createWorkspaceStore() {
         activeView: deepLink?.view ?? (deepLink?.projectId ? 'canvas' : state.activeView),
         reloadNonce: deepLink ? state.reloadNonce + 1 : state.reloadNonce,
       }),
-    navigateView: (view: string, projectId?: string) => {
+    navigateView: (view: string, projectId?: string, canvasId?: string) => {
       if (!state.fallbackOpen) {
         const nextLink: StudioDeepLink = {
           ...(projectId ? { projectId } : {}),
+          ...(canvasId ? { canvasId } : {}),
           view,
         };
         setState({
@@ -278,7 +289,7 @@ function createWorkspaceStore() {
             : view === 'new-project'
               ? 'canvas'
               : view,
-        pendingNavigate: { view, projectId, seq: navSeq },
+        pendingNavigate: { view, projectId, canvasId, seq: navSeq },
       });
     },
     syncViewFromStudio: (view: string) => {
@@ -786,6 +797,7 @@ export function OpenTvWorkspacePanel({
           type: 'opentv:navigate',
           view: state.pendingNavigate.view,
           projectId: state.pendingNavigate.projectId,
+          canvasId: state.pendingNavigate.canvasId,
         },
         validateLoopbackOrigin(state.studioOrigin),
       );
@@ -803,7 +815,9 @@ export function OpenTvWorkspacePanel({
       return;
     }
     const effectiveWidth = state.expanded
-      ? Math.max(640, Math.round((typeof window !== 'undefined' ? window.innerWidth : 1440) - 64))
+      ? typeof window !== 'undefined'
+        ? window.innerWidth
+        : 1440
       : splitWidthPx;
     root.dataset.opentvSplit = '1';
     root.style.setProperty('--opentv-split-width', `${effectiveWidth}px`);
@@ -1065,6 +1079,47 @@ export function apply(ctx: DshClientContextLike): void {
     (pollTimer as { unref?: () => void }).unref?.();
   }
   disposers.push(() => clearInterval(pollTimer));
+
+  // Subscribe to DSH host-scoped UI commands triggered by `opentv_dsh_open_panel`.
+  if (typeof EventSource === 'function') {
+    try {
+      const uiSource = new EventSource('/opentv-dsh/ui-events');
+      uiSource.addEventListener('ui', (event) => {
+        try {
+          const cmd = JSON.parse((event as MessageEvent).data || '{}') as {
+            action?: 'open' | 'close';
+            view?: string;
+            projectId?: string;
+            canvasId?: string;
+          };
+          if (cmd.action === 'close') {
+            if (typeof services.sidebarRight?.closeTab === 'function') {
+              void services.sidebarRight.closeTab(OPENTV_RIGHT_TAB_KIND);
+            } else {
+              store.closeFallback();
+            }
+            return;
+          }
+          const targetView = cmd.view || (cmd.projectId ? 'canvas' : 'canvas');
+          if (typeof services.sidebarRight?.openTab === 'function') {
+            void openRightStudioTab({
+              view: targetView,
+              ...(cmd.projectId ? { projectId: cmd.projectId } : {}),
+              ...(cmd.canvasId ? { canvasId: cmd.canvasId } : {}),
+            });
+          } else {
+            store.navigateView(targetView, cmd.projectId, cmd.canvasId);
+          }
+          void refreshStatus();
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+      disposers.push(() => uiSource.close());
+    } catch {
+      // Ignore EventSource errors in non-browser unit tests
+    }
+  }
 
   const ensureSessionMounted = async (initialPrompt?: string): Promise<string | undefined> => {
     const workspace = services.uiWorkspace;
@@ -1534,6 +1589,40 @@ export function apply(ctx: DshClientContextLike): void {
     }
   }
 
+  // 6. Native Inline Conversation Tool Cards (`tool.call.toolview` keyed by tool name)
+  const injectCardStudioContext = () => ({
+    studioOrigin: store.getState().studioOrigin,
+    onOpenStudio: (deepLink?: StudioDeepLink | null) => {
+      void openRightStudioTab(deepLink ?? {});
+    },
+  });
+
+  const toolViewRegistrations: Array<[string, React.ComponentType<DshToolViewProps>]> = [
+    ['mcp__opentv__opentv_run_node', OpenTvMediaResultCard],
+    ['mcp__opentv__opentv_stitch_video', OpenTvMediaResultCard],
+    ['mcp__opentv__opentv_run_workflow', OpenTvProgressCapsuleCard],
+    ['mcp__opentv__opentv_local_h3_status', OpenTvProgressCapsuleCard],
+    ['mcp__opentv__opentv_build_3d_sculta', OpenTv3DResultCard],
+    ['mcp__opentv__opentv_render_3d_views', OpenTv3DResultCard],
+    ['opentv_dsh_quick_brief', OpenTvQuickBriefCard],
+    ['opentv_dsh_storyboard_review', OpenTvStoryboardReviewCard],
+    ['opentv_dsh_pick_take', OpenTvPickTakeCard],
+    ['opentv_dsh_open_panel', OpenTvPanelPill],
+  ];
+
+  for (const [toolKey, CardComponent] of toolViewRegistrations) {
+    registerNativeSlot(
+      ctx,
+      {
+        name: 'tool.call.toolview',
+        key: toolKey,
+        inject: injectCardStudioContext,
+      },
+      CardComponent,
+      disposers,
+    );
+  }
+
   // Fallback slide-over workspace panel for hosts lacking native `sidebarRight` (e.g., DSH 0.1.x).
   // Renders null unless `store.openFallback()` is triggered (which only runs when `sidebarRight` is absent).
   const FallbackOverlay: React.FC = () => <OpenTvWorkspacePanel store={store} />;
@@ -1557,6 +1646,13 @@ export function apply(ctx: DshClientContextLike): void {
 }
 
 export {
+  OpenTv3DResultCard,
+  OpenTvMediaResultCard,
+  OpenTvPanelPill,
+  OpenTvPickTakeCard,
+  OpenTvProgressCapsuleCard,
+  OpenTvQuickBriefCard,
+  OpenTvStoryboardReviewCard,
   OpenTvStudioPane,
   TemplateRecommendationCard,
   buildStandaloneStudioUrl,

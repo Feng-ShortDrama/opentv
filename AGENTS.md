@@ -26,14 +26,14 @@ When adding, modifying, or reviewing any analytics / telemetry event in OpenTV, 
 ### Entry Points
 
 - Config, UTM & sanitization: [`shared/tracking-config.json`](shared/tracking-config.json), [`shared/tracking-config.ts`](shared/tracking-config.ts)
-- Server & MCP (`@powerformer/tracert/node`): [`server/tracking.ts`](server/tracking.ts) (`OpenTvTracker`, `extractRequestTrackingContext`, `saveInstallationAttribution`)
-- Web & Electron Renderer (`@powerformer/tracert`): [`web/src/tracking/tracert.ts`](web/src/tracking/tracert.ts) (`trackUiClick`, `trackEvent`, `buildAttributedOutboundUrl`, `trackOutboundClick`; lazily loaded as `vendor-tracking`)
+- Server & MCP (`@powerformer/lens/plugins/tracert/node`): [`server/tracking.ts`](server/tracking.ts) (`OpenTvTracker`, `extractRequestTrackingContext`, `saveInstallationAttribution`)
+- Web & Electron Renderer (`@powerformer/lens/web`): [`web/src/tracking/tracert.ts`](web/src/tracking/tracert.ts) (`trackUiClick`, `trackEvent`, `buildAttributedOutboundUrl`, `trackOutboundClick`; lazily loaded as `vendor-tracking`)
 - Attributed outbound CTA component: [`web/src/components/common/AttributedOutboundLink.tsx`](web/src/components/common/AttributedOutboundLink.tsx)
 - Regression & E2E tests: [`tests/tracert-tracking.test.ts`](tests/tracert-tracking.test.ts)
 
 ### Mandatory Rules for New Events
 
-1. **Never import `@powerformer/tracert` directly in pages, components, or route handlers.** Always emit through `web/src/tracking/tracert.ts` (browser/desktop) or `OpenTvTracker` (server/MCP) so consent revocation, `DNT`/`Sec-GPC`, `X-Tracert-*` cross-end session propagation, `product: 'opentv'` stamping, and property sanitization stay enforced.
+1. **Never import `@powerformer/lens` or `@powerformer/tracert` directly in pages, components, or route handlers.** Always emit through `web/src/tracking/tracert.ts` (browser/desktop) or `OpenTvTracker` (server/MCP) so consent revocation, `DNT`/`Sec-GPC`, `X-Tracert-*` cross-end session propagation, `product: 'opentv'` stamping, and property sanitization stay enforced.
 2. **Choose the single authoritative emitter (no double-counting).**
    - Put UI intent events (`element_clicked`) at shared action choke points (e.g. `web/src/store/useAppStore.ts`) rather than duplicating across individual buttons.
    - Put terminal business facts (`work_created`, `*_finished`, `tool_call_finished`) on the Node server / MCP choke points (`server/index.ts`, `server/mcp/tools.ts`).

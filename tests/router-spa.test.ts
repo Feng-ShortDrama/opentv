@@ -22,6 +22,18 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+function resolveChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -250,6 +262,73 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         info.size < 500 * 1024,
         `Chunk ${file} is ${(info.size / 1024).toFixed(1)} kB (exceeds 500 kB limit)`,
       );
+    }
+  });
+
+  it('shows covers for templates and projects, including empty projects and missing images', async (t) => {
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !existsSync(CHROME_PATH)) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const dir = await makeTempDir('opentv-covers-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+    const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
+    try {
+      for (const id of ['empty', 'missing', 'original']) {
+        await handle.store.createProject({ id, name: id });
+      }
+      await handle.store.updateProject('missing', { coverAssetPath: 'assets/images/missing.jpg' });
+      const asset = await handle.store.saveAssetBuffer('original', {
+        buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'neon-rain.webp')),
+        filename: 'original.webp',
+        kind: 'image',
+      });
+      await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const { url } = await handle.listen(0, '127.0.0.1');
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 1550 });
+      const covers = async (selector: string, count: number) => {
+        await page.waitForFunction((query, expected) => {
+          const images = [...document.querySelectorAll<HTMLImageElement>(query)];
+          return images.length === expected && images.every((img) => img.complete && img.naturalWidth > 0);
+        }, { timeout: 8000 }, selector, count);
+        return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
+      };
+      await page.goto(url);
+      await page.click('[data-testid="nav-projects"]');
+      const projects = await covers('.otv-media-stage img', 3);
+      assert.ok(projects.includes(asset.url!));
+      assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
+      await page.click('[data-testid="nav-home"]');
+      const featured = await covers('.otv-featured-card img', 8);
+      assert.equal(new Set(featured).size, featured.length);
+      assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
+      const captions = await page.$$eval('.otv-featured-copy', (cards) =>
+        cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
+      );
+      assert.equal(captions.length, featured.length);
+      for (const { title, details } of captions) {
+        assert.ok(title?.trim());
+        assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
+      }
+      await page.click('.otv-featured-tab:last-child');
+      assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
+      await page.click('.otv-featured-header > button');
+      await page.waitForSelector('[data-testid="remix-template-saved"]');
+      const library = await covers('.otv-featured-card img', featured.length);
+      assert.deepEqual(library, featured);
+      await page.goto(`${url}/projects`);
+      assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
+    } finally {
+      await browser.close();
+      await handle.close();
     }
   });
 
@@ -517,6 +596,216 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
 
       assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('\n')}`);
       assert.equal(http500s.length, 0, `Unexpected HTTP 500s: ${http500s.join('\n')}`);
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('OPEND-7064: keeps PricingModal cost banner and scrollable modal cards unclipped across locales and viewports', async (t) => {
+    const indexPath = path.join(WEB_DIST_DIR, 'index.html');
+    const chromeBinary = resolveChromeBinary();
+    if (!existsSync(indexPath) || !chromeBinary) {
+      t.skip('Requires built web/dist and local Chrome/Chromium binary');
+      return;
+    }
+
+    const projectsRoot = await makeTempDir('opentv-pricing-banner-proj-');
+    const cfgDir = await makeTempDir('opentv-pricing-banner-cfg-');
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir: projectsRoot,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chromeBinary,
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
+
+    try {
+      const page = await browser.newPage();
+
+      const cases: Array<{
+        locale: 'zh-CN' | 'en-US';
+        width: number;
+        height: number;
+        expectedTitle: string;
+        expectedDesc: string;
+      }> = [
+        {
+          locale: 'zh-CN',
+          width: 1280,
+          height: 760,
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: '智能优选 MiniMax H3',
+        },
+        {
+          locale: 'zh-CN',
+          width: 1280,
+          height: 580,
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: '大幅降低每一集的创作预算',
+        },
+        {
+          locale: 'en-US',
+          width: 1280,
+          height: 760,
+          expectedTitle: 'Cinema-grade AI short dramas at 1/10th the cost',
+          expectedDesc: 'Smart routing across MiniMax H3',
+        },
+        {
+          locale: 'zh-CN',
+          width: 720,
+          height: 640,
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: 'HappyWan 与 Nano Banana 3',
+        },
+      ];
+
+      for (const tc of cases) {
+        await page.setViewport({ width: tc.width, height: tc.height });
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+        await page.evaluate((loc) => {
+          localStorage.setItem('opentv.locale', loc);
+        }, tc.locale);
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+
+        if (tc.width <= 720) {
+          // Compact navigation keeps Membership in the user menu.
+          await page.click('[data-testid="sidebar-user-btn"]');
+          await page.click('[data-testid="sidebar-membership-btn"]');
+        } else {
+          await page.click('[data-testid="sidebar-pricing-btn"]');
+        }
+        await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+
+        const perks = await page.$$eval('[data-testid="pricing-modal"] .otv-plan-perks', (lists) =>
+          lists.map((list) => [...list.querySelectorAll('li')].map((item) => item.textContent ?? '')),
+        );
+        assert.deepEqual(perks.map((list) => list.length), [3, 3]);
+        for (const perk of perks.flat()) {
+          assert.ok(perk.trim());
+          assert.equal(/\p{Script=Han}/u.test(perk), tc.locale === 'zh-CN', perk);
+        }
+
+        const result = await page.evaluate(() => {
+          const body = document.querySelector<HTMLElement>('[data-testid="pricing-modal"] .otv-modal-body');
+          if (!body) return null;
+          const banner = body.querySelector<HTMLElement>('.otv-member-pass');
+          if (!banner) return null;
+          const titleRow = banner.querySelector('.otv-member-pass-title');
+          const desc = banner.querySelector('.otv-member-pass-desc');
+          const icon = banner.querySelector('.otv-member-eyebrow svg');
+          const bRect = banner.getBoundingClientRect();
+          const tRect = titleRow?.getBoundingClientRect();
+          const dRect = desc?.getBoundingClientRect();
+          const iRect = icon?.getBoundingClientRect();
+
+          // Verify scrolling works and restores banner cleanly
+          const initialScrollH = body.scrollHeight;
+          const initialClientH = body.clientHeight;
+          body.scrollTop = body.scrollHeight;
+          const scrolledTop = body.scrollTop;
+          body.scrollTop = 0;
+
+          const planCards = [...body.querySelectorAll('.otv-plan-grid .otv-plan-card')].map((el) => ({
+            clientH: (el as HTMLElement).clientHeight,
+            scrollH: (el as HTMLElement).scrollHeight,
+          }));
+
+          return {
+            bodyClientH: initialClientH,
+            bodyScrollH: initialScrollH,
+            scrolledTop,
+            bannerClientH: banner.clientHeight,
+            bannerScrollH: banner.scrollHeight,
+            bannerTop: bRect.top,
+            bannerBottom: bRect.bottom,
+            titleText: titleRow?.textContent ?? '',
+            descText: desc?.textContent ?? '',
+            titleTop: tRect?.top ?? 0,
+            titleBottom: tRect?.bottom ?? 0,
+            descTop: dRect?.top ?? 0,
+            descBottom: dRect?.bottom ?? 0,
+            descHeight: dRect?.height ?? 0,
+            iconWidth: iRect?.width ?? 0,
+            planCards,
+          };
+        });
+
+        assert.ok(result, `Expected PricingModal banner metrics for ${tc.locale} ${tc.width}x${tc.height}`);
+        assert.ok(
+          result.titleText.includes(tc.expectedTitle),
+          `Expected title "${tc.expectedTitle}", got "${result.titleText}"`,
+        );
+        assert.ok(
+          result.descText.includes(tc.expectedDesc),
+          `Expected description "${tc.expectedDesc}", got "${result.descText}"`,
+        );
+        assert.ok(
+          result.bannerClientH >= result.bannerScrollH - 1,
+          `Pricing banner is clipped (${tc.locale} ${tc.width}x${tc.height}): clientHeight=${result.bannerClientH}, scrollHeight=${result.bannerScrollH}`,
+        );
+        assert.ok(
+          result.titleTop >= result.bannerTop + 8 && result.titleBottom <= result.bannerBottom - 8,
+          `Pricing banner title is misaligned or clipped (${tc.locale} ${tc.width}x${tc.height})`,
+        );
+        assert.ok(
+          result.descHeight > 12 && result.descTop >= result.titleBottom && result.descBottom <= result.bannerBottom - 8,
+          `Pricing banner explanation is clipped or hidden (${tc.locale} ${tc.width}x${tc.height}): desc=[${result.descTop},${result.descBottom}], banner=[${result.bannerTop},${result.bannerBottom}]`,
+        );
+        assert.ok(result.iconWidth >= 12, `Banner icon collapsed horizontally: width=${result.iconWidth}`);
+        assert.ok(
+          result.bodyScrollH > result.bodyClientH && result.scrolledTop > 0,
+          `Expected PricingModal body to scroll at ${tc.width}x${tc.height}: scrollH=${result.bodyScrollH}, clientH=${result.bodyClientH}, scrolledTop=${result.scrolledTop}`,
+        );
+        assert.equal(result.planCards.length, 2);
+        for (const card of result.planCards) {
+          assert.ok(
+            card.clientH >= card.scrollH - 1,
+            `Plan card clipped inside PricingModal: clientH=${card.clientH}, scrollH=${card.scrollH}`,
+          );
+        }
+
+        await page.keyboard.press('Escape');
+      }
+
+      // Also verify sibling modal cards (HelpModal) do not get vertically crushed in short viewports
+      await page.setViewport({ width: 1280, height: 420 });
+      await page.click('.otv-home-help-fab');
+      await page.waitForSelector('.otv-modal .otv-modal-body .otv-card', { timeout: 10_000 });
+      const helpState = await page.evaluate(() => {
+        const body = document.querySelector('.otv-modal .otv-modal-body') as HTMLElement;
+        const cards = [...body.querySelectorAll(':scope > .otv-card')].map((el) => ({
+          clientH: (el as HTMLElement).clientHeight,
+          scrollH: (el as HTMLElement).scrollHeight,
+        }));
+        return {
+          bodyClientH: body.clientHeight,
+          bodyScrollH: body.scrollHeight,
+          cards,
+        };
+      });
+      assert.equal(helpState.cards.length, 3);
+      for (const card of helpState.cards) {
+        assert.ok(
+          card.clientH >= card.scrollH - 1,
+          `HelpModal card clipped at 420px viewport: clientH=${card.clientH}, scrollH=${card.scrollH}`,
+        );
+      }
+      assert.ok(
+        helpState.bodyScrollH > helpState.bodyClientH,
+        `Expected HelpModal body to scroll at 420px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}`,
+      );
     } finally {
       await browser.close();
       await handle.close();

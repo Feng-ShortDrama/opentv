@@ -149,9 +149,13 @@ test('doctor retains boolean provider readiness without returning credentials', 
 
 test('schemas hide session IDs, retain native capabilities and leave MCP frozen', async t => {
   const { tools, tool } = await fixture(t);
-  assert.equal(NATIVE_AGENT_TOOLS.length, 21);
-  for (const entry of NATIVE_AGENT_TOOLS) tool(entry.function.name);
-  for (const name of ['opentv_create_project', 'opentv_list_projects', 'opentv_open_project']) {
+  assert.equal(NATIVE_AGENT_TOOLS.length, 24);
+  const hostTools = ['update_plan', 'get_project_snapshot', 'create_canvas_node', 'update_canvas_node',
+    'create_story_entity', 'read_canvas_file', 'write_canvas_file', 'list_project_files'];
+  for (const { function: spec } of NATIVE_AGENT_TOOLS) {
+    if (!hostTools.includes(spec.name)) tool(spec.name === 'stitch_video_clips' ? 'stitch_video' : spec.name);
+  }
+  for (const name of ['opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview']) {
     assert.ok(OPENTV_MCP_TOOL_MAP.has(name));
     assert.ok(!tools.some(t => t.name === name));
   }
@@ -482,4 +486,16 @@ test('an export never holds the canvas write lock and a cancelled stitch release
   controller.abort();
   assert.match(text(await stitching), /aborted/);
   assert.ok((await add()).canvasChanged);
+});
+
+test('pi filters unavailable MCP models before limiting the catalog', async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  const models = [
+    { id: 'unavailable', available: false, modality: 'text', categories: [] },
+    { id: 'available', available: true, modality: 'text', categories: [] },
+  ];
+  t.mock.method(deps.providers, 'listModels', async () => models);
+  const catalog = JSON.parse(text(await tool('list_models').execute({ limit: 1 }, ctx)));
+  assert.equal(catalog.totalCount, 1);
+  assert.equal(catalog.models[0].id, 'available');
 });

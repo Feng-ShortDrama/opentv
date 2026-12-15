@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { listLocalVideoModels } from '../server/providers/local-video.ts';
+import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
+import {
+  hasConfiguredRemoteProvider,
+  needsProviderSetupForAgent,
+  needsProviderSetupForNode,
+  needsProviderSetupForWorkflow,
+} from '../web/src/utils/providerReadiness.ts';
+
+function makeNode(
+  id: string,
+  type: CanvasNode['type'],
+  extra: Partial<CanvasNode['data']> = {},
+): CanvasNode {
+  return {
+    id,
+    type,
+    position: { x: 0, y: 0 },
+    data: {
+      label: `Node ${id}`,
+      nodeType: type,
+      title: `Node ${id}`,
+      status: 'idle',
+      ...extra,
+    },
+  };
+}
+
+const SIGNED_OUT: AccountStatus = {
+  mode: 'byok',
+  signedIn: false,
+  connectorInstalled: true,
+  checkedAt: '2026-12-15T00:00:00.000Z',
+};
+
+const SIGNED_IN: AccountStatus = {
+  mode: 'hybrid',
+  signedIn: true,
+  email: 'creator@example.com',
+  connectorInstalled: true,
+  checkedAt: '2026-12-15T00:00:00.000Z',
+};
+
+const UNCONFIGURED_PROVIDERS: ProviderConfig[] = [
+  { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true },
+  { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+  { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: false, hasApiKey: false },
+];
+
+test('needsProviderSetupForNode blocks unconfigured remote AI nodes and preserves local-only nodes', () => {
+  const imageNode = makeNode('img-1', 'image', { model: 'google/nano-banana-3' });
+  const videoNode = makeNode('vid-1', 'video', { model: 'minimax/h3-developer/image-to-video' });
+  const editorNode = makeNode('ed-1', 'editor');
+  const stage3dNode = makeNode('s3d-1', 'stage3d');
+
+  assert.equal(needsProviderSetupForNode(imageNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForNode(videoNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForNode(editorNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForNode(stage3dNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+});
+
+test('needsProviderSetupForNode allows OpenDesign signed-in users and configured BYOK providers', () => {
+  const imageNode = makeNode('img-1', 'image', { model: 'google/nano-banana-3' });
+  assert.equal(needsProviderSetupForNode(imageNode, SIGNED_IN, UNCONFIGURED_PROVIDERS, true), false);
+
+  const byokReady: ProviderConfig[] = [
+    ...UNCONFIGURED_PROVIDERS.slice(0, 1),
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(hasConfiguredRemoteProvider(SIGNED_OUT, byokReady), true);
+  assert.equal(needsProviderSetupForNode(imageNode, SIGNED_OUT, byokReady, true), false);
+
+  const comfyReady: ProviderConfig[] = [
+    ...UNCONFIGURED_PROVIDERS,
+    { id: 'comfyui', kind: 'openai-compatible', name: 'ComfyUI', enabled: true, baseUrl: 'http://127.0.0.1:8188' },
+  ];
+  assert.equal(needsProviderSetupForNode(imageNode, SIGNED_OUT, comfyReady, true), false);
+});
+
+test('needsProviderSetupForNode allows local MiniMax H3 video runs without remote keys', () => {
+  const providersWithLocalH3: ProviderConfig[] = [
+    ...UNCONFIGURED_PROVIDERS,
+    { id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3', enabled: true },
+  ];
+
+  const localVideoNode = makeNode('vid-local', 'video', {
+    model: 'local-minimax-h3',
+    providerId: 'local-minimax-h3',
+  });
+  const modelOnlyNode = makeNode('h3', 'video', { model: 'local/minimax-h3-fl2va' });
+  assert.equal(needsProviderSetupForNode(modelOnlyNode, SIGNED_OUT, providersWithLocalH3, true), false);
+  assert.equal(needsProviderSetupForWorkflow([modelOnlyNode], undefined, SIGNED_OUT, providersWithLocalH3, true), false);
+  assert.equal(needsProviderSetupForNode(modelOnlyNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  const cloudVideoNode = makeNode('vid-cloud', 'video', {
+    model: 'minimax/h3-developer/image-to-video',
+  });
+
+  assert.equal(needsProviderSetupForNode(localVideoNode, SIGNED_OUT, providersWithLocalH3, true), false);
+  assert.equal(needsProviderSetupForNode(cloudVideoNode, SIGNED_OUT, providersWithLocalH3, true), true);
+});
+
+test('needsProviderSetupForNode fails open before bootstrap finishes', () => {
+  const imageNode = makeNode('img-1', 'image');
+  assert.equal(needsProviderSetupForNode(imageNode, null, [], false), false);
+  assert.equal(needsProviderSetupForNode(imageNode, null, [], true), false);
+});
+
+test('needsProviderSetupForWorkflow checks AI nodes in scope and ignores editor-only workflows', () => {
+  const nodes: CanvasNode[] = [
+    makeNode('img-1', 'image'),
+    makeNode('ed-1', 'editor'),
+  ];
+
+  assert.equal(needsProviderSetupForWorkflow(nodes, undefined, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForWorkflow(nodes, ['ed-1'], SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForWorkflow(nodes, undefined, SIGNED_IN, UNCONFIGURED_PROVIDERS, true), false);
+});
+
+function assertGate(node: CanvasNode, providers: ProviderConfig[], expected: boolean, account: AccountStatus | null = SIGNED_OUT) {
+  assert.equal(needsProviderSetupForNode(node, account, providers, true), expected);
+  assert.equal(needsProviderSetupForWorkflow([node], undefined, account, providers, true), expected);
+}
+
+test('enabled compatible endpoints can run keyless except for built-in cloud presets', () => {
+  const node = makeNode('text', 'text');
+  const endpoint: ProviderConfig = {
+    id: 'openai-compatible', name: 'Custom', kind: 'openai-compatible',
+    enabled: true, baseUrl: 'http://127.0.0.1:11434/v1',
+  };
+  for (const id of ['openai-compatible', 'ollama', 'lm-studio', 'vllm']) {
+    assertGate(node, [...UNCONFIGURED_PROVIDERS, { ...endpoint, id }], false);
+  }
+  assertGate(node, [{ ...endpoint, enabled: false }], true);
+  assertGate(node, [{ ...endpoint, baseUrl: '  ' }], true);
+  for (const id of ['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']) {
+    assertGate(node, [{ ...endpoint, id }], true);
+    assertGate(node, [{ ...endpoint, id, hasApiKey: true }], false);
+  }
+});
+
+test('local image and video models match enabled providers, including custom IDs and aliases', () => {
+  const provider: ProviderConfig = {
+    id: 'studio', kind: 'local-video', name: 'Studio', enabled: true,
+    customModels: [{
+      id: 'custom-still', aliases: ['studio-alias'], name: 'Still', displayName: 'Still',
+      providerId: 'studio', providerKind: 'local-video', modality: 'image', categories: [], costTier: 'standard',
+    }],
+  };
+  const providers = [...UNCONFIGURED_PROVIDERS, provider];
+  for (const type of ['image', 'video'] as const) {
+    assertGate(makeNode(type, type, { providerId: 'studio' }), providers, false);
+  }
+  for (const descriptor of listLocalVideoModels(provider)) {
+    for (const model of [descriptor.id, ...(descriptor.aliases ?? [])]) {
+      const node = makeNode(model, descriptor.modality === 'image' ? 'image' : 'video', { model });
+      assertGate(node, providers, false);
+      assertGate(node, [{ ...provider, enabled: false }], true);
+    }
+  }
+  assertGate(makeNode('remote', 'image', { model: 'google/nano-banana-3/text-to-image' }), providers, true);
+  assertGate(makeNode('text', 'text', { providerId: 'studio' }), providers, true);
+});
+
+test('either missing bootstrap result leaves node and workflow execution available', () => {
+  const node = makeNode('image', 'image');
+  assertGate(node, UNCONFIGURED_PROVIDERS, false, null);
+  assertGate(node, [], false);
+});
+
+test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent('builtin', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent(undefined, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent('codex', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForAgent('claude', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_IN, UNCONFIGURED_PROVIDERS, true), false);
+  const withByok: ProviderConfig[] = [
+    ...UNCONFIGURED_PROVIDERS.slice(0, 1),
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, withByok, true), false);
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, false), false);
+});

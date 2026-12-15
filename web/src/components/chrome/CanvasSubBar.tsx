@@ -46,9 +46,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
+  const agentTasks = useAppStore((s) => s.agentTasks);
+  const openAgentTask = useAppStore((s) => s.openAgentTask);
+  const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
@@ -83,6 +87,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
   const canvases = project.canvases ?? [];
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+  const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
+  const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
@@ -151,7 +157,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {hostChrome ? (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
             <SelectDropdown
-              size="md"
+              size="xs"
               variant="ghost"
               style={{ maxWidth: 180 }}
               menuStyle={{ maxWidth: 260 }}
@@ -167,7 +173,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             <IconButton
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
               icon={<Plus size={13} aria-hidden="true" />}
@@ -202,6 +208,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <div className="otv-canvas-tabs">
           {canvases.map((c) => {
             const isActive = c.id === activeCanvasId;
+            const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
+            const displayNodeCount = liveDoc ? liveDoc.nodes.length : c.nodeCount;
             return (
               <Button
                 key={c.id}
@@ -211,9 +219,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 onClick={() => void navigate(buildWorkspacePath(project.id, viewMode, c.id))}
               >
                 <span>{c.name}</span>
-                {typeof c.nodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 11 }}>
-                    {c.nodeCount}
+                {typeof displayNodeCount === 'number' && (
+                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                    {displayNodeCount}
                   </span>
                 )}
               </Button>
@@ -224,7 +232,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           onClick={async () => {
             const created = await createCanvas(project.id);
             if (created) {
@@ -243,7 +251,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="lg"
+                size="sm"
                 title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 icon={<ChevronDown size={14} aria-hidden="true" />}
@@ -258,7 +266,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             positionerClassName="otv-od-positioner"
             className="otv-popover"
             style={{
-              width: 240,
+              width: 'min(240px, calc(100vw - 24px))',
               padding: 'var(--od-space-8)',
               display: 'flex',
               flexDirection: 'column',
@@ -283,7 +291,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   <IconButton
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="xs"
                     onClick={async () => {
                       setCanvasMenuOpen(false);
                       const nextCid = await deleteCanvas(project.id, c.id);
@@ -324,7 +332,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           disabled={!canUndo}
           onClick={undo}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
@@ -336,7 +344,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           disabled={!canRedo}
           onClick={redo}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
@@ -346,7 +354,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         />
 
         <span
-          className={`otv-badge otv-hide-narrow ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
           title={project.rootDir}
         >
           <Badge
@@ -354,7 +362,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
           />
-          <span>{syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}</span>
+          <span className="otv-hide-label-md">
+            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+          </span>
         </span>
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
@@ -363,19 +373,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-badge', activeJobs.length > 0 && 'otv-badge-accent')}
-                style={{ cursor: 'pointer', height: 28, padding: '0 var(--od-space-10)' }}
+                className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
+                style={{ cursor: 'pointer', height: 28 }}
+                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
               >
                 <Activity size={12} aria-hidden="true" />
-                <span>
-                  {activeJobs.length > 0
+                <span className="otv-hide-label-md">
+                  {totalRunningCount > 0
                     ? t.workspace.runningJobs
                     : locale === 'zh-CN'
                       ? '任务队列'
                       : 'Jobs'}
                 </span>
-                {activeJobs.length > 0 && (
-                  <Badge count={activeJobs.length} variant="brand" size="sm" />
+                {totalRunningCount > 0 && (
+                  <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
               </Button>
             }
@@ -388,8 +400,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             positionerClassName="otv-od-positioner"
             className="otv-popover"
             style={{
-              width: 300,
-              maxHeight: 280,
+              width: 'min(320px, calc(100vw - 24px))',
+              maxHeight: 340,
               overflowY: 'auto',
               padding: 'var(--od-space-10)',
               display: 'flex',
@@ -397,8 +409,77 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               gap: 'var(--od-space-6)',
             }}
           >
+            {agentTasks.length > 0 && (
+              <>
+                <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
+                  {locale === 'zh-CN' ? 'Agent 任务' : 'Agent Tasks'}
+                </PopoverTitle>
+                {agentTasks.slice(0, 5).map((task) => (
+                  <div
+                    key={`${task.projectId}:${task.id}`}
+                    style={{
+                      padding: 'var(--od-space-8) var(--od-space-10)',
+                      borderRadius: 'var(--otv-radius-sm)',
+                      background: 'var(--otv-surface-2)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 'var(--od-space-6)',
+                    }}
+                  >
+                    <Button
+                      type="button"
+                      variant="plain"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        textAlign: 'left',
+                        padding: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: 'var(--od-space-2)',
+                      }}
+                      onClick={() => {
+                        setJobsMenuOpen(false);
+                        void openAgentTask(task.projectId, task.id);
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 'var(--od-text-sm)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '100%',
+                        }}
+                      >
+                        {task.title}
+                      </span>
+                      <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
+                        {task.projectName ? `${task.projectName} · ` : ''}
+                        {task.agentId} · {task.state}
+                      </span>
+                    </Button>
+                    {task.state === 'running' && (
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void stopAgentSession(task.projectId, task.id)}
+                        title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
+                        aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
+                        icon={<X size={12} aria-hidden="true" />}
+                      />
+                    )}
+                  </div>
+                ))}
+              </>
+            )}
+
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
-              {locale === 'zh-CN' ? '近期任务队列' : 'Recent Jobs'}
+              {locale === 'zh-CN' ? '生成与渲染队列' : 'Render Jobs'}
             </PopoverTitle>
             {jobs.length === 0 ? (
               <div
@@ -428,7 +509,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         <IconButton
                           type="button"
                           variant="ghost"
-                          size="sm"
+                          size="xs"
                           onClick={() => void cancelJob(j.id)}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
@@ -448,24 +529,28 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Button
           type="button"
           variant="secondary"
-          size="lg"
-          className="otv-btn-gold otv-hide-narrow"
+          size="sm"
+          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
+          title={t.workspace.openMembership}
+          aria-label={t.workspace.openMembership}
           data-testid="open-pricing-btn"
         >
-          <span>{t.workspace.openMembership}</span>
+          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
 
         <Button
           type="button"
           variant="plain"
-          className="otv-badge otv-badge-cyan otv-hide-narrow"
-          style={{ height: 28, padding: '0 10px', cursor: 'pointer' }}
+          className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
+          style={{ height: 28, cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
+          title={t.workspace.budgetBadge}
+          aria-label={t.workspace.budgetBadge}
         >
           <Sparkles size={12} aria-hidden="true" />
-          <span>{t.workspace.budgetBadge}</span>
+          <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
         </Button>
 
         <span className="otv-badge otv-hide-narrow" title="Total project spend">
@@ -477,12 +562,27 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<Bot size={14} aria-hidden="true" />}
             onClick={() => setAgentDock('sidebar')}
+            title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
+            aria-label={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
             data-testid="reopen-agent-btn"
           >
-            <span>Agent</span>
+            <span className="otv-hide-compact">Agent</span>
+          </Button>
+        )}
+
+        {!hostChrome && !accountStatus?.signedIn && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            icon={<LogIn size={13} aria-hidden="true" />}
+            data-testid="canvas-header-signin-btn"
+            onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
+          >
+            <span className="otv-hide-compact">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
           </Button>
         )}
 
@@ -557,7 +657,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={<BookmarkPlus size={14} aria-hidden="true" />}
                   data-testid="save-template-btn"
                 >
@@ -573,7 +673,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               positionerClassName="otv-od-positioner"
               className="otv-popover"
               style={{
-                width: 260,
+                width: 'min(260px, calc(100vw - 24px))',
                 padding: 'var(--od-space-10)',
                 display: 'flex',
                 flexDirection: 'column',
@@ -593,11 +693,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 onChange={(e) => setTemplateDesc(e.target.value)}
                 placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
               />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSaveTemplateOpen(false)}
                 >
                   {t.app.cancel}
@@ -605,7 +705,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <Button
                   type="button"
                   variant="primary"
-                  size="lg"
+                  size="sm"
                   className="otv-btn-primary"
                   onClick={async () => {
                     if (!templateName.trim()) return;
@@ -627,23 +727,27 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Button
           type="button"
           variant="secondary"
-          size={hostChrome ? 'md' : 'lg'}
+          size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export')}
+          title={t.workspace.exportSettings}
+          aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span>{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
 
         {!hostChrome && (
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
             icon={<Share2 size={14} aria-hidden="true" />}
             onClick={() => void handlePublishShare()}
+            title={t.workspace.publishShare}
+            aria-label={t.workspace.publishShare}
           >
-            <span>{t.workspace.publishShare}</span>
+            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
           </Button>
         )}
       </div>

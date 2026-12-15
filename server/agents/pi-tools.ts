@@ -33,7 +33,7 @@ const canvasWrites = new Set([
 type Args = Record<string, unknown>;
 const writeTails = new Map<string, Promise<void>>();
 
-function serializeWrite(projectId: string, run: () => Promise<OpenTvToolResult>) {
+export function serializeWrite(projectId: string, run: () => Promise<OpenTvToolResult>) {
   const result = (writeTails.get(projectId) ?? Promise.resolve()).then(run);
   const tail = result.then(cleanup, cleanup);
   writeTails.set(projectId, tail);
@@ -61,7 +61,7 @@ async function waitForResult(result: Promise<OpenTvToolResult>, signal?: AbortSi
   }
 }
 
-const workspaceTools = new Set(['opentv_create_project', 'opentv_list_projects', 'opentv_open_project']);
+const workspaceTools = new Set(['opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview']);
 const projectDescriptions: Record<string, string> = {
   opentv_export_project: 'Save a new ZIP archive in this project’s exports folder.',
   opentv_import_asset: 'Attach an existing project asset by assetRelativePath or create a media node for it.',
@@ -115,7 +115,7 @@ function parametersFor(name: string, schema: Args) {
 
 // Check each component so a linked ancestor or dangling symlink cannot
 // redirect a later read or write. The project root is already canonical.
-async function checkProjectPath(root: string, relative: string) {
+export async function checkProjectPath(root: string, relative: string) {
   const segments = relative.split('/');
   if (segments.some(part => !part || part === '.' || part === '..' || /[\\:\x00]/.test(part))) {
     throw new Error('Invalid project path.');
@@ -196,7 +196,7 @@ async function prepareStitch(args: Args, deps: McpDeps, projectId: string) {
 
 const secretField = /(?:token|secret|password|authorization|(?:api|runtime|control)[_-]?key|cookie|credential)$/i;
 
-async function resultSanitizer(projectRoot: string) {
+export async function resultSanitizer(projectRoot: string) {
   const redactPath = await createLocalPathRedactor(projectRoot);
   const secrets = Object.entries(process.env)
     .filter(([key, value]) => secretField.test(key) && value && value.length >= 4)
@@ -317,7 +317,7 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
               if (job && job.projectId !== projectId) return failure('Job not found in this project.');
             }
             if (name === 'opentv_import_asset' && !args.assetRelativePath) {
-              return failure('Provide an existing project assetRelativePath.');
+              return failure('请把文件拖进对话，或在本轮点名要导入的完整文件路径。Use a project assetRelativePath.');
             }
             if (name === 'opentv_inspect_media' && !args.relativePath && !args.nodeId) {
               return failure('Provide a project relativePath or nodeId.');
@@ -325,8 +325,13 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
             await validateProjectFiles(root, name, args, buildsScene);
             if (name === 'opentv_stitch_video') await prepareStitch(args, local, projectId);
             if (name === 'opentv_extract_entities') args.createMaterialPresets ??= false;
+            const before = name === 'opentv_delete_node' && ctx.rememberDeletion
+              ? await deps.projectStore.getCanvas(projectId, canvasId) : undefined;
+            if (before) args.expectedRevision ??= before.revision;
+            signal?.throwIfAborted();
             const payload = await callOpenTvMcpTool(name, args, local);
             signal?.throwIfAborted();
+            if (before && !payload.isError) ctx.rememberDeletion?.(before, String(args.nodeId));
             return await toResult(name, payload, local, projectId, sanitize);
           } catch (error) {
             return failure(signal?.aborted ? 'Tool call aborted.' : sanitize(String(error)));

@@ -7,13 +7,16 @@ import {
   Laptop,
   LayoutGrid,
   Loader2,
+  Map as MapIcon,
   Maximize2,
   Mouse,
   MousePointer2,
   Play,
+  RefreshCw,
   SlidersHorizontal,
   Workflow,
 } from 'lucide-react';
+import { getStaleNodeIds } from '@shared/canvas-graph';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
@@ -49,7 +52,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const minimapVisible = useAppStore((s) => s.minimapVisible);
+  const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
+  const runStaleNodes = useAppStore((s) => s.runStaleNodes);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -69,6 +75,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
+  const staleCount = canvas ? getStaleNodeIds(canvas.nodes).length : 0;
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
@@ -93,10 +100,11 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       className="otv-canvas-bottom-bar nowheel"
       style={anyMenuOpen ? { zIndex: 85 } : undefined}
     >
+      <div className="otv-canvas-bottom-bar-track">
       <IconButton
         type="button"
         variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
-        size="md"
+        size="xs"
         title={isZh ? '选择模式 (V)' : 'Select Mode (V)'}
         aria-label={isZh ? '选择模式' : 'Select Mode'}
         icon={<MousePointer2 size={14} aria-hidden="true" />}
@@ -105,7 +113,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant={canvasToolMode === 'pan' ? 'primary' : 'ghost'}
-        size="md"
+        size="xs"
         title={isZh ? '抓手平移 (H / Space)' : 'Pan Mode (H / Space)'}
         aria-label={isZh ? '抓手平移' : 'Pan Mode'}
         icon={<Hand size={14} aria-hidden="true" />}
@@ -128,7 +136,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             <IconButton
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               title={
                 isZh
                   ? '画布交互模式（触控板 / 鼠标）'
@@ -173,7 +181,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 setInputMenuOpen(false);
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                 {item.icon}
                 <span>{item.label}</span>
               </span>
@@ -198,14 +206,22 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="md">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              title={viewMode === 'storyboard' ? (isZh ? '故事板视图' : 'Storyboard View') : isZh ? '节点画布视图' : 'Node Canvas View'}
+              aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+            >
               {viewMode === 'storyboard' ? (
                 <Clapperboard size={14} aria-hidden="true" />
               ) : (
                 <Workflow size={14} aria-hidden="true" />
               )}
-              <span>{viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}</span>
-              <ChevronDown size={12} aria-hidden="true" />
+              <span className="otv-bar-view-label">
+                {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+              </span>
+              <ChevronDown size={12} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -254,7 +270,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="xs"
         title={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         aria-label={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         icon={<LayoutGrid size={14} aria-hidden="true" />}
@@ -264,11 +280,21 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="xs"
         title={isZh ? '适应画布视图' : 'Fit View'}
         aria-label={isZh ? '适应画布视图' : 'Fit View'}
         icon={<Maximize2 size={14} aria-hidden="true" />}
         onClick={onFitView}
+      />
+
+      <IconButton
+        type="button"
+        variant={minimapVisible ? 'primary' : 'ghost'}
+        size="xs"
+        title={isZh ? '小地图导航' : 'Toggle MiniMap'}
+        aria-label={isZh ? '小地图导航' : 'Toggle MiniMap'}
+        icon={<MapIcon size={14} aria-hidden="true" />}
+        onClick={toggleMinimap}
       />
 
       {/* Zoom % Popover */}
@@ -284,9 +310,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="md">
+            <Button type="button" variant="ghost" size="xs">
               <span>{zoomPercent}%</span>
-              <ChevronDown size={11} aria-hidden="true" />
+              <ChevronDown size={11} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -359,10 +385,23 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       {nodeCount > 0 && (
         <>
           <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
+          {staleCount > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="otv-badge-stale"
+              icon={<RefreshCw size={12} aria-hidden="true" />}
+              onClick={() => void runStaleNodes()}
+              title={isZh ? '仅重新运行上游已变更的过期节点' : 'Refresh only stale downstream nodes'}
+            >
+              <span>{isZh ? `刷新过期 (${staleCount})` : `Refresh Stale (${staleCount})`}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="primary"
-            size="md"
+            size="xs"
             disabled={isWorkflowRunning}
             icon={
               isWorkflowRunning ? (
@@ -374,10 +413,13 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => void runWorkflow()}
             title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
           >
-            <span>{isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}</span>
+            <span className="otv-bar-run-label">
+              {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}
+            </span>
           </Button>
         </>
       )}
+      </div>
     </div>
   );
 };

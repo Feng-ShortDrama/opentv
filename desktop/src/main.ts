@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
+import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { checkDesktopUpdate, createShutdown } from './updates.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
@@ -32,15 +33,6 @@ function resolveProjectsDir(): string {
   return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 }
 
-function isAllowedExternalUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return ['https:', 'http:', 'mailto:'].includes(parsed.protocol);
-  } catch {
-    return false;
-  }
-}
-
 const singleLock = app.requestSingleInstanceLock();
 if (!singleLock) {
   app.quit();
@@ -49,7 +41,11 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
-const sidecar = new DesktopSidecarManager({ appRoot, projectsDir });
+const sidecar = new DesktopSidecarManager({
+  appRoot,
+  projectsDir,
+  appVersion: app.getVersion(),
+});
 
 let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
@@ -180,8 +176,12 @@ function registerIpc(): void {
     if (!isAllowedExternalUrl(url)) {
       return { ok: false, error: 'Unsupported external URL protocol' };
     }
-    await shell.openExternal(url);
-    return { ok: true };
+    try {
+      await shell.openExternal(url);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   });
 
   ipcMain.handle('opentv:open-path', async (_event, targetPath: string) => {
@@ -285,8 +285,8 @@ async function openMainWindow(): Promise<void> {
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url)) {
-      void shell.openExternal(url);
+    if (isAllowedWebExternalUrl(url)) {
+      void shell.openExternal(url).catch(() => undefined);
     }
     return { action: 'deny' };
   });

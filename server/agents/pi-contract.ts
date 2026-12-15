@@ -1,3 +1,5 @@
+import type { CanvasDocument } from '../../shared/types.ts';
+
 export type AgentMode = 'auto' | 'plan' | 'canvas-only';
 
 export interface ToolConfirmRequest {
@@ -14,6 +16,8 @@ export interface OpenTvToolContext {
   mode: AgentMode;
   signal?: AbortSignal;
   /** 需要用户确认时调用；用户拒绝或超时返回 false */
+  authorized?(name: string, args: Record<string, unknown>): boolean;
+  rememberDeletion?(before: CanvasDocument, nodeId: string): void;
   confirm(request: ToolConfirmRequest): Promise<boolean>;
 }
 

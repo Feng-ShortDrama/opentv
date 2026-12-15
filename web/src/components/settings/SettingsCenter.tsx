@@ -29,6 +29,7 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
@@ -322,7 +323,7 @@ export function SettingsCenter() {
                   <Button
                     type="button"
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     loading={accountBusy}
                     icon={accountBusy ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                     onClick={async () => {
@@ -337,7 +338,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       disabled={accountBusy}
                       icon={<LogOut size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
@@ -348,7 +349,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="primary"
-                      size="lg"
+                      size="sm"
                       loading={accountBusy}
                       data-testid="opendesign-login"
                       icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
@@ -377,7 +378,7 @@ export function SettingsCenter() {
                   area="settings_account"
                   element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   testId="settings-opendesign-go-link"
                   icon={<ArrowUpRight size={13} aria-hidden="true" />}
                 >
@@ -405,7 +406,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('providers')}
                 >
                   <span>{isZh ? '前往配置' : 'Open providers'}</span>
@@ -448,7 +449,7 @@ export function SettingsCenter() {
                   <Button
                     type="button"
                     variant="primary"
-                    size="lg"
+                    size="sm"
                     onClick={() => openModal('pricing', undefined, 'settings_usage_pricing')}
                   >
                     <span>{isZh ? '查看会员方案' : 'View plans'}</span>
@@ -459,7 +460,7 @@ export function SettingsCenter() {
                     area="settings_usage"
                     element="manage_subscription"
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     testId="settings-subscription-plans-link"
                     icon={<ArrowUpRight size={13} aria-hidden="true" />}
                   >
@@ -480,7 +481,7 @@ export function SettingsCenter() {
                       area="settings_usage"
                       element="open_recharge"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       testId="settings-subscription-recharge-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
@@ -491,11 +492,7 @@ export function SettingsCenter() {
               </div>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-card-pad">
-                <UsageView />
-              </div>
-            </div>
+            <UsageView embedded />
           </div>
         </div>
       );
@@ -561,7 +558,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('local')}
                 >
                   <span>{isZh ? '管理 Agent' : 'Manage Agents'}</span>
@@ -577,10 +574,16 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
-                  value={userSettings.defaultAgent?.agentId ?? 'opentv-native'}
+                  value={
+                    !userSettings.defaultAgent?.agentId ||
+                    userSettings.defaultAgent.agentId === 'builtin' ||
+                    userSettings.defaultAgent.agentId === 'native'
+                      ? 'opentv-native'
+                      : userSettings.defaultAgent.agentId
+                  }
                   ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
                   onValueChange={async (val) => {
                     await setDefaultAgent(val);
@@ -593,6 +596,7 @@ export function SettingsCenter() {
                     },
                     ...localAgents.map((a) => ({
                       value: a.id,
+                      disabled: !a.installed,
                       label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
                     })),
                   ]}
@@ -614,7 +618,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('providers')}
                 >
                   <span>{isZh ? '浏览全部模型' : 'Browse providers'}</span>
@@ -622,8 +626,16 @@ export function SettingsCenter() {
               </div>
 
               {modalityRows.map((row) => {
-                const list = modelsByModality[row.id];
-                const currentVal = userSettings.defaultModels?.[row.id] ?? list[0]?.id ?? '';
+                const list = [...modelsByModality[row.id]].sort(
+                  (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+                );
+                const availableList = list.filter(isModelAvailable);
+                const savedVal = userSettings.defaultModels?.[row.id];
+                const savedModel = savedVal ? list.find((m) => m.id === savedVal) : undefined;
+                const savedUnavailable = Boolean(savedModel && !isModelAvailable(savedModel));
+                const currentVal = savedUnavailable
+                  ? ''
+                  : savedVal || (availableList[0]?.id ?? '');
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -631,22 +643,47 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-desc">{isZh ? row.descZh : row.descEn}</div>
                     </div>
                     <SelectDropdown
-                      size="lg"
+                      size="sm"
                       placement="bottom-end"
                       style={{ minWidth: 200, maxWidth: 260 }}
                       value={currentVal}
+                      placeholder={
+                        savedUnavailable
+                          ? isZh
+                            ? '当前默认不可用，请重新选择'
+                            : 'Default unavailable — select one'
+                          : isZh
+                            ? '暂无可用模型'
+                            : 'No available models'
+                      }
+                      testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
-                        await setDefaultModel(row.id, val);
-                        pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        const saved = await setDefaultModel(row.id, val);
+                        if (saved) {
+                          pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        }
                       }}
                       options={
                         list.length === 0
-                          ? [{ value: currentVal, label: currentVal || '—' }]
-                          : list.map((m) => ({
-                              value: m.id,
-                              label: `${m.name} (${m.providerId})`,
-                            }))
+                          ? [{ value: currentVal, label: currentVal || '—', disabled: !currentVal }]
+                          : list.map((m) => {
+                              const available = isModelAvailable(m);
+                              const unavailableTag = !available
+                                ? isZh
+                                  ? m.disabledReason
+                                    ? ` · 不可用（${m.disabledReason}）`
+                                    : ' · 不可用'
+                                  : m.disabledReason
+                                    ? ` · Unavailable (${m.disabledReason})`
+                                    : ' · Unavailable'
+                                : '';
+                              return {
+                                value: m.id,
+                                disabled: !available,
+                                label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
+                              };
+                            })
                       }
                     />
                   </div>
@@ -661,7 +698,7 @@ export function SettingsCenter() {
     if (section === 'mcp') {
       const clients = mcpConfig?.clients ?? [];
       const selectedClient = clients.find((c) => c.id === activeMcpClient) ?? clients[0];
-      const mcpToolCount = mcpConfig?.tools?.length ?? 28;
+      const mcpToolCount = mcpConfig?.tools?.length;
 
       return (
         <div className="otv-sc-page">
@@ -672,8 +709,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenTV 的 ${mcpToolCount} 个 Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount} Headless MCP tools.`}
+                  ? `将 OpenTV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 
@@ -688,7 +725,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={copiedId === 'endpoint' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
                 >
@@ -705,7 +742,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={copiedId === 'stdio' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
                 >
@@ -727,7 +764,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       icon={copiedId === selectedClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                       onClick={() => copyText(selectedClient.configText, selectedClient.id)}
                     >
@@ -810,7 +847,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={locale}
@@ -835,7 +872,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('local')}
                 >
                   <span>{isZh ? '配置连接' : 'Set up connection'}</span>
@@ -858,7 +895,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={userSettings.followUpBehavior ?? 'steer'}
@@ -918,7 +955,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={defaultAspectRatio}
@@ -940,7 +977,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '默认分辨率' : 'Default resolution'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={defaultResolution}
@@ -959,7 +996,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '画布交互设备' : 'Canvas input device'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={canvasInputMode}
@@ -978,7 +1015,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '画布滚动条' : 'Canvas scrollbars'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={canvasScrollbarMode}
@@ -1189,7 +1226,7 @@ export function SettingsCenter() {
                   href={api.getDiagnosticsExportUrl()}
                   download="opentv-diagnostics.zip"
                   data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.lg)}
+                  className={buttonClasses('secondary', buttonSizes.sm)}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
@@ -1221,7 +1258,7 @@ export function SettingsCenter() {
                     <div className="otv-sc-card-pad" style={{ paddingTop: 0 }}>
                       <Alert
                         variant="warning"
-                        className="w-full"
+                        className="w-full rounded-xl"
                         description={
                           isZh
                             ? '请安装 FFmpeg 并重启应用以启用成片合成；当前仍可正常创建和编辑画布项目。'
@@ -1293,7 +1330,7 @@ export function SettingsCenter() {
                   href={api.getDiagnosticsExportUrl()}
                   download="opentv-diagnostics.zip"
                   data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.lg)}
+                  className={buttonClasses('secondary', buttonSizes.sm)}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
@@ -1369,7 +1406,7 @@ export function SettingsCenter() {
         <Button
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           style={{ alignSelf: 'flex-start' }}
           icon={<ArrowLeft size={14} aria-hidden="true" />}
           data-testid="settings-go-back"

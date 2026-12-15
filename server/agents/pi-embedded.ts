@@ -13,11 +13,17 @@ import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { OPENTV_MCP_RESOURCES, OPENTV_MCP_TOOL_MAP, type McpDeps } from '../mcp/tools.ts';
 import type { OpenTvAgentTool, OpenTvToolContext } from './pi-contract.ts';
 import { AgentTurnError, selectAgentModel } from './pi-models.ts';
+import { requiresConfirmation } from './turn-policy.ts';
+import type { ProviderAdapterCallbacks } from './adapters.ts';
+import { classifyAgentTool, normalizeOpenTvToolName } from '../../shared/agent-utils.ts';
 import { createOpenTvAgentTools } from './pi-tools.ts';
 
 interface PiTurn {
   session: AgentSession;
   assistantMsg: AgentMessage;
+  userMessage: AgentMessage;
+  callbacks: ProviderAdapterCallbacks;
+  extraTools: OpenTvAgentTool[];
   deps: McpDeps;
   cwd: string;
   systemPrompt: string;
@@ -26,6 +32,7 @@ interface PiTurn {
 }
 
 const planTools = new Set([
+  'opentv_update_plan', 'opentv_get_project_snapshot', 'opentv_read_canvas_file', 'opentv_list_project_files',
   'opentv_doctor', 'opentv_list_canvases', 'opentv_get_canvas', 'opentv_get_node',
   'opentv_list_models', 'opentv_list_assets', 'opentv_inspect_media', 'opentv_list_templates',
   'opentv_get_job', 'opentv_list_jobs', 'opentv_local_h3_status',
@@ -49,16 +56,18 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   const beforeTool = async (raw: unknown) => {
-    const { toolName, input } = raw as ToolCallEvent;
+    const { toolName, input: supplied } = raw as ToolCallEvent;
+    const input: Record<string, unknown> = supplied;
     const tool = tools.find((item) => item.name === toolName);
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
-    if (!tool.needsConfirm) return;
+    if (!tool.needsConfirm || !requiresConfirmation(toolName, input) || ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title: '确认执行「' + title + '」？',
-      detail: '此操作可能产生费用或修改已有内容。' + tool.description,
+      detail: (typeof input.nodeId === 'string' ? '节点 ' + input.nodeId.slice(0, 80) + ' · ' : '') +
+        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' 个节点 · ' : '') + tool.description,
     });
     if (!approved) return { block: true, reason: 'User declined the operation. Do not retry.' };
   };
@@ -112,10 +121,10 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
 }
 
 function history(turn: PiTurn, provider: string, model: string) {
-  // Keep the existing 16-message window. The last pair is the current prompt and its placeholder.
+  // The host owns the current prompt and creates no placeholder on disk.
   const manager = SessionManager.inMemory(turn.cwd);
   let started = false;
-  for (const msg of turn.session.messages.slice(-16, -2)) {
+  for (const msg of turn.session.messages.slice(0, turn.session.messages.indexOf(turn.userMessage)).slice(-16)) {
     const parsed = Date.parse(msg.createdAt);
     const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
     if (msg.role === 'user') {
@@ -208,9 +217,12 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     },
   });
 
-  const tools = createOpenTvAgentTools(deps).filter((tool) => modeAllows(context.mode, tool.name));
+  await turn.callbacks.onModelResolved?.(assistantMsg.modelId);
+  const tools = [...createOpenTvAgentTools(deps), ...turn.extraTools].filter((tool) => modeAllows(context.mode, tool.name));
   const director = OPENTV_MCP_RESOURCES.find((item) => item.name === 'opentv-director')!;
-  const prompt = turn.systemPrompt + '\n\n' + await director.read(deps);
+  const prompt = [turn.systemPrompt, session.compactedSummary, session.engineSwitchHistory,
+    'Use the registered opentv_ tool names. Local imports use project assetRelativePath only.',
+    await director.read(deps)].filter(Boolean).join('\n\n');
   const { session: pi } = await createAgentSession({
     cwd, agentDir: path.join(resolveOpenTvHome(), 'pi-agent'), modelRuntime: runtime, model, noTools: 'builtin',
     customTools: tools.map((tool) => customTool(tool, turn)),
@@ -222,18 +234,33 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   });
   const abort = () => { void pi.abort(); };
   let settled = false;
+  const callbacks = turn.callbacks;
+  const reasoningId = messageId + '-reasoning';
+  let reasoning = '';
+  let updates = Promise.resolve();
+  const report = (fn: () => void | Promise<void>) => {
+    updates = updates.then(() => signal.aborted ? undefined : fn());
+    void updates.catch(() => {});
+  };
   const unsubscribe = pi.subscribe((event) => {
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if (update.type !== 'text_delta' && update.type !== 'thinking_delta') return;
-      if (update.type === 'text_delta') assistantMsg.content += update.delta;
+      if (update.type === 'text_delta') {
+        assistantMsg.content += update.delta;
+        report(() => callbacks.onMessageDelta(messageId, update.delta));
+      } else {
+        reasoning += update.delta;
+        report(() => callbacks.onReasoningDelta(reasoningId, update.delta));
+      }
       emitEvent({
         ...fields, type: update.type === 'text_delta' ? 'agent:delta' : 'agent:thinking',
         payload: { projectId, sessionId, messageId, delta: update.delta },
       });
-    } else if (event.type === 'message_end' && event.message.role === 'assistant' &&
-        event.message.stopReason === 'error') {
-      failure ??= new AgentTurnError('model_unavailable', '模型请求失败。');
+    } else if (event.type === 'message_end' && event.message.role === 'assistant') {
+      const { input, output, totalTokens } = event.message.usage;
+      report(() => callbacks.onUsageUpdate({ inputTokens: input, outputTokens: output, totalTokens }));
+      if (event.message.stopReason === 'error') failure ??= new AgentTurnError('model_unavailable', '模型请求失败。');
     } else if (event.type === 'tool_execution_start' || event.type === 'tool_execution_update' ||
         event.type === 'tool_execution_end') {
       const calls = assistantMsg.toolCalls ??= [];
@@ -251,6 +278,17 @@ async function executeTurn(turn: PiTurn): Promise<void> {
         if (event.isError) call.error = summary(event.result);
         else call.resultSummary = summary(event.result);
       }
+      const args = call.arguments ?? {};
+      const classified = classifyAgentTool(normalizeOpenTvToolName(call.name), args);
+      const ev = { ...classified, callId: call.id, tool: call.name, startedAt: Date.now(),
+        summary: call.error || call.resultSummary || classified.summary };
+      if (event.type === 'tool_execution_start') {
+        report(() => callbacks.onStatus('tool', ev.label, call!.name));
+        report(() => callbacks.onToolStarted({ ...ev, status: 'running' }));
+      } else if (event.type === 'tool_execution_end') {
+        report(() => callbacks.onToolFinished({ ...ev, status: event.isError ? 'failed' : 'completed',
+          finishedAt: Date.now() }, event.result, args));
+      } else report(() => callbacks.onToolUpdated({ ...ev, status: 'running' }));
       emitEvent({ ...fields, type: 'agent:tool', payload: { messageId, toolCall: { ...call } } });
     } else if (event.type === 'agent_settled') {
       settled = true;
@@ -260,11 +298,14 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     await pi.bindExtensions({});
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
-    await pi.prompt(session.messages.at(-2)!.content, { expandPromptTemplates: false });
+    await pi.prompt(turn.userMessage.content, { expandPromptTemplates: false });
     await pi.waitForIdle();
+    await updates;
+    if (reasoning && !signal.aborted) await callbacks.onReasoningComplete(reasoningId, reasoning);
     signal.throwIfAborted();
     if (failure) throw failure;
     if (!settled) throw new AgentTurnError('model_unavailable', '会话意外结束。');
+    await callbacks.onMessageComplete(messageId, assistantMsg.content || '已完成。', 'final_answer');
   } finally {
     signal.removeEventListener('abort', abort);
     unsubscribe();

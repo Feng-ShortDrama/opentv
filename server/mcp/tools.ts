@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
@@ -23,7 +24,9 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { emitEvent } from '../events.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
+import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import {
   buildScultaAsset,
@@ -40,6 +43,7 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -51,14 +55,62 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
 
+async function resolveStudioOrigin(): Promise<string> {
+  const envUrl = process.env.OPENTV_SERVER_URL?.trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  const runtime = await readRuntimeState().catch(() => null);
+  if (runtime?.origin) return runtime.origin.replace(/\/+$/, '');
+  const port = Number(process.env.PORT) || DEFAULT_OPENTV_PORT;
+  return `http://127.0.0.1:${port}`;
+}
+
+function buildStudioPreviewUrl(
+  origin: string,
+  opts: { projectId?: string; canvasId?: string; view?: string },
+): string {
+  if (opts.projectId) {
+    const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
+    return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+  }
+  const viewPaths: Record<string, string> = {
+    home: '/',
+    projects: '/projects',
+    assets: '/assets',
+    plugins: '/plugins',
+    featured: '/community/featured',
+    usage: '/usage',
+    settings: '/settings/providers',
+    canvas: '/',
+  };
+  return `${origin}${viewPaths[opts.view ?? 'home'] ?? '/'}`;
+}
+
+function openExternalBrowserDetached(url: string): boolean {
+  try {
+    const isWin = process.platform === 'win32';
+    const isMac = process.platform === 'darwin';
+    const cmd = isMac ? 'open' : isWin ? 'cmd' : 'xdg-open';
+    const args = isWin ? ['/c', 'start', '', url] : [url];
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const OPENTV_MCP_INSTRUCTIONS =
-  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows (28 tools, 4 resources). Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
+  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;
@@ -477,12 +529,15 @@ function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
     model: model.id,
     modality: model.modality,
     providerId: model.providerId,
+    available: isModelAvailable(model),
+    ...(model.disabledReason ? { disabledReason: model.disabledReason } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),
     supportsAudioOutput: Boolean(model.supportsAudioOutput),
     defaultParams: model.defaultParams ?? {},
     paramSpecs: model.paramSpecs ?? [],
+    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
   };
 }
 
@@ -877,9 +932,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       );
       let modelsSummary: Record<string, number> | undefined;
       if (args.includeModelsSummary) {
-        const models = await deps.providers.listModels({});
+        const allModels = await deps.providers.listModels({});
+        const models = allModels.filter(isModelAvailable);
         modelsSummary = {
           total: models.length,
+          unavailable: allModels.length - models.length,
           text: models.filter((m) => m.modality === 'text').length,
           image: models.filter((m) => m.modality === 'image').length,
           video: models.filter((m) => m.modality === 'video').length,
@@ -989,7 +1046,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: result.canvas.id,
         payload: { project: result.project },
       });
-      return result;
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.project.id,
+        canvasId: result.canvas.id,
+      });
+      return { ...result, studioUrl };
     },
   },
   {
@@ -1009,7 +1070,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           ? await deps.projectStore.getCanvas(result.project.id, String(args.canvasId))
           : result.canvas;
         rememberCurrent(deps, result.project.id, canvas.id);
-        return { project: result.project, canvas };
+        const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+          projectId: result.project.id,
+          canvasId: canvas.id,
+        });
+        return { project: result.project, canvas, studioUrl };
       }
       if (!args.projectId) {
         throw new Error('Provide either projectId or rootDir to open a project');
@@ -1017,7 +1082,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const project = await deps.projectStore.getProject(String(args.projectId));
       const canvas = await deps.projectStore.getCanvas(project.id, args.canvasId);
       rememberCurrent(deps, project.id, canvas.id);
-      return { project, canvas };
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: project.id,
+        canvasId: canvas.id,
+      });
+      return { project, canvas, studioUrl };
     },
   },
   {
@@ -1199,6 +1268,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      const routing = await loadGraphModels(deps.providers);
+      routing?.bind(args.type, dataPatch);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1222,6 +1293,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
+        ...routing?.report([node]),
       };
     },
   },
@@ -1534,6 +1606,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
+      const routing = await loadGraphModels(deps.providers);
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -1594,6 +1667,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
               },
             };
+            routing?.bind(node.type, node.data);
             baseNodes.push(node);
             addedNodes.push(node);
           }
@@ -1660,6 +1734,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
+        ...routing?.report(meta.addedNodes),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };
@@ -1678,6 +1753,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .object({
           model: z.string().optional(),
           prompt: z.string().optional(),
+          dialogueText: z.string().optional(),
           aspectRatio: ASPECT_RATIO_ENUM.optional(),
           resolution: RESOLUTION_ENUM.optional(),
           durationSec: z.number().positive().max(60).optional(),
@@ -1685,6 +1761,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runNode(
@@ -1693,15 +1770,21 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.nodeId),
         {
           autoCreateWorkflow: args.autoCreateWorkflow,
+          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
           signal: deps.signal,
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.canvas.projectId,
+        canvasId: result.canvas.id,
+      });
       return {
         node: result.node,
         job: result.job,
         canvasId: result.canvas.id,
+        studioUrl,
       };
     },
   },
@@ -1715,12 +1798,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       nodeIds: z.array(z.string()).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runWorkflow(
         String(args.projectId),
         args.canvasId,
         {
+          idempotencyKey: args.idempotencyKey,
           nodeIds: args.nodeIds,
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
@@ -1728,9 +1813,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.canvas.projectId,
+        canvasId: result.canvas.id,
+      });
       return {
         job: result.job,
         canvas: result.canvas,
+        studioUrl,
       };
     },
   },
@@ -1776,6 +1866,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
         );
       }
+      if (deps.projectScope) models = models.filter(isModelAvailable);
+      models = [...models].sort(
+        (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+      );
       const totalCount = models.length;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {
@@ -2139,7 +2233,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name },
+          { name: args.name, providers: deps.providers },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -2153,7 +2247,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const res = await tplStore.instantiateProject(
         deps.projectStore,
         templateId,
-        { name: args.name },
+        { name: args.name, providers: deps.providers },
       );
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
@@ -2316,6 +2410,67 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'opentv_open_preview',
+    title: 'Open OpenTV Studio Preview',
+    description:
+      'Focus or open an OpenTV Studio project canvas or view for external coding agents without a built-in split panel (e.g. Codex, Claude Code, OpenCode). If an OpenTV browser tab is already connected via SSE, navigates it in place; otherwise launches the default OS browser (unless openBrowser=false or running inside DeepSeek Harness, where opentv_dsh_open_panel should be used instead). Always returns studioUrl.',
+    inputShape: {
+      projectId: z.string().optional().describe('OpenTV project ID to preview on the infinite canvas.'),
+      canvasId: z.string().optional().describe('Optional canvas ID within the project.'),
+      view: z
+        .enum(['canvas', 'projects', 'assets', 'plugins', 'featured', 'usage', 'settings', 'home'])
+        .optional()
+        .describe('Target OpenTV view when projectId is omitted (defaults to "home").'),
+      openBrowser: z
+        .boolean()
+        .optional()
+        .describe('When no active OpenTV browser tab is connected, open the default OS browser (default: true).'),
+    },
+    handler: async (args) => {
+      const projectId = args.projectId?.trim() || undefined;
+      const canvasId = args.canvasId?.trim() || undefined;
+      const view = args.view ?? (projectId ? 'canvas' : 'home');
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId,
+        canvasId,
+        view,
+      });
+
+      const activeClients = eventBus.subscriberCount;
+      emitEvent({
+        type: 'studio:open',
+        projectId,
+        canvasId,
+        payload: { view, studioUrl },
+      });
+
+      const isDshHost = process.env.OPENTV_HOST === 'dsh';
+      const isHeadlessTest = Boolean(process.env.CI || process.env.NODE_TEST_CONTEXT);
+      const shouldOpenOsBrowser =
+        activeClients === 0 && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
+
+      let mode: 'in-place-sse' | 'os-browser' | 'url-only' = 'url-only';
+      if (activeClients > 0) {
+        mode = 'in-place-sse';
+      } else if (shouldOpenOsBrowser && openExternalBrowserDetached(studioUrl)) {
+        mode = 'os-browser';
+      }
+
+      return {
+        ok: true,
+        studioUrl,
+        view,
+        ...(projectId ? { projectId } : {}),
+        ...(canvasId ? { canvasId } : {}),
+        mode,
+        activeClients,
+        ...(isDshHost
+          ? { hint: 'Running inside DeepSeek Harness: call opentv_dsh_open_panel to show the embedded right split panel.' }
+          : {}),
+      };
+    },
+  },
+  {
     name: 'opentv_local_h3_status',
     title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
     description:
@@ -2381,8 +2536,12 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           z.object({
             id: z.string(),
             label: z.string(),
-            position: z.tuple([z.number(), z.number(), z.number()]),
-            target: z.tuple([z.number(), z.number(), z.number()]),
+            position: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
+            target: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
             fov: z.number().optional(),
           }),
         )
@@ -2393,7 +2552,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             id: z.string(),
             label: z.string(),
             color: z.string(),
-            position: z.tuple([z.number(), z.number(), z.number()]),
+            position: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up floor position [x, 0, depth_z].'),
             rotationY: z.number().optional(),
             height: z.number().optional(),
           }),
@@ -2447,14 +2608,59 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         : canvas.nodes.find((n) => n.type === 'stage3d');
 
       const prevStage = targetNode?.data.stage3d ?? defaultStage;
+      // Guardrail: Sculta-Pipe uses Z-up (Blender convention: negative Y = front, positive Z = height),
+      // while Three.js Stage3D uses Y-up (Y = height, Z = front). If an agent accidentally passes Z-up
+      // camera/actor coordinates (position[1] < -0.2), auto-convert [x, y, z] -> [x, z, -y] so cameras
+      // never end up underground looking up at the floor grid.
+      const normalizedCameras = Array.isArray(args.cameras)
+        ? (args.cameras as Array<{
+            id: string;
+            label: string;
+            position: [number, number, number];
+            target: [number, number, number];
+            fov?: number;
+          }>).map((cam) => {
+            const [px, py, pz] = cam.position;
+            const [tx, ty, tz] = cam.target;
+            const looksZUp = py < -0.2 && pz >= 0;
+            const normPos: [number, number, number] = looksZUp
+              ? [px, Math.max(0.45, pz), -py]
+              : [px, Math.max(0.45, py), pz];
+            const normTarget: [number, number, number] = looksZUp
+              ? [tx, Math.max(0, tz), -ty]
+              : [tx, Math.max(0, ty), tz];
+            return { ...cam, position: normPos, target: normTarget };
+          })
+        : undefined;
+      const normalizedActors = Array.isArray(args.actors)
+        ? (args.actors as Array<{
+            id: string;
+            label: string;
+            color: string;
+            position: [number, number, number];
+            rotationY?: number;
+            height?: number;
+          }>).map((actor) => {
+            const [ax, ay, az] = actor.position;
+            const looksZUp = Math.abs(ay) > 0.05 && Math.abs(az) <= 0.05;
+            const normPos: [number, number, number] = looksZUp ? [ax, 0, -ay] : [ax, Math.max(0, ay), az];
+            return { ...actor, position: normPos };
+          })
+        : undefined;
+      // Keep startCameraId / endCameraId / activeCameraId synchronized with replaced camera IDs
+      const resolvedCameraIds = (normalizedCameras ?? prevStage.cameras ?? []).map((c: { id: string }) => c.id);
+      const validCamId = (cid: string | undefined, fallbackIdx: number) =>
+        cid && resolvedCameraIds.includes(cid) ? cid : resolvedCameraIds[fallbackIdx] ?? resolvedCameraIds[0];
       const nextStage = {
         ...prevStage,
         ...(glbRelativePath !== undefined ? { glbRelativePath } : {}),
         ...(args.presetId !== undefined ? { presetId: args.presetId } : {}),
         ...(args.lightingPreset !== undefined ? { lightingPreset: args.lightingPreset } : {}),
-        ...(args.cameras !== undefined ? { cameras: args.cameras } : {}),
-        ...(args.actors !== undefined ? { actors: args.actors } : {}),
-        ...(args.activeCameraId !== undefined ? { activeCameraId: args.activeCameraId } : {}),
+        ...(normalizedCameras !== undefined ? { cameras: normalizedCameras } : {}),
+        ...(normalizedActors !== undefined ? { actors: normalizedActors } : {}),
+        activeCameraId: validCamId(args.activeCameraId ?? prevStage.activeCameraId, 0),
+        startCameraId: validCamId(prevStage.startCameraId, 0),
+        endCameraId: validCamId(prevStage.endCameraId, Math.min(1, Math.max(0, resolvedCameraIds.length - 1))),
       };
 
       if (!targetNode) {
@@ -2503,6 +2709,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_open_project: 'project',
   opentv_list_canvases: 'project',
   opentv_create_canvas: 'project',
+  opentv_open_preview: 'project',
   opentv_get_canvas: 'canvas',
   opentv_get_node: 'canvas',
   opentv_add_node: 'canvas',
@@ -2511,16 +2718,20 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_connect_nodes: 'canvas',
   opentv_disconnect_nodes: 'canvas',
   opentv_batch_build_workflow: 'canvas',
+  opentv_stage_update: 'canvas',
   opentv_list_assets: 'asset',
   opentv_import_asset: 'asset',
   opentv_extract_entities: 'asset',
   opentv_inspect_media: 'asset',
+  opentv_build_3d_sculta: 'asset',
+  opentv_render_3d_views: 'asset',
   opentv_run_node: 'execution',
   opentv_run_workflow: 'execution',
   opentv_get_job: 'execution',
   opentv_list_jobs: 'execution',
   opentv_cancel_job: 'execution',
   opentv_list_models: 'execution',
+  opentv_local_h3_status: 'execution',
   opentv_stitch_video: 'export',
   opentv_export_project: 'export',
   opentv_list_templates: 'export',
@@ -2647,6 +2858,18 @@ export async function callOpenTvMcpTool(
       error,
       ctx: deps.trackingContext,
     });
+    if (error instanceof NodeValidationError) {
+      const payload = {
+        error: message,
+        code: 'node_validation_error',
+        ...(error.code ? { reason: error.code } : {}),
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: payload,
+      };
+    }
     if (error instanceof CanvasRevisionConflictError) {
       const payload = {
         error: message,

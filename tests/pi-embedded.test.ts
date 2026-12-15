@@ -83,7 +83,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
         },
       })) });
       send({}, 'tool_calls');
-    } else if (input === 'create' || input === 'delete') {
+    } else if (input === 'create' || input === 'delete' || input === '删掉这个节点') {
       send({ content: 'starting ' });
       const create = input === 'create';
       send({ tool_calls: [{ id: 'tool1', index: 0, type: 'function', function: {
@@ -158,7 +158,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     await writeFile(path.join(project.rootDir, 'AGENTS.md'), 'UNTRUSTED_PROJECT_INSTRUCTION');
     const before = await readdir(project.rootDir);
     const done = next('agent:done');
-    const response = await post('messages', { content: 'create' });
+    const response = await post('messages?wait=0', { content: 'create' });
     assert.equal(response.status, 202);
     const receipt = await response.json();
     assert.equal(receipt.sessionId, session.id);
@@ -221,7 +221,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   await t.test('declined confirmation is single use', async () => {
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
-    await post('messages', { content: 'delete', modelId: 'opendesign:gpt-4o' });
+    await post('messages?wait=0', { content: 'delete', modelId: 'opendesign:gpt-4o' });
     const requestId = (await confirmation).payload?.requestId;
     assert.equal(requests.at(-1)?.model, 'gpt-4o');
     assert.match(JSON.stringify(requests.at(-1)?.messages), /starting finished/);
@@ -240,7 +240,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
-    await post('messages', { content: 'delete', modelId: 'gpt-4o' });
+    await post('messages?wait=0', { content: 'delete', modelId: 'gpt-4o' });
     const requestId = (await confirmation).payload?.requestId;
     assert.equal(requests.at(-1)?.model, 'gpt-4o');
     assert.ok(expire);
@@ -251,12 +251,40 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
     const confirmAgain = next('agent:confirm');
     const approved = next('agent:done');
-    await post('messages', { content: 'delete' });
+    await post('messages?wait=0', { content: 'delete' });
     const secondId = (await confirmAgain).payload?.requestId;
     assert.notEqual(requestId, secondId);
     assert.equal((await post('confirm', { requestId: secondId, approved: true })).status, 200);
     await approved;
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 0);
+  });
+
+  await t.test('explicit delete is reversible and a single session grant covers later deletes', async () => {
+    const scoped = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+    const url = base.replace(session.id, scoped.id);
+    const send = (route: string, body: object = {}) => fetch(url + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const add = async () => handle.store.addNode(project.id, canvas.id, { id: 'scene', type: 'text', data: { label: 'Scene' } });
+    const exists = async () => (await handle.store.getCanvas(project.id, canvas.id)).nodes.some(n => n.id === 'scene');
+    await add();
+    const offset = events.length;
+    const sync = await send('messages', { content: '删掉这个节点', selectedNodeIds: ['scene'] });
+    assert.equal(sync.status, 200);
+    assert.equal((await sync.json()).session.canUndoDeletion, true);
+    assert.equal(await exists(), false);
+    assert.equal((await send('undo-deletion')).status, 200);
+    assert.equal(await exists(), true);
+    const confirm = next('agent:confirm');
+    const pending = send('messages', { content: 'delete' });
+    const approvalId = (await confirm).payload?.requestId;
+    assert.equal((await send('approve', { approvalId, decision: 'session' })).status, 200);
+    assert.equal((await pending).status, 200);
+    assert.equal(await exists(), false);
+    await add();
+    assert.equal((await send('messages', { content: 'delete' })).status, 200);
+    assert.equal(await exists(), false);
+    assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 1);
   });
 
   await t.test('several calls in the same assistant step are persisted in order', async () => {
@@ -289,7 +317,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     // Deny any unexpected request immediately so regressions fail without a two-minute wait.
     t.after(eventBus.subscribe((event) => {
       if (event.type === 'agent:confirm') {
-        handle.agentRuntime.confirm(project.id, session.id, String(event.payload?.requestId), false);
+        handle.agentRuntime.approveAction(project.id, session.id, String(event.payload?.requestId), 'deny');
       }
     }));
     const response = await post('messages?wait=1', { content: 'scene preset', mode: 'canvas-only' });
@@ -326,7 +354,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const controller = new AbortController();
     const first = next('agent:confirm');
-    const accepted = await handle.app.request(base + 'messages', {
+    const accepted = await handle.app.request(base + 'messages?wait=0', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: 'delete', mode: 'auto' }), signal: controller.signal,
     });
@@ -334,7 +362,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     controller.abort();
     const requestId = (await first).payload?.requestId;
     const second = next('agent:confirm', other.id);
-    await otherPost('messages', { content: 'delete' });
+    await otherPost('messages?wait=0', { content: 'delete' });
     const otherId = (await second).payload?.requestId;
     assert.equal((await otherPost('confirm', { requestId, approved: true })).status, 404);
     assert.equal((await post('confirm', { requestId: otherId, approved: true })).status, 404);
@@ -357,7 +385,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const response = await fetch(sessionUrl, { method: 'DELETE' });
     assert.deepEqual(await response.json(), { ok: true });
     await rejected;
-    assert.equal(handle.agentRuntime.confirm(project.id, extra.id, String(requestId), true), false);
+    assert.equal(await handle.agentRuntime.approveAction(project.id, extra.id, String(requestId), 'approve'), null);
     assert.equal(await handle.agentRuntime.getSession(project.id, extra.id), null);
   });
 
@@ -366,13 +394,13 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       pending = Promise.withResolvers<void>();
       const controller = new AbortController();
       const error = next('agent:error');
-      const request = post(disconnect ? 'messages?wait=1' : 'messages', { content: 'hang' }, controller.signal);
+      const request = post(disconnect ? 'messages?wait=1' : 'messages?wait=0', { content: 'hang' }, controller.signal);
       await pending.promise;
       if (disconnect) {
         controller.abort();
         await assert.rejects(request, { name: 'AbortError' });
       } else {
-        assert.equal((await post('messages', { content: 'busy' })).status, 409);
+        assert.equal((await post('messages?wait=0', { content: 'busy' })).status, 409);
         assert.equal((await post('abort')).status, 200);
       }
       assert.equal((await error).payload?.code, 'aborted');
@@ -390,7 +418,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       recharge = value;
       const before = requests.length;
       const error = next('agent:error');
-      await post('messages', { content: 'pay' });
+      await post('messages?wait=0', { content: 'pay' });
       const payload = (await error).payload;
       assert.equal(payload?.code, 'insufficient_balance');
       assert.deepEqual(payload?.details, { resetAt: 1800000000, rechargeUrl: valid ? value : undefined });
@@ -402,7 +430,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   await t.test('missing runtime credential', async () => {
     await login(false);
     const error = next('agent:error');
-    await post('messages', { content: 'offline' });
+    await post('messages?wait=0', { content: 'offline' });
     assert.equal((await error).payload?.code, 'not_signed_in');
   });
 
@@ -469,7 +497,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
 
   await t.test('history starts with a user and preserves tool-only replies', async () => {
     const extra = await handle.agentRuntime.createSession(project.id);
-    await writeFile(path.join(project.rootDir, 'sessions', extra.id + '.json'), JSON.stringify({
+    await writeFile(path.join(project.rootDir, 'agent', 'sessions', extra.id + '.json'), JSON.stringify({
       ...extra, messages: [
         { role: 'assistant', content: 'discard this' },
         { role: 'user', content: 'old user', createdAt: 'invalid' },
@@ -487,7 +515,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const generate = t.mock.method(handle.agentRuntime.providers, 'generateText', async () => ({
       content: 'legacy', toolCalls: [],
     }));
-    const response = await post('messages?wait=1', { content: 'legacy' });
+    const response = await post('messages', { content: 'legacy' });
     assert.equal((await response.json()).session.messages.at(-1).content, 'legacy');
     delete process.env.OPENTV_PI_AGENT;
     assert.equal(generate.mock.callCount(), 1);
@@ -498,10 +526,10 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   await t.test('server shutdown aborts active turns and dismisses pending confirmations', async () => {
     const confirmation = next('agent:confirm');
     const rejected = next('agent:error');
-    await post('messages', { content: 'delete', modelId: 'director', mode: 'auto' });
+    await post('messages?wait=0', { content: 'delete', modelId: 'director', mode: 'auto' });
     const requestId = (await confirmation).payload?.requestId;
     await handle.close();
     assert.equal((await rejected).payload?.code, 'aborted');
-    assert.equal(handle.agentRuntime.confirm(project.id, session.id, String(requestId), true), false);
+    assert.equal(await handle.agentRuntime.approveAction(project.id, session.id, String(requestId), 'approve'), null);
   });
 });

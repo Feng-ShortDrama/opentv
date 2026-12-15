@@ -13,23 +13,18 @@ import { Button, buttonClasses } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
+import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
-
-function formatCompactPath(rootDir: string): string {
-  const parts = rootDir.split('/').filter(Boolean);
-  if (parts.length <= 2) return rootDir;
-  return `~/${parts.slice(-2).join('/')}`;
-}
+import { ProjectCover } from './CardCover';
 
 export function ProjectsView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
+  const { projects, busy, handleQuickNew } = useProjectActions();
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const createProject = useAppStore((s) => s.createProject);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -56,20 +51,13 @@ export function ProjectsView() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="projects-view">
       <div className="otv-page-header">
-        <div>
-          <h1 className="otv-page-title">{t.home.allProjects}</h1>
-          <div className="otv-page-subtitle">
-            {locale === 'zh-CN'
-              ? '所有项目均存储在本地目录中，支持直接用外部 Agent 读写与 .opentv.zip 打包分享'
-              : 'Every project lives in a real local folder with portable .opentv.zip export'}
-          </div>
-        </div>
+        <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<FolderOpen size={14} aria-hidden="true" />}
             onClick={() => openModal('link-folder')}
           >
@@ -78,7 +66,7 @@ export function ProjectsView() {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<Upload size={14} aria-hidden="true" />}
             onClick={() => fileRef.current?.click()}
           >
@@ -108,20 +96,11 @@ export function ProjectsView() {
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
+            data-testid="projects-new-btn"
             icon={<Plus size={14} aria-hidden="true" />}
-            onClick={async () => {
-              const created = await createProject({
-                name: locale === 'zh-CN' ? `新建项目 ${projects.length + 1}` : `Project ${projects.length + 1}`,
-                kind: 'short-drama',
-                aspectRatio: '9:16',
-              });
-              const cid =
-                useAppStore.getState().activeCanvasId ??
-                created.activeCanvasId ??
-                created.canvases?.[0]?.id;
-              void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-            }}
+            disabled={busy}
+            onClick={() => void handleQuickNew()}
           >
             <span>{t.app.newProject}</span>
           </Button>
@@ -141,9 +120,9 @@ export function ProjectsView() {
             {(
               [
                 { id: 'all', label: t.assets.all, count: counts.all },
-                { id: 'short-drama', label: locale === 'zh-CN' ? '短剧' : 'Short Drama', count: counts['short-drama'] },
-                { id: 'comic-drama', label: locale === 'zh-CN' ? '漫剧' : 'Motion Comic', count: counts['comic-drama'] },
-                { id: 'video', label: locale === 'zh-CN' ? '视频' : 'Video', count: counts.video },
+                { id: 'short-drama', label: t.home.shortDrama, count: counts['short-drama'] },
+                { id: 'comic-drama', label: t.home.comicDrama, count: counts['comic-drama'] },
+                { id: 'video', label: t.home.video, count: counts.video },
               ] as const
             ).map((tab) => (
               <TabsTrigger key={tab.id} value={tab.id}>
@@ -154,7 +133,7 @@ export function ProjectsView() {
           </TabsList>
         </Tabs>
 
-        <div className="otv-search-wrap" style={{ width: 240 }}>
+        <div className="otv-search-wrap" style={{ width: 'min(240px, 100%)', maxWidth: '100%' }}>
           <Search size={14} className="otv-subtle" />
           <input
             type="text"
@@ -178,114 +157,102 @@ export function ProjectsView() {
       ) : filtered.length === 0 ? (
         <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
           <Clapperboard size={24} className="otv-subtle" />
-          <p className="otv-muted" style={{ margin: 0 }}>{t.home.noProjects}</p>
+          <p className="otv-muted" style={{ margin: 0 }}>{projects.length ? t.home.noMatches : t.home.noProjects}</p>
         </div>
       ) : (
         <div className="otv-grid-3">
-          {filtered.map((p) => {
-            const coverSrc = p.coverAssetPath ? api.getAssetFileUrl(p.id, p.coverAssetPath) : undefined;
-            return (
-              <div
-                key={p.id}
-                data-testid={`project-card-${p.id}`}
-                className="otv-card otv-card-interactive"
-                role="button"
-                tabIndex={0}
-                onClick={() =>
+          {filtered.map((p) => (
+            <div
+              key={p.id}
+              data-testid={`project-card-${p.id}`}
+              className="otv-card otv-card-interactive"
+              role="button"
+              tabIndex={0}
+              onClick={() =>
+                void navigate(
+                  buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
                   void navigate(
                     buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
-                  )
+                  );
                 }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    void navigate(
-                      buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
-                    );
-                  }
-                }}
-              >
-                <div className="otv-media-stage">
-                  {coverSrc ? (
-                    <img src={coverSrc} alt={p.name} />
-                  ) : (
-                    <Clapperboard size={28} className="otv-subtle" />
-                  )}
-                  <span className="otv-media-badge">{p.aspectRatio}</span>
-                </div>
+              }}
+            >
+              <div className="otv-media-stage">
+                <ProjectCover project={p} />
+                <span className="otv-media-badge">{p.aspectRatio}</span>
+              </div>
 
-                <div className="otv-asset-body" style={{ padding: '12px 14px', gap: 8 }}>
-                  <div className="otv-form-row" style={{ gap: 8 }}>
-                    <strong
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 600,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={p.name}
-                    >
-                      {p.name}
-                    </strong>
-                    <span className="otv-badge" style={{ height: 22, fontSize: 11 }}>
-                      ${(p.totalCostUsd ?? 0).toFixed(4)}
-                    </span>
-                  </div>
-
-                  <div
-                    className="otv-subtle"
+              <div className="otv-asset-body">
+                <div className="otv-form-row">
+                  <strong
                     style={{
-                      fontSize: 11.5,
+                      fontSize: 'var(--od-text-md)',
+                      fontWeight: 600,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                     }}
-                    title={p.rootDir}
+                    title={p.name}
                   >
-                    {formatCompactPath(p.rootDir)}
-                  </div>
-
-                  <div className="otv-form-row" style={{ marginTop: 2 }}>
-                    <span
-                      className="otv-muted"
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5 }}
-                    >
-                      <Layers size={12} />
-                      <span>
-                        {p.canvases?.length ?? 1} {t.workspace.canvasPrefix}
-                      </span>
+                    {p.name}
+                  </strong>
+                  {p.totalCostUsd > 0 && (
+                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                      ${p.totalCostUsd.toFixed(3)}
                     </span>
+                  )}
+                </div>
 
-                    <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 2 }}
-                      onClick={(e) => e.stopPropagation()}
+                <div className="otv-form-row">
+                  <span
+                    className="otv-muted"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-5)', fontSize: 'var(--od-text-sm)' }}
+                  >
+                    <time dateTime={p.updatedAt} title={p.rootDir}>
+                      {new Date(p.updatedAt).toLocaleDateString(locale)}
+                    </time>
+                    {p.canvases?.length > 1 && (
+                      <>
+                        <Layers size={12} aria-hidden="true" />
+                        <span>{p.canvases.length} {locale === 'zh-CN' ? '个画布' : 'canvases'}</span>
+                      </>
+                    )}
+                  </span>
+
+                  <div
+                    style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)' }}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <a
+                      data-odui-component="icon-button"
+                      className={buttonClasses('ghost', 'size-ctl')}
+                      href={api.getExportProjectUrl(p.id)}
+                      download
+                      title={t.home.exportProject}
+                      aria-label={t.home.exportProject}
                     >
-                      <a
-                        data-odui-component="icon-button"
-                        className={buttonClasses('ghost', 'size-ctl')}
-                        href={api.getExportProjectUrl(p.id)}
-                        download
-                        title="Export .opentv.zip"
-                        aria-label="Export .opentv.zip"
-                      >
-                        <Download size={13} aria-hidden="true" />
-                      </a>
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        size="md"
-                        onClick={() => void deleteProject(p.id)}
-                        title={t.app.delete}
-                        aria-label={t.app.delete}
-                        icon={<Trash2 size={13} aria-hidden="true" />}
-                      />
-                    </div>
+                      <Download size={13} aria-hidden="true" />
+                    </a>
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void deleteProject(p.id)}
+                      title={t.app.delete}
+                      aria-label={t.app.delete}
+                      icon={<Trash2 size={13} aria-hidden="true" />}
+                    />
                   </div>
                 </div>
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
       )}
     </div>

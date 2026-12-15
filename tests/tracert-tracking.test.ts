@@ -415,6 +415,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     });
     assert.equal(new URL(enPricing.url).pathname, '/pricing/');
 
+    for (const hookId of ['node_402_topup', 'node_403_upgrade', 'model_picker_upgrade', 'export_first_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const link = buildOpenDesignOutboundUrl({
+          target: 'billing_plan', hookId, telemetryEnabled,
+          placementId: 'tpl_studio', recommendedPlan: 'plus',
+        });
+        const params = new URL(link.url).searchParams;
+        assert.equal(params.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(params.get('od_placement_id'), telemetryEnabled ? 'tpl_studio' : null);
+        assert.equal(params.get('plan'), telemetryEnabled ? 'plus' : null);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
@@ -441,6 +454,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     const cases: Array<{ file: string; expectedContent: string }> = [
       { file: 'README.md', expectedContent: 'readme_en' },
       { file: 'README.zh-CN.md', expectedContent: 'readme_zh' },
+      { file: 'README.ja.md', expectedContent: 'readme_ja' },
+      { file: 'README.ko.md', expectedContent: 'readme_ko' },
       { file: 'install.md', expectedContent: 'install_md' },
     ];
 
@@ -1158,7 +1173,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         import { pathToFileURL } from 'node:url';
 
         const repoRoot = process.env.OPENTV_TEST_REPO_ROOT;
-        const fakeSdkUrl = 'virtual:fake-tracert-sdk';
+        const fakeSdkUrl = 'virtual:fake-lens-web-sdk';
+        const fakeSyncPluginUrl = 'virtual:fake-lens-tracert-sync';
         registerHooks({
           resolve(specifier, context, nextResolve) {
             if (specifier === '@shared/tracking-config') {
@@ -1167,28 +1183,68 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
             if (specifier === '@shared/types') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'types.ts')).href, shortCircuit: true };
             }
-            if (specifier === '@powerformer/tracert') {
+            if (specifier === '@powerformer/lens/web') {
               return { url: fakeSdkUrl, shortCircuit: true };
+            }
+            if (specifier === '@powerformer/lens/plugins/tracert/sync') {
+              return { url: fakeSyncPluginUrl, shortCircuit: true };
             }
             return nextResolve(specifier, context);
           },
           load(url, context, nextLoad) {
+            if (url === fakeSyncPluginUrl) {
+              return {
+                format: 'module',
+                shortCircuit: true,
+                source: \`
+                  export let lastSyncPluginOptions = null;
+                  export function syncTracertPlugin(options) {
+                    lastSyncPluginOptions = options;
+                    return {
+                      name: 'tracert-sync-mock',
+                      init() {},
+                      identify() {},
+                      reset() {},
+                      setContext() {},
+                      setConsent() {},
+                      track() {},
+                      recordMetric() {},
+                      getSessionId() { return null; },
+                      getAnonymousId() { return null; },
+                      getPropagationHeaders() { return {}; },
+                      async flush() {},
+                    };
+                  }
+                \`,
+              };
+            }
             if (url === fakeSdkUrl) {
               return {
                 format: 'module',
                 shortCircuit: true,
                 source: \`
-                  export const pageViews = () => ({});
-                  export const webPerformance = () => ({});
-                  export const httpPropagation = () => ({});
-                  export class Tracert {
-                    init() { return this; }
-                    setConsent() {}
-                    setContext() {}
-                    identify() {}
-                    reset() {}
-                    capture() {}
-                    async flush() {}
+                  export let lastWebLensConfig = null;
+                  export const consentCalls = [];
+                  export function createWebLens(config) {
+                    lastWebLensConfig = config;
+                    return {
+                      identify() {},
+                      reset() {},
+                      setContext() {},
+                      setConsent(next) { consentCalls.push(next); },
+                      track() {},
+                      captureError() {},
+                      recordMetric() {},
+                      startTimer() { return { end: () => 0, cancel() {} }; },
+                      getContext() { return {}; },
+                      getPropagationHeaders() { return {}; },
+                      async flush() { return { ok: true }; },
+                      startReplay() {},
+                      stopReplay() {},
+                      createReactErrorHandlers() {
+                        return { onUncaughtError() {}, onCaughtError() {}, onRecoverableError() {} };
+                      },
+                    };
                   }
                 \`,
               };
@@ -1265,7 +1321,41 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         globalThis.window.location.search = '?utm_source=reddit&utm_medium=post';
         const headersAfterSessionSwitch = mod.getTrackingAttributionHeaders();
 
-        console.log(JSON.stringify({ ...afterRecovery, headersAfterSessionSwitch }));
+        const lensMod = await import('@powerformer/lens/web');
+        const syncMod = await import('@powerformer/lens/plugins/tracert/sync');
+        const cfg = lensMod.lastWebLensConfig;
+        const pluginOpts = syncMod.lastSyncPluginOptions;
+        const beforeSend = pluginOpts?.extraConfig?.beforeSend;
+        const stampedDraft = typeof beforeSend === 'function'
+          ? beforeSend({ context: {}, properties: { area: 'test', prompt: 'SECRET_MUST_STRIP' } })
+          : null;
+        // Calling initWebTracking({ telemetryEnabled: false }) on an active lensClient must revoke consent.
+        await mod.initWebTracking({ telemetryEnabled: false });
+        const blockedDraft = typeof beforeSend === 'function'
+          ? beforeSend({ context: {}, properties: { area: 'test' } })
+          : 'missing';
+
+        console.log(JSON.stringify({
+          ...afterRecovery,
+          headersAfterSessionSwitch,
+          lensGuard: {
+            app: cfg?.app,
+            fallbackSession: cfg?.fallbackSession,
+            autoPageHideFlush: cfg?.autoPageHideFlush,
+            trackerPluginName: cfg?.tracker?.name,
+            spmA: pluginOpts?.spmA,
+            autoClick: pluginOpts?.features?.autoClick,
+            autoExpo: pluginOpts?.features?.autoExpo,
+            autoSubmit: pluginOpts?.features?.autoSubmit,
+            autoChange: pluginOpts?.features?.autoChange,
+            autoDeadClick: pluginOpts?.features?.autoDeadClick,
+            spmPre: pluginOpts?.features?.spmPre,
+            resources: pluginOpts?.features?.webPerformance?.resources,
+          },
+          consentCalls: lensMod.consentCalls,
+          stampedDraft,
+          blockedDraft,
+        }));
       `;
       const { stdout } = await execFileAsync(
         process.execPath,
@@ -1283,6 +1373,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         sessionUtm: Record<string, string> | null;
         headersAfterRecovery: Record<string, string>;
         headersAfterSessionSwitch: Record<string, string>;
+        lensGuard: {
+          app?: string;
+          fallbackSession?: boolean;
+          autoPageHideFlush?: boolean;
+          trackerPluginName?: string;
+          spmA?: number;
+          autoClick?: boolean;
+          autoExpo?: boolean;
+          autoSubmit?: boolean;
+          autoChange?: boolean;
+          autoDeadClick?: boolean;
+          spmPre?: boolean;
+          resources?: boolean;
+        };
+        consentCalls: string[];
+        stampedDraft: {
+          context?: { attribution?: Record<string, unknown> };
+          properties?: Record<string, unknown>;
+        } | null;
+        blockedDraft: unknown;
       };
     };
 
@@ -1297,6 +1407,24 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-source'], 'reddit');
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-medium'], 'post');
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-scope'], 'session');
+    assert.equal(transient.lensGuard.app, 'opentv');
+    assert.equal(transient.lensGuard.fallbackSession, false);
+    assert.equal(transient.lensGuard.autoPageHideFlush, false);
+    assert.equal(transient.lensGuard.trackerPluginName, 'tracert-sync-mock');
+    assert.equal(transient.lensGuard.spmA, 9);
+    assert.equal(transient.lensGuard.autoClick, false);
+    assert.equal(transient.lensGuard.autoExpo, false);
+    assert.equal(transient.lensGuard.autoSubmit, false);
+    assert.equal(transient.lensGuard.autoChange, false);
+    assert.equal(transient.lensGuard.autoDeadClick, false);
+    assert.equal(transient.lensGuard.spmPre, false);
+    assert.equal(transient.lensGuard.resources, false);
+    assert.deepEqual(transient.consentCalls, ['denied']);
+    assert.equal(transient.stampedDraft?.properties?.utm_source, 'reddit');
+    assert.equal(transient.stampedDraft?.properties?.first_utm_source, 'transient_ph');
+    assert.equal(transient.stampedDraft?.properties?.prompt, undefined);
+    assert.equal(transient.stampedDraft?.context?.attribution?.utm_source, 'reddit');
+    assert.equal(transient.blockedDraft, null);
 
     const explicitOptOut = await runWebTrackingScenario(true);
     assert.equal(explicitOptOut.firstTouch, null);
@@ -1353,9 +1481,13 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         const unconfStorage = await unconfPage.evaluate(() => ({
           firstTouch: window.localStorage.getItem('opentv.tracking.first_touch'),
           sessionUtm: window.sessionStorage.getItem('opentv.tracking.session_utm'),
+          lensFallbackSession: window.sessionStorage.getItem('lens.fallback.session.v1'),
+          lensFallbackAnon: window.sessionStorage.getItem('lens.fallback.anonymous.v1'),
         }));
         assert.equal(unconfStorage.firstTouch, null, 'Unconfigured mode must not write first_touch');
         assert.equal(unconfStorage.sessionUtm, null, 'Unconfigured mode must not write session_utm');
+        assert.equal(unconfStorage.lensFallbackSession, null, 'Unconfigured mode must not write Lens fallback session');
+        assert.equal(unconfStorage.lensFallbackAnon, null, 'Unconfigured mode must not write Lens fallback anonymous');
 
         await unconfPage.click('[data-testid="sidebar-pricing-btn"]');
         await unconfPage.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
@@ -1409,6 +1541,12 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       page.on('pageerror', (err) => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
       });
+
+      // Always exercise the setup gate independently of the host's local credentials.
+      t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
+      t.mock.method(handle.providers, 'listProviders', async () => [
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+      ]);
 
       // 1. First arrival with inbound UTM params persists first_touch & session_utm and stamps page_view
       await page.goto(
@@ -1575,9 +1713,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 4. Close PricingModal via Escape and create a project in the same SPA session
       await page.keyboard.press('Escape');
-      await page.click('[data-testid="nav-home"]');
-      await page.waitForSelector('[data-testid="new-canvas-card"]', { timeout: 10_000 });
-      await page.click('[data-testid="new-canvas-card"]');
+      await page.click('[data-testid="nav-projects"]');
+      await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
+      await page.click('[data-testid="projects-new-btn"]');
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
       await handle.tracker.flush(3000);
 
@@ -1607,6 +1745,29 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(correlatedWork.properties?.first_utm_source, 'xcom');
       assert.equal(correlatedWork.properties?.first_utm_campaign, 'launch_20261216');
+      assert.equal(
+        collector.events.some((e) => e.event === 'element_click' || e.event === 'page_resource'),
+        false,
+        'Lens wildcard autoClick and page_resource streaming must stay disabled',
+      );
+
+      // The setup modal emits once per intent, without any pending node data.
+      const setupClicks = () => collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'overlay' &&
+        e.properties?.element === 'open_modal' && e.properties?.modal_kind === 'provider-setup',
+      );
+      await page.waitForSelector('.otv-empty-card', { visible: true });
+      await page.click('.otv-empty-card:nth-child(2)');
+      await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+      await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
+      await page.click('[data-testid="dock-run-btn"]');
+      await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
+      await page.keyboard.press('Escape');
+      await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
+      await page.waitForSelector('[data-testid="provider-setup-modal"]');
+      await waitForCondition(() => setupClicks().length >= 2, 10_000);
+      assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
+      assert.doesNotMatch(JSON.stringify(setupClicks()), /private-gate-prompt/);
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });

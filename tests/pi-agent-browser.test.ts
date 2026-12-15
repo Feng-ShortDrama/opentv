@@ -98,7 +98,6 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   });
   await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.click('[data-testid="home-settings"]');
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'remove');
@@ -110,11 +109,11 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   };
   const visible = (text: string) => page.waitForFunction((s) => document.body.innerText.includes(s), {}, text);
   await visible('Delete Canvas Node');
-  await click('Cancel', 'confirm');
+  await click('Deny', 'approve');
   await visible('Tool result received');
   await page.type('.otv-agent-composer textarea', 'hold');
   await page.keyboard.press('Enter');
   await visible('Waiting for stop');
-  await click('Stop', 'abort');
+  await click('Stop', 'stop');
   await visible('Generation stopped.');
 });

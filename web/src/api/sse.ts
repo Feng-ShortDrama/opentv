@@ -29,12 +29,11 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       'assets:updated',
       'node:updated',
       'job:progress',
-      'agent:thinking',
-      'agent:confirm',
       'agent:delta',
       'agent:tool',
       'agent:done',
       'agent:error',
+      'agent:session',
     ];
 
     for (const type of eventTypes) {

@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TracertNode, type FlushResult } from '@powerformer/tracert/node';
+import { TracertNode, type FlushResult } from '@powerformer/lens/plugins/tracert/node';
 import packageJson from '../package.json' with { type: 'json' };
 import defaultTrackingConfig from '../shared/tracking-config.json' with { type: 'json' };
 import { REPO_ROOT } from './paths.ts';

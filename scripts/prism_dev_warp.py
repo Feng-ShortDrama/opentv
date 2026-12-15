@@ -2,10 +2,6 @@
 """HTTPS client for Prism CMS machine API and dev channels over generic Warp rules.
 
 Uses only the Python standard library so CI runners need zero extra packages.
-All Warp rules are version-agnostic and resource-agnostic:
-  - OPENTV_PRISM_MACHINE_WARP_URL  -> https://prism.powerformer.net
-  - OPENTV_PRISM_CHANNELS_WARP_URL -> https://r.powerformer.net
-  - OPENTV_PRISM_FILES_WARP_URL    -> https://r-internal.powerformer.net
 """
 
 from __future__ import annotations
@@ -41,10 +37,7 @@ class PrismWarpConfig:
     machine_warp_token: str
     channels_warp_url: str
     channels_warp_token: str
-    files_warp_url: str
-    files_warp_token: str
     dev_channel_url: str
-    internal_origin: str
 
     @classmethod
     def from_env(cls) -> "PrismWarpConfig":
@@ -58,7 +51,8 @@ class PrismWarpConfig:
             val = (os.environ.get(name) or "").strip()
             return val if val else default
 
-        def validate_warp_url(name: str, val: str) -> str:
+        def require_https_url(name: str) -> str:
+            val = require(name)
             parsed = urllib.parse.urlparse(val)
             if parsed.scheme != "https" or not parsed.netloc:
                 raise PrismWarpError(f"{name} must be a valid https:// URL")
@@ -70,23 +64,11 @@ class PrismWarpConfig:
             workspace_id=require("OPENTV_PRISM_WORKSPACE"),
             resource_id=resource_id,
             folder=optional("OPENTV_PRISM_FOLDER", "opentv-templates"),
-            machine_warp_url=validate_warp_url("OPENTV_PRISM_MACHINE_WARP_URL", require("OPENTV_PRISM_MACHINE_WARP_URL")),
+            machine_warp_url=require_https_url("OPENTV_PRISM_MACHINE_WARP_URL"),
             machine_warp_token=require("OPENTV_PRISM_MACHINE_WARP_TOKEN"),
-            channels_warp_url=validate_warp_url("OPENTV_PRISM_CHANNELS_WARP_URL", require("OPENTV_PRISM_CHANNELS_WARP_URL")),
+            channels_warp_url=require_https_url("OPENTV_PRISM_CHANNELS_WARP_URL"),
             channels_warp_token=require("OPENTV_PRISM_CHANNELS_WARP_TOKEN"),
-            files_warp_url=validate_warp_url(
-                "OPENTV_PRISM_FILES_WARP_URL",
-                optional("OPENTV_PRISM_FILES_WARP_URL", "https://warp.powerformer.com/w/prism-dev-files"),
-            ),
-            files_warp_token=(os.environ.get("OPENTV_PRISM_FILES_WARP_TOKEN") or "").strip(),
-            dev_channel_url=optional(
-                "OPENTV_PRISM_DEV_CHANNEL_URL",
-                f"https://r.powerformer.net/resources/{resource_id}/channels/default/main.json",
-            ),
-            internal_origin=optional(
-                "OPENTV_PRISM_INTERNAL_ORIGIN",
-                "https://r-internal.powerformer.net",
-            ).rstrip("/"),
+            dev_channel_url=require_https_url("OPENTV_PRISM_DEV_CHANNEL_URL"),
         )
 
 
