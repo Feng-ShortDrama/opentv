@@ -343,6 +343,11 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await send('messages', { content: 'delete' })).status, 200);
     assert.equal(await exists(), false);
     assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 1);
+    const other = next('agent:confirm');
+    const isolated = post('messages', { content: 'delete' });
+    const { payload } = await other;
+    await post('confirm', { requestId: payload?.requestId, approved: false });
+    assert.equal((await isolated).status, 200);
   });
 
   await t.test('an import rejection is a client error and slash commands continue normally', async () => {
@@ -668,6 +673,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await select('director')).source.id, 'opentv-vela');
     await assert.rejects(select(agentProviderModelId('atlascloud', 'atlas-text')), { code: 'model_unavailable' });
     offline.mock.restore();
+    const controller = new AbortController();
+    t.mock.method(handle.providers, 'listModels', async () => {
+      controller.abort();
+      throw Error('cancelled');
+    });
+    await assert.rejects(selectAgentModel(handle.providers, 'director', controller.signal), { name: 'AbortError' });
     const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
     await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
     assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));

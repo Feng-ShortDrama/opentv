@@ -50,7 +50,7 @@ test('embedded H3 readiness is read-only in every mode, including forged setup a
   assert.doesNotMatch(status.description, /start|install/i);
   const external = OPENTV_MCP_TOOL_MAP.get(status.name)!;
   assert.ok(Object.hasOwn(external.inputShape, 'action'));
-  const handler = t.mock.method(external, 'handler', async () => ({ available: false }));
+  const handler = t.mock.method(external, 'handler', async (_args: Record<string, unknown>) => ({ available: false }));
   for (const mode of ['auto', 'plan', 'canvas-only'] as const) {
     for (const askBeforeExecution of [true, false]) {
       const result = await status.execute({ action: 'start', mirror: 'cn', engine: 'h3c', refresh: true },
