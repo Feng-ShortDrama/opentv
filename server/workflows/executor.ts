@@ -31,6 +31,7 @@ import type {
   ScriptShot,
   WorkflowJob,
 } from '../../shared/types.ts';
+import { OpenDesignMediaError } from '../providers/opendesign.ts';
 import { emitEvent } from '../events.ts';
 import {
   buildSrtFromShots,
@@ -382,6 +383,7 @@ export class WorkflowExecutor {
             ...incoming.data,
             status: recoveredStatus,
             errorMessage: prev.data.errorMessage,
+            errorCode: prev.data.errorCode,
             lastJobId: prev.data.lastJobId,
             ...(prev.data.outputAssets !== undefined ? { outputAssets: prev.data.outputAssets } : {}),
             ...(prev.data.outputText !== undefined ? { outputText: prev.data.outputText } : {}),
@@ -486,6 +488,7 @@ export class WorkflowExecutor {
           data: {
             ...existing.data,
             status,
+            errorCode: undefined,
             ...extra,
           },
         };
@@ -1587,6 +1590,9 @@ export class WorkflowExecutor {
         isCancelled ? 'idle' : 'error',
         {
           errorMessage: isCancelled ? undefined : msg,
+          errorCode: !isCancelled && error instanceof OpenDesignMediaError
+            ? error.billing?.code ?? (error.authExpired ? 'auth_expired' : undefined)
+            : undefined,
           lastDurationMs: Date.now() - startMs,
           stale: false,
           staleReason: undefined,
