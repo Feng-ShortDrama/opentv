@@ -363,17 +363,24 @@ export async function startTurn(
 function openAgentSetup(
   store: StoreApi<AppState>,
   signal: AbortSignal,
-  pendingAction: Extract<ProviderSetupPendingAction, { kind: 'agent-message' }>,
+  pendingAction: Omit<Extract<ProviderSetupPendingAction, { kind: 'agent-message' }>, 'rememberSession'>,
 ) {
-  const modal = { kind: 'provider-setup', pendingAction } as const;
+  // The continuation outlives the mounted modal, including after a rejected turn.
+  let modal = { kind: 'provider-setup', pendingAction: { ...pendingAction, rememberSession } } as const;
+  function rememberSession(sessionId: string) {
+    if (store.getState().modal !== modal || modal.pendingAction.sessionId === sessionId) return;
+    modal = { ...modal, pendingAction: { ...modal.pendingAction, sessionId } };
+    store.setState({ modal });
+  }
   store.setState({ modal });
   const unsubscribe = store.subscribe((state, previous) => {
     if (state.modal === modal || state.route === 'settings') return;
-    cleanup();
     if (previous.route === 'settings' && state.route === 'workspace' &&
         state.activeProjectId === pendingAction.projectId && state.activeCanvasId === pendingAction.canvasId) {
       store.setState({ modal });
+      return;
     }
+    cleanup();
   });
   function cleanup() {
     unsubscribe();

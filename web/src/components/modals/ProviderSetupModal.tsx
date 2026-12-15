@@ -37,6 +37,7 @@ export type ProviderSetupPendingAction =
       projectId: string;
       canvasId: string;
       sessionId?: string;
+      rememberSession: (sessionId: string) => void;
       draft: SetupDraft;
       agentId: string;
       onAccepted?: () => void;
@@ -68,10 +69,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
-  const [retry, setRetry] = useState<SetupLocation>();
+  const [homeRetry, setHomeRetry] = useState<SetupLocation>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
   const modelsStatus = useAppStore(s => s.modelsStatus);
-  const location = retry ?? (replay?.kind === 'agent-message' ? replay : undefined);
+  const location = replay?.kind === 'agent-message' ? replay : homeRetry;
   const modelId = useAppStore(s => replay && setupModelId(s, replay, location));
   const changed = modelId === null;
   const failedModels = !!replay && modelsStatus === 'error';
@@ -177,7 +178,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
-        setRetry(destination);
+        setHomeRetry(destination);
       }
       const { projectId, canvasId } = destination;
       const state = useAppStore.getState();
@@ -194,7 +195,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
         return;
       }
-      setRetry({ projectId, canvasId, sessionId: target.session.id });
+      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id });
+      else pendingAction.rememberSession(target.session.id);
       if (!await startAgentTurn(projectId, target.session.id, draft)) return;
       pendingAction.onAccepted?.();
       closeModal();

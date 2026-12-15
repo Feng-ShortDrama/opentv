@@ -402,6 +402,18 @@ test('first stage messages and setup replay persist the actual session destinati
             await page.waitForSelector(confirm + ':enabled');
             assert.equal(await draft(), panel ? '@node:stage Build stage' : 'Build stage');
             assert.equal(sent.length, before);
+            if (scenario === 'setup-retry') {
+              // Settings unmounts the modal. Repeated detours must keep the same retry destination.
+              for (let visit = 0; visit < 2; visit++) {
+                await page.keyboard.down('Control');
+                await page.keyboard.press(',');
+                await page.keyboard.up('Control');
+                await page.waitForSelector('[data-testid="settings-modal"]');
+                await page.keyboard.press('Escape');
+                await page.waitForSelector(stage);
+                await page.waitForSelector(confirm + ':enabled');
+              }
+            }
             if (scenario === 'setup-deleted') {
               const [retry] = await sessions();
               assert.ok(await runtime.deleteSession(project.id, retry.id));
