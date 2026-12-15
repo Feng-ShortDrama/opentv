@@ -76,10 +76,12 @@ Portable ZIPs store each conversation once in `sessions/<sessionId>.json`. The r
 
 - `GET /api/health` — Server status, version, ffmpeg/ffprobe availability.
 - `GET /api/events` — Server-Sent Events stream (`canvas:updated`, `node:updated`, `job:progress`, `assets:updated`, `agent:delta`, `agent:tool`, `agent:done`).
-- `GET/POST /api/projects`, `POST /api/projects/link`, `POST /api/projects/import`, `GET /api/projects/:id/export`.
+- `GET/POST /api/projects`, `POST /api/projects/link`, `POST /api/projects/import`, `POST /api/projects/:id/export`.
 - `GET/POST/PUT/DELETE /api/projects/:id/canvases[/:cid]`.
 - `GET/POST /api/projects/:id/assets`, `GET /api/projects/:id/assets/file?path=...` (with Range support).
 - `POST /api/projects/:id/canvases/:cid/run` & `POST /api/projects/:id/canvases/:cid/nodes/:nid/run` & `POST /api/projects/:id/canvases/:cid/stitch`.
 - `GET/POST /api/providers`, `POST /api/providers/:id/test`, `GET /api/models`, `GET /api/account/status`, `POST /api/account/login`.
 - `GET /api/agents`, `GET/POST /api/projects/:id/agent/sessions`, `POST /api/projects/:id/agent/sessions/:sid/messages`.
 - `GET /api/mcp/config` & `POST /mcp` (Streamable HTTP JSON-RPC 2.0).
+
+Long operations such as project import/export, asset upload, canvas and node runs, stitching, and agent messages return HTTP 202 with `{ jobId, job }`. Poll `GET /api/jobs/:jobId?projectId=:id` using the returned `job.projectId` (including for imports) and read `result` on completion. For exports, fetch `result.downloadUrl` to download the ZIP. Callers that need the final response directly can append `?wait=1` to the operation URL, for example `GET /api/projects/:id/export?wait=1` for the ZIP.
