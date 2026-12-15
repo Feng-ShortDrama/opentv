@@ -1,11 +1,53 @@
+import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
 import type { AppEvent } from '@shared/types';
 
-// EventSource opens immediately and retries automatically. During reauthentication
-// keep the same subscription interface without starting a network connection.
-export function openApiEvents(): Pick<EventSource, 'readyState' | 'close' | 'addEventListener' | 'onmessage' | 'onerror'> {
-  if (canOpenEvents()) return new EventSource(apiUrl('/events'));
-  return { readyState: EventSource.CLOSED, close() {}, addEventListener() {}, onmessage: null, onerror: null };
+type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
+
+export function openApiEvents(): ApiEvents {
+  if (!canOpenEvents()) {
+    return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
+  }
+  if (!isApiMounted()) return new EventSource(apiUrl('/events'));
+
+  // Native EventSource cannot use the shell's fetch or surface an HTTP status.
+  const controller = new AbortController();
+  const { signal } = controller;
+  const source = Object.assign(new EventTarget(), {
+    readyState: EventSource.CONNECTING as number,
+    close() {
+      source.readyState = EventSource.CLOSED;
+      controller.abort();
+    },
+  });
+
+  async function readStream() {
+    const response = await apiFetch('/events', {
+      headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal,
+    });
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel();
+      return;
+    }
+    if (signal.aborted) return;
+    source.readyState = EventSource.OPEN;
+    await response.body
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(new EventSourceParserStream())
+      .pipeTo(new WritableStream({
+        write({ event, data }) {
+          if (!signal.aborted) source.dispatchEvent(new MessageEvent(event || 'message', { data }));
+        },
+      }), { signal });
+  }
+
+  // EOF and network failures use the same reconnect policy. Closing a stream
+  // during an account change or unmount must never schedule another attempt.
+  const disconnected = () => {
+    if (!signal.aborted) source.dispatchEvent(new Event('error'));
+  };
+  void readStream().then(disconnected, disconnected);
+  return source;
 }
 
 export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void {
@@ -13,25 +55,6 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
   let closed = false;
   let reconnectTimer: number | null = null;
   let failures = 0;
-  let probe: AbortController | undefined;
-
-  // EventSource hides HTTP status. Occasionally check the same gateway route
-  // with the shell transport and close the diagnostic stream after its headers.
-  const checkSession = async () => {
-    const controller = new AbortController();
-    probe = controller;
-    try {
-      const response = await apiFetch('/events', {
-        headers: { Accept: 'text/event-stream' },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-      });
-      await response.body?.cancel();
-    } catch {
-      // A network failure leaves the normal reconnect timer in control.
-    } finally {
-      if (probe === controller) probe = undefined;
-    }
-  };
 
   const connect = () => {
     if (closed) return;
@@ -51,9 +74,8 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       }
     };
 
-    source.onmessage = (evt) => handleRaw(evt.data);
-
-    const eventTypes: AppEvent['type'][] = [
+    const eventTypes: (AppEvent['type'] | 'message')[] = [
+      'message',
       'connected',
       'project:updated',
       'canvas:updated',
@@ -74,7 +96,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       });
     }
 
-    source.onerror = () => {
+    source.addEventListener('error', () => {
       if (current !== source) return;
       source?.close();
       source = null;
@@ -85,19 +107,16 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
           const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
           delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
           failures++;
-          if (failures % 3 === 0 && !probe) void checkSession();
         }
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           connect();
         }, delay);
       }
-    };
+    });
   };
 
   const disconnect = () => {
-    probe?.abort();
-    probe = undefined;
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;

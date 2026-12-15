@@ -42,7 +42,8 @@ async function clientFixture(t: TestContext) {
     static CLOSED = 2;
     url: string;
     closed = false;
-    onerror?: () => void;
+    static OPEN = 1;
+    static CONNECTING = 0;
     constructor(url: string) { super(); this.url = url; sources.push(this); }
     close() { this.closed = true; }
   }
@@ -60,6 +61,11 @@ async function clientFixture(t: TestContext) {
     });
   }
 
+  const hostedStreams: AbortSignal[] = [];
+  function stream(signal: AbortSignal) {
+    hostedStreams.push(signal);
+    return new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } });
+  }
   let accountChanged: (account: { state: string; guestMode?: boolean }) => void;
   const session = {
     on(event: string, listener: typeof accountChanged) {
@@ -73,7 +79,7 @@ async function clientFixture(t: TestContext) {
   return {
     api, mountApi, apiFetch, apiUrl, subscribeEvents, openApiEvents, session,
     change: (account: Parameters<typeof accountChanged>[0]) => accountChanged(account),
-    timers, tick, sources, window,
+    timers, tick, sources, window, hostedStreams, stream,
   };
 }
 
@@ -109,12 +115,17 @@ test('standalone and mounted clients share routes and receive their own asset UR
     return { prefix, read };
   }));
 
+  let streamUrl = '';
   let prefix = '/api';
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.ok(url.startsWith(prefix + '/'), url);
     const hosted = prefix === '/api/opentv';
     assert.equal(new Headers(init.headers).get('x-od-release'), hosted ? release : null);
     if (hosted) assert.equal(init.mode, 'same-origin');
+    if (url.endsWith('/events')) {
+      assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream');
+      streamUrl = url;
+    }
     if (url.endsWith('/messages')) {
       assert.equal(url, prefix + '/projects/p/agent/sessions/a%20b/messages');
       return Response.json({ session: {} });
@@ -129,11 +140,16 @@ test('standalone and mounted clients share routes and receive their own asset UR
         assert.equal(apiUrl(base + suffix), prefix + suffix);
       }
     }
-    const stop = subscribeEvents(() => {});
-    assert.equal(sources.at(-1)!.url, prefix + '/events');
-    if (!unmount) {
+    const events: string[] = [];
+    const stop = subscribeEvents((event: { type: string }) => events.push(event.type));
+    if (unmount) {
+      await flush();
+      assert.equal(streamUrl, prefix + '/events');
+      assert.deepEqual(events, ['connected']);
+    } else {
+      assert.equal(sources.at(-1)!.url, prefix + '/events');
       for (let i = 0; i < 4; i++) {
-        sources.at(-1)!.onerror!();
+        sources.at(-1)!.dispatchEvent(new Event('error'));
         assert.equal(tick(), 2500);
       }
     }
@@ -174,7 +190,7 @@ test('standalone and mounted clients share routes and receive their own asset UR
 });
 
 test('failed writes notify the shell once and keep SSE alive without an account change', async (t) => {
-  const { api, mountApi, subscribeEvents, sources, session } = await clientFixture(t);
+  const { api, mountApi, subscribeEvents, hostedStreams, stream, session } = await clientFixture(t);
   const failures: unknown[] = [];
   let calls = 0;
   let outcome = 'unhandled';
@@ -192,7 +208,8 @@ test('failed writes notify the shell once and keep SSE alive without an account 
         return { ok: true, data };
       },
     },
-    async fetch() {
+    async fetch(url: string, init: RequestInit) {
+      if (url === '/api/opentv/events') return stream(init.signal!);
       calls++;
       if (outcome === 'unavailable') return Response.json({ error: { code: 'auth_unavailable' } }, { status: 503 });
       if (outcome === 'uppercase') return Response.json({ code: 'AUTH_UNAVAILABLE' }, { status: 503 });
@@ -207,8 +224,8 @@ test('failed writes notify the shell once and keep SSE alive without an account 
     await assert.rejects(api.createProject({ name: 'Never replay' }), { status });
     await flush();
     assert.deepEqual(failures.at(-1), { status, code });
-    assert.equal(sources.length, 1);
-    assert.equal(sources[0].closed, false);
+    assert.equal(hostedStreams.length, 1);
+    assert.equal(hostedStreams[0].aborted, false);
   }
   assert.equal(calls, 7);
   assert.equal(failures.length, 7);
@@ -216,49 +233,63 @@ test('failed writes notify the shell once and keep SSE alive without an account 
 });
 
 test('login state gates initial connections and stale shell replies cannot stop a new account', async (t) => {
-  const { mountApi, subscribeEvents, sources, session, change, apiFetch, openApiEvents } = await clientFixture(t);
+  const { mountApi, subscribeEvents, hostedStreams, stream, session, change, apiFetch, openApiEvents } = await clientFixture(t);
   for (const account of [{ state: 'reauth-required' }, { state: 'signed-out', guestMode: false }]) {
-    const dispose = mountApi({ manifest, sdk: { session }, account });
+    const dispose = mountApi({ manifest, sdk: { session, fetch: (_url: string, init: RequestInit) => stream(init.signal!) }, account });
     subscribeEvents(() => {});
     assert.equal(openApiEvents().readyState, 2);
-    assert.equal(sources.length, 0);
+    assert.equal(hostedStreams.length, 0);
     dispose();
   }
 
   const pending = Promise.withResolvers<unknown>();
   const sdk = {
     session: { ...session, getAccount: () => pending.promise },
-    fetch: async () => Response.json({}, { status: 401 }),
+    fetch: async (url: string, init: RequestInit) => url === '/api/opentv/events'
+      ? stream(init.signal!) : Response.json({}, { status: 401 }),
   };
   const dispose = mountApi({ manifest, sdk, account: { state: 'signed-out', guestMode: true } });
   subscribeEvents(() => {});
-  assert.equal(sources.length, 1);
+  assert.equal(hostedStreams.length, 1);
   await apiFetch('/projects');
   await flush();
   change({ state: 'signed-in' });
-  assert.equal(sources[0].closed, true);
+  assert.equal(hostedStreams[0].aborted, true);
   pending.resolve({ ok: true, data: { state: 'reauth-required' } });
   await flush();
-  assert.equal(sources.length, 2);
-  assert.equal(sources[1].closed, false);
+  assert.equal(hostedStreams.length, 2);
+  assert.equal(hostedStreams[1].aborted, false);
   dispose();
 });
 
-test('hosted SSE backs off, probes idle failures and clears timers and listeners on teardown', async (t) => {
-  const { mountApi, subscribeEvents, sources, session, change, apiFetch, openApiEvents, timers, tick, window } =
+test('hosted SSE reports HTTP failures, backs off and clears timers and listeners on teardown', async (t) => {
+  const { mountApi, subscribeEvents, session, change, apiFetch, openApiEvents, timers, tick, window } =
     await clientFixture(t);
-  let probes = 0;
-  let reports = 0;
+  let status = 502;
+  const reports: unknown[] = [];
   const sdk = {
     session: {
       ...session,
-      async reportAuthFailure() { reports++; return { ok: true, data: { handled: true } }; },
+      async reportAuthFailure(failure: unknown) {
+        reports.push(failure);
+        return { ok: true, data: { handled: true } };
+      },
       async getAccount() { return { ok: true, data: { state: 'reauth-required' } }; },
     },
     async fetch(url: string, { signal }: RequestInit) {
       if (url === '/api/opentv/events') {
-        probes++;
-        return probes === 1 ? Response.json({}, { status: 502 }) : Response.json({}, { status: 401 });
+        if (status === 200) {
+          const data = new TextEncoder().encode('event: connected\ndata: {"type":"connected","value":"测试"}\n\n');
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(data.slice(0, -7));
+              controller.enqueue(data.slice(-7));
+              controller.close();
+            },
+          }), { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        if (status === 503) return Response.json({ code: 'auth_unavailable' }, { status });
+        return Response.json({}, { status });
       }
       return new Promise<Response>((_, reject) => {
         signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
@@ -266,29 +297,30 @@ test('hosted SSE backs off, probes idle failures and clears timers and listeners
     },
   };
   const dispose = mountApi({ manifest, sdk });
-  const stop = subscribeEvents(() => {});
-  const fail = () => sources.at(-1)!.onerror!();
+  const messages: string[] = [];
+  const stop = subscribeEvents((event: { value: string }) => messages.push(event.value));
   for (const lower of [2500, 5000, 10_000, 20_000, 24_000]) {
-    fail();
     await flush();
+    if (lower === 24_000) status = 200;
     const delay = tick();
     assert.ok(delay >= lower && delay <= Math.min(30_000, lower * 1.25));
   }
-  sources.at(-1)!.dispatchEvent(new MessageEvent('connected', { data: '{"type":"connected"}' }));
-  fail();
-  assert.ok(tick() <= 3125);
-  fail();
-  tick();
-  fail();
   await flush();
-  assert.equal(probes, 2);
-  assert.equal(reports, 1);
+  assert.deepEqual(messages, ['测试']);
+  status = 503;
+  assert.ok(tick() <= 3125);
+  await flush();
+  status = 401;
+  tick();
+  await flush();
+  assert.deepEqual(reports, [{ status: 503, code: 'auth_unavailable' }, { status: 401 }]);
   assert.equal(timers.size, 0);
   assert.equal(openApiEvents().readyState, 2);
+  status = 502;
   change({ state: 'signed-in' });
-  fail();
+  await flush();
   assert.ok(tick() <= 3125);
-  fail();
+  await flush();
   assert.equal(timers.size, 1);
   change({ state: 'reauth-required' });
   assert.equal(timers.size, 0);
@@ -296,7 +328,7 @@ test('hosted SSE backs off, probes idle failures and clears timers and listeners
   change({ state: 'signed-in' });
   await assert.rejects(pending, { name: 'AbortError' });
   const next = apiFetch('/projects');
-  fail();
+  await flush();
   assert.equal(timers.size, 1);
   dispose();
   await assert.rejects(next, { name: 'AbortError' });
