@@ -1,0 +1,178 @@
+import type {
+  CapabilityId, HostInvokeResult, UniversalHostBridge,
+} from '@opendesignai/contracts';
+import type { ShellSdk } from '@opendesignai/shell-sdk';
+
+export type ClientPlatform = 'darwin' | 'win32' | 'linux';
+type Theme = 'dark' | 'light';
+type SelectFolder = () => Promise<string | null>;
+type OpenResult = { ok: boolean; error?: string };
+
+interface Preload {
+  platform?: ClientPlatform;
+  insetLeft?: number;
+  selectFolder?: SelectFolder;
+  getAppInfo?: () => Promise<unknown>;
+  openPath?: (path: string) => Promise<OpenResult>;
+  windowMinimize?: () => Promise<void>;
+  windowToggleMaximize?: () => Promise<void>;
+  windowClose?: () => Promise<void>;
+  setTheme?: (theme: Theme) => Promise<void>;
+  openExternal?: (url: string) => Promise<OpenResult>;
+  subscribeMenuActions?: (callback: (action: string) => void) => () => void;
+}
+
+interface HostWindow {
+  __OPENTV_DESKTOP__?: Preload;
+  opentvDesktop?: { selectFolder?: SelectFolder };
+  navigator?: Pick<Navigator, 'platform' | 'userAgent'>;
+}
+
+// Local extensions. The platform's chrome@1 does not define desktop IPC methods.
+export const folder = 'opentv.folder@1';
+export const external = 'opentv.external@1';
+export const nativeTheme = 'opentv.theme@1';
+export const menu = 'opentv.menu@1';
+export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
+export const projectShortcuts = 'opentv.projectShortcuts@1';
+export const appInfo = 'opentv.appInfo@1';
+export const localPath = 'opentv.path@1';
+export const windowControls = 'opentv.window@1';
+export const titleBar = 'opentv.titleBar@1';
+
+export interface ProductHost extends UniversalHostBridge {
+  available: ShellSdk['available'];
+  platform: ClientPlatform;
+  surface: 'web' | 'desktop';
+  insets?: { paddingLeft?: number; paddingRight?: number };
+}
+
+function clientPlatform(nav?: HostWindow['navigator']): ClientPlatform {
+  const raw = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`.toLowerCase();
+  if (raw.includes('mac')) return 'darwin';
+  if (raw.includes('win')) return 'win32';
+  return 'linux';
+}
+
+const noop = () => {};
+type Handler = (params: Record<string, unknown>) => Promise<HostInvokeResult> | HostInvokeResult;
+interface Provider {
+  id: CapabilityId;
+  methods: Record<string, Handler>;
+  events?: string[];
+}
+const invalid = { ok: false, error: { code: 'INVALID_PARAMS', message: 'Invalid host parameters' } } as const;
+const hostOk = (data: unknown): HostInvokeResult => ({ ok: true, data });
+
+export function createStandaloneHost(win?: HostWindow): ProductHost {
+  const desktop = win?.__OPENTV_DESKTOP__;
+  const select = desktop?.selectFolder ?? win?.opentvDesktop?.selectFolder;
+  const platform = desktop?.platform ?? clientPlatform(win?.navigator);
+  const insets = desktop
+    ? desktop.platform === 'win32' ? { paddingRight: 138 } : { paddingLeft: desktop.insetLeft ?? 76 }
+    : undefined;
+
+  const providers: Provider[] = [];
+  // Electron calls flushCanvasSaves before showing its native discard dialog.
+  if (desktop) providers.push({ id: nativeCanvasFlush, methods: {} });
+  // These shells delegate Ctrl+N/O to the renderer so it can check focus and overlays.
+  if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
+    providers.push({ id: projectShortcuts, methods: {} });
+  }
+  const { getAppInfo, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
+  if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
+  if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
+  if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
+  if (typeof setTheme === 'function') {
+    providers.push({
+      id: nativeTheme,
+      methods: {
+        async setTheme({ theme }) {
+          if (theme !== 'dark' && theme !== 'light') return invalid;
+          await setTheme(theme);
+          return hostOk(null);
+        },
+      },
+    });
+  }
+  if (typeof openExternal === 'function') {
+    providers.push({
+      id: external,
+      methods: { openExternal: async ({ url }) => typeof url === 'string' ? hostOk(await openExternal(url)) : invalid },
+    });
+  }
+  if (typeof openPath === 'function') {
+    providers.push({
+      id: localPath,
+      methods: { openPath: async ({ path }) => typeof path === 'string' ? hostOk(await openPath(path)) : invalid },
+    });
+  }
+  const controls: Record<string, Handler> = {};
+  for (const method of ['windowMinimize', 'windowToggleMaximize', 'windowClose'] as const) {
+    const run = desktop?.[method];
+    if (typeof run !== 'function') continue;
+    controls[method] = async () => {
+      await run();
+      return hostOk(null);
+    };
+  }
+  if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
+  if (typeof subscribeMenuActions === 'function') providers.push({ id: menu, methods: {}, events: ['action'] });
+
+  return {
+    platform, insets, surface: desktop ? 'desktop' : 'web',
+    info: async () => ({
+      // A legacy folder picker alone does not establish a desktop surface.
+      hostKind: desktop ? 'electron' : 'web',
+      // The standalone preload has no platform shell version.
+      shellVersion: '0.0.0', specVersion: '1', product: 'opentv',
+    }),
+    capabilities: async () => providers.map(({ id, methods, events }) => ({
+      name: id.split('@')[0], version: '1.0.0', status: 'available',
+      methods: Object.keys(methods), events: events?.slice() ?? [],
+    })),
+    available: id => providers.some(provider => provider.id === id),
+    async invoke<T>(id: string, method: string, params: Record<string, unknown> = {}): Promise<HostInvokeResult<T>> {
+      const provider = providers.find(provider => provider.id === id);
+      if (!provider || !Object.hasOwn(provider.methods, method)) {
+        return { ok: false, error: { code: 'UNSUPPORTED', message: 'Unavailable host method' } };
+      }
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return invalid;
+      try {
+        return await provider.methods[method](params) as HostInvokeResult<T>;
+      } catch {
+        return { ok: false, error: { code: 'EXEC_FAILED', message: 'Native call failed' } };
+      }
+    },
+    subscribe(id, event, callback) {
+      if (id !== menu || event !== 'action') return noop;
+      try {
+        return subscribeMenuActions?.(callback) ?? noop;
+      } catch {
+        return noop;
+      }
+    },
+  };
+}
+
+// The mounted entry can bind ctx.bridge here before importing the store (#47).
+// Never probe a shell's preload when an explicit product host is present.
+let current: ProductHost | undefined;
+
+export function getHost(): ProductHost {
+  if (!current) {
+    try {
+      current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);
+    } catch {
+      current = createStandaloneHost();
+    }
+  }
+  return current;
+}
+
+export function bindHost(host: ProductHost) {
+  current = host;
+  return () => {
+    if (current === host) current = undefined;
+  };
+}
