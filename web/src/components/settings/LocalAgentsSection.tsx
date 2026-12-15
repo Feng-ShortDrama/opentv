@@ -260,7 +260,7 @@ export function LocalAgentsSection() {
             <IconButton
               type="button"
               variant={onlyInstalled ? 'primary' : 'secondary'}
-              size="lg"
+              size="sm"
               title={isZh ? '仅显示已安装' : 'Show installed only'}
               aria-label={isZh ? '仅显示已安装' : 'Show installed only'}
               icon={<Filter size={13} aria-hidden="true" />}
@@ -275,7 +275,7 @@ export function LocalAgentsSection() {
             <IconButton
               type="button"
               variant="ghost"
-              size="sm"
+              size="xs"
               title={isZh ? '重新扫描' : 'Rescan'}
               aria-label={isZh ? '重新扫描' : 'Rescan'}
               icon={<RefreshCw size={12} aria-hidden="true" />}
@@ -313,7 +313,7 @@ export function LocalAgentsSection() {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             className="w-full"
             icon={<Plus size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
@@ -385,13 +385,13 @@ export function LocalAgentsSection() {
                     </label>
                   </div>
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
-                    <Button type="button" variant="secondary" size="lg" onClick={() => setCreating(false)}>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setCreating(false)}>
                       {isZh ? '取消' : 'Cancel'}
                     </Button>
                     <Button
                       type="button"
                       variant="primary"
-                      size="lg"
+                      size="sm"
                       onClick={() => void handleAddCustomAgent()}
                     >
                       {isZh ? '保存 Agent' : 'Save Agent'}
@@ -474,7 +474,7 @@ export function LocalAgentsSection() {
                           target="_blank"
                           rel="noreferrer"
                           data-odui-component="button"
-                          className={buttonClasses('secondary', buttonSizes.lg)}
+                          className={buttonClasses('secondary', buttonSizes.sm)}
                         >
                           <ExternalLink size={13} aria-hidden="true" />
                           <span>{isZh ? '官方指南' : 'Official guide'}</span>
@@ -483,7 +483,7 @@ export function LocalAgentsSection() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="lg"
+                        size="sm"
                         loading={refreshing}
                         icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                         onClick={() => void handleRefresh()}
@@ -542,7 +542,7 @@ export function LocalAgentsSection() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
                       icon={inspecting ? undefined : <RefreshCw size={13} aria-hidden="true" />}
@@ -553,7 +553,7 @@ export function LocalAgentsSection() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       loading={refreshing}
                       icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
@@ -563,7 +563,7 @@ export function LocalAgentsSection() {
                     <IconButton
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       title={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
                       aria-label={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
                       icon={<Plus size={14} aria-hidden="true" />}
@@ -592,7 +592,7 @@ export function LocalAgentsSection() {
                     <Button
                       type="button"
                       variant="primary"
-                      size="lg"
+                      size="sm"
                       onClick={() => void handleAddCustomModel()}
                     >
                       {isZh ? '添加' : 'Add'}
@@ -696,7 +696,7 @@ export function LocalAgentsSection() {
                   <Button
                     type="button"
                     variant="primary"
-                    size="lg"
+                    size="sm"
                     disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleSetDefault()}
                   >
@@ -705,7 +705,7 @@ export function LocalAgentsSection() {
                   <Button
                     type="button"
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     icon={<FolderOpen size={13} aria-hidden="true" />}
                     disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleUseInProject()}
@@ -718,7 +718,7 @@ export function LocalAgentsSection() {
                   <Button
                     type="button"
                     variant="danger"
-                    size="lg"
+                    size="sm"
                     icon={<Trash2 size={13} aria-hidden="true" />}
                     onClick={async () => {
                       await deleteCustomAgent(activeAgent.id);

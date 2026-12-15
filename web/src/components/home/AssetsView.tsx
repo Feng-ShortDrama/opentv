@@ -75,7 +75,7 @@ export function AssetsView() {
         <Button
           type="button"
           variant="secondary"
-          size="lg"
+          size="sm"
           icon={<RefreshCw size={14} aria-hidden="true" />}
           onClick={() => void refreshAllAssets()}
         >
