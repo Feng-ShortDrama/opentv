@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Film, X } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, Download, Film, Sparkles, X } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AssetItem, AssetRef } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { ProjectDownload } from '../ProjectDownload';
+import { isPaidMultimodalPlan } from '../../utils/monetization';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { exportPlan, exportSizes, fileStem } from './exportPlan';
 import './export-modal.css';
@@ -28,6 +30,7 @@ export function ExportModal() {
   const project = useAppStore(s => s.getActiveProject());
   const canvas = useAppStore(s => s.getActiveCanvas());
   const projectAssets = useAppStore(s => s.projectAssets);
+  const accountStatus = useAppStore(s => s.accountStatus);
   const stitchCanvas = useAppStore(s => s.stitchCanvas);
   const sync = useAppStore(s => s.syncState);
   const close = useAppStore(s => s.closeModal);
@@ -37,6 +40,23 @@ export function ExportModal() {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [result, setResult] = useState<AssetItem>();
+  const [upgradeDismissed, setUpgradeDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('opentv.firstExportUpgradeDismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const showFirstExportUpgrade =
+    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(accountStatus?.plan);
+  const dismissFirstExportUpgrade = () => {
+    setUpgradeDismissed(true);
+    try {
+      localStorage.setItem('opentv.firstExportUpgradeDismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Disabling the focused button can move focus to the document. Keep Escape
   // from dismissing an in-flight export through the global workspace shortcut.
@@ -135,6 +155,52 @@ export function ExportModal() {
                     data-testid="export-download" href={url(result)} download={local ? file : result.name}>
                     <Download size={14} /> {zh ? '下载 MP4' : 'Download MP4'}
                   </a>
+                  {showFirstExportUpgrade && (
+                    <div
+                      className="otv-card otv-card-pad"
+                      style={{
+                        marginTop: 'var(--od-space-10)',
+                        background: 'var(--otv-grad-banner)',
+                        borderColor: 'var(--otv-accent)',
+                        gap: 'var(--od-space-8)',
+                      }}
+                      data-testid="export-first-upgrade-card"
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                        <Sparkles size={14} style={{ color: 'var(--otv-cyan)', flexShrink: 0 }} aria-hidden="true" />
+                        <strong style={{ fontSize: 'var(--od-text-sm)' }}>
+                          {zh ? '首片已达成！批量做整集短剧更快' : 'First cut ready! Scale up your series'}
+                        </strong>
+                      </div>
+                      <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
+                        {zh
+                          ? '本地导出永久免费。升级 OpenDesign Plus 可免配密钥直连全套图/视/音模型，享更高并发队列。'
+                          : 'Local export stays free forever. Upgrade to OpenDesign Plus for zero-key multimodal models and higher concurrency.'}
+                      </span>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}>
+                        <AttributedOutboundLink
+                          targetKind="billing_plan"
+                          hookId="export_first_upgrade"
+                          area="export_modal"
+                          element="export_first_upgrade"
+                          recommendedPlan="plus"
+                          variant="primary"
+                          size="sm"
+                          icon={<ArrowUpRight size={12} aria-hidden="true" />}
+                        >
+                          <span>{zh ? '升级 Plus 解锁多模态' : 'Upgrade to Plus'}</span>
+                        </AttributedOutboundLink>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={dismissFirstExportUpgrade}
+                        >
+                          <span>{zh ? '不再提示' : 'Dismiss'}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
