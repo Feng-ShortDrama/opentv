@@ -20,7 +20,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
 const FAVORITES_KEY = 'opentv.agent.favorites.v1';
@@ -453,7 +454,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     : (isZh ? '暂无可用模型' : 'No models available')}
                 </div>
               ) : (
-                modelItems.map((item) => {
+                modelItems.map((item, index) => {
                   const restricted = browsingAgent.id === 'opentv-native' && unavailable.has(item.id);
                   const isCurrent = agentId === browsingAgent.id && modelId === item.id;
                   const isFav = favorites.some(
@@ -461,7 +462,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   );
                   return (
                     <div
-                      key={item.id}
+                      key={`${item.id}:${index}`}
                       className={`otv-picker-model-row ${isCurrent ? 'is-active' : ''}`}
                     >
                       <Button variant="plain"

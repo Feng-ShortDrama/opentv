@@ -131,11 +131,14 @@ async function storeFixture(t: TestContext) {
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
-  return { store, storage, timers, apiUrl, mountApi };
+  const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
+  const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
+  const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
 }
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
-  const { store, storage, timers, apiUrl } = await storeFixture(t);
+  const { store, storage, timers, apiUrl, BillingNotice } = await storeFixture(t);
   assert.equal(apiUrl(), standaloneApiPrefix);
   const calls: string[] = [];
   let models = [byok, cloud];
@@ -195,7 +198,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     ['insufficient_balance', 'https://example.org/', 'https://go.open-design.ai/', /Insufficient OpenDesign credits/],
   ] as const) {
     state().pushToast('request failed', 'error', { code, rechargeUrl: destination });
-    const notice = renderToStaticMarkup(state().toasts.at(-1).message);
+    const notice = renderToStaticMarkup(React.createElement(BillingNotice, { billing: state().toasts.at(-1).billing, zh: false }));
     assert.match(notice, label);
     assert.ok(notice.includes(`href="${expected}"`));
   }
@@ -243,8 +246,8 @@ test('account and catalog requests use the mounted product transport exactly onc
 });
 
 test('the agent hook resolves a restored session again when live providers replace presets', async (t) => {
-  const { store, storage } = await storeFixture(t);
-  const { useAppStore, useAgentTextModels } = store;
+  const { store, storage, useAgentTextModels } = await storeFixture(t);
+  const { useAppStore } = store;
   // SSR normally reads Zustand's immutable initial state. Read the live snapshot as the client does.
   t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
   function render(agentId: string, selected?: string, choice?: string) {
@@ -288,7 +291,8 @@ test('the agent hook resolves a restored session again when live providers repla
 });
 
 test('injected capabilities handle missing catalogs, events, errors, guest upgrades and disposal', async (t) => {
-  const { store, storage } = await storeFixture(t);
+  const { store, storage, BillingNotice, HostedBillingSummary } = await storeFixture(t);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
   const { setCapabilities, useAppStore, showPricing, showAccountAction } = store;
   const state = useAppStore.getState;
   let accountChanged!: (value: SessionAccount) => void;
@@ -297,6 +301,7 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   let disposed = 0;
   const off = () => { disposed++; };
   const modes: string[] = [];
+  const hooks: string[] = [];
   const host: Capabilities = {
     session: {
       getAccount: async () => ({ ok: true, data: { state: 'signed-out' } }),
@@ -304,7 +309,8 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
     },
     billing: {
       getSummary: async () => ({ ok: true, data: { available: false } }),
-      openUpgrade: async ({ mode }) => {
+      openUpgrade: async ({ mode, hookId }) => {
+        hooks.push(hookId);
         modes.push(mode);
         return mode === 'guest' ? { ok: true, data: { opened: false } }
           : { ok: false, error: { code: 'POLICY_DENIED', message: 'Denied' } };
@@ -325,13 +331,22 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   assert.equal(await state().loginOpenDesign(), true);
   assert.equal(state().accountStatus.signedIn, false);
   accountChanged({ state: 'signed-in', user: { id: 'fixture' } });
-  summaryChanged({ available: true, balance: '7' });
+  summaryChanged({ available: true, balance: '7', plan: 'pro' });
   await Promise.resolve();
   assert.equal(state().billing.balance, '7');
+  const summary = renderToStaticMarkup(React.createElement(HostedBillingSummary, { balanceTestId: 'test' }));
+  assert.match(summary, />Pro</);
+  assert.match(summary, />7</);
+  const notice = renderToStaticMarkup(React.createElement(BillingNotice, {
+    billing: { code: 'insufficient_balance', rechargeUrl: 'https://go.open-design.ai/' }, zh: false,
+  }));
+  assert.match(notice, /<button/);
+  assert.doesNotMatch(notice, /href=/);
   assert.equal(showAccountAction(state()), false);
-  state().openModal('pricing');
+  state().openModal('pricing', undefined, 'canvas_header_pricing');
   await Promise.resolve();
   assert.deepEqual(modes, ['guest', 'upgrade']);
+  assert.deepEqual(hooks, ['opentv_pricing', 'canvas_header_pricing']);
   assert.equal(state().toasts.at(-1).message, 'Denied');
   const catalog: ModelCatalog = {
     status: 'ready', defaults: { text: 'studio:b' },

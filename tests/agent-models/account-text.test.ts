@@ -672,11 +672,8 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.equal(state.chats, 2);
 });
 
-test('a live BYOK choice stays selected when login adds an account default', async t => {
+async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) {
   const executablePath = chromePath;
-  if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
-    return t.skip('Requires npm run build and CHROME_PATH');
-  }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store } = await fixture(t);
   const studio = await createStudio({
@@ -698,20 +695,33 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     ...local, id: 'opendesign:one', displayName: 'Model One', isDefault: true,
     providerId: 'opendesign-account', providerKind: 'opendesign-account',
   };
-  let signedIn = false;
+  let signedIn = initiallySignedIn;
   await page.setRequestInterception(true);
   page.on('request', request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
     const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
     if (target.pathname === apiUrl('/models')) return reply({ models: signedIn ? [cloud, local] : [local] });
-    if (target.pathname === apiUrl('/account/login')) {
-      signedIn = true;
+    if (target.pathname === apiUrl('/providers')) {
+      return reply({ providers: [{ id: 'studio', enabled: true, kind: 'openai-compatible', baseUrl: url }] });
+    }
+    if (target.pathname.endsWith('/turn')) return request.abort();
+    if (target.pathname === apiUrl('/account/login')) signedIn = true;
+    if (target.pathname === apiUrl('/account/logout')) signedIn = false;
+    if (target.pathname.startsWith(apiUrl('/account/'))) {
       return reply({ account: { signedIn, connectorInstalled: true } });
     }
     return request.continue();
   });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  return page;
+}
+
+test('a live BYOK choice stays selected when login adds an account default', async t => {
+  if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const page = await accountPickerFixture(t, false);
   const selected = '[data-testid="home-model"][data-value="studio-text"]';
   await page.waitForSelector(selected);
   const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
@@ -729,6 +739,28 @@ test('a live BYOK choice stays selected when login adds an account default', asy
   assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
   await page.click(option);
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+});
+
+test('signing out releases the implicit cloud default and sends with the available BYOK model', async t => {
+  if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const page = await accountPickerFixture(t, true);
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await page.click('[data-testid="sidebar-user-btn"]');
+  const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models')));
+  await page.waitForFunction(() => {
+    const logout = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]
+      .find(button => /退出登录|Sign out/.test(button.innerText));
+    logout?.click();
+    return !!logout;
+  });
+  await refreshed;
+  await page.waitForSelector('[data-testid="home-model"]:enabled[data-value="studio-text"]');
+  await page.type('[data-testid="home-composer-input"]', 'Test');
+  const turn = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
+  await page.keyboard.press('Enter');
+  assert.equal(JSON.parse((await turn).postData()!).modelId, 'studio-text');
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
