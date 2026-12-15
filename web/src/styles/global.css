@@ -1032,7 +1032,7 @@ select optgroup {
 
 .otv-sidebar-account {
   display: grid;
-  grid-template-columns: var(--od-space-28) minmax(0, 1fr) var(--od-space-14);
+  grid-template-columns: var(--od-space-28) minmax(0, 1fr);
   grid-template-rows: var(--od-space-26) var(--od-space-24);
   column-gap: var(--od-space-10);
   padding-inline: var(--od-space-10);

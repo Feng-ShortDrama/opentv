@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
-  ChevronUp,
   Cloud,
   Coins,
   FolderKanban,
@@ -203,7 +202,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <span className="otv-sidebar-name" title={userLabel}>
                       {accountStatus?.signedIn ? userLabel : t.app.localKeys}
                     </span>
-                    <ChevronUp size={14} aria-hidden="true" />
                   </Button>
                 }
               />
