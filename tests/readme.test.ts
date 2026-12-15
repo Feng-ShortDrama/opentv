@@ -16,6 +16,12 @@ test('all localized READMEs cover the published MCP tools and resources', async 
   ].sort();
   for (const file of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']) {
     const markdown = await readFile(join(root, file), 'utf8');
+    for (const line of markdown.split('\n')) {
+      if (!line.startsWith('| **') || !line.includes('| `opentv_')) continue;
+      const [, group, tools] = line.split('|');
+      const count = group.match(/[(（](\d+)[)）]/)?.[1];
+      assert.equal(Number(count), tools.match(/`opentv_\w+`/g)?.length, `${file}: ${group}`);
+    }
     const entries = markdown.matchAll(/`(opentv_[a-z0-9_]+|opentv:\/\/[a-z0-9/-]+)`/g);
     const names = new Set(Array.from(entries, (entry) => entry[1]));
     assert.deepEqual([...names].sort(), catalog, file);

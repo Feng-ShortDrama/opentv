@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildProjectPath,
@@ -37,6 +38,60 @@ function resolveChromeBinary(): string | null {
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+describe('Desktop project shortcuts', () => {
+  const ctrl = {
+    ctrlKey: true, altKey: false, metaKey: false, shiftKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false,
+  };
+  const body = { tagName: 'BODY', isContentEditable: false };
+
+  const idle = { modal: null, filePreview: null };
+  const empty = { querySelectorAll: () => [] };
+
+  it('maps Ctrl+N and Ctrl+O to the existing project menu actions', () => {
+    assert.equal(projectShortcut({ ...ctrl, key: 'n' }, body, idle, empty), 'new-project');
+    assert.equal(projectShortcut({ ...ctrl, key: 'O' }, body, idle, empty), 'link-folder');
+    assert.equal(projectShortcut({ ...ctrl, key: 's' }, body, idle, empty), null);
+  });
+
+  it('ignores both shortcuts during file preview or while a menu or popover is visible', () => {
+    const preview = { ...idle, filePreview: { projectId: 'p', path: 'notes.txt' } };
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      assert.equal(projectShortcut(event, body, preview, empty), null);
+      for (const selector of [
+        '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
+      ]) {
+        let visible = true;
+        const root = {
+          querySelectorAll: (query: string) =>
+            query.split(', ').includes(selector) ? [{ checkVisibility: () => visible }] : [],
+        };
+        assert.equal(projectShortcut(event, body, idle, root), null, selector);
+        visible = false;
+        assert.equal(projectShortcut(event, body, idle, root), key === 'n' ? 'new-project' : 'link-folder');
+      }
+    }
+  });
+
+  it('leaves editing, dialogs, repeated keys and other shortcuts alone', () => {
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      for (const tagName of ['INPUT', 'SELECT', 'TEXTAREA']) {
+        assert.equal(projectShortcut(event, { ...body, tagName }, idle, empty), null);
+      }
+      assert.equal(projectShortcut(event, { ...body, isContentEditable: true }, idle, empty), null);
+      assert.equal(projectShortcut(event, body, { ...idle, modal: { kind: 'help' } }, empty), null);
+      for (const change of [
+        { ctrlKey: false }, { altKey: true }, { metaKey: true }, { shiftKey: true },
+        { repeat: true }, { isComposing: true }, { defaultPrevented: true },
+      ]) {
+        assert.equal(projectShortcut({ ...event, ...change }, body, idle, empty), null);
+      }
+    }
+  });
+});
 
 describe('OpenTV History Router & SPA Fallback Tests', () => {
   const tempDirs: string[] = [];
@@ -141,6 +196,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // All valid frontend routes (including /assets and deep workspace routes) must serve index.html
       const spaRoutes = [
         '/',
+        '/index.html',
         '/projects',
         '/assets',
         '/assets/',
@@ -166,7 +222,11 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           /text\/html/,
           `Expected text/html for SPA route ${route}`,
         );
-        assert.equal(res.headers.get('cache-control'), 'no-cache');
+        assert.equal(
+          res.headers.get('cache-control'),
+          'no-store, no-cache, must-revalidate',
+          `Expected no-store Cache-Control for SPA route ${route}`,
+        );
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
 
@@ -184,6 +244,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // Missing /assets/* static files MUST return 404 (not index.html)
       for (const missingAsset of [
         '/assets/missing-chunk-xyz.js',
+        '//assets/missing-chunk-xyz.js',
         '/assets/missing-style.css',
         '/assets/nested/missing.js',
         '/assets/..%5cindex.html',
@@ -282,18 +343,35 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
     try {
       for (const id of ['empty', 'missing', 'original']) {
-        await handle.store.createProject({ id, name: id });
+        await handle.store.createProject({ id, name: id === 'original' ? id : 'Same title' });
       }
       await handle.store.updateProject('missing', { coverAssetPath: 'assets/images/missing.jpg' });
-      const asset = await handle.store.saveAssetBuffer('original', {
+      await handle.store.saveAssetBuffer('original', {
         buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'neon-rain.webp')),
         filename: 'original.webp',
         kind: 'image',
       });
-      await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const generated = await handle.store.saveAssetBuffer('original', {
+        buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'project-film.webp')),
+        filename: 'generated.webp',
+        kind: 'image',
+        source: 'generated',
+      });
+      const saved = await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const prism = { ...saved, source: 'prism', category: 'short-drama' };
+      t.mock.method(handle.templateStore, 'listTemplates', async () => [
+        saved,
+        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
+        { ...prism, id: 'repeat', name: 'Second cut', coverImageUrl: '/covers/neon-rain.jpg' },
+        { ...prism, id: 'repeat-title', name: 'Second cut', coverImageUrl: '/stills/neon-rain.webp' },
+      ]);
       const { url } = await handle.listen(0, '127.0.0.1');
       const page = await browser.newPage();
+      await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
       await page.setViewport({ width: 1440, height: 1550 });
+      const waitForGenerated = () => page.waitForFunction(src =>
+        document.querySelector('[data-testid="project-card-original"] img')?.getAttribute('src') === src,
+      {}, generated.url);
       const covers = async (selector: string, count: number) => {
         await page.waitForFunction((query, expected) => {
           const images = [...document.querySelectorAll<HTMLImageElement>(query)];
@@ -303,17 +381,30 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       };
       await page.goto(url);
       await page.click('[data-testid="nav-projects"]');
+      await waitForGenerated();
       const projects = await covers('.otv-media-stage img', 3);
-      assert.ok(projects.includes(asset.url!));
+      assert.ok(projects.includes(generated.url!));
+      assert.equal(await page.$('.otv-project-open :is(button, a)'), null);
+      assert.equal(await page.$$eval('.otv-project-open time[datetime][title]', times => times.length), 3);
+      await page.focus('.otv-project-open');
+      for (const selector of ['a[download]', 'button']) {
+        await page.keyboard.press('Tab');
+        assert.ok(await page.evaluate(s => document.activeElement?.matches('.otv-project-actions ' + s), selector));
+      }
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
-      const featured = await covers('.otv-featured-card img', 8);
-      assert.equal(new Set(featured).size, featured.length);
+      const featured = await covers('.otv-featured-card img', 10);
+      assert.equal(new Set(featured).size, featured.length - 1);
+      const sources = await page.$$eval('.otv-featured-card img', imgs => imgs.map(img => img.getAttribute('src')));
+      assert.ok(sources.every((src, i) => i === 0 || src !== sources[i - 1]));
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
       const captions = await page.$$eval('.otv-featured-copy', (cards) =>
         cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
       );
       assert.equal(captions.length, featured.length);
+      assert.match(captions[0].title ?? '', /^Neon Rain/);
+      assert.equal(captions.filter(card => card.title === 'Second cut').length, 2);
+      assert.ok(captions.every((card, i) => i === 0 || card.title !== captions[i - 1].title));
       for (const { title, details } of captions) {
         assert.ok(title?.trim());
         assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
@@ -325,11 +416,67 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const library = await covers('.otv-featured-card img', featured.length);
       assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
+      await waitForGenerated();
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     } finally {
       await browser.close();
       await handle.close();
     }
+  });
+
+  it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-tooltips-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.setViewport({ width: 1320, height: 800 });
+    await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+    await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
+    const jobs = '.otv-subbar-jobs-pill';
+    const pricing = '[data-testid="open-pricing-btn"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(pricing, { visible: true });
+    for (const [selector, label] of [
+      ['.otv-subbar-sync-pill', 'Synced'],
+      [jobs, 'Jobs'],
+      [pricing, 'Upgrade'],
+      ['.otv-subbar-icon-pill.otv-badge', 'Model Manager'],
+      ['.otv-row2-right [data-odui-component="avatar"]', 'Account menu'],
+    ]) {
+      await page.hover(selector);
+      await page.waitForSelector(tip);
+      assert.equal(await page.$eval(tip, el => el.textContent), label);
+    }
+    await page.mouse.move(0, 0);
+    await page.focus(jobs);
+    await page.keyboard.press('Tab');
+    await page.waitForSelector(tip);
+    assert.equal(await page.$eval(tip, el => el.textContent), 'Upgrade');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$(tip), null);
+
+    await page.setViewport({ width: 1321, height: 800 });
+    await page.hover(pricing);
+    assert.equal(await page.$eval(pricing, el => (el as HTMLElement).innerText), 'Upgrade');
+    // Native titles are suppressed immediately while a delegated tooltip is pending.
+    assert.equal(await page.$eval(pricing, el => el.getAttribute('title')), 'Upgrade');
+    assert.equal(await page.$(tip), null);
   });
 
   it('supports deep-link reload, browser back/forward, lazy chunk loading, and 404 in headless Chrome', async (t) => {
@@ -779,8 +926,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         await page.keyboard.press('Escape');
       }
 
-      // Also verify sibling modal cards (HelpModal) do not get vertically crushed in short viewports
-      await page.setViewport({ width: 1280, height: 420 });
+      // At 420px the help cards can fit without scrolling when CJK fonts are absent.
+      // Force overflow even with short fallback glyphs and check that the body really scrolls.
+      await page.setViewport({ width: 1280, height: 320 });
       await page.click('.otv-home-help-fab');
       await page.waitForSelector('.otv-modal .otv-modal-body .otv-card', { timeout: 10_000 });
       const helpState = await page.evaluate(() => {
@@ -789,7 +937,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           clientH: (el as HTMLElement).clientHeight,
           scrollH: (el as HTMLElement).scrollHeight,
         }));
+        body.scrollTop = body.scrollHeight;
         return {
+          scrolledTop: body.scrollTop,
           bodyClientH: body.clientHeight,
           bodyScrollH: body.scrollHeight,
           cards,
@@ -799,12 +949,12 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       for (const card of helpState.cards) {
         assert.ok(
           card.clientH >= card.scrollH - 1,
-          `HelpModal card clipped at 420px viewport: clientH=${card.clientH}, scrollH=${card.scrollH}`,
+          `HelpModal card clipped at 320px viewport: clientH=${card.clientH}, scrollH=${card.scrollH}`,
         );
       }
       assert.ok(
-        helpState.bodyScrollH > helpState.bodyClientH,
-        `Expected HelpModal body to scroll at 420px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}`,
+        helpState.bodyScrollH > helpState.bodyClientH && helpState.scrolledTop > 0,
+        `Expected HelpModal body to scroll at 320px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}, scrolledTop=${helpState.scrolledTop}`,
       );
     } finally {
       await browser.close();

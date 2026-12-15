@@ -19,7 +19,10 @@ export function createLink(profile = getAgentLinkProfile) {
     const apiKey = account.runtimeKey;
     if (!apiKey) throw new SwitchError('key_missing');
     try {
-      const catalog = await fetchCatalog(account.linkBaseUrl, apiKey, { signal });
+      const workspaceId = 'workspaceId' in account && typeof account.workspaceId === 'string'
+        ? account.workspaceId
+        : undefined;
+      const catalog = await fetchCatalog(account.linkBaseUrl, apiKey, { signal, workspaceId });
       return { ...catalog, apiKey };
     } catch {
       signal?.throwIfAborted();
