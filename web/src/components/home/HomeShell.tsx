@@ -30,8 +30,8 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { useI18n } from '../../store/useI18n';
 import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -123,9 +123,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
     : standalone ? t.app.byokMode : t.app.signIn;
-  const memberPillText = accountStatus?.signedIn
-    ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
-    : '1/10';
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -180,11 +177,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          {pricing ? (
           <Button
             type="button"
             variant="plain"
             className="otv-nav-item otv-nav-item--member"
+            disabled={!pricing}
+            title={pricing ? undefined : t.app.hostBillingUnavailable}
             data-testid="sidebar-pricing-btn"
             onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
@@ -193,10 +191,11 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               <span>{t.app.memberCenter}</span>
             </span>
             <span className="otv-member-micro-pill">
-              {standalone ? memberPillText : plan}
+              {standalone ? accountStatus?.signedIn
+                ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
+                : '1/10' : plan}
             </span>
           </Button>
-          ) : <Button disabled title={isZh ? "宿主未提供计费服务" : "Host billing unavailable"}>{t.app.memberCenter}</Button>}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -206,7 +205,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
               icon={<LogIn size={13} aria-hidden="true" />}
               disabled={!accountAction}
-              title={accountAction ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+              title={accountAction ? undefined : t.app.hostSignInUnavailable}
               data-testid="sidebar-quick-signin-btn"
               onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
             >
@@ -360,9 +359,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <span>{t.app.feedback}</span>
               </Button>
               <Divider hairline="subtle" />
-              {!accountAction && !accountStatus?.signedIn && (
-                <Button disabled title={isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}>{t.app.signIn}</Button>
-              )}
               {accountAction && (accountStatus?.signedIn ? (
                 <Button
                   type="button"

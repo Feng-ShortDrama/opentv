@@ -18,8 +18,8 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
-import { useI18n } from '../../store/useI18n';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
 

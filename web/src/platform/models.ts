@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-defaults.ts';
+import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
 import { isModelAvailable } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';

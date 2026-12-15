@@ -70,8 +70,8 @@ import type {
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { planLabel, showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
-import { useAppStore } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -290,6 +290,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
+  const plan = useAppStore(planLabel);
+  const pricing = useAppStore(showPricing);
+  const canLogin = useAppStore(s => s.canLogin);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -667,9 +670,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       if (patch.model) {
         patch.providerId = 'atlascloud';
       }
-    }
-    if (patch.model) {
-      patch.providerId = models.find((m) => m.id === patch.model)?.providerId;
     }
     updateNode(node.id, patch);
     setOpenPop(null);
@@ -1810,7 +1810,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     />
                   </div>
 
-                  {!hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+                  {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
                     <div
                       style={{
                         marginBottom: 'var(--od-space-8)',
@@ -1847,7 +1847,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   {!hasConfiguredByokProvider(providers) &&
                     accountStatus?.signedIn &&
                     modelTab !== 'text' &&
-                    !isPaidMultimodalPlan(accountStatus.plan) && (
+                    pricing && !isPaidMultimodalPlan(plan) && (
                       <div
                         style={{
                           marginBottom: 'var(--od-space-8)',

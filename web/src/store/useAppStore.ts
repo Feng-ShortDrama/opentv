@@ -5,11 +5,11 @@ import {
   createStandaloneCapabilities, snapshotFor, type Capabilities,
 } from '../platform/capabilities';
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
-import { createCanvasSaves } from './canvasSaves';
-import { createElement, type ReactNode, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
+import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
   isSessionSnapshotStale,
   resolveLegacyCanvasId,
@@ -31,7 +31,7 @@ import {
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
+import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
 import type {
   AccountStatus,
@@ -57,7 +57,6 @@ import type {
   MentionItem,
   ModelCatalogWarning,
   ModelDescriptor,
-  ModelModality,
   NodeType,
   ProjectMetadata,
   ProviderConfig,
@@ -69,8 +68,8 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type HealthResponse, type McpConfigResponse } from '../api/client';
-import { BillingNotice } from '../components/common/BillingNotice';
 import type { Locale } from '../i18n';
+import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -172,7 +171,8 @@ export type ModalState =
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
-  message: ReactNode;
+  message: string;
+  billing?: LinkBilling;
 }
 
 function parseLinkBilling(raw: unknown): LinkBilling | undefined {
@@ -367,14 +367,6 @@ export function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-const sessionLoadSeq = new Map<string, number>();
-
-function bumpSessionLoadSeq(key: string): number {
-  const next = (sessionLoadSeq.get(key) ?? 0) + 1;
-  sessionLoadSeq.set(key, next);
-  return next;
-}
-
 function sortSessionsDesc(list: AgentSession[]): AgentSession[] {
   return [...list].sort((a, b) => {
     if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -535,19 +527,18 @@ function makeDefaultNodeData(
 }
 
 export function useCanvasSaveStatus() {
-  const canvasSaves = useAppStore(s => s.canvasSaves);
-  return useSyncExternalStore(canvasSaves.subscribe, canvasSaves.status);
+  const saves = useAppStore(state => state.canvasSaves);
+  return useSyncExternalStore(saves.subscribe, saves.status);
 }
 
 export function confirmCanvasLeave() {
-  return currentStore().getState().confirmCanvasLeave();
+  return useAppStore.getState().confirmCanvasLeave();
 }
 
 export interface AppState {
   canvasSaves: ReturnType<typeof createCanvasSaves>;
   confirmCanvasLeave: () => Promise<boolean>;
   uiEvents: EventTarget;
-  installCapabilities: (next: Capabilities) => () => void;
   preferences: Preferences;
   theme: ThemeMode;
   locale: Locale;
@@ -915,19 +906,40 @@ export interface AppState {
   handleAppEvent: (event: AppEvent) => void;
 }
 
-interface ProductHost {
-  onDirty?: (dirty: boolean) => void;
+interface StoreHost {
+  capabilities: Capabilities;
   root: HTMLElement;
   setLocale(locale: Locale): void;
   locale: string;
 }
 
-export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
-
 export const showPricing = (state: AppState) => state.standalone || state.billing.available;
 export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
 export const planLabel = (state: AppState) =>
-  (state.standalone && state.accountStatus?.plan) || state.billing.plan;
+  state.standalone ? state.accountStatus?.plan ?? state.accountStatus?.billing?.planTier
+    : state.billing.available ? state.billing.plan : undefined;
+
+export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
+
+function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
+  return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
+    prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
+    prev?.workspaceRole !== next.workspaceRole || prev?.plan !== next.plan ||
+    prev?.billing?.planStatus !== next.billing?.planStatus;
+}
+
+function accountUpdate(state: AppState, accountStatus: AccountStatus) {
+  const changed = accountAccessChanged(state.accountStatus, accountStatus);
+  return {
+    accountStatus,
+    sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
+    ...(changed ? {
+      models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
+      modelWarnings: state.modelWarnings.filter((warning) => warning.providerId !== 'opendesign-account'),
+      modelsLoaded: false,
+    } : {}),
+  };
+}
 
 function productLocale(locale: string): Locale {
   return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
@@ -935,7 +947,7 @@ function productLocale(locale: string): Locale {
 
 // OpenTV has a single active router. Give each mount fresh actions so late API
 // completions only update the store that issued them.
-let activeStore: StoreApi<AppState> | undefined;
+let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
   if (!activeStore) throw new Error('OpenTV is not mounted');
@@ -946,21 +958,21 @@ export function useAppStore<T>(selector: (state: AppState) => T): T {
   return useStore(currentStore(), selector);
 }
 
-useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
-export function setCapabilities(next: Capabilities) {
-  return currentStore().getState().installCapabilities(next);
-}
 useAppStore.getState = () => currentStore().getState();
+useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
 
-export function initializeStore(preferences: Preferences, host?: ProductHost, initialModels: ModelDescriptor[] = []) {
+export function setCapabilities(next: Capabilities) {
+  return currentStore().setCapabilities(next);
+}
+
+export function initializeStore(preferences: Preferences, host?: StoreHost) {
   const lifetime = new AbortController();
-  const saves = createCanvasSaves();
-  if (host?.onDirty) saves.subscribe(() => host.onDirty?.(saves.hasUnsavedChanges()));
-  const store = createAppStore(preferences, lifetime.signal, saves, initialModels, host);
+  const saves = host ? createCanvasSaves() : standaloneSaves;
+  const store = createAppStore(preferences, lifetime.signal, saves, host);
   activeStore = store;
   applyThemeToDom(store.getState().theme, host?.root);
   return {
-    flush: saves.flushAll,
+    canvasSaves: saves,
     setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });
@@ -977,16 +989,37 @@ export function initializeStore(preferences: Preferences, host?: ProductHost, in
 function createAppStore(
   preferences: Preferences,
   signal: AbortSignal,
-  saves: ReturnType<typeof createCanvasSaves>,
-  initialModels: ModelDescriptor[],
-  host?: ProductHost,
+  canvasSaves: ReturnType<typeof createCanvasSaves>,
+  host?: StoreHost,
 ) {
+  const sessionLoadSeq = new Map<string, number>();
+
+  function bumpSessionLoadSeq(key: string): number {
+    const next = (sessionLoadSeq.get(key) ?? 0) + 1;
+    sessionLoadSeq.set(key, next);
+    return next;
+  }
+
   const blockingAgentSessions = new Map<string, number>();
-  const canvasSaves = saves;
   const { hasUnsavedChanges } = canvasSaves;
+  let pendingAccountChange: Promise<unknown> | undefined;
+  function notifyAccountChange() {
+    if (capabilities !== standalone || signal.aborted) return;
+    try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { return; }
+  }
+
+  function changingAccount<T>(request: Promise<T>) {
+    const change = request.finally(() => {
+      if (pendingAccountChange === change) pendingAccountChange = undefined;
+    });
+    pendingAccountChange = change;
+    return change;
+  }
+
   let leaving: Promise<boolean> | undefined;
   function confirmCanvasLeave() {
     return leaving ??= canvasSaves.canLeave(() => {
+      if (signal.aborted) return false;
       const state = store.getState();
       const discard = window.confirm(state.locale === 'zh-CN'
         ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
@@ -1038,8 +1071,7 @@ function createAppStore(
     });
   }
 
-  canvasSaves.subscribe(() => {
-    if (signal.aborted) return;
+  const stopRefresh = canvasSaves.subscribe(() => {
     for (const [key, refresh] of deferredRefresh) {
       if (hasUnsavedChanges(key)) continue;
       deferredRefresh.delete(key);
@@ -1058,10 +1090,11 @@ function createAppStore(
   }
 
   function refreshRemoteCanvas(projectId: string, canvasId: string, discard = false) {
+    if (signal.aborted) return;
     const key = canvasKey(projectId, canvasId);
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId);
     const original = store.getState().canvases[key];
-    void api.getCanvas(projectId, canvasId, signal).then(canvas => {
+    void api.getCanvas(projectId, canvasId).then(canvas => {
       if (store.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
         if (discard) store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
         else applyRemoteCanvas(projectId, canvasId, canvas);
@@ -1085,104 +1118,6 @@ function createAppStore(
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
   let modelRequest = 0;
-  let loginAttempt = 0;
-  let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
-  const standalone = createStandaloneCapabilities(
-    api,
-    () => store.setState({ modal: { kind: 'pricing' } }),
-    () => store.getState().userSettings.defaultModels,
-  );
-
-  let capabilities = standalone;
-  let unsubscribe: (() => void)[] = [];
-  let pendingAccountChange: Promise<unknown> | undefined;
-  let accountVersion = 0;
-  let billingVersion = 0;
-
-  // Install before bootstrap. A mount owns its subscriptions until disposal.
-  function setCapabilities(next: Capabilities) {
-    for (const off of unsubscribe) off();
-    unsubscribe = [];
-    stopLoginPoll?.();
-    capabilities = next;
-    ++modelRequest;
-    ++loginAttempt;
-    ++accountVersion;
-    ++billingVersion;
-    pendingAccountChange = undefined;
-    const local = next === standalone;
-    store.setState({
-      standalone: local,
-      canLogin: Boolean(next.auth?.login),
-      canLogout: Boolean(next.auth?.logout),
-      accountStatus: null,
-      billing: { available: false },
-      modelsLoaded: false,
-      models: local ? initialModels : [],
-      modelDefaults: local ? modelDefaults(initialModels, store.getState().userSettings.defaultModels) : {},
-    });
-    const listeners = [
-      next.session.on?.('accountChanged', (account) => {
-        ++accountVersion;
-        const version = ++billingVersion;
-        const accountStatus = toAccountStatus(account);
-        store.setState({ accountStatus, sessionExpired: false, billing: { available: false } });
-        syncTrackingIdentity(accountStatus);
-        void next.billing.getSummary({ refresh: true }).then((result) => {
-          if (version === billingVersion && result.ok) store.setState({ billing: result.data });
-        });
-        void store.getState().refreshModels({ refresh: true });
-      }),
-      next.billing.on?.('summaryChanged', (billing) => {
-        ++billingVersion;
-        store.setState({ billing });
-      }),
-      next.models?.on?.('catalogChanged', () => void store.getState().refreshModels({ refresh: true })),
-    ];
-    const owner = listeners.filter((off) => off !== undefined);
-    unsubscribe = owner;
-    return () => {
-      if (unsubscribe === owner) setCapabilities(standalone);
-    };
-  }
-
-  function notifyAccountChange() {
-    if (capabilities !== standalone) return;
-    try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { return; }
-  }
-
-  function changingAccount<T>(request: Promise<T>) {
-    const change = request.finally(() => {
-      if (pendingAccountChange === change) pendingAccountChange = undefined;
-    });
-    pendingAccountChange = change;
-    return change;
-  }
-
-  function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
-    return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
-      prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
-      prev?.workspaceRole !== next.workspaceRole || prev?.plan !== next.plan ||
-      prev?.billing?.planStatus !== next.billing?.planStatus;
-  }
-
-  function accountUpdate(state: AppState, accountStatus: AccountStatus) {
-    const changed = accountAccessChanged(state.accountStatus, accountStatus);
-    return {
-      accountStatus,
-      sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
-      ...(changed ? {
-        models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
-        modelWarnings: state.modelWarnings.filter((warning) => warning.providerId !== 'opendesign-account'),
-        modelsLoaded: false,
-      } : {}),
-    };
-  }
-
-  function reportCapabilityError(error: HostError) {
-    if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
-  }
-
   let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   function cancelCloudBalanceRefresh(): void {
     if (cloudBalanceRefreshTimer) {
@@ -1198,23 +1133,106 @@ function createAppStore(
     }, 1_500);
   }
 
+  const standalone = createStandaloneCapabilities(
+    api,
+    () => store.setState({ modal: { kind: 'pricing' } }),
+    () => store.getState().userSettings.defaultModels,
+  );
+
+  const initial = host?.capabilities ?? standalone;
+  let capabilities = initial;
+  let unsubscribe: (() => void)[] = [];
+  let billingVersion = 0;
+
+  // Install before bootstrap. A mount owns its subscriptions until disposal.
+  function setCapabilities(next: Capabilities) {
+    if (signal.aborted) return () => {};
+    for (const off of unsubscribe) off();
+    unsubscribe = [];
+    stopLoginPoll?.();
+    cancelCloudBalanceRefresh();
+    pendingAccountChange = undefined;
+    capabilities = next;
+    ++modelRequest;
+    ++loginAttempt;
+    ++accountRequest;
+    ++billingVersion;
+    const local = next === standalone;
+    store.setState({
+      standalone: local,
+      canLogin: Boolean(next.auth?.login),
+      canLogout: Boolean(next.auth?.logout),
+      accountStatus: null,
+      billing: { available: false },
+      modelsLoaded: false,
+      models: local ? CURATED_MODELS : [],
+      modelDefaults: local ? modelDefaults(CURATED_MODELS, store.getState().userSettings.defaultModels) : {},
+    });
+    const listeners = [
+      next.session.on?.('accountChanged', (account) => {
+        ++accountRequest;
+        const version = ++billingVersion;
+        const accountStatus = toAccountStatus(account);
+        store.setState(state => ({
+          ...accountUpdate(state, accountStatus), sessionExpired: false, billing: { available: false },
+        }));
+        syncTrackingIdentity(accountStatus);
+        void next.billing.getSummary({ refresh: true }).then((result) => {
+          if (version === billingVersion && result.ok) store.setState({ billing: result.data });
+        });
+        void store.getState().refreshModels({ refresh: true });
+      }),
+      next.billing.on?.('summaryChanged', (billing) => {
+        ++billingVersion;
+        store.setState({ billing });
+      }),
+      next.models?.on?.('catalogChanged', () => void store.getState().refreshModels({ refresh: true })),
+    ];
+    const owner = listeners.filter((off) => off !== undefined);
+    unsubscribe = owner;
+    return () => {
+      if (unsubscribe === owner) setCapabilities(initial);
+    };
+  }
+
+  function reportCapabilityError(error: HostError) {
+    if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
+  }
+
+  let accountRequest = 0;
+  let loginAttempt = 0;
+  let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
+  // Polling also drives the jobs menu when SSE is disconnected. A delayed
+  // submission or progress response must never regress a terminal event.
+  function updateJob(job: WorkflowJob, expired = false) {
+    store.setState(state => {
+      if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
+      const previous = state.jobs.find(j => j.id === job.id);
+      if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
+      return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
+    });
+  }
+
+  observeJobs(updateJob);
+
   const toastTimers = new Set<number>();
   signal.addEventListener('abort', () => {
-    cancelCloudBalanceRefresh();
-    for (const off of unsubscribe) off();
-    ++billingVersion;
-    ++accountVersion;
-    ++modelRequest;
     workspaceNavSeq++;
     loginAttempt++;
     stopLoginPoll?.();
+    accountRequest++;
+    billingVersion++;
+    modelRequest++;
+    for (const off of unsubscribe.splice(0)) off();
+    cancelCloudBalanceRefresh();
+    stopRefresh();
+    observeJobs(undefined);
     for (const timer of toastTimers) window.clearTimeout(timer);
   }, { once: true });
 
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
   confirmCanvasLeave,
-  installCapabilities: setCapabilities,
   // Standalone also accepts existing browser integration events on window.
   preferences,
   uiEvents: host ? new EventTarget() : window,
@@ -1259,7 +1277,7 @@ function createAppStore(
   userPresets: readStoredPresets(preferences),
 
   providers: [],
-  models: initialModels,
+  models: CURATED_MODELS,
   modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
@@ -1324,7 +1342,7 @@ function createAppStore(
           set({ projectsLoaded: true });
         });
 
-      const accountAtStart = accountVersion;
+      const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
@@ -1336,7 +1354,7 @@ function createAppStore(
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountVersion
+            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest
               ? { accountStatus: accountR.value.data.accountStatus,
                   billing: billingAtStart === billingVersion ? accountR.value.data.billing : state.billing }
               : {}),
@@ -2618,21 +2636,20 @@ function createAppStore(
 
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId, activeCanvasId, canvases } = get();
-    if (!activeProjectId || !activeCanvasId) return;
+    if (!activeProjectId || !activeCanvasId || signal.aborted) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const doc = canvases[key];
     if (!doc) return;
-    if (signal.aborted) return;
-    canvasSaves.enqueue(key, async saveSignal => {
+    canvasSaves.enqueue(key, async () => {
       // An earlier PUT may have advanced the revision since enqueue. Read
       // the latest snapshot only when this write reaches the head of the queue.
       let sent = get().canvases[key];
       let saved: CanvasDocument;
       try {
-        saved = await api.saveCanvas(activeProjectId, sent, saveSignal);
+        saved = await api.saveCanvas(activeProjectId, sent);
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
-        const latest = await api.getCanvas(activeProjectId, activeCanvasId, AbortSignal.any([saveSignal, AbortSignal.timeout(6000)]));
+        const latest = await api.getCanvas(activeProjectId, activeCanvasId, AbortSignal.timeout(6000));
         const current = get().canvases[key];
         const merged = reconcileCanvas(current, latest);
         set(state => ({ canvases: { ...state.canvases, [key]: merged } }));
@@ -2640,7 +2657,7 @@ function createAppStore(
         // immediately, leaving further conflicts to the bounded backoff.
         if (current !== sent) throw error;
         sent = merged;
-        saved = await api.saveCanvas(activeProjectId, sent, saveSignal);
+        saved = await api.saveCanvas(activeProjectId, sent);
       }
       set(state => {
         const current = state.canvases[key];
@@ -2735,7 +2752,7 @@ function createAppStore(
       }
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: string; modality?: ModelModality })
+          ? (err.body as { code?: string; modality?: ModelDescriptor['modality'] })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
@@ -3222,10 +3239,11 @@ function createAppStore(
 
   refreshAccount: async (refresh, opts) => {
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
-    const version = ++accountVersion;
+    if (signal.aborted) return null;
+    const version = ++accountRequest;
     const summary = billingVersion;
     const result = await accountSnapshot(capabilities, refresh);
-    if (version !== accountVersion) return get().accountStatus;
+    if (version !== accountRequest) return get().accountStatus;
     if (!result.ok) return null;
     const { accountStatus, billing } = result.data;
     const changed = accountAccessChanged(get().accountStatus, accountStatus);
@@ -3235,22 +3253,22 @@ function createAppStore(
     }));
     syncTrackingIdentity(accountStatus);
     if (changed || !opts?.skipModels) await get().refreshModels({ refresh });
-    return version === accountVersion ? accountStatus : get().accountStatus;
+    return version === accountRequest ? accountStatus : get().accountStatus;
   },
 
   selectOpenDesignWorkspace: async (workspaceId) => {
     cancelCloudBalanceRefresh();
-    const reqId = ++accountVersion;
+    const reqId = ++accountRequest;
     if (!capabilities.auth?.selectWorkspace) return null;
     const result = await changingAccount(capabilities.auth.selectWorkspace(workspaceId));
     if (result.ok) notifyAccountChange();
-    if (reqId !== accountVersion) return get().accountStatus;
+    if (reqId !== accountRequest) return get().accountStatus;
     if (!result.ok) {
       reportCapabilityError(result.error);
       return null;
     }
     const snapshot = await snapshotFor(capabilities, result.data);
-    if (reqId !== accountVersion) return get().accountStatus;
+    if (reqId !== accountRequest) return get().accountStatus;
     set(state => ({ ...accountUpdate(state, snapshot.accountStatus), billing: snapshot.billing }));
     syncTrackingIdentity(snapshot.accountStatus);
     await get().refreshModels({ refresh: true });
@@ -3263,10 +3281,11 @@ function createAppStore(
     // The shell owns account changes. Only a checkout return needs a host refresh.
     if (!get().standalone && (fromOtherTab || !get().pendingCheckoutRefresh)) return;
     if (fromOtherTab) {
-      ++accountVersion;
+      ++accountRequest;
       stopLoginPoll?.();
     }
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
+    if (signal.aborted) return;
     if (stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
     const { accountStatus: prev, pendingCheckoutRefresh: checkout } = get();
     if (checkout) set({ pendingCheckoutRefresh: false });
@@ -3295,7 +3314,7 @@ function createAppStore(
     stopLoginPoll?.();
     set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
-    const version = ++accountVersion;
+    const version = ++accountRequest;
     const result = await changingAccount(capabilities.auth.login(
       get().standalone ? { hookId, entryId, entryOccurredAt } : undefined,
     ));
@@ -3306,9 +3325,9 @@ function createAppStore(
       return false;
     }
     const { account, started } = result.data;
-    if (!started || !account || version !== accountVersion) return started;
+    if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
-    if (attempt !== loginAttempt || version !== accountVersion) return started;
+    if (attempt !== loginAttempt || version !== accountRequest) return started;
     const { accountStatus } = snapshot;
     set(state => ({ ...accountUpdate(state, accountStatus), billing: snapshot.billing, sessionExpired: false }));
     syncTrackingIdentity(accountStatus);
@@ -3320,8 +3339,8 @@ function createAppStore(
         checkBrowserLoginOnce({
           attempt,
           getLoginAttempt: () => loginAttempt,
-          nextAccountRequest: () => ++accountVersion,
-          getAccountRequest: () => accountVersion,
+          nextAccountRequest: () => ++accountRequest,
+          getAccountRequest: () => accountRequest,
           isSignedIn: () => Boolean(get().accountStatus?.signedIn),
           fetchStatus: async () => {
             const result = await accountSnapshot(capabilities, true);
@@ -3344,16 +3363,16 @@ function createAppStore(
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     ++loginAttempt;
-    const version = ++accountVersion;
+    const version = ++accountRequest;
     set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());
     if (result.ok) notifyAccountChange();
-    if (version !== accountVersion) return;
+    if (version !== accountRequest) return;
     if (!result.ok) return reportCapabilityError(result.error);
     if (!result.data.account) return;
     const snapshot = await snapshotFor(capabilities, result.data.account);
-    if (version !== accountVersion) return;
+    if (version !== accountRequest) return;
     set(state => ({ ...accountUpdate(state, snapshot.accountStatus), billing: snapshot.billing }));
     syncTrackingIdentity(snapshot.accountStatus);
     await get().refreshModels();
@@ -3422,11 +3441,10 @@ function createAppStore(
   },
 
   setDefaultModel: async (model) => {
-    const target = model;
-    if (target && !isModelAvailable(target)) {
+    if (!isModelAvailable(model)) {
       const isZh = get().locale === 'zh-CN';
       get().pushToast(
-        target.disabledReason
+        model.disabledReason
           || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
         'warning',
       );
@@ -4140,10 +4158,10 @@ function createAppStore(
       if (!showPricing(get())) return;
       const mode = get().accountStatus?.signedIn ? 'upgrade' : 'guest';
       const source = capabilities;
-      void source.billing.openUpgrade({ mode, hookId: 'opentv_pricing' }).then((result) => {
+      void source.billing.openUpgrade({ mode, hookId: hookId ?? 'opentv_pricing' }).then((result) => {
         if (source !== capabilities) return;
         if (!result.ok) reportCapabilityError(result.error);
-        else if (!result.data.opened) get().pushToast(get().locale === 'zh-CN' ? '无法打开套餐页面' : 'Cannot open pricing', 'error');
+        else if (!result.data.opened) get().pushToast(pricingUnavailable[get().locale], 'error');
       });
     } else if (kind === 'export') {
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
@@ -4158,8 +4176,7 @@ function createAppStore(
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const description = billing ? createElement(BillingNotice, { billing, zh: get().locale === 'zh-CN' }) : message;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
     if (billing) return;
     const timer = window.setTimeout(() => {
       toastTimers.delete(timer);
@@ -4382,13 +4399,14 @@ function createAppStore(
     }
   },
 }));
+
   store.subscribe((state, previous) => {
     if (state.canvases === previous.canvases) return;
     const current = state.getActiveCanvas();
     if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
   });
-
-  return store;
+  if (host) setCapabilities(initial);
+  return Object.assign(store, { setCapabilities });
 }
 
 export function previewDefaultNodeAspectRatio(
@@ -4404,16 +4422,3 @@ export function previewDefaultNodeAspectRatio(
     requestedMode,
   ).aspectRatio;
 }
-
-// Polling also drives the jobs menu when SSE is disconnected. A delayed
-// submission or progress response must never regress a terminal event.
-function updateJob(job: WorkflowJob, expired = false) {
-  activeStore?.setState(state => {
-    if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
-    const previous = state.jobs.find(j => j.id === job.id);
-    if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
-    return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
-  });
-}
-
-observeJobs(updateJob);

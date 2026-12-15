@@ -1,4 +1,3 @@
-import { CURATED_MODELS } from '@shared/model-presets';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
@@ -22,12 +21,16 @@ const viewport = mount.querySelector<HTMLElement>('#viewport')!;
 const portals = mount.querySelector<HTMLElement>('[data-opentv-portals]')!;
 const root = createRoot(viewport);
 const session = 'initializeStore' in store
-  ? store.initializeStore({ get: () => null, set: () => {} }, undefined, CURATED_MODELS)
+  ? store.initializeStore({ get: () => null, set: () => {} })
   : undefined;
 // Seed the isolated store before any subscribers mount. Two images make
 // quick edit open a menu instead of navigating directly to a single node.
 const state = store.useAppStore.getState();
 state.projectsLoaded = true;
+state.models = ['default', 'other'].map(id => ({
+  ...state.models[0], id: 'fixture-' + id, displayName: id,
+  providerKind: 'atlascloud', modality: 'text', available: true,
+}));
 const nodes = ['first', 'second'].map(id => ({
   id, type: 'image', position: { x: 0, y: 0 },
   data: { label: id, nodeType: 'image', status: 'idle' },

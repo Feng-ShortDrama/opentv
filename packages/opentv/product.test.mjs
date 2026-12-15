@@ -4,45 +4,52 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Window } from 'happy-dom';
+import { productApiPrefix } from '@opendesignai/contracts';
 import { assertContract, checkProduct, createFakeHost, formatReport } from '@opendesignai/contracts/testing';
 import manifest from '@opendesignai/opentv/open-design.json' with { type: 'json' };
+
+const prefix = productApiPrefix(manifest.name);
 
 function setupWindow(t, path) {
   const window = new Window({ url: `http://localhost${path}` });
   t.after(() => window.happyDOM.close());
   for (const key of [
     'window', 'document', 'location', 'history', 'HTMLElement', 'Element', 'Node',
-    'EventTarget', 'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
+    'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
-  let connections = 0;
+  // The mounted renderer must use the supplied bridge even inside Electron.
+  const preload = t.mock.fn(() => undefined);
+  Object.defineProperty(window, '__OPENTV_DESKTOP__', { get: preload });
+  t.after(() => assert.equal(preload.mock.callCount(), 0));
+  const release = 'sha256:' + 'a'.repeat(64);
+  window.document.head.innerHTML = `<meta name="od-release" content="${release}">`;
+  const requests = [];
   const streams = new Set();
   globalThis.EventSource = class {
     static CONNECTING = 0;
     static OPEN = 1;
     static CLOSED = 2;
-    constructor() { assert.fail('Hosted SSE must use Shell fetch'); }
+    constructor() { assert.fail("Mounted events must use shell fetch"); }
   };
-  const requests = [];
   globalThis.fetch = window.fetch = async (url, init) => {
-    requests.push(url);
-    if (!url.startsWith('/api/opentv/events')) return Response.json([]);
-    connections++;
+    const headers = new Headers(init?.headers);
+    requests.push({ url, release: headers.get('x-od-release') });
+    if (url !== prefix + '/events') return Response.json([]);
     const body = new ReadableStream({
       start(controller) {
         streams.add(controller);
         init.signal.addEventListener('abort', () => streams.delete(controller), { once: true });
       },
-      cancel() { streams.clear(); },
     });
-    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
   };
-  return { window, streams, requests, connectionCount: () => connections };
+  return { window, streams, requests, release };
 }
 
 test('the built product mounts twice below the supplied basename and releases its resources', async (t) => {
   const basePath = '/studios/test-tv';
-  const { window, streams, requests, connectionCount } = setupWindow(t, basePath + '/projects?hostChrome=1');
+  const { window, streams, requests, release } = setupWindow(t, basePath + '/projects?hostChrome=1');
   const css = (await readdir(new URL('./dist/', import.meta.url))).find(name => name.endsWith('.css'));
   const style = window.document.createElement('style');
   style.textContent = await readFile(new URL('./dist/' + css, import.meta.url), 'utf8');
@@ -60,8 +67,6 @@ test('the built product mounts twice below the supplied basename and releases it
     settle: () => delay(100),
     async exercise({ element, host }) {
       const projects = await waitFor(() => element.querySelector('[data-testid="nav-projects"]'));
-      await waitFor(() => streams.size);
-      assert.ok(requests.every(url => url.startsWith('/api/opentv/') && !url.includes('/account/')));
       assert.equal(projects?.getAttribute('href'), basePath + '/projects');
       assert.equal(projects.getAttribute('aria-current'), 'page');
       assert.equal(streams.size, 1);
@@ -76,33 +81,57 @@ test('the built product mounts twice below the supplied basename and releases it
       await delay(50);
       assert.ok(element.querySelector('[data-opentv-portals] .otv-od-positioner'));
       // Leave one cycle connected and the other waiting for the reconnect timer.
-      const stream = streams.values().next().value;
-      streams.delete(stream);
-      stream.close();
+      if (requests.filter(r => r.url === prefix + '/events').length === 2) {
+        streams.values().next().value.close();
+        await waitFor(() => streams.size === 0);
+      }
     },
   });
   console.log(formatReport(report));
   assertContract(report);
   assert.equal(report.checks.find(check => check.id === 'globals.styles').status, 'pass');
-  assert.equal(connectionCount(), 2);
+  assert.equal(requests.filter(r => r.url === prefix + '/events').length, 2);
+  assert.ok(requests.some(r => r.url === prefix + '/projects'));
+  for (const request of requests) {
+    assert.ok(request.url.startsWith(prefix + '/'), request.url);
+    assert.equal(request.release, release, request.url);
+  }
   assert.equal(streams.size, 0);
   for (const id of ['mount.remount', 'unmount.releases-listeners', 'unmount.releases-timers']) {
     assert.equal(report.runtimeChecks.find((check) => check.id === id).status, 'pass', id);
   }
 
   const { mount } = await import('@opendesignai/opentv/App');
-  const context = createFakeHost({ product: manifest.name, basePath }).context();
+  const shell = createFakeHost({ product: manifest.name, basePath });
+  const context = shell.context();
   const el = window.document.createElement('div');
   await assert.rejects(mount(el, { ...context, basePath: '' }), /base path/);
   window.document.documentElement.dataset.theme = 'light';
   const handle = await mount(el, context);
   assert.equal(el.firstElementChild.dataset.theme, 'light');
   window.document.body.append(el);
+  await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]'));
+  const calls = method => shell.calls.filter(call => call.kind === 'invoke' && call.method === method).length;
+  await waitFor(() => calls('getSummary') && calls('listModels'));
+  const summaries = calls('getSummary');
+  const catalogs = calls('listModels');
+  shell.emit('session@1', 'accountChanged', { state: 'signed-in', user: { id: 'fixture', name: 'Test member' } });
+  shell.emit('billing@1', 'summaryChanged', { available: true, plan: 'studio', balance: '42 credits' });
+  await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test member'));
+  assert.match(el.querySelector('[data-testid="account-usage"]').textContent, /42 credits/);
+  assert.match(el.querySelector('[data-testid="sidebar-pricing-btn"]').textContent, /studio/);
+  assert.ok(calls('getSummary') > summaries);
+  assert.ok(calls('listModels') > catalogs);
+  const refreshed = calls('listModels');
+  shell.emit('models@1', 'catalogChanged', null);
+  await waitFor(() => calls('listModels') > refreshed);
+  assert.ok(!requests.some(r => /^\/(account|models)(?:[/?]|$)/.test(r.url.slice(prefix.length))));
   window.document.documentElement.dataset.theme = 'dark';
   await delay(30);
   assert.equal(el.firstElementChild.dataset.theme, 'dark');
   await Promise.all([handle.unmount(), handle.unmount()]);
   assert.equal(el.childNodes.length, 0);
+  assert.equal(shell.activeSubscriptions(), 0);
 
   // A rejected lazy chunk must leave shell navigation and reload under host control.
   const log = console.error;
@@ -150,6 +179,7 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   assert.ok(entry.includes(`import "./${styles[0]}"`));
   const css = await readFile(new URL(styles[0], dist), 'utf8');
   assert.match(css, /\.otv-stage3d-wrap/);
+  assert.match(css, /\.otv-stage3d-ai-input/);
 });
 
 test('home previews use the product API and ship no media files', async (t) => {
@@ -162,13 +192,14 @@ test('home previews use the product API and ship no media files', async (t) => {
     state: {
       account: { state: 'signed-out', guestMode: true },
       billing: { available: true, plan: 'free' },
-      storage: { local: new Map(), session: new Map([['od.opentv.v1.homeDraft', 'Saved draft']]) },
+      storage: { local: new Map(), session: new Map([[`od.${manifest.name}.v${manifest.od.storage.schemaVersion}.homeDraft`, 'Saved draft']]) },
     },
   });
   const handle = await mount(el, host.context());
   try {
     const input = await waitFor(() => el.querySelector('[data-testid="home-composer-input"]'));
     assert.equal(input.value, 'Saved draft');
+    assert.equal(el.querySelectorAll(`img[src^="${prefix}/covers/"]`).length, 8);
     const signIn = await waitFor(() => el.querySelector('[data-testid="sidebar-quick-signin-btn"]:not(:disabled)'));
     signIn.click();
     await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
@@ -180,6 +211,9 @@ test('home previews use the product API and ship no media files', async (t) => {
     await waitFor(() => el.querySelector('[data-testid="account-usage"]')?.textContent.includes('$17'));
     el.querySelector('[data-testid="sidebar-pricing-btn"]').click();
     await waitFor(() => host.state.billingFlows.some(call => call.method === 'openCheckout'));
+    host.emit('billing@1', 'summaryChanged', { available: false });
+    const disabled = await waitFor(() => el.querySelector('[data-testid="sidebar-pricing-btn"]:disabled'));
+    assert.ok(disabled.title);
     // The home module constructs the URLs at runtime. Check what the player receives.
     for (const [card, id] of [
       ['case-neon-rain', 'short-drama-neon-rain'],
@@ -188,8 +222,8 @@ test('home previews use the product API and ship no media files', async (t) => {
       const button = await waitFor(() => el.querySelector(`[data-testid="home-poster-${card}"]`));
       button.click();
       const video = await waitFor(() => el.querySelector('dialog video'));
-      assert.equal(video.getAttribute('poster'), `/api/opentv/examples/${id}/poster.png`);
-      assert.equal(video.getAttribute('src'), `/api/opentv/examples/${id}/preview.mp4`);
+      assert.equal(video.getAttribute('poster'), `${prefix}/examples/${id}/poster.png`);
+      assert.equal(video.getAttribute('src'), `${prefix}/examples/${id}/preview.mp4`);
       video.closest('dialog').close();
       await waitFor(() => !el.querySelector('dialog video'));
     }
@@ -198,7 +232,7 @@ test('home previews use the product API and ship no media files', async (t) => {
   }
 
   const files = await readdir(new URL('./dist/', import.meta.url), { recursive: true });
-  assert.deepEqual(files.filter((name) => /\.(?:mp4|png)$/i.test(name)), []);
+  assert.deepEqual(files.filter((name) => /\.(?:mp4|png|jpe?g|webp)$/i.test(name)), []);
 });
 
 test('leave guard serializes bridge calls, retries failures and clears on disposal', async () => {
@@ -227,4 +261,28 @@ test('leave guard serializes bridge calls, retries failures and clears on dispos
   await guard.set(false);
   await guard.dispose();
   assert.deepEqual(calls, [true, false, false, true, true, false, false]);
+});
+
+test('a host without chrome or billing access explains unavailable actions without local login', async t => {
+  const basePath = '/studios/test-tv';
+  const { window, requests } = setupWindow(t, basePath + '/settings/account');
+  const { mount } = await import('@opendesignai/opentv/App');
+  const host = createFakeHost({
+    product: manifest.name, basePath, capabilities: manifest.od.capabilities,
+    state: { locale: 'en-US', account: { state: 'signed-out' }, billing: { available: false } },
+  });
+  const el = window.document.body.appendChild(window.document.createElement('div'));
+  const handle = await mount(el, host.context());
+  try {
+    const login = await waitFor(() => el.querySelector('[data-testid="opendesign-login"]'));
+    assert.equal(login.disabled, true);
+    assert.match(login.title, /host sign-in unavailable/i);
+    login.click();
+    host.emit('session@1', 'accountChanged', { state: 'signed-in', user: { id: 'fixture' } });
+    await waitFor(() => el.querySelector('button[title="Host sign-out unavailable"]:disabled'));
+    assert.ok(!requests.some(r => r.url.startsWith(prefix + '/account/')));
+    assert.equal(host.state.billingFlows.length, 0);
+  } finally {
+    await handle.unmount();
+  }
 });

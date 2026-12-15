@@ -1,5 +1,5 @@
-import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { PortalContainer } from '../../productRoot';
 import { Dialog } from '@base-ui/react/dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';

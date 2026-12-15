@@ -5,8 +5,8 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useI18n } from '../../store/useI18n';
 import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 export function LinkFolderModal() {
   const t = useI18n();

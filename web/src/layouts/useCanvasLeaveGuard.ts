@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { use, useEffect } from 'react';
 import { useBlocker } from 'react-router';
 import type { canvasSaves } from '../store/canvasSaves';
+import { PortalContainer } from '../productRoot';
 import { confirmCanvasLeave, useAppStore } from '../store/useAppStore';
 
 declare global {
@@ -10,10 +11,10 @@ declare global {
 }
 
 export function useCanvasLeaveGuard() {
-  const canvasSaves = useAppStore(s => s.canvasSaves);
-  const hosted = useAppStore(s => !s.standalone);
+  const hosted = Boolean(use(PortalContainer));
+  const saves = useAppStore(state => state.canvasSaves);
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    currentLocation.pathname !== nextLocation.pathname && canvasSaves.hasUnsavedChanges(),
+    currentLocation.pathname !== nextLocation.pathname && saves.hasUnsavedChanges(),
   );
 
   useEffect(() => {
@@ -28,12 +29,11 @@ export function useCanvasLeaveGuard() {
   }, [blocker]);
 
   useEffect(() => {
-    if (hosted) return;
-    window.flushCanvasSaves = canvasSaves.flushAll;
-    window.addEventListener('beforeunload', canvasSaves.beforeUnload);
+    if (!hosted) window.flushCanvasSaves = saves.flushAll;
+    window.addEventListener('beforeunload', saves.beforeUnload);
     return () => {
-      delete window.flushCanvasSaves;
-      window.removeEventListener('beforeunload', canvasSaves.beforeUnload);
+      if (!hosted) delete window.flushCanvasSaves;
+      window.removeEventListener('beforeunload', saves.beforeUnload);
     };
-  }, [canvasSaves, hosted]);
+  }, [hosted, saves]);
 }

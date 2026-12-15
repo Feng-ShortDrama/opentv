@@ -91,8 +91,9 @@ test('take selection, entity extraction and stitching wait for the latest save a
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
+  let session: { dispose: () => Promise<void> } | undefined;
   t.after(async () => {
-    await mount.dispose();
+    await session?.dispose();
     await server.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
@@ -102,9 +103,9 @@ test('take selection, entity extraction and stitching wait for the latest save a
     window: { matchMedia: () => ({ matches: false }), setTimeout() {}, clearTimeout() {} },
   });
   const { useAppStore, initializeStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
+  session = initializeStore({ get: () => null, set() {} });
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
-  const mount = initializeStore({ get: () => null, set() {} });
-  const { canvasSaves } = useAppStore.getState();
+  const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
   const doc = { projectId: 'p', id: 'a', nodes: [], edges: [], updatedAt: '1' };
   useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
   const calls: string[] = [];

@@ -12,12 +12,11 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { Link, useNavigate } from 'react-router';
-import { ProjectDownload } from '../ProjectDownload';
 import { useProjectActions } from '../chrome/ProjectActions';
-import { api } from '../../api/client';
+import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {

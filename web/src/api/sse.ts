@@ -64,7 +64,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
 
     const current = source;
     const handleRaw = (raw: string) => {
-      if (current !== source) return;
+      if (closed || current !== source) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
@@ -101,7 +101,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
     }
 
     source.addEventListener('error', () => {
-      if (current !== source) return;
+      if (closed || current !== source) return;
       source?.close();
       source = null;
       if (!closed && reconnectTimer === null) {

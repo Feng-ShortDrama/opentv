@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Bot, Plus, RefreshCw, Terminal } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 export function AgentManagerPanel() {
   const t = useI18n();

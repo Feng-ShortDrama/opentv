@@ -35,6 +35,7 @@ import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
@@ -47,6 +48,7 @@ import {
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
@@ -150,6 +152,7 @@ const NAV_GROUPS: NavGroupDef[] = [
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
+  const t = useI18n();
   const isZh = locale === 'zh-CN';
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore((s) => s.settingsSection);
@@ -160,10 +163,9 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
-  const plan = useAppStore(planLabel);
+  const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
   const accountAction = useAppStore(showAccountAction);
-  const billing = useAppStore((s) => s.billing);
+  const summary = useAppStore((s) => s.billing);
   const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
   const localAgents = useAppStore((s) => s.localAgents);
@@ -280,7 +282,6 @@ export function SettingsCenter() {
         ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
         : 'L';
       const scope = formatWorkspaceScope(accountStatus, isZh);
-      const planLabel = formatPlanTierLabel(plan ?? accountStatus?.billing?.planTier, isZh);
       const billing = accountStatus?.billing;
       const workspaces = accountStatus?.workspaces ?? [];
       const activeWorkspaceId =
@@ -334,7 +335,7 @@ export function SettingsCenter() {
                             ? '本地 BYOK 模式'
                             : 'Local BYOK'}
                       </span>
-                      {planLabel && <span className="otv-sc-pill">{planLabel}</span>}
+                      {plan && <span className="otv-sc-pill">{plan}</span>}
                     </div>
                     <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
@@ -381,21 +382,13 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {!accountAction && (
-                    <Button type="button" size="sm" disabled
-                      title={accountStatus?.signedIn
-                        ? isZh ? '请在宿主中退出登录' : 'Sign out in the host'
-                        : isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
-                    >
-                      {accountStatus?.signedIn ? isZh ? '退出登录' : 'Sign out' : isZh ? '登录 OpenDesign' : 'Sign in'}
-                    </Button>
-                  )}
-                  {accountAction && (accountStatus?.signedIn ? (
+                  {accountStatus?.signedIn ? (
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={accountBusy}
+                      disabled={!accountAction || accountBusy}
+                      title={accountAction ? undefined : t.app.hostSignOutUnavailable}
                       icon={<LogOut size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
                     >
@@ -406,6 +399,8 @@ export function SettingsCenter() {
                       type="button"
                       variant="primary"
                       size="sm"
+                      disabled={!accountAction}
+                      title={accountAction ? undefined : t.app.hostSignInUnavailable}
                       loading={accountBusy}
                       data-testid="opendesign-login"
                       icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
@@ -413,11 +408,11 @@ export function SettingsCenter() {
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
                     </Button>
-                  ))}
+                  )}
                 </div>
               </div>
 
-              {accountStatus?.signedIn && (
+              {standalone && accountStatus?.signedIn && (
                 <div className="otv-sc-row" data-testid="account-workspace-row">
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
@@ -489,7 +484,10 @@ export function SettingsCenter() {
                 </div>
               )}
 
-              {accountStatus?.signedIn && (
+              {!standalone && accountStatus?.signedIn && (
+                <HostedBillingSummary balanceTestId="account-cloud-balance" />
+              )}
+              {standalone && accountStatus?.signedIn && (
                 <div className="otv-sc-row" data-testid="account-balance-row">
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
@@ -507,7 +505,7 @@ export function SettingsCenter() {
                       </span>
                     </div>
                     <div className="otv-sc-row-desc">
-                      {hostBalance ? plan : billing ? (
+                      {billing ? (
                         [
                           billing.subscriptionCreditsUsd !== undefined
                             ? isZh
@@ -557,7 +555,7 @@ export function SettingsCenter() {
                         color: 'var(--otv-text-1)',
                       }}
                     >
-                      {hostBalance ?? (billing ? formatUsd(billing.balanceUsd) : '—')}
+                      {billing ? formatUsd(billing.balanceUsd) : '—'}
                     </span>
                     <span className="otv-sc-row-desc">
                       {scope.isTeam
@@ -572,6 +570,7 @@ export function SettingsCenter() {
                 </div>
               )}
 
+              {standalone && (
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
@@ -583,7 +582,7 @@ export function SettingsCenter() {
                       : 'Open OpenDesign Go to view account quotas, cloud credits, and subscription plans.'}
                   </div>
                 </div>
-                {standalone && <AttributedOutboundLink
+                <AttributedOutboundLink
                   targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
                   hookId="settings_account_console"
                   area="settings_account"
@@ -602,8 +601,9 @@ export function SettingsCenter() {
                         ? '访问 OpenDesign Go'
                         : 'Open OpenDesign Go'}
                   </span>
-                </AttributedOutboundLink>}
+                </AttributedOutboundLink>
               </div>
+              )}
 
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
@@ -631,9 +631,8 @@ export function SettingsCenter() {
 
     if (section === 'usage') {
       const scope = formatWorkspaceScope(accountStatus, isZh);
-      const planLabel = formatPlanTierLabel(plan ?? accountStatus?.billing?.planTier, isZh);
       const usageHeadline = accountStatus?.signedIn
-        ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.displayName}`
+        ? `${plan ? `OpenDesign ${plan}` : 'OpenDesign Cloud'} · ${scope.displayName}`
         : isZh
           ? 'OpenTV 开源社区版'
           : 'OpenTV Open Source';
@@ -668,9 +667,9 @@ export function SettingsCenter() {
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label" data-testid="settings-usage-plan-label">
-                    {standalone ? usageHeadline : [plan, billing.balance].filter(Boolean).join(' · ')}
+                    {standalone ? usageHeadline : plan || t.app.memberCenter}
                   </div>
-                  <div className="otv-sc-row-desc">{standalone ? usageSubdesc : scope.displayName}</div>
+                  <div className="otv-sc-row-desc">{standalone ? usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
                 </div>
                 <div className="otv-sc-row-actions">
                   <Button
@@ -893,7 +892,7 @@ export function SettingsCenter() {
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
-                        pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={
                         list.length === 0

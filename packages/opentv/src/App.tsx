@@ -5,13 +5,13 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
-import { PortalContainer } from '@/productRoot';
-import { createAppRouter } from '@/router';
 import { bindShellHost } from '@/host';
 import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';
+import { PortalContainer } from '@/productRoot';
+import { createAppRouter } from '@/router';
+import { initializeStore } from '@/store/useAppStore';
 import { canvasGuard, shellCapabilities } from './host';
-import { initializeStore, setCapabilities } from '@/store/useAppStore';
 import { shellPreferences } from './preferences';
 
 let mounted = false;
@@ -38,12 +38,15 @@ export const mount: ProductMount = async (el, ctx) => {
 
   try {
     const sdk = await connectShell(ctx.bridge);
-    cleanup.push(bindShellHost(ctx, sdk));
-    const account = await sdk.session.getAccount();
+    cleanup.push(bindShellHost(sdk));
+    const [preferences, account] = await Promise.all([
+      shellPreferences(sdk.storage),
+      sdk.session.getAccount(),
+    ]);
+    // Keep the API alive until the store has flushed its last canvas edit.
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
     const guard = canvasGuard(sdk, ctx.locale);
     cleanup.push(guard.dispose);
-    const preferences = await shellPreferences(sdk.storage);
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
     const viewport = doc.createElement('div');
@@ -55,14 +58,15 @@ export const mount: ProductMount = async (el, ctx) => {
 
     const store = initializeStore(preferences, {
       root,
-      onDirty: guard.set,
+      capabilities: shellCapabilities(sdk),
       locale: ctx.locale,
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });
     cleanup.push(store.dispose);
-    cleanup.push(setCapabilities(shellCapabilities(sdk)));
     if (sdk.available('chrome@1')) {
-      cleanup.push(sdk.chrome.on('leaveRequested', () => { void store.flush(); }));
+      const { canvasSaves } = store;
+      cleanup.push(canvasSaves.subscribe(() => { void guard.set(canvasSaves.hasUnsavedChanges()); }));
+      cleanup.push(sdk.chrome.on('leaveRequested', () => { void canvasSaves.flushAll(); }));
     }
     cleanup.push(sdk.i18n.on('localeChanged', ({ locale }) => store.setLocale(locale)));
     const reflectTheme = () => {

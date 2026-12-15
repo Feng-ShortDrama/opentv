@@ -1,7 +1,6 @@
-import { use } from "react";
 import { PortalContainer } from "../../productRoot";
 import { getHost, titleBar } from '../../host';
-import { useEffect, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -18,8 +17,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { useI18n } from '../../store/useI18n';
 import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.

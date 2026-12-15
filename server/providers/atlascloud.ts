@@ -251,6 +251,7 @@ export async function fetchAtlasCloudModels(options: {
   apiKey?: string;
   forceRefresh?: boolean;
   signal?: AbortSignal;
+  onCatalogFailure?: () => void;
 } = {}): Promise<ModelDescriptor[]> {
   const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const now = Date.now();
@@ -281,7 +282,8 @@ export async function fetchAtlasCloudModels(options: {
       throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
     }
     const payload = (await response.json()) as { data?: unknown[] };
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
+    const rows = payload.data;
 
     // Rebuild map putting curated featured order first, then live catalog entries.
     const liveMap = new Map<string, ModelDescriptor>();
@@ -313,6 +315,7 @@ export async function fetchAtlasCloudModels(options: {
     };
     return ordered;
   } catch (error) {
+    options.onCatalogFailure?.();
     if (catalogCache && catalogCache.baseUrl === baseUrl) {
       return catalogCache.models;
     }

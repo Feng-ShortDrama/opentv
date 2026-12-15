@@ -1,7 +1,7 @@
 import { getHost, nativeCanvasFlush } from '../host.ts';
 
 type Save = {
-  write: (signal: AbortSignal) => Promise<unknown>;
+  write: () => Promise<unknown>;
   timer?: ReturnType<typeof setTimeout>;
   inFlight?: Promise<void>;
   failures: number;
@@ -10,7 +10,6 @@ type Save = {
 const backoff = [1000, 2000, 4000];
 
 export function createCanvasSaves() {
-  const lifetime = new AbortController();
   const pending = new Map<string, Save>();
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach(listener => listener());
@@ -23,12 +22,11 @@ export function createCanvasSaves() {
   async function drain(key: string, save: Save) {
     // Each closure captures one immutable document. Only its own acknowledgement
     // can clear it. A newer edit supersedes even a failed write.
-    while (!lifetime.signal.aborted) {
+    while (true) {
       const write = save.write;
       try {
-        await write(lifetime.signal);
+        await write();
       } catch {
-        if (lifetime.signal.aborted) return;
         if (write !== save.write) continue;
         save.inFlight = undefined;
         const delay = backoff[save.failures++];
@@ -51,7 +49,6 @@ export function createCanvasSaves() {
   }
 
   function enqueue(key: string, write: Save['write']) {
-    if (lifetime.signal.aborted) return;
     const save = pending.get(key) ?? { write, failures: 0 };
     save.write = write;
     save.failures = 0;
@@ -91,20 +88,11 @@ export function createCanvasSaves() {
   return {
     enqueue, flush, flushAll, canLeave, beforeUnload,
     async dispose() {
-      // Drain all pending and already-running writes before releasing Shell transport.
-      const timeout = setTimeout(() => lifetime.abort(), 2000);
-      try {
-        await Promise.race([
-          flushAll(),
-          new Promise<void>(resolve => lifetime.signal.addEventListener('abort', () => resolve(), { once: true })),
-        ]);
-      } finally {
-        clearTimeout(timeout);
-        lifetime.abort();
-        for (const save of pending.values()) clearTimeout(save.timer);
-        pending.clear();
-        listeners.clear();
-      }
+      // The shell awaits unmount. Drain the final edits before disconnecting
+      // the transport, and never let a retry reach a later mount.
+      if (await flushAll()) return;
+      for (const save of pending.values()) clearTimeout(save.timer);
+      throw new Error('Failed to save canvas changes before unmount');
     },
     hasUnsavedChanges: (key?: string) => key === undefined ? pending.size > 0 : pending.has(key),
     status: () => {

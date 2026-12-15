@@ -387,12 +387,12 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async saveCanvas(projectId: string, canvas: CanvasDocument, signal?: AbortSignal): Promise<CanvasDocument> {
+  async saveCanvas(projectId: string, canvas: CanvasDocument): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(6000),
         body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision }),
       },
     );

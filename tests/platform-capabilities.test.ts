@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
-import { CURATED_MODELS } from '../shared/model-presets.ts';
+import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
 import { agentSelection, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
@@ -71,6 +71,18 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
 });
 
+test('signed-out standalone pickers preview keyless presets without mutating the live catalog', () => {
+  const preset = { ...byok, id: DEFAULT_MODEL_BY_MODALITY.text, providerId: 'atlascloud', providerKind: 'atlascloud', available: false } as const;
+  const other = { ...preset, id: 'other' };
+  const preview = selectTextModels([other, preset, cloud], [], false);
+  assert.equal(preview.selectedKey, modelKey(preset));
+  assert.equal(preview.unavailable, false);
+  assert.equal(preview.textModels.length, 2);
+  assert.equal(preset.available, false);
+  assert.equal(selectTextModels([other, preset], [], false, other.id).selectedKey, modelKey(other));
+  assert.equal(selectTextModels([other, preset, byok], [], false).selectedKey, modelKey(byok));
+});
+
 test('filtered account and AtlasCloud text nodes keep their saved model', () => {
   const atlas = CURATED_MODELS.find(m => m.modality === 'text')!;
   const signedOut = selectTextModels([byok, cloud], [], false, undefined, cloud.id);
@@ -109,7 +121,11 @@ async function storeFixture(t: TestContext) {
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
-  t.after(() => vite.close());
+  let session: { dispose(): Promise<void> } | undefined;
+  t.after(async () => {
+    await session?.dispose();
+    await vite.close();
+  });
   const storage = new Map<string, string>();
   const timers: Array<() => Promise<void>> = [];
   const stubs = {
@@ -121,7 +137,6 @@ async function storeFixture(t: TestContext) {
     },
     localStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
   };
-  t.after(() => mount.dispose());
   for (const [key, value] of Object.entries(stubs)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -131,14 +146,17 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
-  const mount = store.initializeStore({ get: () => null, set: () => {} }, undefined, CURATED_MODELS);
+  const { localPreferences } = await vite.ssrLoadModule('/src/store/preferences.ts');
+  session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels };
+  const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
+  const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
 }
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
-  const { store, storage, timers, apiUrl } = await storeFixture(t);
+  const { store, storage, timers, apiUrl, BillingNotice } = await storeFixture(t);
   assert.equal(apiUrl(), standaloneApiPrefix);
   const calls: string[] = [];
   let models = [byok, cloud];
@@ -154,6 +172,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   const { useAppStore } = store;
   const state = useAppStore.getState;
   await state().loginOpenDesign();
+  assert.ok(storage.get(store.ACCOUNT_CHANGE_KEY));
   assert.equal(state().billing.plan, 'pro');
   assert.equal(store.planLabel(state()), 'Pro');
   assert.equal(state().models[1].id, cloud.id);
@@ -198,7 +217,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     ['insufficient_balance', 'https://example.org/', 'https://go.open-design.ai/', /Insufficient OpenDesign credits/],
   ] as const) {
     state().pushToast('request failed', 'error', { code, rechargeUrl: destination });
-    const notice = renderToStaticMarkup(state().toasts.at(-1).message);
+    const notice = renderToStaticMarkup(React.createElement(BillingNotice, { billing: state().toasts.at(-1).billing, zh: false }));
     assert.match(notice, label);
     assert.ok(notice.includes(`href="${expected}"`));
   }
@@ -316,7 +335,8 @@ test('the agent hook resolves a restored session again when live providers repla
 });
 
 test('injected capabilities handle missing catalogs, events, errors, guest upgrades and disposal', async (t) => {
-  const { store, storage } = await storeFixture(t);
+  const { store, storage, BillingNotice, HostedBillingSummary } = await storeFixture(t);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
   const { setCapabilities, useAppStore, showPricing, showAccountAction } = store;
   const state = useAppStore.getState;
   let accountChanged!: (value: SessionAccount) => void;
@@ -325,6 +345,7 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   let disposed = 0;
   const off = () => { disposed++; };
   const modes: string[] = [];
+  const hooks: string[] = [];
   const host: Capabilities = {
     session: {
       getAccount: async () => ({ ok: true, data: { state: 'signed-out' } }),
@@ -332,7 +353,8 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
     },
     billing: {
       getSummary: async () => ({ ok: true, data: { available: false } }),
-      openUpgrade: async ({ mode }) => {
+      openUpgrade: async ({ mode, hookId }) => {
+        hooks.push(hookId);
         modes.push(mode);
         return mode === 'guest' ? { ok: true, data: { opened: false } }
           : { ok: false, error: { code: 'POLICY_DENIED', message: 'Denied' } };
@@ -352,14 +374,33 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   assert.equal(state().toasts.length, 1);
   assert.equal(await state().loginOpenDesign(), true);
   assert.equal(state().accountStatus.signedIn, false);
-  accountChanged({ state: 'signed-in', user: { id: 'fixture' } });
-  summaryChanged({ available: true, balance: '7' });
+  accountChanged({
+    state: 'signed-in', user: { id: 'fixture' },
+    workspace: { id: 'studio', name: 'Studio Team', role: 'editor' },
+  });
+  summaryChanged({ available: true, balance: '7', plan: 'pro' });
   await Promise.resolve();
   assert.equal(state().billing.balance, '7');
+  await state().syncAccountOnReturn(true);
+  await state().syncAccountOnReturn();
+  assert.equal(storage.has(store.ACCOUNT_CHANGE_KEY), false);
+  assert.equal(state().accountStatus.workspaceId, 'studio');
+  assert.equal(state().accountStatus.workspaceRole, 'editor');
+  assert.equal(store.planLabel(state()), 'pro');
+  const summary = renderToStaticMarkup(React.createElement(HostedBillingSummary, { balanceTestId: 'test' }));
+  assert.match(summary, />Studio Team</);
+  assert.match(summary, />Pro</);
+  assert.match(summary, />7</);
+  const notice = renderToStaticMarkup(React.createElement(BillingNotice, {
+    billing: { code: 'insufficient_balance', rechargeUrl: 'https://go.open-design.ai/' }, zh: false,
+  }));
+  assert.match(notice, /<button/);
+  assert.doesNotMatch(notice, /href=/);
   assert.equal(showAccountAction(state()), false);
-  state().openModal('pricing');
+  state().openModal('pricing', undefined, 'canvas_header_pricing');
   await Promise.resolve();
   assert.deepEqual(modes, ['guest', 'upgrade']);
+  assert.deepEqual(hooks, ['opentv_pricing', 'canvas_header_pricing']);
   assert.equal(state().toasts.at(-1).message, 'Denied');
   const catalog: ModelCatalog = {
     status: 'ready', defaults: { text: 'studio:b' },

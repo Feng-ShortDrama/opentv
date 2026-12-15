@@ -1,4 +1,3 @@
-import { storagePrefix } from '../web/src/store/preferences.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -8,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { storagePrefix } from '../web/src/store/preferences.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);

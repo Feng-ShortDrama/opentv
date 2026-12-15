@@ -3,8 +3,8 @@ import { Download } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { api, JobCancelledError } from '../api/client';
-import { useI18n } from '../store/useI18n';
 import { useAppStore } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 
 export function ProjectDownload({ projectId, projectLabel, disabled }: {
   projectId: string;

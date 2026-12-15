@@ -1,6 +1,6 @@
-import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import { PortalContainer } from '../productRoot';
 import { use, useCallback, useEffect } from 'react';
+import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
@@ -14,7 +14,9 @@ import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -40,7 +42,8 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
-  const canLogin = useAppStore((s) => s.canLogin);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
@@ -124,8 +127,6 @@ export function RootLayout() {
     if (initialTheme === 'dark' || initialTheme === 'light') {
       setTheme(initialTheme);
     }
-
-
 
     void bootstrap().then(async () => {
       if (disposed) return;
@@ -296,7 +297,7 @@ export function RootLayout() {
       void syncAccountOnReturn(true);
     };
     window.addEventListener('focus', onFocusOrVisible);
-    window.addEventListener('storage', onStorage);
+    if (!hosted) window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearTimeout(scheduled);
@@ -304,7 +305,7 @@ export function RootLayout() {
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [syncAccountOnReturn]);
+  }, [hosted, syncAccountOnReturn]);
 
   return (
     <div className="otv-app">
@@ -339,9 +340,9 @@ export function RootLayout() {
                 type="button"
                 variant="primary"
                 size="sm"
-                icon={<LogIn size={12} aria-hidden="true" />}
                 disabled={!canLogin}
-                title={canLogin ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+                title={canLogin ? undefined : t.app.hostSignInUnavailable}
+                icon={<LogIn size={12} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
@@ -379,7 +380,9 @@ export function RootLayout() {
             <Alert
               key={toast.id}
               variant={toast.kind}
-              description={toast.message}
+              description={toast.billing
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />
+                : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
               onClose={() => dismissToast(toast.id)}

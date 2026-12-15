@@ -38,13 +38,13 @@ test('standalone can still read the original value if migration cannot write', (
   assert.equal(preferences.get('theme'), 'light');
 });
 
-test('unmount flushes only the latest edit and waits for its bounded save', async () => {
+test('unmount waits for the latest canvas edit and cancels failed retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const saves = createCanvasSaves();
   const pending = Promise.withResolvers<void>();
   let calls = 0;
-  saves.enqueue('a', async () => assert.fail('superseded save'));
-  saves.enqueue('a', async signal => {
-    assert.ok(signal instanceof AbortSignal);
+  saves.enqueue('canvas', async () => assert.fail('superseded save'));
+  saves.enqueue('canvas', async () => {
     calls++;
     await pending.promise;
   });
@@ -55,9 +55,14 @@ test('unmount flushes only the latest edit and waits for its bounded save', asyn
   assert.equal(disposed, false);
   pending.resolve();
   await done;
-  await saves.flushAll();
-  assert.equal(calls, 1);
   assert.equal(disposed, true);
+
+  const offline = createCanvasSaves();
+  offline.enqueue('canvas', async () => { calls++; throw new Error('offline'); });
+  await assert.rejects(offline.dispose(), /Failed to save canvas/);
+  t.mock.timers.tick(60_000);
+  assert.equal(calls, 2);
+  assert.ok(offline.hasUnsavedChanges());
 });
 
 test('a failed or superseded save keeps leave protection until every canvas is saved', async () => {
@@ -97,12 +102,4 @@ test('teardown saves both canvases and waits for a write already started by its 
   finish.resolve();
   await disposing;
   assert.equal(dirty.at(-1), false);
-});
-
-test('unmount bounds slow saves and aborts their requests', async () => {
-  const saves = createCanvasSaves();
-  let request: AbortSignal | undefined;
-  saves.enqueue('a', async signal => { request = signal; await new Promise(() => {}); });
-  await saves.dispose();
-  assert.equal(request?.aborted, true);
 });

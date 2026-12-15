@@ -1,5 +1,5 @@
 import type {
-  CapabilityId, HostInvokeResult, MountContext, UniversalHostBridge,
+  CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
 import type { ShellSdk } from '@opendesignai/shell-sdk';
 
@@ -155,23 +155,16 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   };
 }
 
-export function bindShellHost({ bridge, env }: MountContext, sdk: ShellSdk) {
-  return bindHost({
-    platform: clientPlatform(typeof navigator === 'undefined' ? undefined : navigator),
-    surface: env.mode === 'desktop' ? 'desktop' : 'web',
-    available: id => sdk.available(id),
-    info: () => bridge.info(),
-    capabilities: () => bridge.capabilities(),
-    invoke: (id, method, params, options) => bridge.invoke(id, method, params, options),
-    subscribe: (id, event, callback) => bridge.subscribe(id, event, callback),
-  });
-}
+declare const __OPENTV_MOUNTED__: boolean;
 
 // Never probe a shell's preload when an explicit product host is present.
 let current: ProductHost | undefined;
 
 export function getHost(): ProductHost {
   if (!current) {
+    if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) {
+      throw new Error('OpenTV host is not bound');
+    }
     try {
       current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);
     } catch {
@@ -186,4 +179,19 @@ export function bindHost(host: ProductHost) {
   return () => {
     if (current === host) current = undefined;
   };
+}
+
+// The shell supplies a bridge, never a standalone preload. Forward methods
+// with their receiver intact, including bridges implemented as class instances.
+export function bindShellHost(sdk: ShellSdk) {
+  const { bridge } = sdk;
+  return bindHost({
+    surface: 'web',
+    platform: clientPlatform(window.navigator),
+    available: id => sdk.available(id),
+    info: () => bridge.info(),
+    capabilities: () => bridge.capabilities(),
+    invoke: (...args) => bridge.invoke(...args),
+    subscribe: (...args) => bridge.subscribe(...args),
+  });
 }

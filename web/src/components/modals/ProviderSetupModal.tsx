@@ -15,8 +15,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled } from '../../utils/providerReadiness';
 
 export type ProviderSetupPendingAction =
@@ -145,7 +145,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           agentId: pendingAction.agentId,
           modelId: pendingAction.modelId,
         });
-        if (!standalone) useAppStore.getState().preferences.set('homeDraft', '');
         const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
         navigateApp(buildWorkspacePath(created.id, 'canvas', cid));
       } else if (pendingAction.kind === 'agent-message') {
@@ -340,7 +339,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       variant="primary"
                       size="lg"
                       disabled={!canLogin}
-                      title={canLogin ? undefined : isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+                      title={canLogin ? undefined : t.app.hostSignInUnavailable}
                       loading={signingIn}
                       icon={signingIn ? undefined : <LogIn size={14} aria-hidden="true" />}
                       onClick={() => void handleOpenDesignSignIn()}

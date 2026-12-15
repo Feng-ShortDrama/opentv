@@ -25,26 +25,14 @@ export default defineConfig({
       },
     },
     esmExternalRequirePlugin({ external: peers }),
-    {
-      name: 'opentv:literal-imports',
-      enforce: 'post',
-      generateBundle(_, bundle) {
-        // The CLI accepts only string literals. Normalize Rolldown's backticks
-        // for known local chunks and leave computed imports for the CLI to reject.
-        for (const chunk of Object.values(bundle)) {
-          if (chunk.type !== 'chunk') continue;
-          for (const name of chunk.dynamicImports) {
-            if (bundle[name]?.type !== 'chunk') continue;
-            chunk.code = chunk.code.replaceAll('import(`./' + name + '`)', `import(${JSON.stringify('./' + name)})`);
-          }
-        }
-      },
-    },
   ],
   build: {
+    // Keep lazy import specifiers as string literals for the remote module checker.
+    minify: 'terser',
+    terserOptions: { maxWorkers: 4 },
     lib: { entry: 'src/App.tsx', formats: ['es'], fileName: 'App', cssFileName: 'opentv' },
     rolldownOptions: {
-      output: { minify: { codegen: { legalComments: 'inline' } }, assetFileNames: '[name]-[hash][extname]' },
+      output: { assetFileNames: '[name]-[hash][extname]' },
       external: (id, importer) => peers.some((peer) => peer.test(id)) && !storeReact(id, importer),
     },
   },

@@ -183,12 +183,12 @@
   flex: 1 1 0;
   min-width: 0;
   height: 28px;
-  padding: 0 var(--od-space-8);
+  padding: 0 var(--otv-stage-input-padding);
   border-radius: var(--otv-radius-sm);
   border: 1px solid var(--otv-border-subtle);
   background: var(--otv-inset);
   color: var(--otv-text-1);
-  font-size: var(--od-text-xs);
+  font-size: var(--otv-stage-input-size);
   outline: none;
   transition: border-color 120ms ease;
 }

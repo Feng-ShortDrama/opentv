@@ -3,9 +3,10 @@ import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } fr
 import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
+import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { showPricing, planLabel, useAppStore } from '../../store/useAppStore';
 import { Button } from 'open-design-ui/button';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatPlanTierLabel,
@@ -64,7 +65,6 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const isZh = locale === 'zh-CN';
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const projects = useAppStore((s) => s.projects);
   const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
@@ -117,10 +117,8 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
   const pricing = useAppStore(showPricing);
-  const plan = useAppStore(planLabel);
-  const standalone = useAppStore(s => s.standalone);
   const scope = formatWorkspaceScope(accountStatus, isZh);
-  const tier = formatPlanTierLabel(plan ?? accountStatus?.billing?.planTier, isZh);
+  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
   const billing = accountStatus?.billing;
   const workspaces = accountStatus?.workspaces ?? [];
   const activeWorkspaceId =
@@ -129,11 +127,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
     workspaces[0]?.workspaceId ??
     '';
 
-  const tierLabel = !standalone ? (plan ?? '') : (accountStatus?.signedIn
-    ? `${tier ? `OpenDesign ${tier}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
+  const plan = useAppStore(selectPlan);
+  const standalone = useAppStore(s => s.standalone);
+  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
+    ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
     : isZh
       ? '开源本地版'
-      : 'Local Studio');
+      : 'Local Studio';
 
   const handleRefreshAll = async () => {
     setCloudBusy(true);
@@ -175,7 +175,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {/* OpenDesign Cloud Workspace & Live Balance (Separate from Local Project Estimates) */}
-      {accountStatus?.signedIn && (
+      {!standalone && accountStatus?.signedIn && pricing && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <HostedBillingSummary balanceTestId="usage-cloud-balance" />
+        </section>
+      )}
+      {standalone && accountStatus?.signedIn && (
         <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
           <div
             className="otv-section-head"
@@ -199,7 +204,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     : scope.kindLabel}
                 </span>
               </span>
-              {tier && <span className="otv-badge">{tier}</span>}
+              {planLabel && <span className="otv-badge">{planLabel}</span>}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
@@ -262,10 +267,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     : 'Cloud Balance (Personal)'}
               </span>
               <div className="otv-kpi-value" data-testid="usage-cloud-balance">
-                {hostBalance ?? (billing ? formatUsd(billing.balanceUsd) : '—')}
+                {billing ? formatUsd(billing.balanceUsd) : '—'}
               </div>
               <span className="otv-kpi-sub">
-                {hostBalance || billing
+                {billing
                   ? isZh
                     ? 'OpenDesign 云端实时可用余额（独立于本地估算）'
                     : 'Live OpenDesign cloud balance (separate from local estimates)'
@@ -302,7 +307,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
               </span>
               <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
-                {tier ?? (isZh ? '按量计费' : 'Pay-as-you-go')}
+                {planLabel ?? (isZh ? '按量计费' : 'Pay-as-you-go')}
               </div>
               <span className="otv-kpi-sub">
                 {billing &&

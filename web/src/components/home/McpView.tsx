@@ -29,8 +29,8 @@ import {
   type McpClientConfig,
   type McpToolCategory,
 } from '../../api/client';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import './mcp-hub.css';
 
 type ToolFilterCategory = 'all' | McpToolCategory;

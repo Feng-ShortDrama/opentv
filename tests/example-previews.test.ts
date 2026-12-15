@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
-import { registerExamplePreviews } from '../server/example-previews.ts';
+import { hostedApiPrefix } from '../shared/api-prefix.ts';
+import { registerExamplePreviews, registerProductCovers } from '../server/example-previews.ts';
 
-const prefix = '/api/opentv/examples';
+const prefix = hostedApiPrefix + '/examples';
 const ids = ['short-drama-neon-rain', 'comic-drama-cyber-changan'];
 
 test('mounted previews use only the four bundled files and support byte ranges', async () => {
@@ -57,4 +58,16 @@ test('a bundled preview cannot escape its directory through a link', async t => 
   const app = new Hono();
   registerExamplePreviews(app, root);
   assert.equal((await app.request(`${prefix}/${ids[0]}/poster.png`)).status, 404);
+});
+
+test('product media serves only the named covers and project stills', async () => {
+  const api = new Hono();
+  registerProductCovers(api, path.resolve('web/public'));
+  for (const [file, type] of [['covers/neon-rain.jpg', 'image/jpeg'], ['stills/project-studio.webp', 'image/webp']]) {
+    const response = await api.request('/' + file);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), type);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), await readFile(path.join('web/public', file)));
+  }
+  assert.equal((await api.request('/stills/neon-rain.webp')).status, 404);
 });

@@ -13,6 +13,10 @@ interface ModelPickerProps extends SelectDropdownProps {
   historyKey: string;
 }
 
+// Each mount owns a fresh portal. Keep history across page changes without
+// persisting account-specific choices or sharing them with another mount.
+const hostedHistory = new WeakMap<HTMLElement, Map<string, string[]>>();
+
 function readRecent(key: string): string[] {
   try {
     const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
@@ -28,7 +32,9 @@ export function ModelPicker({
   const t = useI18n().home;
   const portal = use(PortalContainer);
   const input = useRef<HTMLInputElement>(null);
-  const [recent, setRecent] = useState<string[]>(() => portal ? [] : readRecent(historyKey));
+  const [recent, setRecent] = useState<string[]>(() => portal
+    ? hostedHistory.get(portal)?.get(historyKey) ?? []
+    : readRecent(historyKey));
   const [provider, setProvider] = useState<string>();
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
@@ -68,8 +74,11 @@ export function ModelPicker({
     if (item.value !== defaultId) {
       const next = [item.value, ...recent.filter(id => id !== item.value)].slice(0, 3);
       setRecent(next);
-      // Keep account-specific model history in memory inside the host.
-      if (!portal) {
+      if (portal) {
+        const history = hostedHistory.get(portal) ?? new Map<string, string[]>();
+        history.set(historyKey, next);
+        hostedHistory.set(portal, history);
+      } else {
         try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
       }
     }

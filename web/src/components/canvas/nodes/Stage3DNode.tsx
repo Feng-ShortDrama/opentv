@@ -1046,7 +1046,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             disabled={dispatchingAi || !aiPrompt.trim() || !project}
             icon={
               dispatchingAi ? (
-                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
                 <Sparkles size={12} aria-hidden="true" />
               )
@@ -1601,7 +1601,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 onClick={() => void handlePreviewMove()}
               >
                 {playingMove ? (
-                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
                   <Play size={11} aria-hidden="true" />
                 )}
@@ -1616,7 +1616,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 data-testid="stage3d-record-move-btn"
               >
                 {recordingMove ? (
-                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
                   <Film size={11} aria-hidden="true" />
                 )}

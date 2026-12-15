@@ -36,6 +36,8 @@
   --otv-stage-hud-border: rgba(255, 255, 255, 0.12);
   --otv-stage-hud-text: #f4f4f6;
   --otv-stage-caption: 10.5px;
+  --otv-stage-input-size: 11.5px;
+  --otv-stage-input-padding: 9px;
   --otv-stage-inset: 7px;
   --otv-stage-hud-inset: 3px;
 

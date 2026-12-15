@@ -82,7 +82,6 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   await page.keyboard.press('Escape');
   for (const [view, trigger, item] of [
     ['showHome', 'home-agent', '[data-testid="home-agent-option-opentv-native"]'],
-    ['showHome', 'home-model', '.otv-model-picker input'],
     ['showHome', 'home-import-menu', '[data-testid="home-import-zip"]'],
     ['showQuickEdit', 'quick-edit-image', '[data-testid="quick-target-first"]'],
   ]) {
@@ -92,6 +91,20 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
     await page.keyboard.press('Escape');
     await page.waitForSelector(item, { hidden: true });
   }
+  // Navigate away so HomeView and its picker really unmount between opens.
+  await page.evaluate('window.showHome()');
+  await page.locator('[data-testid="home-model"]').click();
+  const other = '[data-opentv-portals] [data-testid="home-model-option-fixture-other"]';
+  await page.locator(other).click();
+  await page.waitForSelector('.otv-model-picker', { hidden: true });
+  await page.evaluate('window.showQuickEdit()');
+  await page.waitForSelector('[data-testid="quick-edit-image"]');
+  await page.evaluate('window.showHome()');
+  await page.locator('[data-testid="home-model"]').click();
+  await page.waitForSelector(other, { visible: true });
+  assert.match(await page.$eval(other, el => el.previousElementSibling?.textContent ?? ''), /最近使用|Recently used/);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(other, { hidden: true });
   await page.evaluate('window.showStage()');
   await page.waitForSelector('.otv-stage3d-placeholder');
   assert.equal(await page.$$eval('.otv-node .react-flow__handle', handles => handles.length), 3);

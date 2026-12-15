@@ -7,6 +7,7 @@ import {
   type ButtonVariant,
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
+import { getTranslations } from '../../i18n';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
@@ -145,7 +146,7 @@ export function AttributedOutboundLink({
         type="button"
         variant={variant}
         disabled={!canCheckout}
-        title={canCheckout ? undefined : locale === 'zh-CN' ? '宿主未提供计费服务' : 'Host billing unavailable'}
+        title={canCheckout ? undefined : getTranslations(locale).app.hostBillingUnavailable}
         size={size}
         data-hook-id={hookId}
         data-testid={testId}

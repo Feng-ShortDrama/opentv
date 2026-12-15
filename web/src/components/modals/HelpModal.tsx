@@ -1,7 +1,7 @@
 import { HelpCircle, X } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 export function HelpModal() {
   const t = useI18n();

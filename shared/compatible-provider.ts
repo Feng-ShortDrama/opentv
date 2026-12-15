@@ -6,11 +6,14 @@ export function isSeedanceModel(model: string): boolean {
   return /^(?:doubao-)?seedance(?:[-.]|$)/i.test(model);
 }
 
-export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  if (!isSeedanceModel(model)) return false;
+export function isArkProvider(providerId: string, baseUrl: string): boolean {
   const endpoint = URL.parse(baseUrl);
   return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
     Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
+}
+
+export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  return isSeedanceModel(model) && isArkProvider(providerId, baseUrl);
 }
 
 // Never send an explicit account request to a different endpoint.

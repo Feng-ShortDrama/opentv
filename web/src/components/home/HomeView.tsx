@@ -17,8 +17,8 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { modelKey } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -233,7 +233,7 @@ export function HomeView() {
         </div>
       </section>
 
-      {isHostChromeMode() && (
+      {!use(PortalContainer) && isHostChromeMode() && (
         <div className="otv-home-actions">
           <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
