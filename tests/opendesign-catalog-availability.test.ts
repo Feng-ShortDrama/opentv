@@ -517,12 +517,20 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
       const data = nodes.find(node => node.id === nodeId)!.data;
       assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice],
         [model, provider, voice, voice], `${tool} → ${model}`);
+      return data;
     };
     await check({ model: eleven }, eleven, account, 'el1');
     await check({ data: { model: byteplus } }, byteplus, account, 'bp2');
     await check({ data: { model: eleven, speakerVoice: 'el2' } }, eleven, account, 'el2');
     await check({ mode: 'text-to-music', audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
     await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    const score = await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    assert.deepEqual([score.mode, score.audioTrackKind], ['text-to-music', 'bgm']);
+    const spoken = await check({ model: byteplus, mode: 'text-to-speech', dialogueText: '你好！' }, byteplus, account, 'bp2');
+    assert.deepEqual([spoken.mode, spoken.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ model: 'opendesign:elevenlabs-music-v2' }, 'opendesign:elevenlabs-music-v2', account);
+    const dialogue = await check({ data: { model: eleven } }, eleven, account, 'el1');
+    assert.deepEqual([dialogue.mode, dialogue.audioTrackKind], ['text-to-speech', 'voiceover']);
     await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: randomUUID() });
     await check({ model: gemini }, gemini, 'atlascloud', 'Zephyr');
     await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
@@ -536,6 +544,38 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
       await check({ activeTakeIndex: 1 }, 'private-voice', 'byok');
     }
   }
+});
+
+test('OPEND-7130: MCP take metadata cannot override a different target model or provider', async t => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech' }, speechRows[1],
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Take overrides' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'opendesign:byteplus-tts-2', providerId: 'opendesign-account' },
+  });
+  const update = async (args: Record<string, unknown>) => {
+    const result = await callOpenTvMcpTool('opentv_update_node', {
+      projectId: project.id, canvasId: canvas.id, nodeId: node.id, ...args,
+    }, deps);
+    assert.ok(!result.isError);
+    return (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+  };
+  const takeHistory = [
+    { modelId: 'google/gemini-2.5-flash-tts', providerId: 'atlascloud', voiceId: 'Kore' },
+    { modelId: 'opendesign:elevenlabs-music-v2', providerId: 'opendesign-account', outputAssets: [{ role: 'bgm' }] },
+    { modelId: 'custom', providerId: 'byok-a', voiceId: 'private' },
+  ];
+  const eleven = await update({ activeTakeIndex: 0, data: { takeHistory, model: 'opendesign:elevenlabs-v3' } });
+  assert.deepEqual([eleven.model, eleven.voiceId, eleven.speakerVoice], ['opendesign:elevenlabs-v3', undefined, undefined]);
+  const custom = await update({ activeTakeIndex: 2, model: 'custom', providerId: 'byok-b' });
+  assert.deepEqual([custom.providerId, custom.voiceId, custom.speakerVoice], ['byok-b', undefined, undefined]);
+  const music = await update({ activeTakeIndex: 1 });
+  assert.deepEqual([music.mode, music.audioTrackKind], ['text-to-music', 'bgm']);
+  const dialogue = await update({ model: 'opendesign:byteplus-tts-2', mode: 'text-to-speech', dialogueText: '你好！' });
+  assert.deepEqual([dialogue.model, dialogue.audioTrackKind, dialogue.voiceId], ['opendesign:byteplus-tts-2', 'voiceover', 'bp2']);
 });
 
 test('OPEND-7130: catalog failure during a canvas switch keeps the original canvas and custom provider', async t => {

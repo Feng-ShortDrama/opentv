@@ -62,6 +62,7 @@ import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts'
 import {
   audioTrackForBinding,
   loadGraphModels,
+  modelUpdateModes,
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
@@ -1797,8 +1798,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             nodeType: target.type,
             model: patch.model ?? target.data.model,
             providerId: patch.providerId ?? (patch.model === undefined ? target.data.providerId : undefined),
-            mode: patch.mode ?? target.data.mode,
-            audioTrackKind: patch.audioTrackKind ?? target.data.audioTrackKind,
+            ...modelUpdateModes(target, patch),
             aspectRatio: patch.aspectRatio ?? target.data.aspectRatio,
             resolution: patch.resolution ?? target.data.resolution,
             durationSec: patch.durationSec ?? target.data.durationSec,

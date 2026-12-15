@@ -6,7 +6,13 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
-import { getSpeechVoices, reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
+import {
+  canonicalizeAudioRequest,
+  getSpeechVoices,
+  inferModeFromModelId,
+  openDesignModelSupportsRequest,
+  reconcileNodeParamsForModel,
+} from '../../shared/model-capabilities.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
 import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType } from '../../shared/types.ts';
 import type { ProviderService } from '../providers/store.ts';
@@ -69,6 +75,17 @@ export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeD
   if (!data.mode && (data.dialogueText || data.voiceId || data.speakerVoice)) return 'voiceover';
 }
 
+export function modelUpdateModes(
+  node: CanvasNode,
+  patch: Pick<CanvasNodeData, 'model' | 'mode' | 'audioTrackKind'>,
+) {
+  const { mode, audioTrackKind, model } = patch;
+  if (node.type === 'audio' && (mode || audioTrackKind || (model !== undefined && model !== node.data.model))) {
+    return { mode, audioTrackKind };
+  }
+  return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
+}
+
 export async function prepareAudioModelUpdate(
   service: AudioModelSource,
   getCanvas: () => Promise<CanvasDocument>,
@@ -89,23 +106,20 @@ export function reconcileAudioNodeModelUpdate(
   patch: Partial<CanvasNodeData>,
   models: readonly ModelDescriptor[],
 ): void {
-  const take = patch.activeTakeIndex === undefined ? undefined
+  const selected = patch.activeTakeIndex === undefined ? undefined
     : (patch.takeHistory ?? current.takeHistory)?.[patch.activeTakeIndex];
+  const take = selected && (!selected.modelId || selected.modelId === (patch.model ?? current.model)) &&
+    (!selected.providerId || selected.providerId === (patch.providerId ?? current.providerId)) ? selected : undefined;
   if (take && patch.model === current.model && !patch.providerId) patch.providerId = current.providerId;
   const role = take?.outputAssets?.[0]?.role;
-  if ((role === 'voiceover' || role === 'bgm' || role === 'sfx') && !patch.mode && !patch.audioTrackKind) {
-    patch.audioTrackKind = role;
-    patch.mode = role === 'bgm' ? 'text-to-music' : role === 'sfx' ? 'text-to-sfx' : 'text-to-speech';
-  }
-  const voice = patch.voiceId ?? patch.speakerVoice ?? take?.voiceId;
+  const requestedMode = canonicalizeAudioRequest(patch.mode, patch.audioTrackKind);
+  const takeMode = role === 'voiceover' || role === 'bgm' || role === 'sfx' ? canonicalizeAudioRequest(undefined, role) : undefined;
+  const voice = patch.voiceId ?? patch.speakerVoice ?? (requestedMode && takeMode && requestedMode !== takeMode ? undefined : take?.voiceId);
   if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
-  if (Object.hasOwn(patch, 'model') && patch.model === undefined) {
-    if (voice === undefined) patch.voiceId = patch.speakerVoice = undefined;
-    return;
-  }
+  const cleared = Object.hasOwn(patch, 'model') && patch.model === undefined;
   const modelChanged = patch.model !== undefined && patch.model !== current.model;
   const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
-  if (!modelChanged && !providerChanged && !take?.voiceId) return;
+  if (!cleared && !modelChanged && !providerChanged && !take && !requestedMode) return;
 
   const id = resolveModelAlias(patch.model ?? current.model ?? '');
   const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
@@ -115,6 +129,21 @@ export function reconcileAudioNodeModelUpdate(
   if (modelChanged && patch.providerId === undefined) {
     patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : current.providerId);
   }
+  let mode = requestedMode ?? takeMode;
+  if (!mode && (modelChanged || providerChanged)) {
+    const supported = target && ['text-to-music', 'text-to-sfx', 'text-to-speech']
+      .filter(candidate => openDesignModelSupportsRequest(target, 'audio', { mode: candidate }));
+    mode = canonicalizeAudioRequest(supported?.length === 1 ? supported[0] : inferModeFromModelId('audio', id));
+  }
+  if (mode) {
+    patch.mode = mode;
+    patch.audioTrackKind = mode === 'text-to-music' ? 'bgm' : mode === 'text-to-sfx' ? 'sfx' : 'voiceover';
+  }
+  if (cleared || mode === 'text-to-music' || mode === 'text-to-sfx') {
+    patch.voiceId = patch.speakerVoice = undefined;
+    return;
+  }
+  if (!modelChanged && !providerChanged && !take?.voiceId) return;
   if (target && getSpeechVoices(target).length) {
     Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));
   } else if (voice === undefined) {

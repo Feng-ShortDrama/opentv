@@ -46,6 +46,7 @@ import {
 import {
   audioTrackForBinding,
   loadGraphModels,
+  modelUpdateModes,
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
@@ -1416,17 +1417,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ? String(args.mode)
               : typeof rawDataObj?.mode === 'string'
                 ? rawDataObj.mode
-                : target.data.mode;
+                : undefined;
           resolvedBinding = await deps.providers.resolveNodeModelBinding({
             nodeType: target.type,
             model: nextModel,
             providerId: nextProviderId,
-            mode: nextMode,
-            audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind ?? target.data.audioTrackKind) as
-              | 'voiceover'
-              | 'bgm'
-              | 'sfx'
-              | undefined,
+            ...modelUpdateModes(target, {
+              model: nextModel,
+              mode: nextMode,
+              audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind) as CanvasNodeData['audioTrackKind'],
+            }),
             aspectRatio: (args.aspectRatio ?? rawDataObj?.aspectRatio ?? target.data.aspectRatio) as
               | AspectRatio
               | undefined,
