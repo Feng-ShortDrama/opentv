@@ -35,7 +35,15 @@ import {
 import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
-import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/hosts.ts';
+import {
+  inspectMcpHostStatuses,
+  McpSetupError,
+  OPENTV_INSTALLER_APP_VERSION,
+  resolveExternalNodeRuntime,
+  setupMcpHost,
+  syncInstalledMcpHosts,
+  uninstallMcpHost,
+} from './mcp/hosts.ts';
 import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
 import {
   clearRuntimeStateIfOwned,
@@ -1935,9 +1943,27 @@ export async function createServer(
     }
   });
 
-  app.get('/api/mcp/config', (c) => {
+  app.get('/api/mcp/config', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    return c.json(getClientConfigs(origin, REPO_ROOT));
+    const baseConfig = getClientConfigs(origin, REPO_ROOT);
+    const statusReport = await inspectMcpHostStatuses({
+      repoRoot: REPO_ROOT,
+      projectsDir: store.projectsRoot,
+      endpoint: baseConfig.endpoint,
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
+    });
+    return c.json({
+      ...baseConfig,
+      translocated: statusReport.translocated,
+      availableSkills: statusReport.availableSkills,
+      appVersion: statusReport.appVersion,
+      lastSyncedAt: statusReport.lastSyncedAt,
+      hostStatuses: statusReport.hosts,
+      clients: baseConfig.clients.map((client) => ({
+        ...client,
+        connection: statusReport.hosts[client.hostId],
+      })),
+    });
   });
 
   app.post('/api/mcp/check', async (c) => {
@@ -1995,10 +2021,11 @@ export async function createServer(
       installSkills?: boolean;
       dryRun?: boolean;
       force?: boolean;
+      launcherOnly?: boolean;
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -2012,6 +2039,7 @@ export async function createServer(
       installSkills: body.installSkills ?? true,
       dryRun: body.dryRun ?? false,
       force: body.force ?? false,
+      launcherOnly: body.launcherOnly ?? false,
     });
     let verification = null;
     if (body.verify !== false && !result.dryRun) {
@@ -2021,6 +2049,39 @@ export async function createServer(
           : await checkStdioMcpTransport(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
+  });
+
+  app.post('/api/mcp/uninstall', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      host?: string;
+      removeSkills?: boolean;
+      force?: boolean;
+    };
+    if (!body.host || typeof body.host !== 'string') {
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+    }
+    const uninstall = await uninstallMcpHost({
+      host: body.host,
+      repoRoot: REPO_ROOT,
+      removeSkills: body.removeSkills ?? true,
+      force: body.force ?? false,
+    });
+    return c.json({ ok: true, uninstall });
+  });
+
+  app.post('/api/mcp/sync', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const sync = await syncInstalledMcpHosts({
+      repoRoot: REPO_ROOT,
+      projectsDir: store.projectsRoot,
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
+    });
+    return c.json({ ok: true, sync });
   });
 
   app.all('/mcp', async (c) => {
@@ -2157,12 +2218,17 @@ export async function createServer(
           origin: currentBaseUrl,
           mcpUrl: `${currentBaseUrl}/mcp`,
           projectsDir: store.projectsRoot,
-          version: '0.1.0',
+          version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
         },
         runtimeStatePath,
       ).catch(() => undefined);
+      void syncInstalledMcpHosts({
+        repoRoot: REPO_ROOT,
+        projectsDir: store.projectsRoot,
+        appVersion: OPENTV_INSTALLER_APP_VERSION,
+      }).catch(() => undefined);
     }
     return { port: actualPort, url: currentBaseUrl };
   };

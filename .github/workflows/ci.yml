@@ -153,6 +153,7 @@ jobs:
             tests/templates-cms.test.ts \
             tests/tracert-tracking.test.ts \
             tests/router-spa.test.ts \
+            tests/node-param-dock-popovers.test.ts \
             tests/mcp-agent.test.ts \
             tests/seo-brand.test.ts \
             tests/asset-urls.test.ts \

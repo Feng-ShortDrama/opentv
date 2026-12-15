@@ -53,6 +53,28 @@ export interface HealthResponse {
   ffprobeAvailable?: boolean;
 }
 
+export type McpHostConnectionStatus =
+  | 'connected'
+  | 'outdated'
+  | 'not_installed'
+  | 'external_conflict'
+  | 'handoff_ready';
+
+export interface McpHostStatusSummary {
+  host: string;
+  status: McpHostConnectionStatus;
+  transport?: 'stdio' | 'http';
+  configFile?: string;
+  configExists: boolean;
+  skillsDirectory?: string;
+  installedSkills: string[];
+  availableSkills: string[];
+  skillsUpToDate: boolean;
+  launcherUpToDate: boolean;
+  updatedAt?: string;
+  reason?: string;
+}
+
 export interface McpClientConfig {
   id: string;
   hostId?: string;
@@ -65,7 +87,12 @@ export interface McpClientConfig {
   setupCommand?: string;
   stdioSetupCommand?: string;
   httpSetupCommand?: string;
+  deeplinkUrl?: string;
+  stdioDeeplinkUrl?: string;
+  httpDeeplinkUrl?: string;
+  pluginInstallCommand?: string;
   supportsOneClickSetup?: boolean;
+  connection?: McpHostStatusSummary;
 }
 
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
@@ -93,6 +120,11 @@ export interface McpConfigResponse {
   stdioCommand: string;
   managedLauncherPath?: string;
   recommendedTimeoutSec?: number;
+  translocated?: boolean;
+  appVersion?: string;
+  availableSkills?: string[];
+  lastSyncedAt?: string;
+  hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];
   resources?: McpResourceCatalogItem[];
@@ -138,6 +170,32 @@ export interface McpSetupResponse {
     notes: string[];
   };
   verification: McpProbeResult | null;
+}
+
+export interface McpUninstallResponse {
+  ok: boolean;
+  uninstall: {
+    ok: boolean;
+    host: string;
+    configFile?: string;
+    removedConfig: boolean;
+    removedSkills: string[];
+    keptSharedSkills: boolean;
+    removedLauncher: boolean;
+  };
+}
+
+export interface McpSyncResponse {
+  ok: boolean;
+  sync: {
+    synced: boolean;
+    skippedTranslocated?: boolean;
+    reason?: string;
+    launcherUpdated: boolean;
+    updatedHosts: string[];
+    updatedSkills: string[];
+    skippedSkills: string[];
+  };
 }
 
 export class ApiError extends Error {
@@ -767,11 +825,30 @@ export const api = {
     transport?: 'stdio' | 'http';
     installSkills?: boolean;
     force?: boolean;
+    launcherOnly?: boolean;
     verify?: boolean;
   }): Promise<McpSetupResponse> {
     return request<McpSetupResponse>('/api/mcp/setup', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async uninstallMcpHost(input: {
+    host: string;
+    removeSkills?: boolean;
+    force?: boolean;
+  }): Promise<McpUninstallResponse> {
+    return request<McpUninstallResponse>('/api/mcp/uninstall', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async syncMcpHosts(): Promise<McpSyncResponse> {
+    return request<McpSyncResponse>('/api/mcp/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

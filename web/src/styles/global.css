@@ -662,6 +662,10 @@ select option {
   min-height: 0;
 }
 
+.otv-modal-body > * {
+  flex-shrink: 0;
+}
+
 .otv-modal-footer {
   display: flex;
   align-items: center;
@@ -988,6 +992,7 @@ select option {
 .otv-card {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
