@@ -205,6 +205,9 @@ async function createCatalogFixture(t: TestContext) {
     if (req.url === '/api/v1/media/models/elevenlabs-v3/schema' && bearer === `Bearer ${controlKey}`) {
       return json(speechRows[0].input_schema);
     }
+    if (req.url === '/api/v1/media/models/unlisted-tts/schema' && bearer === `Bearer ${controlKey}`) {
+      return json({ properties: { voice: { type: 'string' } } });
+    }
     if (req.url?.startsWith('/api/v1/media/audio/')) {
       if (req.method === 'GET') return json({ status: 'succeeded', assets: [{ url: 'https://example.org/test.mp3' }] });
       let raw = '';
@@ -332,6 +335,26 @@ test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and
     { model: 'elevenlabs-music-v2', parameters: { prompt: '配乐', music_length_ms: 10000 } });
   assert.deepEqual(audio.find(call => call.path.endsWith('/sound-effects'))?.payload,
     { model: 'elevenlabs-sound-v3', parameters: { text: '雨声' } });
+});
+
+test('OPEND-7130: incomplete speech rows use the individual schema and preserve catalog text limits', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'elevenlabs-v3', kind: 'audio_speech', limits: { max_prompt_length: 2 } },
+    { model: 'unlisted-tts', kind: 'audio_speech' },
+    { model: 'byteplus-tts-2', kind: 'audio_speech' },
+  ];
+  await signIn();
+  const speak = (voice?: string, model = 'elevenlabs-v3', prompt = '对白') =>
+    generateOpenDesignAudio({ model, prompt, voice });
+  await speak(' el2 ');
+  await speak('Zephyr');
+  await speak();
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2', 'el1', 'el1']);
+  await assert.rejects(speak('el2', 'elevenlabs-v3', '超长了'), /parameters.text.*2/);
+  await assert.rejects(speak('Puck', 'unlisted-tts'), /no supported voice/);
+  await assert.rejects(speak('bp1', 'byteplus-tts-2'), /voice schema unavailable/);
+  assert.equal(audio.length, 3);
 });
 
 test('OPEND-7130: a catalog outage uses the individual schema without trusting unknown voices or retrying auth errors', async t => {

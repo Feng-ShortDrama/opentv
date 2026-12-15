@@ -2381,9 +2381,10 @@ export async function generateOpenDesignAudio(opts: {
   if (!isSfx && !isMusic) {
     if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
     const catalog = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
-    let model = catalog.models.find(item => item.id === `opendesign:${modelId}`);
-    if (catalog.warning) {
-      if (catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
+    if (catalog.warning && catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
+    const catalogModel = catalog.warning ? undefined : catalog.models.find(item => item.id === `opendesign:${modelId}`);
+    let model = catalogModel;
+    if (catalog.warning || (model && !model.capabilities?.voices?.length)) {
       const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
       const response = await fetch(schemaUrl, {
         headers: { Authorization: headers.Authorization, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
@@ -2396,10 +2397,11 @@ export async function generateOpenDesignAudio(opts: {
       model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
     }
     voice = resolveSpeechVoice(model, opts.voice);
-    if (!model || (!voice && model.capabilities?.voiceRequired)) {
+    const needsVoice = opts.voice?.trim() || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
+    if (!model || (needsVoice && !voice)) {
       throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
     }
-    const max = model.capabilities?.maxTextLength;
+    const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
       throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);
     }
