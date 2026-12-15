@@ -32,6 +32,11 @@ export interface GlbCameraController {
     to: Stage3DCameraPose,
     durationMs?: number,
   ) => Promise<void>;
+  recordTransition: (
+    from: Stage3DCameraPose,
+    to: Stage3DCameraPose,
+    durationMs?: number,
+  ) => Promise<{ blob: Blob; mimeType: string } | null>;
 }
 
 export interface GlbViewportProps {
@@ -601,6 +606,60 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         setPose: (pose, animate = true) => engine.setPose(pose, animate),
         playTransition: (from, to, durationMs) =>
           engine.playTransition(from, to, durationMs),
+        recordTransition: async (from, to, durationMs = 2800) => {
+          const canvas = engine.renderer.domElement;
+          if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+            return null;
+          }
+          const preferredTypes = [
+            'video/mp4;codecs=avc1',
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm',
+          ];
+          const chosenMime =
+            preferredTypes.find((t) => {
+              try {
+                return MediaRecorder.isTypeSupported(t);
+              } catch {
+                return false;
+              }
+            }) || '';
+          const stream = canvas.captureStream(30);
+          const chunks: BlobPart[] = [];
+          const recorder = chosenMime
+            ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 })
+            : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+          };
+          const stopped = new Promise<Blob | null>((resolve) => {
+            recorder.onstop = () => {
+              for (const track of stream.getTracks()) track.stop();
+              if (chunks.length === 0) {
+                resolve(null);
+                return;
+              }
+              resolve(new Blob(chunks, { type: recorder.mimeType || chosenMime || 'video/webm' }));
+            };
+            recorder.onerror = () => {
+              for (const track of stream.getTracks()) track.stop();
+              resolve(null);
+            };
+          });
+          engine.setPose(from, false);
+          engine.controls.update();
+          engine.renderer.render(engine.scene, engine.camera);
+          recorder.start(100);
+          await new Promise<void>((r) => window.setTimeout(r, 120));
+          await engine.playTransition(from, to, durationMs);
+          await new Promise<void>((r) => window.setTimeout(r, 180));
+          if (recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+          const blob = await stopped;
+          return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
+        },
       };
     }
 

@@ -847,6 +847,19 @@ export async function createServer(
       if (typeof kd === 'string' && kd) kind = kd as AssetKind;
       if (typeof cid === 'string' && cid) canvasId = cid;
       if (typeof nid === 'string' && nid) nodeId = nid;
+      const transcodeField = form.get('transcodeToMp4');
+      if (transcodeField === '1' || transcodeField === 'true') {
+        if (filename.toLowerCase().endsWith('.webm') || (mimeType && mimeType.includes('webm'))) {
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, '.webm');
+          if (mp4Buf) {
+            buffer = mp4Buf;
+            filename = filename.replace(/\.webm$/i, '.mp4');
+            if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
+            mimeType = 'video/mp4';
+            kind = 'video';
+          }
+        }
+      }
     } else if (contentType.includes('application/json')) {
       const body = (await c.req.json()) as {
         filename?: string;
