@@ -24,9 +24,9 @@ permissions:
 
 jobs:
   publish-bundles:
-    if: github.repository == 'nexu-io/opentv'
+    if: github.repository == 'nexu-io/opentv' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
-    environment: prism-dev
+    environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
