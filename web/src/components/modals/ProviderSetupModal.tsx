@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -38,7 +38,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
-  const refreshAccount = useAppStore((s) => s.refreshAccount);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
   const runNode = useAppStore((s) => s.runNode);
@@ -55,39 +54,20 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     pendingAction.kind === 'run-workflow' ||
     pendingAction.nodeType === 'video';
 
-  // Poll account status while waiting for browser OAuth completion or when window regains focus
-  useEffect(() => {
-    if (isSignedIn) {
-      setWaitingOAuth(false);
-      return;
-    }
-
-    const handleFocus = () => {
-      void refreshAccount(true);
-    };
-    window.addEventListener('focus', handleFocus);
-
-    let timer: number | undefined;
-    if (waitingOAuth) {
-      timer = window.setInterval(() => {
-        void refreshAccount(true);
-      }, 2500);
-    }
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      if (timer !== undefined) {
-        window.clearInterval(timer);
-      }
-    };
-  }, [isSignedIn, waitingOAuth, refreshAccount]);
-
   const handleOpenDesignSignIn = async () => {
+    setWaitingOAuth(false);
     setSigningIn(true);
     try {
       await loginOpenDesign();
       const latest = useAppStore.getState().accountStatus;
-      if (!latest?.signedIn) {
+      if (latest?.error || !latest?.connectorInstalled) {
+        pushToast(
+          latest?.error || (isZh ? '未找到 OpenDesign 登录组件，请先安装 vela-cli。' : 'Install vela-cli to sign in to OpenDesign.'),
+          'error',
+        );
+        return;
+      }
+      if (!latest.signedIn) {
         setWaitingOAuth(true);
         pushToast(
           isZh
@@ -127,7 +107,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         ? '当前整集工作流'
         : 'Current workflow'
       : pendingAction?.nodeTitle
-        ? `「${pendingAction.nodeTitle}」`
+        ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
         : isZh
           ? '当前节点'
           : 'Current node';
@@ -140,6 +120,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     >
       <div
         className="otv-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="provider-setup-title"
         style={{ maxWidth: 680 }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -150,7 +133,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             ) : (
               <Sparkles size={18} style={{ color: 'var(--otv-cyan)' }} aria-hidden="true" />
             )}
-            <h2 className="otv-modal-title">
+            <h2 id="provider-setup-title" className="otv-modal-title">
               {isSignedIn
                 ? isZh
                   ? '已连接 OpenDesign，准备就绪'
