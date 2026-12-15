@@ -2291,7 +2291,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'import_asset': {
         if (!args.assetRelativePath || args.sourcePath) {
-          throw Error('请把文件拖进对话，或在本轮点名要导入的完整文件路径。');
+          throw Error('Unsupported sourcePath. 请把普通素材拖进对话，或在本轮点名要导入的完整文件路径。');
         }
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,

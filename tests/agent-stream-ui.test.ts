@@ -127,7 +127,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     await page.type('.otv-agent-composer textarea', input);
     await page.keyboard.press('Enter');
     await until(() => accepts === turn);
-    await visible('Stop');
+    // The preceding cancelled turn still says "Stopped" until this POST is applied.
+    await page.waitForSelector('.otv-agent-composer [title="Stop"]', { visible: true });
   };
   const snapshot = (patch: Record<string, unknown>) => {
     Object.assign(session, patch, { updatedAt: new Date().toISOString() });
