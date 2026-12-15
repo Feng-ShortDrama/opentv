@@ -1049,6 +1049,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           assert.equal(calls.length, 1);
           assert.equal(calls[0].properties?.outcome, name === 'opentv_account_login' ? 'failure' : 'success');
         }
+        await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result' &&
+          e.properties?.hook_id === 'mcp_account_signin'));
         const attempts = collector.events.filter(e => e.event === 'account_sign_in_result' &&
           e.properties?.hook_id === 'mcp_account_signin');
         assert.equal(attempts.length, 1);

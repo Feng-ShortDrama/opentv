@@ -1,5 +1,4 @@
-import { MissingProviderCredentialsError } from '../providers/errors.ts';
-import { isLoginPending } from '../providers/opendesign.ts';
+import { authorizationUrl, isLoginPending } from '../providers/opendesign.ts';
 import type { McpDeps } from './tools.ts';
 
 function chinese(deps: McpDeps): boolean {
@@ -13,18 +12,8 @@ export function accountHint(deps: McpDeps): string {
 }
 
 export function needsLogin(error: unknown): boolean {
-  return error instanceof MissingProviderCredentialsError ||
-    (error instanceof Error && /OpenDesign .*HTTP 401\b|sign in to OpenDesign|OpenDesign account is not signed in/i.test(error.message));
-}
-
-// Vela output is meant for a terminal. Never forward arbitrary output or credential-bearing links.
-function authorizationUrl(value?: string): string | undefined {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || !/(^|\.)open-design\.ai$/i.test(url.hostname) ||
-      url.username || url.password || url.hash ||
-      [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
-  return url.href;
+  return error instanceof Error &&
+    /^(?:OpenDesign .*HTTP 401\b|OpenDesign account is not signed in\b)/i.test(error.message);
 }
 
 export function accountSummary(
@@ -47,6 +36,7 @@ export async function accountResult(deps: McpDeps, login: boolean) {
     login
       ? providers.startAccountLogin({
           attribution: { hookId: 'mcp_account_signin' },
+          requireAuthUrl: true,
           onFinish: record => tracker?.trackAccountSignInFinished({
             ...record,
             ctx: { ...trackingContext, surface: 'external_mcp' },
@@ -64,6 +54,16 @@ export async function accountResult(deps: McpDeps, login: boolean) {
   if (!login) return summary;
   if (summary.signedIn) {
     return { ...summary, message: zh ? '已登录 OpenDesign。' : 'Already signed in to OpenDesign.' };
+  }
+  if (account.connectorInstalled === false) {
+    throw new Error(zh
+      ? '未找到本地 vela。请安装 @powerformer/vela-cli 后重试。'
+      : 'Local vela was not found. Install @powerformer/vela-cli and retry.');
+  }
+  if (account.error === 'timeout') {
+    throw new Error(zh
+      ? '等待 vela 授权链接超时，请重试 opentv_account_login。'
+      : 'Timed out waiting for the vela authorization link. Retry opentv_account_login.');
   }
   const authUrl = authorizationUrl(account.authUrl);
   if (!summary.pending || !authUrl) {

@@ -57,6 +57,7 @@ import {
 } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
@@ -927,7 +928,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),
-        deps.providers.getAccountStatus().catch(() => null),
+        deps.providers.getAccountStatus(true).catch(() => null),
         readRuntimeState().catch(() => null),
       ]);
       const sanitizedProviders = providerList.map((p) => ({
@@ -2845,7 +2846,9 @@ export async function callOpenTvMcpTool(
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = needsLogin(error) ? accountHint(deps) : redactSecrets(rawMessage);
+    const message = needsLogin(error)
+      ? accountHint(deps)
+      : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,

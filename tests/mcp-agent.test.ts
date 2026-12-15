@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
@@ -180,12 +180,20 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
   it('guides missing-credential errors and keeps local account failures private', async (t) => {
     const dir = await makeTempDir('opentv-account-errors-');
     const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json') });
+    let failure = 'OpenDesign account is not signed in';
     t.mock.method(deps.executor, 'runNode', async () => {
-      throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
+      throw new MissingProviderCredentialsError(failure);
     });
     const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
     assert.equal(run.isError, true);
     assert.match(run.content[0].text, /opentv_account_login/);
+    for (const provider of ['fal', 'AtlasCloud', 'WaveSpeed']) {
+      failure = `${provider} API key is missing. token=private-value`;
+      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text.includes(`${provider} API key is missing`));
+      assert.doesNotMatch(JSON.stringify(result), /private-value/);
+    }
     t.mock.method(deps.providers, 'getAccountStatus', async () => {
       throw new Error('private-service-error');
     });
@@ -198,6 +206,62 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.match(result.content[0].text, /Local .*vela/);
       assert.doesNotMatch(JSON.stringify(result), /private-|access_token/);
     }
+  });
+
+  it('reports a missing vela installation without relying on the local Studio server', async () => {
+    const dir = await makeTempDir('opentv-no-vela-');
+    const client = new Client({ name: 'no-vela', version: '1' });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['--experimental-strip-types', path.resolve('mcp/index.ts')],
+      cwd: dir,
+      env: {
+        PATH: dir, HOME: dir, AMR_HOME: dir, XDG_DATA_HOME: dir, LOCALAPPDATA: dir,
+        VELA_BIN: '', OPENTV_VELA_BIN: '', OPENTV_HOME: dir, OPENTV_TELEMETRY: '0',
+        OPENTV_CONFIG_PATH: path.join(dir, 'config.json'),
+      },
+    });
+    try {
+      await client.connect(transport);
+      const result = await client.callTool({ name: 'opentv_account_login', arguments: {} });
+      assert.equal(result.isError, true);
+      assert.match(JSON.stringify(result), /@powerformer\/vela-cli/);
+      assert.deepEqual((await client.callTool({ name: 'opentv_account_status' })).structuredContent,
+        { signedIn: false, pending: false, mode: 'none' });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('expires pending vela confirmation once after five minutes', { skip: process.platform === 'win32' }, async (t) => {
+    const home = await makeTempDir('opentv-vela-expiry-');
+    const bin = path.join(home, 'vela');
+    await writeFile(bin, `#!/bin/sh
+test "$1" = login || exit 1
+echo 'https://open-design.ai/authorize?code=sample'
+exec sleep 30
+`, { mode: 0o700 });
+    const previous = { ...process.env };
+    const env = { OPENTV_VELA_BIN: bin, AMR_HOME: home, HOME: home, XDG_DATA_HOME: home };
+    Object.assign(process.env, env);
+    t.after(() => {
+      cancelPendingLogin();
+      clearOpenDesignCaches();
+      for (const key of Object.keys(env)) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const results: unknown[] = [];
+    await startLogin({ onFinish: ({ outcome, error }) => results.push({ outcome, error }) });
+    assert.ok(isLoginPending());
+    t.mock.timers.tick(299_999);
+    assert.ok(isLoginPending());
+    t.mock.timers.tick(1);
+    assert.equal(isLoginPending(), false);
+    cancelPendingLogin();
+    assert.deepEqual(results, [{ outcome: 'failure', error: 'timeout' }]);
   });
 
   for (const transport of ['stdio', 'http'] as const) {
@@ -216,6 +280,13 @@ case "$1" in
   whoami) test -f confirmed && echo 'ID: private-identity' ;;
   login)
     echo started >> launches
+    echo $$ > pid
+    if test -f silent; then exec sleep 30; fi
+    if test -f rejected; then
+      echo 'Open this URL to continue:'
+      echo 'https://open-design.ai/authorize?access_token=private-value'
+      exec sleep 30
+    fi
     echo 'Cookie: private-cookie' >&2
     if test -f unavailable; then echo 'token=private-value' >&2; exit 1; fi
     sleep 0.1
@@ -237,9 +308,12 @@ esac
         LANG: 'en_US.UTF-8',
       };
       const client = new Client({ name: 'opentv-account-test', version: '1' });
+      let shutdown: () => Promise<void>;
       if (transport === 'stdio') {
         const config = JSON.parse(await readFile('.mcp.json', 'utf8')).mcpServers.opentv;
-        await client.connect(new StdioClientTransport({ ...config, env }));
+        const stdio = new StdioClientTransport({ ...config, env });
+        await client.connect(stdio);
+        shutdown = async () => { process.kill(stdio.pid!, 'SIGTERM'); };
       } else {
         const previous = { ...process.env };
         Object.assign(process.env, env);
@@ -252,7 +326,11 @@ esac
           clearOpenDesignCaches();
         });
         const server = await createServer({ projectsDir: env.OPENTV_PROJECTS_DIR, configPath, enableWatcher: false });
-        t.after(() => server.close());
+        shutdown = async () => {
+          await client.close();
+          await server.close();
+        };
+        t.after(async () => { if (server.server.listening) await server.close(); });
         const { url } = await server.listen(0, '127.0.0.1');
         await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', url), {
           requestInit: { headers: { 'Accept-Language': 'zh-CN' } },
@@ -276,9 +354,26 @@ esac
         const login = () => call('opentv_account_login');
         const status = () => call('opentv_account_status');
         assert.deepEqual(await status(), { signedIn: false, pending: false, mode: 'none' });
-        await writeFile(path.join(home, 'unavailable'), '');
-        assert.match((await call('opentv_account_login', true)).error, /vela/);
-        await rm(path.join(home, 'unavailable'));
+        const assertStopped = async () => {
+          const pid = Number(await readFile(path.join(home, 'pid'), 'utf8'));
+          for (let i = 0; i < 100; i++) {
+            try { process.kill(pid, 0); } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+              throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          assert.fail('vela login child still running');
+        };
+        for (const scenario of ['unavailable', 'silent', 'rejected']) {
+          await writeFile(path.join(home, scenario), '');
+          const { error } = await call('opentv_account_login', true);
+          assert.match(error, /vela/);
+          assert.equal(/Timed out|超时/.test(error), scenario === 'silent');
+          assert.equal((await status()).pending, false);
+          await assertStopped();
+          await rm(path.join(home, scenario));
+        }
         const [first, concurrent] = await Promise.all([login(), login()]);
         assert.equal(first.authUrl, authUrl);
         assert.deepEqual(concurrent, first);
@@ -292,13 +387,25 @@ esac
           profiles: { prod: { controlKey: 'private-control', runtimeKey: 'private-runtime' } },
         }));
         await writeFile(path.join(home, 'confirmed'), '');
+        await assertStopped();
         assert.deepEqual(await status(), { signedIn: true, pending: false, mode: 'hybrid' });
         await rm(configPath);
         const signedIn = await login();
         assert.equal(signedIn.mode, 'opendesign');
         assert.equal(signedIn.signedIn, true);
         assert.equal(signedIn.authUrl, undefined);
-        assert.equal(await readFile(path.join(home, 'launches'), 'utf8'), 'started\nstarted\n');
+        assert.equal(await readFile(path.join(home, 'launches'), 'utf8'), 'started\n'.repeat(4));
+        assert.equal((await call('opentv_doctor')).account.signedIn, true);
+        // Changes outside MCP must bypass the 30-second provider cache in either direction.
+        await rm(path.join(home, 'config.json'));
+        await rm(path.join(home, 'confirmed'));
+        assert.equal((await call('opentv_doctor')).account.signedIn, false);
+        await writeFile(path.join(home, 'confirmed'), '');
+        assert.equal((await call('opentv_doctor')).account.signedIn, true);
+        await rm(path.join(home, 'confirmed'));
+        assert.equal((await login()).pending, true);
+        await shutdown();
+        await assertStopped();
       } finally {
         await client.close();
       }
