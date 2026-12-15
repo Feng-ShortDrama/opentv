@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import {
   parseOpenTvHookId,
@@ -1202,7 +1203,7 @@ export async function generateOpenDesignImage(opts: {
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
@@ -1370,7 +1371,7 @@ export async function generateOpenDesignVideo(opts: {
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
@@ -1470,7 +1471,7 @@ export async function generateOpenDesignAudio(opts: {
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const headers = {
     Authorization: `Bearer ${auth.token}`,

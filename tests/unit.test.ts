@@ -54,7 +54,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     // Isolate this request from any account or environment credentials on the test host.
     t.mock.method(handle.providers, 'resolveModel', async () => ({
       model,
-      provider: { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true },
+      provider: { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, apiKey: '  ' },
     }));
     const { project, canvas } = await handle.store.createProject({ name: 'No key' });
     await handle.store.updateCanvas(project.id, canvas.id, {
