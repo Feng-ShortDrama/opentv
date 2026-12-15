@@ -47,6 +47,7 @@ import {
   listOpenDesignModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
+  type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 
@@ -621,8 +622,8 @@ export class ProviderService {
     };
   }
 
-  async startAccountLogin(): Promise<AccountStatus> {
-    const status = await startOpenDesignLogin();
+  async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+    const status = await startOpenDesignLogin(options);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
     return {

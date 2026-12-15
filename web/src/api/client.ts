@@ -20,7 +20,12 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { detectClientSurface, isBrowserDntEnabled } from '../tracking/tracert';
+import type { OpenTvHookId } from '@shared/tracking-config';
+import {
+  detectClientSurface,
+  getTrackingAttributionHeaders,
+  isBrowserDntEnabled,
+} from '../tracking/tracert';
 
 export interface HealthResponse {
   ok: boolean;
@@ -132,12 +137,14 @@ export class ApiError extends Error {
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const dnt = isBrowserDntEnabled();
+  const utmHeaders = dnt ? {} : getTrackingAttributionHeaders();
   const res = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
       ...(dnt ? { 'X-OpenTV-DNT': '1' } : {}),
+      ...utmHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -489,10 +496,14 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
-  async startAccountLogin(): Promise<AccountStatus> {
+  async startAccountLogin(attribution?: {
+    hookId?: OpenTvHookId;
+    entryId?: string;
+    entryOccurredAt?: string;
+  }): Promise<AccountStatus> {
     const data = await request<unknown>('/api/account/login', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(attribution ?? {}),
     });
     return unwrap<AccountStatus>(data, 'account');
   },

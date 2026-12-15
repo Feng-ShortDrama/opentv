@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
+import {
+  parseOpenTvHookId,
+  parseTrackingUuid,
+  type OpenTvHookId,
+} from '../../shared/tracking-config.ts';
 import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import type { ChatMessage, ChatToolDefinition, AtlasTextResponse } from './atlascloud.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
@@ -35,12 +41,33 @@ interface VelaConfigFile {
   profiles?: Record<string, VelaProfile>;
 }
 
+export interface AccountLoginAttribution {
+  readonly hookId?: string;
+  readonly entryId?: string;
+  readonly entryOccurredAt?: string;
+}
+
+export interface AccountLoginFinishRecord {
+  readonly outcome: 'success' | 'failure' | 'cancelled';
+  readonly hookId: OpenTvHookId;
+  readonly entryId: string;
+  readonly entryOccurredAt: string;
+  readonly durationMs: number;
+  readonly error?: unknown;
+}
+
+export interface StartLoginOptions {
+  readonly attribution?: AccountLoginAttribution;
+  readonly onFinish?: (record: AccountLoginFinishRecord) => void;
+}
+
 interface PendingLoginState {
   child: ChildProcess;
   authUrl?: string;
   userCode?: string;
   startedAt: number;
   error?: string;
+  finish: (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => void;
 }
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; runtimeKey?: string; apiUrl: string } | null = null;
@@ -251,15 +278,43 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
   return status;
 }
 
-export async function startLogin(): Promise<AccountStatus> {
+export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  const hookId = parseOpenTvHookId(options?.attribution?.hookId) ?? 'settings_account_signin';
+  const entryId = parseTrackingUuid(options?.attribution?.entryId) ?? randomUUID();
+  const rawEntryAt = options?.attribution?.entryOccurredAt;
+  const entryOccurredAt =
+    typeof rawEntryAt === 'string' && Number.isFinite(Date.parse(rawEntryAt))
+      ? new Date(rawEntryAt).toISOString()
+      : new Date().toISOString();
+  const startedAt = Date.now();
+  let reported = false;
+  const finishOnce = (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => {
+    if (reported) return;
+    reported = true;
+    try {
+      options?.onFinish?.({
+        outcome,
+        hookId,
+        entryId,
+        entryOccurredAt,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...(error !== undefined ? { error } : {}),
+      });
+    } catch {
+      // Never affect login flow on telemetry callback error.
+    }
+  };
+
   const current = await getAccountStatus(true);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
   if (!bin) {
+    const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
+    finishOnce('failure', errorMsg);
     return {
       ...current,
-      error: 'OpenDesign connector (@powerformer/vela-cli) was not found.',
+      error: errorMsg,
     };
   }
 
@@ -282,7 +337,7 @@ export async function startLogin(): Promise<AccountStatus> {
     windowsHide: true,
   });
 
-  const state: PendingLoginState = { child, startedAt: Date.now() };
+  const state: PendingLoginState = { child, startedAt, finish: finishOnce };
   pendingLogin = state;
 
   let output = '';
@@ -317,6 +372,21 @@ export async function startLogin(): Promise<AccountStatus> {
     clearOpenDesignCaches();
     resolvedInitialUrl?.();
     resolvedInitialUrl = null;
+    if (code === 0) {
+      void getAccountStatus(true)
+        .then((after) => {
+          if (after.signedIn) {
+            finishOnce('success');
+          } else {
+            finishOnce('failure', 'credentials_not_persisted');
+          }
+        })
+        .catch((err) => {
+          finishOnce('failure', err);
+        });
+    } else {
+      finishOnce('failure', state.error ?? `vela login exited with status ${code ?? 'unknown'}`);
+    }
   });
 
   child.once('error', (err) => {
@@ -324,17 +394,23 @@ export async function startLogin(): Promise<AccountStatus> {
     if (pendingLogin === state) {
       pendingLogin = null;
     }
+    finishOnce('failure', err);
     resolvedInitialUrl?.();
     resolvedInitialUrl = null;
   });
 
   // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
-  await Promise.race([
-    new Promise<void>((resolve) => {
-      resolvedInitialUrl = resolve;
-    }),
-    delay(2_500),
-  ]);
+  const waitAbort = new AbortController();
+  try {
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        resolvedInitialUrl = resolve;
+      }),
+      delay(2_500, undefined, { signal: waitAbort.signal }).catch(() => undefined),
+    ]);
+  } finally {
+    waitAbort.abort();
+  }
 
   const refreshed = await getAccountStatus(true);
   return {
@@ -346,12 +422,14 @@ export async function startLogin(): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   if (pendingLogin) {
+    const activePending = pendingLogin;
+    pendingLogin = null;
+    activePending.finish('cancelled', 'cancelled');
     try {
-      pendingLogin.child.kill('SIGTERM');
+      activePending.child.kill('SIGTERM');
     } catch {
       /* ignore */
     }
-    pendingLogin = null;
   }
   const bin = await resolveVelaBinary();
   if (bin) {

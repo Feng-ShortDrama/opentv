@@ -383,7 +383,7 @@ export function CanvasSubBar() {
           size="lg"
           className="otv-btn-gold otv-hide-narrow"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing')}
+          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
           data-testid="open-pricing-btn"
         >
           <span>{t.workspace.openMembership}</span>
@@ -486,7 +486,7 @@ export function CanvasSubBar() {
                   className="otv-nav-item"
                   onClick={() => {
                     setOpenMenu(null);
-                    void loginOpenDesign();
+                    void loginOpenDesign({ hookId: 'canvas_avatar_signin' });
                   }}
                 >
                   <LogIn size={14} aria-hidden="true" />

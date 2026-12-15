@@ -173,7 +173,7 @@ export function ModelManagerPanel() {
                 variant="primary"
                 size="lg"
                 icon={<LogIn size={13} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign()}
+                onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
               >
                 <span>{t.app.signIn}</span>
               </Button>

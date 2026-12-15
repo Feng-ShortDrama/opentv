@@ -231,6 +231,15 @@ export class DesktopSidecarManager {
     this.stopping = false;
     this.exitedUnexpectedly = false;
 
+    const installMarkerCandidates = [
+      path.join(this.appRoot, 'shared', 'install-attribution.json'),
+      path.join(path.dirname(this.appRoot), 'install-attribution.json'),
+    ];
+    const discoveredInstallMarker =
+      !process.env.OPENTV_INSTALL_ATTRIBUTION_FILE?.trim()
+        ? installMarkerCandidates.find((candidate) => existsSync(candidate))
+        : undefined;
+
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
@@ -241,6 +250,9 @@ export class DesktopSidecarManager {
       OPENTV_DESKTOP_APP: '1',
       OPENTV_WRITE_RUNTIME_STATE: '1',
       OPENTV_PARENT_PID: String(process.pid),
+      ...(discoveredInstallMarker
+        ? { OPENTV_INSTALL_ATTRIBUTION_FILE: discoveredInstallMarker }
+        : {}),
     };
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });
