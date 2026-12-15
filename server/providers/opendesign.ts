@@ -33,6 +33,7 @@ import {
   pickClosestDuration,
   resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
+import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import {
   createLinkCatalog,
@@ -589,6 +590,10 @@ function parseOpenDesignCapabilities(
     if (result.defaultVoice) defaults.voice = result.defaultVoice;
   }
 
+  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+    result.maxInputImages = caps.max_input_images;
+  }
+
   if (caps.durations && typeof caps.durations === 'object') {
     const d = caps.durations as Record<string, unknown>;
     const values = Array.isArray(d.values)
@@ -852,8 +857,9 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     supportedModes.push('text-to-video');
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
-    if (supportsVideoInput) {
-      supportedModes.push('video-to-video', 'reference-to-video');
+    if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
+      supportedModes.push('reference-to-video');
     }
   } else if (kind === 'audio_music') {
     supportedModes.push('text-to-music');
@@ -1020,7 +1026,7 @@ export async function listOpenDesignModels(forceRefresh = false, modality?: Mode
 
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
-): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
+): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning; status?: number }> {
   const epoch = cacheEpoch;
   const auth = await getOpenDesignBearer();
   if (!auth) return { models: [] };
@@ -1043,6 +1049,7 @@ async function listOpenDesignMediaModelsDetailed(
     if (!res.ok) {
       return {
         models: matchingCache?.models ?? [],
+        status: res.status,
         warning: {
           providerId: 'opendesign-account',
           code: 'media_catalog_failed',
@@ -1358,6 +1365,17 @@ export async function generateOpenDesignImage(opts: {
   return { urls, taskId: submitted.task_id };
 }
 
+function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
+  if (frames && references) {
+    const conflict = videoFrameReferenceError(`opendesign:${modelId}`, model);
+    if (conflict) throw new Error(conflict);
+  }
+  const limit = model?.capabilities?.maxInputImages;
+  if (limit !== undefined && frames + references > limit) {
+    throw new Error(`${model?.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`);
+  }
+}
+
 export function buildOpenDesignVideoPayload(
   opts: {
     modelId: string;
@@ -1374,7 +1392,8 @@ export function buildOpenDesignVideoPayload(
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
-  const hasFrameImage = images.some((img) => img.role === 'first_frame' || img.role === 'last_frame');
+  const frameCount = images.filter((img) => img.role === 'first_frame' || img.role === 'last_frame').length;
+  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc);
 
   let effectiveDuration = opts.duration;
   if (caps?.durations?.length) {
@@ -1401,7 +1420,7 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (hasFrameImage && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
+  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
@@ -1473,9 +1492,17 @@ export async function generateOpenDesignVideo(opts: {
   idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string }> {
+  const modelId = stripProviderPrefix(opts.model);
+  const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
+  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
+  const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
+  const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
+  checkVideoImages(modelId, frameCount, referenceCount);
   const auth = await getOpenDesignBearer();
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
     Authorization: `Bearer ${auth.token}`,
@@ -1498,7 +1525,6 @@ export async function generateOpenDesignVideo(opts: {
 
   // When an input reference video is supplied without a separate lastImage (V2V stylization, e.g. HappyWan),
   // attach the accompanying image as a style `reference` so it doesn't conflict with video-conditioned motion.
-  const treatFirstImageAsStyleRef = videos.length > 0 && !opts.lastImage;
   const images: Array<{ asset_id: string; role: string }> = [];
   if (opts.image) {
     const id = await uploadOpenDesignReference(
@@ -1525,7 +1551,6 @@ export async function generateOpenDesignVideo(opts: {
   // Never re-upload first/last frame paths as redundant `reference` entries;
   // workflow executor includes frame paths inside `referenceImagePaths`, which
   // otherwise causes AMR models with max_input_images=2 (e.g. Kling 4.5) to HTTP 400.
-  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   if (uniqueRefs.length) {
     const refIds = await Promise.all(
       uniqueRefs.map((ref, idx) =>
@@ -1537,8 +1562,6 @@ export async function generateOpenDesignVideo(opts: {
     }
   }
 
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   const payload = buildOpenDesignVideoPayload(
     {
       modelId,
@@ -1612,8 +1635,21 @@ export async function generateOpenDesignAudio(opts: {
   let voice: string | undefined;
   if (!isSfx && !isMusic) {
     if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
-    const catalog = await listOpenDesignMediaModels(false);
-    const model = catalog.find(item => item.id === `opendesign:${modelId}`);
+    const catalog = await listOpenDesignMediaModelsDetailed(false);
+    let model = catalog.models.find(item => item.id === `opendesign:${modelId}`);
+    if (!model && catalog.warning) {
+      if (catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
+      const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
+      const response = await fetch(schemaUrl, {
+        headers: { Authorization: headers.Authorization },
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      });
+      const schema = response.ok ? await response.json().catch(() => null) : null;
+      if (!schema?.properties?.voice) {
+        throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
+      }
+      model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
+    }
     voice = resolveSpeechVoice(model, opts.voice);
     if (!model || (!voice && model.capabilities?.voiceRequired)) {
       throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);

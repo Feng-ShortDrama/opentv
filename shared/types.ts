@@ -406,6 +406,7 @@ export interface ModelCapabilities {
   defaultVoice?: string;
   voiceRequired?: boolean;
   maxTextLength?: number;
+  maxInputImages?: number;
   durations?: number[];
   defaultDuration?: number;
   resolutions?: string[];
