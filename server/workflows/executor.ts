@@ -587,6 +587,7 @@ export class WorkflowExecutor {
     project: ProjectMetadata,
     canvas: CanvasDocument,
     node: CanvasNode,
+    plannedUpstreamNodeIds?: ReadonlySet<string>,
   ): Promise<{ promptSnippets: string[]; refImagePaths: string[] }> {
     const lock = canvas.consistencyLock;
     if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
@@ -642,6 +643,10 @@ export class WorkflowExecutor {
         await pushAssetPath(entity.refAssetPath);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
+          if (refNode?.type === 'image' && plannedUpstreamNodeIds?.has(refNode.id)) {
+            refImagePaths.push(`__planned_image__:${refNode.id}`);
+            continue;
+          }
           for (const out of refNode?.data.outputAssets ?? []) {
             if (out.kind === 'image') {
               await pushAssetPath(out.relativePath);
@@ -931,6 +936,7 @@ export class WorkflowExecutor {
       project,
       canvas,
       node,
+      plannedUpstreamNodeIds,
     );
     const mergedRefPaths = [...consistency.refImagePaths];
     for (const img of handleRefImages) {
@@ -938,7 +944,7 @@ export class WorkflowExecutor {
         mergedRefPaths.push(img.path);
       }
     }
-    for (const img of resolvedImages) {
+    for (const img of allDirectImages) {
       if (!mergedRefPaths.includes(img.path)) {
         mergedRefPaths.push(img.path);
       }
@@ -972,19 +978,26 @@ export class WorkflowExecutor {
       effectiveNode,
       upstream.promptParts,
     );
+    const videoMode = effectiveNode.type === 'video'
+      ? normalizeVideoMode(effectiveNode.data.mode, effectiveNode.data.model, upstream.directImagePaths.length > 0)
+      : undefined;
+    const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
+      ? upstream.directFirstFramePath : undefined;
+    const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       combinedPrompt,
       directImageCount: upstream.directImagePaths.length,
-      hasDirectFirstFrame: Boolean(upstream.directFirstFramePath),
-      hasDirectLastFrame: Boolean(upstream.directLastFramePath),
+      hasDirectFirstFrame: Boolean(firstFramePath),
+      hasDirectLastFrame: Boolean(lastFramePath),
+      hasExtraReference: upstream.referenceImagePaths.some((ref) => ref !== firstFramePath && ref !== lastFramePath),
       directVideoCount: upstream.videoClipPaths.length,
       directAudioCount: upstream.audioTracks.length,
     });
     if (issue) {
       throw new NodeValidationError(issue.message, issue.code);
     }
-    return { upstream, combinedPrompt };
+    return { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath };
   }
 
   private async composePrompt(
@@ -1021,7 +1034,7 @@ export class WorkflowExecutor {
       targetNode,
       options.overrides as Record<string, unknown> | undefined,
     );
-    const { upstream, combinedPrompt } = await this.prepareAndValidateNodeInputs(
+    const { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
       project,
       canvas,
       effectiveNode,
@@ -1228,11 +1241,6 @@ export class WorkflowExecutor {
           res.costUsd ??
           computeEstimatedCostUsd(model, { count: Math.max(1, savedRefs.length) });
       } else if (effectiveNode.type === 'video') {
-        const videoMode = normalizeVideoMode(
-          effectiveNode.data.mode,
-          effectiveNode.data.model,
-          upstream.directImagePaths.length > 0,
-        );
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isExtend = videoMode === 'video-extend';
@@ -1263,8 +1271,6 @@ export class WorkflowExecutor {
         usedModel = model;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
-        const usesImageFrames =
-          videoMode === 'image-to-video' || isFirstLast || isRef2V;
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -1282,15 +1288,15 @@ export class WorkflowExecutor {
           resolution: effectiveNode.data.resolution ?? '720p',
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
-          firstFramePath: usesImageFrames ? upstream.directFirstFramePath : undefined,
-          lastFramePath: isFirstLast ? upstream.directLastFramePath : undefined,
+          firstFramePath,
+          lastFramePath,
           referenceImagePaths:
             isTextToVideo || isLipsync || isUpscale || isExtend
               ? []
               : upstream.referenceImagePaths,
           videoPath: usesVideoInput ? upstreamVideoPath : undefined,
           audioPath: isLipsync ? upstreamAudioPath : undefined,
-          mode: effectiveNode.data.mode,
+          mode: videoMode,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
@@ -1862,17 +1868,20 @@ export class WorkflowExecutor {
     const targetIds = options.nodeIds?.length ? new Set(options.nodeIds) : undefined;
     const levels = this.computeTopologicalLevels(initialCanvas, targetIds);
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
+    const concurrency = Math.max(1, Math.min(4, options.concurrency ?? 3));
 
     if (totalNodes > 0 && (options.stopOnError ?? true)) {
-      const completedInEarlierLevels = new Set<string>();
-      for (const level of levels) {
-        for (const node of level) {
+      const planned = new Set<string>();
+      const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
+        (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
+      for (const batch of batches) {
+        for (const node of batch) {
           try {
             await this.prepareAndValidateNodeInputs(
               project,
               initialCanvas,
               node,
-              completedInEarlierLevels,
+              planned,
             );
           } catch (error) {
             if (error instanceof NodeValidationError) {
@@ -1891,9 +1900,7 @@ export class WorkflowExecutor {
             throw error;
           }
         }
-        for (const node of level) {
-          completedInEarlierLevels.add(node.id);
-        }
+        for (const node of batch) planned.add(node.id);
       }
     }
 
@@ -1926,7 +1933,6 @@ export class WorkflowExecutor {
       return { canvas: initialCanvas, job };
     }
 
-    const concurrency = Math.max(1, Math.min(4, options.concurrency ?? 3));
     let completedCount = 0;
     let totalCostUsd = 0;
 
