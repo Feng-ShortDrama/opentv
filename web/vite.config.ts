@@ -17,6 +17,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      '@/data/examplePreviews': path.resolve(rootDir, 'src/data/standaloneExamplePreviews.ts'),
       // Standalone retains synchronous registration for the stage and project menu.
       '@/components/chrome/ProjectSwitcherEntry': path.resolve(rootDir, 'src/components/chrome/ProjectSwitcher.tsx'),
       '@/components/canvas/nodes/Stage3DEntry': path.resolve(rootDir, 'src/components/canvas/nodes/Stage3DNode.tsx'),

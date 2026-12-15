@@ -1,20 +1,49 @@
-// node scripts/product-size.mjs <dist> [path to Vite's --manifest output]
-// Pass an external manifest for diagnostics without adding it to the shipment.
-import { readFileSync, readdirSync } from 'node:fs';
-import { extname, join, relative, sep } from 'node:path';
+// node scripts/product-size.mjs <dist> [--check | external Vite manifest]
+// --check runs after vite build --manifest. Leave the manifest outside the shipment.
+import { mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
+import { dirname, extname, join, relative, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
-const [, , dir = 'packages/opentv/dist', manifestFile] = process.argv;
+const [, , dir = 'packages/opentv/dist', input] = process.argv;
+const check = input === '--check';
+const manifestFile = check ? join(dir, '..', 'node_modules/.vite/opentv-manifest.json') : input;
+if (check) {
+  mkdirSync(dirname(manifestFile), { recursive: true });
+  renameSync(join(dir, '.vite/manifest.json'), manifestFile);
+}
+
+const maxImageBytes = 100 * 1024; // Raw size. Small icons are allowed.
+const violations = [];
+function checkMedia(file, contents) {
+  if (/\.(mp4|webm|mov|gif)$/i.test(file) ||
+      (/\.(png|jpe?g)$/i.test(file) && contents.length > maxImageBytes)) {
+    violations.push(`Unexpected media file: ${file}`);
+  }
+  // Vite library mode can hide the same media in JavaScript or CSS.
+  if (/\.(?:[cm]?js|css)$/i.test(file)) {
+    for (const [, type, data] of contents.toString().matchAll(/data:(video\/[^;,]+|image\/(?:gif|png|jpe?g));base64,([a-z0-9+/=]+)/gi)) {
+      if (/^(?:video\/|image\/gif)/i.test(type) || Buffer.byteLength(data, 'base64') > maxImageBytes) {
+        violations.push(`Unexpected inline media in ${file}`);
+        break;
+      }
+    }
+  }
+}
+
 const sizes = new Map();
 for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
   if (!entry.isFile() || extname(entry.name) === '.map') continue;
   const file = join(entry.parentPath, entry.name);
-  sizes.set(relative(dir, file).split(sep).join('/'), gzipSync(readFileSync(file)).length);
+  const name = relative(dir, file).split(sep).join('/');
+  const contents = readFileSync(file);
+  if (check) checkMedia(name, contents);
+  sizes.set(name, gzipSync(contents).length);
 }
 const total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
 console.log(`All non-map files: ${total} gzip bytes (current od-app calculation)`);
 console.table([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([file, gzip]) => ({ file, gzip })));
 
+if (check && total > 2_000_000) violations.push(`Whole dist: ${total} gzip bytes exceeds 2000000`);
 if (manifestFile) {
   const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
   const files = new Set();
@@ -30,7 +59,7 @@ if (manifestFile) {
     // Library mode with cssCodeSplit=false lists a separate style.css asset.
     if (chunk.isEntry || key === 'style.css') visit(key);
   }
-  if (!files.size) throw new Error('No entry in Vite manifest');
+  if (!Object.values(manifest).some(chunk => chunk.isEntry)) throw new Error('No entry in Vite manifest');
   // check-first-load.ts uses level 9, while od-app currently uses the zlib default.
   const assets = [];
   for (const file of files) {
@@ -43,6 +72,8 @@ if (manifestFile) {
   console.log(`Entry + static imports and CSS: ${raw} raw / ${gzip} gzip bytes (${files.size} files)`);
   console.table(assets.sort((a, b) => b.gzip - a.gzip).slice(0, 12));
 
+  if (check && gzip > 102_400) violations.push(`First load: ${gzip} gzip bytes exceeds 102400`);
+
   // Guard the actual graph. A separate output file can still be eagerly imported.
   if (Object.keys(manifest).some(key => /@powerformer\/tracert\/|\/tracert-client\.ts$/.test(key))) {
     throw new Error('Mounted product must not ship the standalone tracking SDK');
@@ -52,3 +83,5 @@ if (manifestFile) {
     if (!chunk || files.has(chunk.file)) throw new Error(`Expected lazy ${name} chunk`);
   }
 }
+
+if (violations.length) throw new Error(violations.join('\n'));

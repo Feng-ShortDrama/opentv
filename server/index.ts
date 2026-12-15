@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { registerExamplePreviews } from './example-previews.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
@@ -2030,6 +2031,8 @@ export async function createServer(
       tracker,
     });
   });
+
+  registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
 

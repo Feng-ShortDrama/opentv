@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -111,4 +112,43 @@ test('first load counts shared imports and CSS once at gzip level 9, excluding l
   assert.throws(run, /Expected lazy SettingsCenter/);
   manifest.app.imports.push('missing');
   assert.throws(run, /Unknown Vite manifest key: missing/);
+});
+
+test('mounted build keeps its manifest outside dist and enforces media and both gzip budgets', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'opentv-gate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dist = path.join(root, 'dist');
+  mkdirSync(path.join(dist, '.vite'), { recursive: true });
+  const manifest = path.join(dist, '.vite/manifest.json');
+  const check = () => {
+    writeFileSync(manifest, JSON.stringify({
+      entry: { file: 'App.js', isEntry: true },
+      settings: { file: 'settings.js', name: 'SettingsCenter' },
+      switcher: { file: 'menu.js', name: 'ProjectSwitcher' },
+      'style.css': { file: 'app.css' },
+    }));
+    return execFileSync(process.execPath, ['scripts/product-size.mjs', dist, '--check'], { stdio: 'pipe' });
+  };
+  const add = (name: string, data: string | Buffer) => writeFileSync(path.join(dist, name), data);
+  add('App.js', 'export const mount = () => {}');
+  add('settings.js', '');
+  add('menu.js', '');
+  add('app.css', '');
+  add('icon.png', Buffer.alloc(512));
+  add('ignored.map', randomBytes(2_000_001));
+  check();
+  assert.equal(existsSync(manifest), false);
+  assert.equal(existsSync(path.join(root, 'node_modules/.vite/opentv-manifest.json')), true);
+  for (const name of ['clip.mp4', 'clip.WEBM', 'clip.mov', 'clip.gif', 'large.png', 'large.JPG', 'large.jpeg']) {
+    add(name, Buffer.alloc(name.startsWith('large') ? 102_401 : 1));
+    assert.throws(check, /Unexpected media file/);
+    rmSync(path.join(dist, name));
+  }
+  add('settings.js', 'const src = "data:video/mp4;base64,YQ=="');
+  assert.throws(check, /Unexpected inline media/);
+  add('settings.js', randomBytes(2_000_001));
+  assert.throws(check, /Whole dist: .* exceeds 2000000/);
+  add('settings.js', '');
+  add('app.css', randomBytes(110_000));
+  assert.throws(check, /First load: .* exceeds 102400/);
 });
