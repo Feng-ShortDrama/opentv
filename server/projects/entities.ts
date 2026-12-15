@@ -13,6 +13,7 @@ import type { ProjectStore } from './store.ts';
 const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
 export interface ExtractEntitiesOptions {
+  signal?: AbortSignal;
   text?: string;
   canvasId?: string;
   createCharacterNodes?: boolean;
@@ -184,7 +185,9 @@ export async function extractProjectEntities(
   let extracted: StoryEntity[] = [];
   try {
     const model = resolveModelAlias(opts.model || DEFAULT_MODEL_BY_MODALITY.text);
+    opts.signal?.throwIfAborted();
     const llmRes = await providers.generateText({
+      signal: opts.signal,
       model,
       prompt: `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
 
@@ -197,10 +200,12 @@ ${sourceText}
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch {
+    opts.signal?.throwIfAborted();
     extracted = deterministicFallbackEntities(sourceText);
   }
 
   if (extracted.length === 0) {
+    opts.signal?.throwIfAborted();
     extracted = deterministicFallbackEntities(sourceText);
   }
 
@@ -255,6 +260,7 @@ ${sourceText}
     }
 
     if (newNodes.length > 0) {
+      opts.signal?.throwIfAborted();
       canvas = await store.updateCanvas(project.id, canvas.id, {
         nodes: [...canvas.nodes, ...newNodes],
       });
@@ -274,6 +280,7 @@ ${sourceText}
         (m) => m.name.toLowerCase() === ent.name.toLowerCase(),
       );
       if (!exists) {
+        opts.signal?.throwIfAborted();
         await store.createUserMaterial({
           category: 'character',
           name: ent.name,
@@ -292,6 +299,7 @@ ${sourceText}
     }
   }
 
+  opts.signal?.throwIfAborted();
   const updatedProject = await store.updateProject(project.id, {
     entities: merged,
   });
