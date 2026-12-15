@@ -573,18 +573,20 @@ export class ProjectStore {
       >
     >,
   ): Promise<ProjectMetadata> {
-    const project = await this.getProject(projectId);
-    const updated: ProjectMetadata = {
-      ...project,
-      ...patch,
-      schemaVersion: PROJECT_SCHEMA_VERSION,
-      id: project.id,
-      rootDir: project.rootDir,
-      updatedAt: new Date().toISOString(),
-    };
-    this.notifyWrite(project.id);
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated);
-    return updated;
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const updated: ProjectMetadata = {
+        ...project,
+        ...patch,
+        schemaVersion: PROJECT_SCHEMA_VERSION,
+        id: project.id,
+        rootDir: project.rootDir,
+        updatedAt: new Date().toISOString(),
+      };
+      this.notifyWrite(project.id);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated);
+      return updated;
+    });
   }
 
   async addProjectCost(projectId: string, deltaUsd: number): Promise<ProjectMetadata> {
@@ -785,49 +787,56 @@ export class ProjectStore {
       activate?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
-    const project = await this.getProject(projectId);
-    const nextOrder =
-      project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
-    const id = input.id
-      ? sanitizeId(input.id)
-      : `canvas-${nextOrder + 1}-${randomUUID().slice(0, 4)}`;
-    const name = input.name?.trim() || `画布 ${nextOrder + 1}`;
-    const file = `canvases/${id}.canvas.json`;
-    const now = new Date().toISOString();
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const nextOrder =
+        project.canvases.reduce((max, c) => Math.max(max, c.order), -1) + 1;
+      const id = input.id
+        ? sanitizeId(input.id)
+        : `canvas-${nextOrder + 1}-${randomUUID().slice(0, 4)}`;
+      const existingNames = new Set(project.canvases.map((c) => c.name));
+      let nextNum = nextOrder + 1;
+      while (existingNames.has(`画布 ${nextNum}`)) {
+        nextNum += 1;
+      }
+      const name = input.name?.trim() || `画布 ${nextNum}`;
+      const file = `canvases/${id}.canvas.json`;
+      const now = new Date().toISOString();
 
-    const doc: CanvasDocument = attachCanvasRevision({
-      schemaVersion: PROJECT_SCHEMA_VERSION,
-      id,
-      projectId: project.id,
-      name,
-      nodes: input.nodes ?? [],
-      edges: input.edges ?? [],
-      viewport: input.viewport ?? { x: 0, y: 0, zoom: 1 },
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    const nextCanvases: CanvasRef[] = [
-      ...project.canvases,
-      {
+      const doc: CanvasDocument = attachCanvasRevision({
+        schemaVersion: PROJECT_SCHEMA_VERSION,
         id,
+        projectId: project.id,
         name,
-        file,
-        order: nextOrder,
-        nodeCount: doc.nodes.length,
+        nodes: input.nodes ?? [],
+        edges: input.edges ?? [],
+        viewport: input.viewport ?? { x: 0, y: 0, zoom: 1 },
+        createdAt: now,
         updatedAt: now,
-      },
-    ];
+      });
 
-    this.notifyWrite(project.id);
-    await writeNewCanvas(path.join(project.rootDir, file), doc);
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
-      ...project,
-      activeCanvasId: input.activate === false ? project.activeCanvasId : id,
-      canvases: nextCanvases,
-      updatedAt: now,
+      const nextCanvases: CanvasRef[] = [
+        ...project.canvases,
+        {
+          id,
+          name,
+          file,
+          order: nextOrder,
+          nodeCount: doc.nodes.length,
+          updatedAt: now,
+        },
+      ];
+
+      this.notifyWrite(project.id);
+      await writeNewCanvas(path.join(project.rootDir, file), doc);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
+        ...project,
+        activeCanvasId: input.activate === false ? project.activeCanvasId : id,
+        canvases: nextCanvases,
+        updatedAt: now,
+      });
+      return doc;
     });
-    return doc;
   }
 
   async updateCanvas(
@@ -930,34 +939,36 @@ export class ProjectStore {
     projectId: string,
     canvasId: string,
   ): Promise<{ activeCanvasId: string }> {
-    const project = await this.getProject(projectId);
-    if (project.canvases.length <= 1) {
-      throw new Error('Cannot delete the only remaining canvas in a project');
-    }
-    const ref = project.canvases.find((c) => c.id === canvasId);
-    if (!ref) {
-      throw new Error(`Canvas not found: ${canvasId}`);
-    }
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const ref = project.canvases.find((c) => c.id === canvasId);
+      if (!ref) {
+        throw new Error(`Canvas not found: ${canvasId}`);
+      }
+      if (project.canvases.length <= 1) {
+        throw new Error('Cannot delete the only remaining canvas in a project');
+      }
 
-    const remaining = project.canvases
-      .filter((c) => c.id !== canvasId)
-      .map((c, idx) => ({ ...c, order: idx }));
+      const remaining = project.canvases
+        .filter((c) => c.id !== canvasId)
+        .map((c, idx) => ({ ...c, order: idx }));
 
-    const nextActiveId =
-      project.activeCanvasId === canvasId ? remaining[0].id : project.activeCanvasId;
+      const nextActiveId =
+        project.activeCanvasId === canvasId ? remaining[0].id : project.activeCanvasId;
 
-    this.notifyWrite(project.id);
-    const canvasPath = path.join(project.rootDir, ref.file);
-    if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
-    await rm(canvasPath, { force: true });
-    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
-      ...project,
-      activeCanvasId: nextActiveId,
-      canvases: remaining,
-      updatedAt: new Date().toISOString(),
+      this.notifyWrite(project.id);
+      const canvasPath = path.join(project.rootDir, ref.file);
+      if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
+      await rm(canvasPath, { force: true });
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
+        ...project,
+        activeCanvasId: nextActiveId,
+        canvases: remaining,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return { activeCanvasId: nextActiveId };
     });
-
-    return { activeCanvasId: nextActiveId };
   }
 
   async duplicateCanvas(

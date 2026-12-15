@@ -24,15 +24,25 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { api } from '../../api/client';
+import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
+import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-function SidebarUsage({ signedIn }: { signedIn: boolean }) {
+function SidebarUsage({
+  signedIn,
+  syncedBalanceUsd,
+  workspaceLabel,
+}: {
+  signedIn: boolean;
+  syncedBalanceUsd?: number;
+  workspaceLabel?: string;
+}) {
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const [balance, setBalance] = useState<number | null>(null);
+  const [fetchedBalance, setFetchedBalance] = useState<number | null>(null);
 
   useEffect(() => {
     if (!signedIn) return;
@@ -42,7 +52,7 @@ function SidebarUsage({ signedIn }: { signedIn: boolean }) {
       if (loading) return;
       loading = true;
       const value = await api.getAccountBalanceUsd(controller.signal).catch(() => null);
-      if (!controller.signal.aborted) setBalance(value);
+      if (!controller.signal.aborted) setFetchedBalance(value);
       loading = false;
     };
     void refresh();
@@ -53,12 +63,16 @@ function SidebarUsage({ signedIn }: { signedIn: boolean }) {
     };
   }, [signedIn]);
 
+  const balance = syncedBalanceUsd !== undefined ? syncedBalanceUsd : fetchedBalance;
   const amount = balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
   const fallbackLabel = signedIn ? 'OpenDesign Cloud' : t.app.byokMode;
-  const description = amount ? `${t.app.cloudBalance} ${amount}` : fallbackLabel;
+  const scopePrefix = workspaceLabel ? `${workspaceLabel} · ` : '';
+  const description = amount
+    ? `${scopePrefix}${t.app.cloudBalance} ${amount}`
+    : `${scopePrefix}${fallbackLabel}`;
 
   return (
     <span
@@ -67,7 +81,7 @@ function SidebarUsage({ signedIn }: { signedIn: boolean }) {
       title={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      {amount ? <><span>{t.app.balance} </span>{amount}</> : fallbackLabel}
+      {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : fallbackLabel}
     </span>
   );
 }
@@ -109,12 +123,16 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const isZh = locale === 'zh-CN';
+  const scope = formatWorkspaceScope(accountStatus, isZh);
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
     : t.app.byokMode;
+  const memberPillText = accountStatus?.signedIn
+    ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
+    : '1/10';
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -130,6 +148,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 end={item.id === 'home'}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -146,6 +166,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 to={homeTabToPath(item.id)}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -189,8 +211,14 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 }
               />
               <SidebarUsage
-                key={accountStatus?.signedIn ? accountStatus.userId || accountStatus.email || 'cloud' : 'local'}
+                key={
+                  accountStatus?.signedIn
+                    ? `${accountStatus.userId || accountStatus.email || 'cloud'}:${accountStatus.workspaceId || 'default'}`
+                    : 'local'
+                }
                 signedIn={Boolean(accountStatus?.signedIn)}
+                syncedBalanceUsd={accountStatus?.billing?.balanceUsd}
+                workspaceLabel={accountStatus?.signedIn && scope.isTeam ? scope.shortBadge : undefined}
               />
             </div>
 
@@ -206,7 +234,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <div className="otv-user-pref-row">
                     <span className="otv-user-pref-title">
                       <Cloud size={14} aria-hidden="true" />
-                      OpenDesign Cloud
+                      {scope.isTeam
+                        ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
+                        : 'OpenDesign Cloud'}
                     </span>
                   </div>
                   <Divider hairline="subtle" />

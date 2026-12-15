@@ -9,10 +9,11 @@ import {
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  connectedImageAssets,
   formatWorkflowValidationIssue,
   normalizeAudioMode,
   normalizeImageMode,
-  normalizeVideoMode,
+  resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
   validateResolvedNodeInputs,
   type NodeValidationReasonCode,
@@ -736,8 +737,9 @@ export class WorkflowExecutor {
           }
         }
       }
-      if (up.type === 'image' || up.type === 'stage3d') {
-        if (up.type === 'image' && willRunUpstream) {
+      const imageAssets = connectedImageAssets(up, node.type, targetHandle);
+      if (imageAssets) {
+        if (willRunUpstream) {
           plannedImageEntries.push({
             path: `__planned_image__:${up.id}`,
             ref: {
@@ -751,12 +753,9 @@ export class WorkflowExecutor {
             orderIdx: entryIdx,
           });
         } else {
-          const refs = up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? [];
-          for (const r of refs) {
-            if (r.kind === 'image') {
-              imageEntries.push({ ref: r, targetHandle, orderIdx: entryIdx });
+          for (const ref of imageAssets) {
+            if (ref.kind === 'image') {
+              imageEntries.push({ ref, targetHandle, orderIdx: entryIdx });
             }
           }
         }
@@ -1013,13 +1012,14 @@ export class WorkflowExecutor {
       upstream.promptParts,
     );
     const videoMode = effectiveNode.type === 'video'
-      ? normalizeVideoMode(effectiveNode.data.mode, effectiveNode.data.model, upstream.directImagePaths.length > 0)
+      ? resolveCanvasVideoMode(canvas, effectiveNode, upstream.directImagePaths.length > 0)
       : undefined;
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
+      videoMode,
       combinedPrompt,
       directImageCount: upstream.directImagePaths.length,
       hasDirectFirstFrame: Boolean(firstFramePath),

@@ -465,18 +465,6 @@ export function getQuickSpawnOptions(
           targetHandle: 'prompt',
         },
         {
-          id: 'down-audio-tts',
-          nodeType: 'audio',
-          mode: 'text-to-speech',
-          labelZh: '语音配音',
-          labelEn: 'Voiceover TTS',
-          descZh: '将文本台词合成为配音音轨',
-          descEn: 'Synthesize script or dialogue into voiceover',
-          channel: 'text',
-          sourceHandle,
-          targetHandle: 'prompt',
-        },
-        {
           id: 'down-script-chat',
           nodeType: 'script',
           mode: 'chat',
@@ -514,6 +502,42 @@ export function getQuickSpawnOptions(
           targetHandle: 'prompt',
         });
       }
+      options.push(
+        {
+          id: 'down-audio-tts',
+          nodeType: 'audio',
+          mode: 'text-to-speech',
+          labelZh: '语音配音',
+          labelEn: 'Voiceover TTS',
+          descZh: '将文本台词合成为配音音轨',
+          descEn: 'Synthesize script or dialogue into voiceover',
+          channel: 'text',
+          sourceHandle,
+          targetHandle: 'prompt',
+        },
+        {
+          id: 'down-text',
+          nodeType: 'text',
+          labelZh: '文本节点',
+          labelEn: 'Text Node',
+          descZh: '基于上游内容续写、润色或拆解提示词',
+          descEn: 'Refine, expand, or rewrite prompt text',
+          channel: 'text',
+          sourceHandle,
+          targetHandle: 'prompt',
+        },
+        {
+          id: 'down-stage3d-brief',
+          nodeType: 'stage3d',
+          labelZh: '3D 虚拟片场',
+          labelEn: '3D Director Stage',
+          descZh: '根据场景指令搭建 3D 白模与机位构图',
+          descEn: 'Build 3D set blocking & camera framing from brief',
+          channel: 'text',
+          sourceHandle,
+          targetHandle: 'prompt',
+        },
+      );
       return options;
     }
     case 'image':

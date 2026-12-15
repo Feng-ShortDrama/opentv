@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
   Bot,
+  Building2,
   ChevronDown,
   DollarSign,
   Download,
@@ -10,11 +11,13 @@ import {
   LogOut,
   Plus,
   Redo2,
+  RefreshCw,
   Settings,
   Share2,
   Sparkles,
   Trash2,
   Undo2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { Avatar } from 'open-design-ui/avatar';
@@ -31,15 +34,35 @@ import {
 } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
-import { useNavigate } from 'react-router';
-import { buildWorkspacePath } from '../../router/paths';
+import { useLocation, useNavigate } from 'react-router';
+import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import '../../styles/loading.css';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
+import {
+  formatCompactUsd,
+  formatPlanTierLabel,
+  formatUsd,
+  formatWorkspaceOptionLabel,
+  formatWorkspaceScope,
+} from '../../utils/accountBilling';
+import './canvas-subbar.css';
+
+interface PendingCanvasDelete {
+  projectId: string;
+  canvasId: string;
+  name: string;
+  positionIndex: number;
+  nodeCount: number;
+  isActive: boolean;
+  hasDuplicateName: boolean;
+}
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
+  const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
@@ -68,6 +91,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
+  const refreshAccount = useAppStore((s) => s.refreshAccount);
+  const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -75,18 +100,77 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
+  const [billingMenuOpen, setBillingMenuOpen] = useState(false);
+  const [billingBusy, setBillingBusy] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingCanvasDelete | null>(null);
+  const [deletingCanvas, setDeletingCanvas] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingRef = useRef(false);
+  const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setTitleDraft(project?.name ?? '');
   }, [project?.id, project?.name]);
 
+  useEffect(() => {
+    if (!pendingDelete || deletingCanvas) return;
+    const targetStillExists = Boolean(
+      project &&
+        project.id === pendingDelete.projectId &&
+        (project.canvases ?? []).some((c) => c.id === pendingDelete.canvasId),
+    );
+    if (!targetStillExists) {
+      setPendingDelete(null);
+      setDeleteError(null);
+    }
+  }, [pendingDelete, deletingCanvas, project]);
+
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
+  const canvasNameCounts = new Map<string, number>();
+  for (const c of canvases) {
+    canvasNameCounts.set(c.name, (canvasNameCounts.get(c.name) ?? 0) + 1);
+  }
+  const cd = t.modals.canvasDelete;
+
+  const handleCancelDelete = () => {
+    if (deletingRef.current) return;
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeletingCanvas(true);
+    setDeleteError(null);
+    const target = pendingDelete;
+    try {
+      const result = await deleteCanvas(target.projectId, target.canvasId, {
+        silentError: true,
+      });
+      if (!result.ok) {
+        setDeleteError(result.error || cd.deleteErrorFallback);
+        return;
+      }
+      setPendingDelete(null);
+      setDeleteError(null);
+      if (target.canvasId === activeCanvasId && result.activeCanvasId) {
+        void navigate(buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId), {
+          replace: true,
+        });
+      }
+    } finally {
+      deletingRef.current = false;
+      setDeletingCanvas(false);
+    }
+  };
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
@@ -100,23 +184,27 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     }
   };
 
-  const handlePublishShare = async () => {
-    const shareText = `OpenTV Project: ${project.name}\nFolder: ${project.rootDir}\nCanvases: ${canvases.length}`;
-    try {
-      await navigator.clipboard.writeText(shareText);
-      pushToast(
-        locale === 'zh-CN' ? '已复制项目分享信息，可前往导出打包 .opentv.zip' : 'Project info copied — open Export to download .opentv.zip',
-        'success',
-      );
-    } catch {
-      openModal('export');
-    }
-  };
-
+  const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
-  const avatarTitle = accountStatus?.email ?? t.app.byokMode;
+  const syncLabel = syncState === 'error' ? t.workspace.syncFailed
+    : syncState === 'syncing' ? t.workspace.syncing : t.workspace.synced;
+  const jobsLabel = isZh ? '任务队列' : 'Jobs';
+  const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
+  const scope = formatWorkspaceScope(accountStatus, isZh);
+  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
+  const cloudBilling = accountStatus?.billing;
+  const workspaces = accountStatus?.workspaces ?? [];
+  const activeWorkspaceId =
+    accountStatus?.workspaceId ??
+    accountStatus?.activeWorkspace?.workspaceId ??
+    workspaces[0]?.workspaceId ??
+    '';
+  const projectSpendUsd = project.totalCostUsd ?? 0;
+  const avatarTitle = accountStatus?.signedIn
+    ? `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
+    : t.app.byokMode;
 
   return (
     <div
@@ -231,12 +319,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <PopoverTrigger
             render={
               <IconButton
+                ref={switcherBtnRef}
                 type="button"
                 variant="ghost"
                 size="sm"
                 title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 icon={<ChevronDown size={14} aria-hidden="true" />}
+                data-testid="canvas-switcher-btn"
               />
             }
           />
@@ -246,50 +336,74 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             sideOffset={6}
             container={row2El}
             positionerClassName="otv-od-positioner"
-            className="otv-popover"
-            style={{
-              width: 'min(240px, calc(100vw - 24px))',
-              padding: 'var(--od-space-8)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-4)',
-            }}
+            className="otv-popover otv-canvas-switcher-popover"
+            data-testid="canvas-switcher-popover"
           >
-            {canvases.map((c) => (
-              <div key={c.id} className="otv-form-row" style={{ gap: 'var(--od-space-4)' }}>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    setCanvasMenuOpen(false);
-                    void navigate(buildWorkspacePath(project.id, viewMode, c.id));
-                  }}
-                >
-                  <span className="otv-tab-label">{c.name}</span>
-                </Button>
-                {canvases.length > 1 && (
-                  <IconButton
+            {canvases.map((c, idx) => {
+              const isActive = c.id === activeCanvasId;
+              const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
+              const displayNodeCount = liveDoc ? liveDoc.nodes.length : (c.nodeCount ?? 0);
+              const hasDuplicateName = (canvasNameCounts.get(c.name) ?? 0) > 1;
+              const positionIndex = idx + 1;
+              const deleteAria = hasDuplicateName
+                ? cd.deleteButtonDuplicateAria
+                    .replace('{n}', String(positionIndex))
+                    .replace('{name}', c.name)
+                : cd.deleteButtonAria.replace('{name}', c.name);
+              return (
+                <div key={c.id} className="otv-form-row otv-canvas-switcher-row">
+                  <Button
                     type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={async () => {
+                    variant="plain"
+                    className={cn('otv-nav-item otv-canvas-switcher-item', isActive && 'active')}
+                    data-testid={`canvas-menu-item-${c.id}`}
+                    onClick={() => {
                       setCanvasMenuOpen(false);
-                      const nextCid = await deleteCanvas(project.id, c.id);
-                      if (c.id === activeCanvasId && nextCid) {
-                        void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
-                          replace: true,
-                        });
-                      }
+                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
                     }}
-                    title={t.app.delete}
-                    aria-label={t.app.delete}
-                    icon={<Trash2 size={13} aria-hidden="true" />}
-                  />
-                )}
-              </div>
-            ))}
+                  >
+                    <span className="otv-canvas-switcher-name-group">
+                      <span className="otv-tab-label">{c.name}</span>
+                      {hasDuplicateName && (
+                        <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
+                      )}
+                    </span>
+                    <span className="otv-canvas-switcher-meta">
+                      {isActive && (
+                        <span className="otv-canvas-switcher-active-pill">
+                          {cd.activeRowBadge}
+                        </span>
+                      )}
+                      <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
+                    </span>
+                  </Button>
+                  {canvases.length > 1 && (
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setCanvasMenuOpen(false);
+                        setDeleteError(null);
+                        setPendingDelete({
+                          projectId: project.id,
+                          canvasId: c.id,
+                          name: c.name,
+                          positionIndex,
+                          nodeCount: displayNodeCount,
+                          isActive,
+                          hasDuplicateName,
+                        });
+                      }}
+                      title={deleteAria}
+                      aria-label={deleteAria}
+                      data-testid={`delete-canvas-btn-${c.id}`}
+                      icon={<Trash2 size={13} aria-hidden="true" />}
+                    />
+                  )}
+                </div>
+              );
+            })}
             <Divider hairline="subtle" className="my-1" />
             <Button
               type="button"
@@ -337,6 +451,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         <span
           className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+          role="status"
+          aria-label={syncLabel}
+          data-icon-tooltip={syncLabel}
           title={project.rootDir}
         >
           <Badge
@@ -344,9 +461,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
           />
-          <span className="otv-hide-label-md">
-            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
-          </span>
+          <span className="otv-hide-label-md">{syncLabel}</span>
         </span>
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
@@ -360,16 +475,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   totalRunningCount > 0 && 'otv-badge-accent otv-subbar-jobs-running',
                 )}
                 style={{ cursor: 'pointer', height: 28 }}
-                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
-                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                title={jobsTitle}
+                aria-label={jobsTitle}
               >
                 <Activity size={12} aria-hidden="true" />
                 <span className="otv-hide-label-md">
-                  {totalRunningCount > 0
-                    ? t.workspace.runningJobs
-                    : locale === 'zh-CN'
-                      ? '任务队列'
-                      : 'Jobs'}
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
                 </span>
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
@@ -517,17 +628,255 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
           style={{ height: 28, cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
-          title={t.workspace.budgetBadge}
-          aria-label={t.workspace.budgetBadge}
+          title={t.settings.modelManager}
+          aria-label={t.settings.modelManager}
         >
           <Sparkles size={12} aria-hidden="true" />
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
         </Button>
 
-        <span className="otv-badge otv-hide-narrow" title="Total project spend">
-          <DollarSign size={12} aria-hidden="true" />
-          <span>{(project.totalCostUsd ?? 0).toFixed(4)}</span>
-        </span>
+        <Popover open={billingMenuOpen} onOpenChange={setBillingMenuOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                variant="plain"
+                className={cn(
+                  'otv-badge otv-badge-btn otv-hide-narrow',
+                  accountStatus?.signedIn && scope.isTeam && 'otv-badge-accent',
+                )}
+                style={{ height: 28, cursor: 'pointer' }}
+                data-testid="canvas-cost-pill"
+                title={
+                  accountStatus?.signedIn && cloudBilling
+                    ? isZh
+                      ? `OpenDesign 云端余额（${scope.kindLabel}：${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}）· 本项目预估花费 ${formatUsd(projectSpendUsd)}`
+                      : `OpenDesign Cloud Balance (${scope.kindLabel}: ${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}) · Est. project spend ${formatUsd(projectSpendUsd)}`
+                    : isZh
+                      ? `本项目本地估算花费 ${formatUsd(projectSpendUsd)}（非云端余额）`
+                      : `Estimated local project spend ${formatUsd(projectSpendUsd)} (not cloud balance)`
+                }
+                aria-label={
+                  accountStatus?.signedIn && cloudBilling
+                    ? isZh
+                      ? '查看 OpenDesign 云端余额与工作区'
+                      : 'Inspect OpenDesign cloud balance and workspace'
+                    : isZh
+                      ? '查看本项目预估花费'
+                      : 'Inspect estimated project spend'
+                }
+              >
+                {accountStatus?.signedIn && cloudBilling ? (
+                  <>
+                    <Wallet size={12} aria-hidden="true" />
+                    <span
+                      style={{
+                        maxWidth: 96,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {scope.isTeam ? scope.shortBadge : isZh ? '余额' : 'Bal'}
+                    </span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {formatCompactUsd(cloudBilling.balanceUsd)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <DollarSign size={12} aria-hidden="true" />
+                    <span>{isZh ? '项目估算' : 'Est.'}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {projectSpendUsd.toFixed(4)}
+                    </span>
+                  </>
+                )}
+              </Button>
+            }
+          />
+          <PopoverContent
+            placement="bottom-end"
+            arrow={false}
+            sideOffset={6}
+            container={row2El}
+            positionerClassName="otv-od-positioner"
+            className="otv-popover"
+            data-testid="canvas-billing-popover"
+            style={{
+              width: 'min(320px, calc(100vw - 24px))',
+              padding: 'var(--od-space-12)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-10)',
+            }}
+          >
+            {accountStatus?.signedIn && (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
+                    <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
+                      {isZh ? 'OpenDesign 云端余额' : 'OpenDesign Cloud Balance'}
+                    </PopoverTitle>
+                    {planLabel && <span className="otv-badge">{planLabel}</span>}
+                  </div>
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={billingBusy}
+                    data-testid="canvas-refresh-balance-btn"
+                    title={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
+                    aria-label={isZh ? '刷新工作区与余额' : 'Refresh workspace & balance'}
+                    icon={<RefreshCw size={12} aria-hidden="true" />}
+                    onClick={async () => {
+                      setBillingBusy(true);
+                      await refreshAccount(true);
+                      setBillingBusy(false);
+                    }}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    padding: 'var(--od-space-10)',
+                    borderRadius: 'var(--otv-radius-sm)',
+                    background: 'var(--otv-surface-2)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 'var(--od-space-6)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
+                    <span
+                      className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
+                      data-testid="canvas-popover-workspace-badge"
+                    >
+                      <Building2 size={11} aria-hidden="true" />
+                      <span>
+                        {scope.isTeam
+                          ? isZh
+                            ? `团队 · ${scope.displayName}`
+                            : `Team · ${scope.displayName}`
+                          : scope.kindLabel}
+                      </span>
+                    </span>
+                    <span
+                      data-testid="canvas-popover-cloud-balance"
+                      style={{
+                        fontSize: 'var(--od-text-lg)',
+                        fontWeight: 600,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'var(--otv-text-1)',
+                      }}
+                    >
+                      {cloudBilling ? formatUsd(cloudBilling.balanceUsd) : '—'}
+                    </span>
+                  </div>
+                  <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                    {cloudBilling
+                      ? cloudBilling.subscriptionCreditsUsd !== undefined ||
+                        cloudBilling.rechargeCreditsUsd !== undefined
+                        ? isZh
+                          ? `套餐 ${formatUsd(cloudBilling.subscriptionCreditsUsd ?? 0)} · 非订阅/充值 ${formatUsd(cloudBilling.rechargeCreditsUsd ?? 0)}`
+                          : `Plan ${formatUsd(cloudBilling.subscriptionCreditsUsd ?? 0)} · Credits ${formatUsd(cloudBilling.rechargeCreditsUsd ?? 0)}`
+                        : isZh
+                          ? `当前扣费归属：${scope.kindLabel}「${scope.displayName}」`
+                          : `Billed to: ${scope.kindLabel} “${scope.displayName}”`
+                      : isZh
+                        ? '云端余额暂未同步，请点击右上角刷新重试'
+                        : 'Cloud balance unavailable — click refresh to retry'}
+                  </div>
+
+                  {workspaces.length > 1 && (
+                    <SelectDropdown
+                      size="md"
+                      placement="bottom-start"
+                      disabled={billingBusy}
+                      value={activeWorkspaceId}
+                      testId="canvas-workspace-select"
+                      ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
+                      onValueChange={async (nextWorkspaceId) => {
+                        if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
+                        setBillingBusy(true);
+                        const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
+                        setBillingBusy(false);
+                        if (updated) {
+                          const nextScope = formatWorkspaceScope(updated, isZh);
+                          const balText = updated.billing
+                            ? ` (${formatUsd(updated.billing.balanceUsd)})`
+                            : '';
+                          pushToast(
+                            isZh
+                              ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
+                              : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
+                            'success',
+                          );
+                        }
+                      }}
+                      options={workspaces.map((ws) => ({
+                        value: ws.workspaceId,
+                        label: formatWorkspaceOptionLabel(ws, isZh),
+                      }))}
+                    />
+                  )}
+                </div>
+
+                <Divider hairline="subtle" />
+              </>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
+                <span style={{ fontSize: 'var(--od-text-sm)', fontWeight: 500 }}>
+                  {isZh ? '本项目预估花费' : 'Project spend (local est.)'}
+                </span>
+                <span
+                  data-testid="canvas-popover-project-spend"
+                  style={{
+                    fontSize: 'var(--od-text-sm)',
+                    fontWeight: 600,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {formatUsd(projectSpendUsd)}
+                </span>
+              </div>
+              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                {isZh
+                  ? '根据当前项目画布节点模型估算累计，与 OpenDesign 云端实时余额独立统计。'
+                  : 'Estimated from local canvas node runs, tracked separately from cloud balance.'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setBillingMenuOpen(false);
+                  openModal('settings', 'usage');
+                }}
+              >
+                <span>{isZh ? '订阅与用量' : 'Usage & billing'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setBillingMenuOpen(false);
+                  openModal('settings', 'account');
+                }}
+              >
+                <span>{isZh ? '账号与工作区' : 'Account'}</span>
+              </Button>
+            </div>
+          </PopoverContent>
+        </Popover>
 
         {!hostChrome && agentDock === 'closed' && (
           <Button
@@ -550,6 +899,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="md"
             icon={<LogIn size={13} aria-hidden="true" />}
+            aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
           >
@@ -567,7 +917,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="accent"
                 fallback={avatarInitial}
                 title={avatarTitle}
-                aria-label={avatarTitle}
+                data-icon-tooltip={t.workspace.accountMenu}
+                aria-label={t.workspace.accountMenu}
               />
             }
           />
@@ -585,8 +936,22 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                 {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
               </div>
+              {accountStatus?.signedIn && (
+                <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginTop: 'var(--od-space-2)' }}>
+                  {scope.isTeam
+                    ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
+                    : scope.kindLabel}
+                  {cloudBilling ? ` · ${formatUsd(cloudBilling.balanceUsd)}` : ''}
+                </div>
+              )}
             </div>
             <DropdownSeparator />
+            <DropdownItem
+              icon={<Building2 size={14} aria-hidden="true" />}
+              onClick={() => openModal('settings', 'account')}
+            >
+              {isZh ? '账号与工作区' : 'Account & workspace'}
+            </DropdownItem>
             <DropdownItem
               icon={<Settings size={14} aria-hidden="true" />}
               onClick={() => openModal('settings', 'models')}
@@ -695,33 +1060,102 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Popover>
         </div>
 
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Share2 size={14} aria-hidden="true" />}
+            onClick={() => openModal('export', 'bundle')}
+            title={t.workspace.shareBundle}
+            aria-label={t.workspace.shareBundle}
+            data-testid="share-bundle-btn"
+          >
+            <span className="otv-hide-tablet">{t.workspace.shareBundle}</span>
+          </Button>
+        )}
+
         <Button
           type="button"
-          variant="secondary"
+          variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export')}
+          onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-compact">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
-
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => void handlePublishShare()}
-            title={t.workspace.publishShare}
-            aria-label={t.workspace.publishShare}
-          >
-            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
-          </Button>
-        )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={cd.title}
+        details={
+          pendingDelete ? (
+            <div
+              className="otv-canvas-delete-summary"
+              data-testid="delete-canvas-confirm-summary"
+            >
+              <div className="otv-canvas-delete-summary-head">
+                <span className="otv-canvas-delete-name">{pendingDelete.name}</span>
+                {pendingDelete.isActive && (
+                  <span className="otv-canvas-switcher-active-pill">{cd.activeBadge}</span>
+                )}
+              </div>
+              <div className="otv-canvas-delete-meta">
+                <span>
+                  {pendingDelete.nodeCount === 0
+                    ? cd.emptyCanvasCount
+                    : pendingDelete.nodeCount === 1
+                      ? cd.nodeCountSingle
+                      : cd.nodeCountPlural.replace('{count}', String(pendingDelete.nodeCount))}
+                </span>
+                {pendingDelete.hasDuplicateName && (
+                  <>
+                    <span className="otv-canvas-delete-meta-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>
+                      {cd.tabOrderLabel.replace('{n}', String(pendingDelete.positionIndex))}
+                    </span>
+                  </>
+                )}
+              </div>
+              {pendingDelete.hasDuplicateName && (
+                <p className="otv-canvas-delete-note">
+                  {cd.duplicateHint.replace('{n}', String(pendingDelete.positionIndex))}
+                </p>
+              )}
+              {pendingDelete.isActive && (
+                <p className="otv-canvas-delete-note">{cd.switchActiveNotice}</p>
+              )}
+            </div>
+          ) : null
+        }
+        description={
+          pendingDelete
+            ? pendingDelete.nodeCount === 0
+              ? cd.impactEmpty
+              : pendingDelete.nodeCount === 1
+                ? cd.impactWithSingleNode
+                : cd.impactWithNodes.replace('{count}', String(pendingDelete.nodeCount))
+            : ''
+        }
+        error={deleteError}
+        confirmLabel={deleteError ? cd.retryAction : cd.confirmAction}
+        loadingLabel={cd.deleting}
+        cancelLabel={t.app.cancel}
+        closeLabel={t.app.close}
+        confirmVariant="danger"
+        loading={deletingCanvas}
+        testId="delete-canvas-confirm-dialog"
+        popupAttrs={pendingDelete ? { 'data-canvas-id': pendingDelete.canvasId } : undefined}
+        finalFocusRef={switcherBtnRef}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={handleCancelDelete}
+      />
     </div>
   );
 }

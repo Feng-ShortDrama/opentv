@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode } from './types.ts';
+import type { AspectRatio, CanvasEdge, CanvasNode, NodeType } from './types.ts';
 
 export type AlignMode = 'left' | 'top' | 'center-y' | 'distribute-x';
 
@@ -7,31 +7,91 @@ const LAYOUT_START_X = 80;
 const LAYOUT_START_Y = 80;
 const LAYOUT_COLUMN_GAP = 96;
 const LAYOUT_ROW_GAP = 48;
+const QUICK_SPAWN_X_GAP = 110;
+const QUICK_SPAWN_X_PAD = 24;
+
+export function getDefaultNodeDimensions(
+  nodeType: NodeType,
+  aspectRatio?: AspectRatio,
+): { width: number; height: number } {
+  if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
+    if (aspectRatio === '9:16') return { width: 236, height: 468 };
+    if (aspectRatio === '3:4') return { width: 256, height: 390 };
+    if (aspectRatio === '1:1') return { width: 280, height: 328 };
+    if (aspectRatio === '4:3') return { width: 312, height: 282 };
+    if (aspectRatio === '16:9') return { width: 344, height: 242 };
+    if (aspectRatio === 'auto') return { width: 288, height: 228 };
+  }
+  const width =
+    nodeType === 'stage3d'
+      ? 424
+      : nodeType === 'director' || nodeType === 'editor' || nodeType === 'script'
+        ? 320
+        : 280;
+  return { width, height: 220 };
+}
 
 function getNodeDimensions(
   node: CanvasNode,
   measured: Record<string, { width?: number; height?: number }>,
 ): { width: number; height: number } {
   const m = measured[node.id];
-  const fallbackWidth =
-    node.type === 'stage3d'
-      ? 424
-      : node.type === 'director' || node.type === 'editor' || node.type === 'script'
-        ? 320
-        : 280;
+  const fallback = getDefaultNodeDimensions(node.type, node.data.aspectRatio);
   const width =
     typeof m?.width === 'number' && Number.isFinite(m.width) && m.width > 0
       ? m.width
       : typeof node.width === 'number' && Number.isFinite(node.width) && node.width > 0
         ? node.width
-        : fallbackWidth;
+        : fallback.width;
   const height =
     typeof m?.height === 'number' && Number.isFinite(m.height) && m.height > 0
       ? m.height
       : typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0
         ? node.height
-        : 220;
+        : fallback.height;
   return { width, height };
+}
+
+export function computeQuickSpawnPosition(
+  nodes: CanvasNode[],
+  anchor: CanvasNode,
+  direction: 'downstream' | 'upstream',
+  targetType: NodeType,
+  measured: Record<string, { width?: number; height?: number }> = {},
+  targetAspectRatio?: AspectRatio,
+): { x: number; y: number } {
+  const anchorDim = getNodeDimensions(anchor, measured);
+  const targetDim = getDefaultNodeDimensions(targetType, targetAspectRatio);
+  const candidateX =
+    direction === 'downstream'
+      ? Math.round(anchor.position.x + anchorDim.width + QUICK_SPAWN_X_GAP)
+      : Math.round(anchor.position.x - targetDim.width - QUICK_SPAWN_X_GAP);
+  let candidateY = Math.round(anchor.position.y);
+
+  const maxIterations = nodes.length + 1;
+  for (let iter = 0; iter < maxIterations; iter += 1) {
+    let nextY: number | null = null;
+    for (const node of nodes) {
+      if (node.id === anchor.id) continue;
+      const dim = getNodeDimensions(node, measured);
+      const overlapX =
+        candidateX < node.position.x + dim.width + QUICK_SPAWN_X_PAD &&
+        node.position.x < candidateX + targetDim.width + QUICK_SPAWN_X_PAD;
+      if (!overlapX) continue;
+      const overlapY =
+        candidateY < node.position.y + dim.height + LAYOUT_ROW_GAP &&
+        node.position.y < candidateY + targetDim.height + LAYOUT_ROW_GAP;
+      if (!overlapY) continue;
+      const pushY = Math.round(node.position.y + dim.height + LAYOUT_ROW_GAP);
+      if (nextY === null || pushY > nextY) {
+        nextY = pushY;
+      }
+    }
+    if (nextY === null) break;
+    candidateY = Math.max(candidateY + 1, nextY);
+  }
+
+  return { x: candidateX, y: candidateY };
 }
 
 export function findDownstreamNodeIds(

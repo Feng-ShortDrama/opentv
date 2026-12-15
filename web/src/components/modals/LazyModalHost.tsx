@@ -1,38 +1,49 @@
-import { lazy } from 'react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../../store/useAppStore';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-const SettingsModal = lazy(() =>
-  import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+const SettingsModal = lazyWithRetry(
+  () => import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+  { name: 'SettingsModal' },
 );
-const ExportModal = lazy(() =>
-  import('./ExportModal').then((m) => ({ default: m.ExportModal })),
+const ExportModal = lazyWithRetry(
+  () => import('./ExportModal').then((m) => ({ default: m.ExportModal })),
+  { name: 'ExportModal' },
 );
-const ShortcutsModal = lazy(() =>
-  import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+const ShortcutsModal = lazyWithRetry(
+  () => import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+  { name: 'ShortcutsModal' },
 );
-const HelpModal = lazy(() =>
-  import('./HelpModal').then((m) => ({ default: m.HelpModal })),
+const HelpModal = lazyWithRetry(
+  () => import('./HelpModal').then((m) => ({ default: m.HelpModal })),
+  { name: 'HelpModal' },
 );
-const LinkFolderModal = lazy(() =>
-  import('./LinkFolderModal').then((m) => ({ default: m.LinkFolderModal })),
+const LinkFolderModal = lazyWithRetry(
+  () => import('./LinkFolderModal').then((m) => ({ default: m.LinkFolderModal })),
+  { name: 'LinkFolderModal' },
 );
-const ScultaStudioModal = lazy(() =>
-  import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
+const ScultaStudioModal = lazyWithRetry(
+  () => import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
+  { name: 'ScultaStudioModal' },
 );
-const ProviderSetupModal = lazy(() =>
-  import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
+const ProviderSetupModal = lazyWithRetry(
+  () => import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
+  { name: 'ProviderSetupModal' },
 );
-const Director3DWorkbench = lazy(() =>
-  import('@/components/workbenches/director3d/Director3DWorkbench').then((m) => ({
-    default: m.Director3DWorkbench,
-  })),
+const Director3DWorkbench = lazyWithRetry(
+  () =>
+    import('@/components/workbenches/director3d/Director3DWorkbench').then((m) => ({
+      default: m.Director3DWorkbench,
+    })),
+  { name: 'Director3DWorkbench' },
 );
-const VideoEditorWorkbench = lazy(() =>
-  import('@/components/workbenches/videoeditor/VideoEditorWorkbench').then((m) => ({
-    default: m.VideoEditorWorkbench,
-  })),
+const VideoEditorWorkbench = lazyWithRetry(
+  () =>
+    import('@/components/workbenches/videoeditor/VideoEditorWorkbench').then((m) => ({
+      default: m.VideoEditorWorkbench,
+    })),
+  { name: 'VideoEditorWorkbench' },
 );
 
 export function LazyModalHost() {
@@ -54,7 +65,7 @@ export function LazyModalHost() {
       }}
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
-      {modal.kind === 'export' && <ExportModal />}
+      {modal.kind === 'export' && <ExportModal initialTab={modal.tab} />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}
       {modal.kind === 'link-folder' && <LinkFolderModal />}

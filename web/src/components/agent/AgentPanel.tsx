@@ -59,7 +59,7 @@ import {
   ComposerAttachmentTray,
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
@@ -183,11 +183,13 @@ export const AgentPanel: React.FC = () => {
   // Draft agent/model/reasoning before a session exists
   const persistedDefault = lastAgentSelection ?? userSettings.defaultAgent;
   const defaultAgentId = canonicalAgentId(persistedDefault?.agentId);
-  const defaultModelId = persistedDefault?.modelId || DEFAULT_MODEL_BY_MODALITY.text;
   const defaultReasoning = persistedDefault?.reasoning;
 
   const currentAgentId = canonicalAgentId(activeSession?.agentId ?? defaultAgentId);
-  const currentModelId = activeSession?.modelId ?? defaultModelId;
+  const { selectedModelId: currentModelId } = useAgentTextModels(
+    currentAgentId,
+    activeSession?.modelId ?? persistedDefault?.modelId,
+  );
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
@@ -1819,7 +1821,8 @@ export const AgentPanel: React.FC = () => {
                     (!input.trim() && attachments.length === 0) ||
                     hasPendingApproval ||
                     sending ||
-                    uploadingFiles
+                    uploadingFiles ||
+                    !currentModelId
                   }
                   onClick={() => void handleSendText(input)}
                   title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}

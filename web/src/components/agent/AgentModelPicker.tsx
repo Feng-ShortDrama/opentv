@@ -26,7 +26,7 @@ import {
   resolveReasoningForModel,
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -122,7 +122,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 }) => {
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
-  const models = useAppStore((s) => s.models);
+  const { textModels: nativeTextModels } = useAgentTextModels('opentv-native');
   const accountStatus = useAppStore((s) => s.accountStatus);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
@@ -148,11 +148,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const signedIn = Boolean(accountStatus?.signedIn);
 
   const { nativeEntry, nativeModelMetaMap } = useMemo(() => {
-    const textModels = models
+    const textModels = [...nativeTextModels]
       .filter(
-        (m) =>
-          m.modality === 'text' &&
-          (signedIn || m.providerKind !== 'opendesign-account' || m.id === modelId),
+        (m) => signedIn || m.providerKind !== 'opendesign-account' || m.id === modelId,
       )
       .sort((a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)));
     const metaMap = new Map<string, { available: boolean; priceLabel?: string }>();
@@ -178,7 +176,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         : 'Built-in director engine for canvas workflows, story bibles, and video assembly',
     };
     return { nativeEntry: entry, nativeModelMetaMap: metaMap };
-  }, [models, signedIn, modelId, isZh]);
+  }, [nativeTextModels, signedIn, modelId, isZh]);
 
   const discoveredCliAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
@@ -311,6 +309,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   useEffect(() => {
     if (!open) return;
     updatePopoverPosition();
+    void refreshAgents();
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) {
@@ -331,7 +330,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       window.removeEventListener('resize', updatePopoverPosition);
       window.removeEventListener('scroll', updatePopoverPosition, true);
     };
-  }, [open, updatePopoverPosition]);
+  }, [open, updatePopoverPosition, refreshAgents]);
 
   // Auto-inspect installed CLI agent once when browsing it if model list is empty
   useEffect(() => {
@@ -498,12 +497,12 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         ref={triggerRef}
         type="button"
         className="otv-picker-trigger"
+        data-value={modelId}
         disabled={disabled}
         aria-expanded={open}
         aria-haspopup="dialog"
         data-testid={testId}
         data-agent={canonicalAgentId}
-        data-value={modelId}
         data-reasoning={activeReasoningMatched ?? 'default'}
         onClick={() => setOpen((o) => !o)}
         title={triggerTooltip}

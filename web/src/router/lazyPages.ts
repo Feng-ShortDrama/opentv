@@ -1,0 +1,46 @@
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+import type { HomeTab } from './paths';
+
+export const HomePage = lazyWithRetry(() => import('../pages/HomePage'), { name: 'HomePage' });
+export const ProjectsPage = lazyWithRetry(() => import('../pages/ProjectsPage'), {
+  name: 'ProjectsPage',
+});
+export const AssetsPage = lazyWithRetry(() => import('../pages/AssetsPage'), {
+  name: 'AssetsPage',
+});
+export const McpPage = lazyWithRetry(() => import('../pages/McpPage'), { name: 'McpPage' });
+export const PluginsPage = lazyWithRetry(() => import('../pages/PluginsPage'), {
+  name: 'PluginsPage',
+});
+export const CommunityPage = lazyWithRetry(() => import('../pages/CommunityPage'), {
+  name: 'CommunityPage',
+});
+export const SettingsPage = lazyWithRetry(() => import('../pages/SettingsPage'), {
+  name: 'SettingsPage',
+});
+export const NotFoundPage = lazyWithRetry(() => import('../pages/NotFoundPage'), {
+  name: 'NotFoundPage',
+});
+
+export const WorkspaceLayout = lazyWithRetry(() => import('../layouts/WorkspaceLayout'), {
+  name: 'WorkspaceLayout',
+});
+export const CanvasPage = lazyWithRetry(() => import('../pages/CanvasPage'), {
+  name: 'CanvasPage',
+});
+export const StoryboardPage = lazyWithRetry(() => import('../pages/StoryboardPage'), {
+  name: 'StoryboardPage',
+});
+
+const HOME_TAB_PRELOADERS: Record<HomeTab, () => Promise<void>> = {
+  home: HomePage.preload,
+  projects: ProjectsPage.preload,
+  assets: AssetsPage.preload,
+  mcp: McpPage.preload,
+  plugins: PluginsPage.preload,
+  featured: CommunityPage.preload,
+};
+
+export function preloadHomeTab(tab: HomeTab): Promise<void> {
+  return HOME_TAB_PRELOADERS[tab]?.() ?? Promise.resolve();
+}

@@ -1,5 +1,4 @@
 import {
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -17,6 +16,7 @@ import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
 import { useAppStore } from '../store/useAppStore';
 import { isHostChromeMode } from '../utils/hostChrome';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   DEFAULT_AGENT_WIDTH,
   MAX_AGENT_WIDTH,
@@ -25,8 +25,9 @@ import {
   writeSavedAgentWidth,
 } from '../utils/workspaceLayoutPrefs';
 
-const AgentPanel = lazy(() =>
-  import('../components/agent/AgentPanel').then((m) => ({ default: m.AgentPanel })),
+const AgentPanel = lazyWithRetry(
+  () => import('../components/agent/AgentPanel').then((m) => ({ default: m.AgentPanel })),
+  { name: 'AgentPanel' },
 );
 
 const MIN_CANVAS_STAGE_WIDTH = 340;

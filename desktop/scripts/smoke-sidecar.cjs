@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, existsSync, mkdtempSync, realpathSync, rmSync } = require('node:fs');
+const { cpSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { basename, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -102,7 +102,19 @@ function smokeMac(app) {
 // electron-builder afterPack, before signing.
 module.exports = ({ appOutDir, electronPlatformName, packager }) => {
   const product = packager.appInfo.productFilename;
-  if (electronPlatformName === 'darwin') return smokeMac(join(appOutDir, product + '.app'));
+  if (electronPlatformName === 'darwin') {
+    const app = join(appOutDir, product + '.app');
+    // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
+    // keeping all OpenH264 build sources and notices for offline rebuilds.
+    const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');
+    const filtered = archive + '.filtered';
+    const ios = 'openh264-*/autotest/performanceTest/ios';
+    // macOS bsdtar reads @archive directly without extracting to disk.
+    execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
+      '--exclude', ios + '/iFileTransfer', '@' + archive]);
+    renameSync(filtered, archive);
+    return smokeMac(app);
+  }
   const binary = electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
   smoke(join(appOutDir, binary), join(appOutDir, 'resources'));
 };

@@ -553,7 +553,8 @@
 .otv-picker-model-name {
   color: var(--otv-text-1);
   font-weight: 600;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: calc(100% - var(--od-space-48));
   min-width: 0;
 }
 
