@@ -43,6 +43,9 @@ test('Local Agents previews the selected model, requires confirmation and restor
   let signedIn = false;
   let keyReady = false;
   let previews = 0;
+  let failRefresh = false;
+  let holdRefresh: Promise<void> | undefined;
+  const started = Promise.withResolvers<void>();
   const posts: unknown[] = [];
   const file = '/Users/demo/.config/agy/settings.json';
   await page.setRequestInterception(true);
@@ -61,7 +64,10 @@ test('Local Agents previews the selected model, requires confirmation and restor
         })));
       case '/api/settings': return json({ telemetryEnabled: false });
       case '/api/account/status': return json({ signedIn });
-      case '/api/agent-models/status': return json({ signedIn, keyReady, agents });
+      case '/api/agent-models/status':
+        if (failRefresh) return json({ error: { message: 'Unavailable' } }, 500);
+        if (holdRefresh) { started.resolve(); await holdRefresh; }
+        return json({ signedIn, keyReady, agents });
       case '/api/agent-models/models?agent=antigravity':
         return json({ models: [
           { id: 'model-a', name: 'Model A' },
@@ -72,7 +78,9 @@ test('Local Agents previews the selected model, requires confirmation and restor
           previewId: String(++previews),
           files: [{ path: file, changes: [
             { field: 'model', before: 'default', after: body.model },
-            { field: 'apiKey', after: '[redacted]' },
+            ...['apiKey', 'auth', 'bearer', 'cookie'].map(field => ({ field, after: 'hidden-value' })),
+            { field: 'environment', before: 'sk-hidden-value' },
+            { field: 'config', after: 'Bearer hidden-value' },
           ] }],
           warnings: [],
         });
@@ -103,6 +111,10 @@ test('Local Agents previews the selected model, requires confirmation and restor
     await page.waitForSelector('[data-agent="antigravity"]');
   };
   const text = () => page.evaluate(() => document.body.innerText);
+  const doubleClick = (selector: string) => page.$eval(selector, element => {
+    (element as HTMLButtonElement).click();
+    (element as HTMLButtonElement).click();
+  });
   const action = '[data-agent="antigravity"] button';
   const next = 'dialog footer button:last-child';
   await open();
@@ -125,6 +137,11 @@ test('Local Agents previews the selected model, requires confirmation and restor
   await page.click(action);
   await page.waitForSelector('dialog select:enabled');
   assert.equal(await page.$eval('dialog select', (el) => el.value), 'model-b');
+  assert.match(await text(), /OpenDesign GO 模型/);
+  await page.$eval('dialog', dialog => dialog.close());
+  await page.waitForSelector('dialog', { hidden: true });
+  await page.click(action);
+  await page.waitForSelector('dialog select:enabled');
   await page.keyboard.press('Escape');
   await page.waitForSelector('dialog', { hidden: true });
   assert.equal(new URL(page.url()).pathname, '/settings/local');
@@ -132,9 +149,10 @@ test('Local Agents previews the selected model, requires confirmation and restor
   await page.click(action);
   await page.waitForSelector('dialog select:enabled');
   await page.select('dialog select', 'model-a');
-  await page.click(next);
+  await doubleClick(next);
   await page.waitForSelector('.otv-go-file');
-  assert.match(await text(), /Google 登录/);
+  assert.match(await text(), /使用 OpenDesign GO 期间，Antigravity 无法使用 Google 登录/);
+  assert.doesNotMatch(await text(), /hidden-value/);
   assert.match(await text(), /钱包按量扣费/);
   assert.match(await text(), /终端里也会生效/);
   assert.match(await text(), /apiKey/);
@@ -142,20 +160,24 @@ test('Local Agents previews the selected model, requires confirmation and restor
   const target = { agent: 'antigravity', model: 'model-a' };
   assert.deepEqual(posts, [['/api/agent-models/preview', target]]);
   await capture('preview');
-  await page.click(next);
+  await doubleClick(next);
   await page.waitForSelector('dialog [role="alert"]');
   assert.match(await text(), /预览已过期/);
-  await page.click(next);
+  await doubleClick(next);
   await page.waitForSelector('.otv-go-file');
-  await page.click(next);
+  await doubleClick(next);
   await page.waitForSelector('[data-agent="antigravity"] [data-state="switched"]');
   assert.match(await text(), /请重启 Antigravity/);
   assert.deepEqual(posts.at(-1), ['/api/agent-models/enable', { ...target, previewId: '2' }]);
+  assert.equal(posts.length, 4);
   await capture('switched');
-  await page.click(action);
+  await doubleClick(action);
   await page.waitForSelector('[data-agent="antigravity"] [data-state="original"]');
   assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent: 'antigravity' }]);
 
+  assert.equal(posts.length, 5);
+  await page.click('.otv-sc-list-scroll .otv-sc-list-item');
+  await page.waitForFunction(() => document.body.innerText.includes('已切到 OpenDesign GO，模型跟随 GO 设置'));
   await page.evaluate(() => {
     localStorage.setItem('opentv.locale', 'en-US');
     localStorage.setItem('opentv.theme', 'light');
@@ -163,10 +185,29 @@ test('Local Agents previews the selected model, requires confirmation and restor
   signedIn = false;
   agents[3].notes = ['Managed by your organization'];
   await open();
-  await page.click('.otv-go .otv-sc-card-head > button');
+  const refresh = '.otv-go button[aria-label="Refresh status"]';
+  const restoreAll = '.otv-go .otv-sc-card-head > button';
+  let release!: () => void;
+  holdRefresh = new Promise<void>(resolve => { release = resolve; });
+  await page.waitForSelector(refresh + ':enabled');
+  await page.$eval(refresh, el => (el as HTMLButtonElement).click());
+  await started.promise;
+  await doubleClick(restoreAll);
   await page.waitForSelector('[role="alert"]');
   assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent: 'all' }]);
   assert.equal((await text()).match(/not restored automatically/g)?.length, 2);
   assert.doesNotMatch(await text(), /must-stay-hidden/);
+  assert.equal(posts.length, 6);
+  const finished = page.waitForResponse(res => res.url().endsWith('/agent-models/status'));
+  release();
+  await finished;
+  await page.waitForSelector('[data-agent="codex"] [data-state="original"]');
   await capture('conflicts');
+  failRefresh = true;
+  await page.waitForSelector(refresh + ':enabled');
+  await page.$eval(refresh, el => (el as HTMLButtonElement).click());
+  await page.waitForFunction(() => document.body.innerText.includes('Could not load Agent status'));
+  assert.doesNotMatch(await text(), /not restored automatically/);
+  assert.equal(await page.$$eval('[data-agent]', rows => rows.length), 5);
+  assert.ok(await page.$('[data-agent="codex"] [data-state="original"]'));
 });
