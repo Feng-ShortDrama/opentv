@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.18+"></a>
+  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.19+"></a>
   <a href="LICENSE"><img src="docs/assets/readme/badges/license.zh-CN.svg" alt="Apache 2.0 许可证"></a>
   <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.zh-CN.svg" alt="OpenDesign 出品"></a>
 </p>
@@ -41,7 +41,7 @@ OpenTV（`opendesign.tv`）是**开源、本地优先的 Higgsfield & LibTV 替�
 
 ## ⚡ 快速开始
 
-环境要求：**Node.js `>= 22.18.0`** 与 **FFmpeg / FFprobe**（macOS 执行 `brew install ffmpeg`）。
+环境要求：**Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS 执行 `brew install ffmpeg`）。
 
 ### 1. 启动 OpenTV 桌面客户端（macOS / Windows / Linux）
 
@@ -426,7 +426,7 @@ OpenTV 同时通过 Streamable HTTP（`/mcp`）与受管本地 Stdio（`~/.opent
 | 层级 | 核心技术 | 源码入口 |
 | --- | --- | --- |
 | **OpenTV Studio 界面** | React 19, TypeScript 5.9, Vite 6, `@xyflow/react` v12, Zustand | [`web/src/App.tsx`](web/src/App.tsx) · [`CanvasWorkspace.tsx`](web/src/components/canvas/CanvasWorkspace.tsx) · [`StoryboardView.tsx`](web/src/components/storyboard/StoryboardView.tsx) |
-| **后端与 FFmpeg 引擎** | Node.js 22.18+, Hono 5, SSE EventBus, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/workflows/executor.ts`](server/workflows/executor.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
+| **后端与 FFmpeg 引擎** | Node.js 22.19+, Hono 5, SSE EventBus, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/workflows/executor.ts`](server/workflows/executor.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
 | **双模多模态网关** | OpenDesign Go（`vela`）+ AtlasCloud（`631+`）+ Fal + WaveSpeed | [`server/providers/`](server/providers/) · [`shared/model-presets.ts`](shared/model-presets.ts) |
 | **MCP 与本地 Agent** | `@modelcontextprotocol/sdk`（Stdio + `/mcp`）+ CLI 自动发现 | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
 | **桌面客户端** | Electron + 本地 Sidecar 引擎 + 原生文件夹选择器 | [`desktop/src/main.ts`](desktop/src/main.ts) · [`desktop/electron-builder.yml`](desktop/electron-builder.yml) |

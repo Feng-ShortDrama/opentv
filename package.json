@@ -30,7 +30,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "dev": "concurrently -n server,web -c cyan,magenta \"node --experimental-strip-types server/index.ts\" \"vite --config web/vite.config.ts\"",
@@ -55,6 +55,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@hono/node-server": "^2.1.12",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@powerformer/tracert": "^0.10.1",
