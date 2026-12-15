@@ -51,6 +51,15 @@ test('all five adapters round trip over the local server and preserve independen
   t.after(link.close);
   const runtimeKey = randomUUID();
   const controlKey = randomUUID();
+  const previousKeys = { codex: randomUUID(), claude: randomUUID(), antigravity: randomUUID() };
+  const secrets = [runtimeKey, controlKey, ...Object.values(previousKeys)];
+  const existingConfigs: Partial<Record<AgentId, string>> = {
+    codex: 'theme = "before"\n[model_providers.opendesign]\nname = "Custom"\n'
+      + `experimental_bearer_token = "${previousKeys.codex}"\n`,
+    claude: JSON.stringify({ theme: 'before', env: { ANTHROPIC_API_KEY: previousKeys.claude } }),
+    antigravity: JSON.stringify({ theme: 'before', gateway: { customHeaders: { 'x-goog-api-key': previousKeys.antigravity } } }),
+    hermes: 'theme: before\nproviders:\nmodel:\nextra: !custom example\n',
+  };
   const prod = { controlKey, runtimeKey, linkUrl: link.baseUrl };
   await mkdir(amr);
   await writeFile(path.join(amr, 'config.json'), JSON.stringify({ profiles: { prod } }), { mode: 0o600 });
@@ -78,18 +87,28 @@ test('all five adapters round trip over the local server and preserve independen
       body: body ? JSON.stringify(body) : undefined,
     });
     const text = await response.text();
-    assert.ok(!text.includes(runtimeKey) && !text.includes(controlKey));
+    assert.ok(!secrets.some(key => text.includes(key)));
     assert.equal(response.status, 200, endpoint + ' returned ' + response.status);
     return JSON.parse(text);
   }
 
   for (const [id, fixture] of Object.entries(fixtures)) {
-    const [relative, format, original] = fixture;
+    const [relative, format, baseline] = fixture;
     const file = path.join(home, relative);
     const adapter = ADAPTERS.find(a => a.id === id)!;
     const cli = id === 'antigravity' ? 'agy' : id;
-    for (const edited of [false, true]) {
-      await t.test(id + (edited ? ' preserves a user edit and prunes new containers' : ' restores exact bytes'), async () => {
+    const cases = [
+      { name: 'restores exact bytes', original: baseline, edited: false },
+      { name: 'preserves a user edit and prunes new containers', original: baseline, edited: true },
+    ];
+    const existing = existingConfigs[adapter.id];
+    if (existing) cases.push({
+      name: id === 'hermes' ? 'restores null YAML mappings after a user edit' : 'restores previous credentials after a user edit',
+      original: existing, edited: true,
+    });
+    for (const { name, original, edited } of cases) {
+      await t.test(`${id} ${name}`, async () => {
+        if (original !== baseline) await writeFile(file, original);
         const status = await request<AgentModelsStatus>('status');
         assert.ok(status.signedIn && status.keyReady);
         assert.equal(status.agents.length, 5);
@@ -108,7 +127,14 @@ test('all five adapters round trip over the local server and preserve independen
         if (['codex', 'claude', 'agy'].includes(cli)) assert.equal(await readSwitchedAgentModel(cli, home), model);
         const output = await readFile(file, 'utf8');
         assert.ok(output.includes(runtimeKey) && !output.includes(controlKey));
-        if (edited) await writeFile(file, output.replace('before', 'after'));
+        assert.ok(!Object.values(previousKeys).some(key => output.includes(key)));
+        const state = await readFile(path.join(home, '.opentv', 'agent-models', 'state.json'), 'utf8');
+        assert.ok(!secrets.some(key => state.includes(key)));
+        if (edited) {
+          const updated = output.replace('before', 'after');
+          assert.ok(updated !== output);
+          await writeFile(file, updated);
+        }
         const restored = await request<RestoreResult>('restore', { agent: edited ? 'all' : id });
         assert.equal(restored.conflicts.length, 0);
         assert.equal(restored.agents.find(a => a.id === id)?.state, 'original');
