@@ -616,6 +616,11 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
+  async getAccountBalanceUsd(signal: AbortSignal): Promise<number | null> {
+    const data = await request<{ availableUsd: number | null }>('/account/balance', { signal });
+    return data.availableUsd;
+  },
+
   async startAccountLogin(attribution?: {
     hookId?: OpenTvHookId;
     entryId?: string;
