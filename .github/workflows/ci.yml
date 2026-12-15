@@ -261,7 +261,7 @@ jobs:
           npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
           npm --prefix packages/opentv run build
           npm --prefix packages/opentv test
-          bash packages/opentv/check-ci.sh
+          npm --prefix packages/opentv run check
 
       # ---- Advisory (never fails the job) ----
       - name: Harness unavailable

@@ -37,11 +37,11 @@ for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) 
   const name = relative(dir, file).split(sep).join('/');
   const contents = readFileSync(file);
   if (check) checkMedia(name, contents);
-  sizes.set(name, gzipSync(contents).length);
+  sizes.set(name, { file: name, raw: contents.length, gzip: gzipSync(contents, { level: 9 }).length });
 }
-const total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+const total = [...sizes.values()].reduce((sum, asset) => sum + asset.gzip, 0);
 console.log(`All non-map files: ${total} gzip bytes (current od-app calculation)`);
-console.table([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([file, gzip]) => ({ file, gzip })));
+console.table([...sizes.values()].sort((a, b) => b.gzip - a.gzip).slice(0, 12));
 
 if (check && total > 2_000_000) violations.push(`Whole dist: ${total} gzip bytes exceeds 2000000`);
 if (manifestFile) {
@@ -60,12 +60,10 @@ if (manifestFile) {
     if (chunk.isEntry || key === 'style.css') visit(key);
   }
   if (!Object.values(manifest).some(chunk => chunk.isEntry)) throw new Error('No entry in Vite manifest');
-  // check-first-load.ts uses level 9, while od-app currently uses the zlib default.
   const assets = [];
   for (const file of files) {
     if (!sizes.has(file)) throw new Error(`Missing entry asset: ${file}`);
-    const contents = readFileSync(join(dir, file));
-    assets.push({ file, raw: contents.length, gzip: gzipSync(contents, { level: 9 }).length });
+    assets.push(sizes.get(file));
   }
   const raw = assets.reduce((sum, asset) => sum + asset.raw, 0);
   const gzip = assets.reduce((sum, asset) => sum + asset.gzip, 0);
