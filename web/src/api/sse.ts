@@ -138,10 +138,9 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     closed = true;
     unwatch?.();
     disconnect();
-    window.removeEventListener('beforeunload', cleanup);
     window.removeEventListener('pagehide', cleanup);
   }
-  window.addEventListener('beforeunload', cleanup);
+  // A cancelled beforeunload must keep the current editor subscribed.
   window.addEventListener('pagehide', cleanup);
 
   connect();

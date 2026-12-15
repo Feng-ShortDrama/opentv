@@ -4,6 +4,7 @@ import {
   buildCursorMcpDeeplink,
   buildVsCodeMcpDeeplink,
 } from '../../shared/external-urls.ts';
+import { closeEventStreamOnAbort } from '../events.ts';
 import { mcpArgs } from '../paths.ts';
 import type { AgentRuntime } from '../agents/runtime.ts';
 import type { ProjectStore } from '../projects/store.ts';
@@ -787,6 +788,7 @@ async function handleJsonRpcMessage(
 export async function handleMcpHttp(
   req: Request,
   serverDeps: {
+    eventsShutdown?: AbortSignal;
     store: ProjectStore;
     executor: WorkflowExecutor;
     providers: ProviderService;
@@ -840,8 +842,15 @@ export async function handleMcpHttp(
       session.lastActiveAt = Date.now();
     }
 
+    if (serverDeps.eventsShutdown?.aborted) {
+      return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
+    }
     const encoder = new TextEncoder();
     let pingTimer: ReturnType<typeof setInterval> | undefined;
+    const cleanup = () => {
+      clearInterval(pingTimer);
+      pingTimer = undefined;
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -856,13 +865,12 @@ export async function handleMcpHttp(
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
           } catch {
-            if (pingTimer) clearInterval(pingTimer);
+            cleanup();
           }
         }, 20_000);
+        closeEventStreamOnAbort(req.signal, serverDeps.eventsShutdown, controller, cleanup);
       },
-      cancel() {
-        if (pingTimer) clearInterval(pingTimer);
-      },
+      cancel: cleanup,
     });
 
     return new Response(stream, {

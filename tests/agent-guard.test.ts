@@ -110,7 +110,8 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
     body: JSON.stringify({ canvasId, content, mcpUrl: 'http://localhost:1/mcp' }),
   });
   t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
-  const cli = t.mock.method(server.agentRuntime, 'runLocalCliTurn', async () => {});
+  const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
+  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => {});
   for (const prefix of ['/api', '/api/opentv']) {
     const base = prefix + root;
     assert.equal((await post(base + session.id + '/messages', 'hello')).status, 200);

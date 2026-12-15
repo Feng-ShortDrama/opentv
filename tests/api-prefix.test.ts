@@ -162,7 +162,7 @@ test('standalone and mounted clients share routes and receive their own asset UR
     assert.deepEqual(list.mock.calls.at(-1)?.arguments, [undefined, { locale: 'en-US', refresh: true }]);
     assert.equal(api.getDiagnosticsExportUrl(), prefix + '/diagnostics/export');
     await api.sendAgentMessage('p', 'a b', { content: 'test' });
-    const { project } = await api.createProject({ name: 'Example' });
+    const { project, canvas } = await api.createProject({ name: 'Example' });
     const asset = await api.uploadAsset(project.id, new File(['pixels'], 'cover.png', { type: 'image/png' }));
     const file = `/projects/${project.id}/assets/file?path=${encodeURIComponent(asset.relativePath)}`;
     assert.equal(asset.url, prefix + file);
@@ -177,6 +177,11 @@ test('standalone and mounted clients share routes and receive their own asset UR
       assert.equal(event.type, 'assets:updated');
       assert.equal(event.payload.asset.url, stream.prefix + file);
     }
+    const saved = await api.saveCanvas(project.id, { ...canvas, name: 'Saved canvas' });
+    const latest = await api.getCanvas(project.id, canvas.id, AbortSignal.timeout(6000));
+    assert.equal(latest.revision, saved.revision);
+    assert.equal(latest.name, 'Saved canvas');
+    for (const stream of streams) assert.equal((await stream.read()).type, 'canvas:updated');
     const zip = api.getExportProjectUrl(project.id);
     assert.equal(zip, `${prefix}/projects/${project.id}/export`);
     assert.equal((await app.request(zip)).status, 200);

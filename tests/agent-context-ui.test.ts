@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createServer } from 'vite';
+import type { CanvasDocument } from '../shared/types.ts';
+
+function canvasFixture(id = 'a', revision = 'r0') {
+  return {
+    projectId: 'p', id, revision, name: id, nodes: [], edges: [],
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    viewport: { x: 0, y: 0, zoom: 1 }, consistencyLock: { locked: false, characterIds: [] },
+  } satisfies CanvasDocument;
+}
 
 async function loadUi(t: TestContext) {
   const vite = await createServer({
@@ -19,13 +28,14 @@ async function loadUi(t: TestContext) {
   });
   const { useAppStore: store } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
   const { api, ApiError } = await vite.ssrLoadModule('/src/api/client.ts');
-  return { store, api, ApiError };
+  const { canvasSaves } = await vite.ssrLoadModule('/src/store/canvasSaves.ts');
+  return { store, api, ApiError, canvasSaves };
 }
 
 test('agent turns wait for edits on the canvas chosen at send time', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
   const writes = Promise.withResolvers<void>();
-  const take = { id: 'a', revision: 'a1', nodes: [{ id: 'shot-a', data: { activeTakeIndex: 1 } }] };
+  const take = { ...canvasFixture('a', 'a1'), nodes: [{ id: 'shot-a', type: 'video', position: { x: 0, y: 0 }, data: { activeTakeIndex: 1 } }] };
   api.selectNodeTake = async () => ({ canvas: take });
   const savedDocs: unknown[] = [];
   const calls: string[] = [];
@@ -39,11 +49,11 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
     calls.push('send ' + body.canvasId + ' ' + body.selectedNodeIds.join());
     return {};
   };
-  api.getCanvas = async (_project: string, id: string) => ({ id, revision: id + '1' });
+  api.getCanvas = async (_project: string, id: string) => canvasFixture(id, id + '1');
   store.setState({
     activeProjectId: 'p',
     activeCanvasId: 'a',
-    canvases: { 'p:a': { id: 'a', revision: 'a1' }, 'p:b': { id: 'b', revision: 'b1' } },
+    canvases: { 'p:a': canvasFixture('a', 'a1'), 'p:b': canvasFixture('b', 'b1') },
     refreshProjectAssets: async () => {},
     pushToast: () => {},
   });
@@ -82,12 +92,12 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
 
   api.saveCanvas = async () => { throw new Error('offline'); };
   await saveActiveCanvas(true);
-  store.setState({ canvases: { 'p:b': { id: 'b', revision: 'b1' } } });
+  store.setState({ canvases: { 'p:b': canvasFixture('b', 'b1') } });
   api.saveCanvas = async () => { calls.push('unexpected write'); };
   await sendAgentMessage('p', 'session', next);
   assert.deepEqual(calls.slice(6), ['send b shot-b']);
 
-  const completed = { id: 'b', revision: 'b2', nodes: [{ id: 'shot-b', data: { status: 'completed' } }] };
+  const completed = { ...canvasFixture('b', 'b2'), nodes: [{ id: 'shot-b', type: 'video', position: { x: 0, y: 0 }, data: { status: 'completed' } }] };
   api.saveCanvas = async (_project: string, doc: unknown) => { savedDocs.push(doc); return doc; };
   await saveActiveCanvas();
   store.getState().handleAppEvent({
@@ -140,7 +150,7 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
 
 test('capture the saved revision before session creation and preserve rejected turns', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
-  const before = { id: 'a', revision: 'r0', nodes: [] };
+  const before = canvasFixture();
   const saved = { ...before, revision: 'r1' };
   const created = Promise.withResolvers<void>();
   const session = { id: 's', projectId: 'p', messages: [] };
@@ -200,7 +210,9 @@ test('canvas and workflow requests require an explicit target and the captured r
 
 test('advance our own queued edit from the last PUT, never from an external write', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
-  const initial = { id: 'a', revision: 'r0', name: 'first' };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const initial = { ...canvasFixture(), name: 'first' };
+  api.getCanvas = async () => { throw new Error('Cannot reload the conflicting version'); };
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': initial }, pushToast: () => {},
   });
@@ -236,7 +248,7 @@ test('advance our own queued edit from the last PUT, never from an external writ
 
 test('empty selection and save failure never start local generation', async (t) => {
   const { store, api } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0', nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }], edges: [] };
+  const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
     refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
@@ -264,7 +276,7 @@ test('empty selection and save failure never start local generation', async (t) 
 
 test('wait for an in-flight take change, then bind the turn to its returned version', async (t) => {
   const { store, api } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0' };
+  const canvas = canvasFixture();
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
     refreshProjectAssets: async () => {}, pushToast: () => {},
@@ -295,7 +307,7 @@ test('wait for an in-flight take change, then bind the turn to its returned vers
 
 test('Super Agent preserves the saved target, explicit choices and follow-up fields on turn and queue', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0' };
+  const canvas = canvasFixture();
   const session = { id: 's', projectId: 'p', messages: [], state: 'running' };
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
@@ -336,7 +348,7 @@ test('Super Agent retains the entire draft on server and network failures withou
   const { store, api, ApiError } = await loadUi(t);
   const session = { id: 's', projectId: 'p', messages: [] };
   store.setState({
-    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': { id: 'a', revision: 'r0' } },
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
     sessions: { p: [session] }, pushToast: () => {}, refreshAgents: async () => {},
   });
   const turn = {
@@ -358,7 +370,7 @@ test('Super Agent retains the entire draft on server and network failures withou
 
 test('declining provider setup or editing while signing in restores the original turn without replay', async (t) => {
   const { store, api } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0' };
+  const canvas = canvasFixture();
   const turn = {
     canvasId: 'a', content: 'Use my selection', agentId: 'opentv-native', mode: 'auto',
     modelId: 'model', selectedNodeIds: ['shot'], explicitSettings: { executionScope: 'selected' },
@@ -388,7 +400,7 @@ test('declining provider setup or editing while signing in restores the original
 
 test('Super Agent completion refreshes never replace a newer local canvas draft', async (t) => {
   const { store, api } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0' };
+  const canvas = canvasFixture();
   const draft = { ...canvas, name: 'My edits' };
   const response = Promise.withResolvers<unknown>();
   api.getCanvas = () => response.promise;
@@ -411,8 +423,8 @@ async function loadCanvasDeletion(t: TestContext) {
   const { store, api } = ui;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   Object.assign(globalThis.window, { setTimeout, clearTimeout });
-  const a = { id: 'a', revision: 'a0', name: 'Unsaved A' };
-  const b = { id: 'b', revision: 'b0', name: 'Unsaved B' };
+  const a = { ...canvasFixture('a', 'a0'), name: 'Unsaved A' };
+  const b = { ...canvasFixture('b', 'b0'), name: 'Unsaved B' };
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': a, 'p:b': b },
     historyPast: { 'p:a': [{}], 'p:b': [{}] }, historyFuture: { 'p:a': [{}], 'p:b': [{}] },
@@ -426,57 +438,85 @@ async function loadCanvasDeletion(t: TestContext) {
   return { ...ui, a, b, tick };
 }
 
-test('deleting an inactive canvas cancels only its own debounce and preserves the active save', async (t) => {
-  const { store, api, b, tick } = await loadCanvasDeletion(t);
+test('deleting an inactive canvas flushes only its own edits and preserves the active save', async (t) => {
+  const { store, api, canvasSaves, a, b, tick } = await loadCanvasDeletion(t);
   const deleting = Promise.withResolvers<void>();
   const writing = Promise.withResolvers<void>();
   const saved: unknown[] = [];
   api.deleteCanvas = async () => { await deleting.promise; return { activeCanvasId: 'b' }; };
-  api.saveCanvas = async (_project: string, doc: unknown) => { saved.push(doc); await writing.promise; return doc; };
+  api.saveCanvas = async (_project: string, doc: CanvasDocument) => {
+    saved.push(doc);
+    if (doc.id === 'b') await writing.promise;
+    return doc;
+  };
   const { saveActiveCanvas, deleteCanvas } = store.getState();
   await saveActiveCanvas();
   store.setState({ activeCanvasId: 'b', selectedNodeIds: ['shot-b'] });
   await saveActiveCanvas();
   const result = deleteCanvas('p', 'a');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, [a], 'deleting A must not force B out of debounce');
+  assert.equal(canvasSaves.hasUnsavedChanges('p:a'), false);
+  assert.equal(canvasSaves.hasUnsavedChanges('p:b'), true);
   await tick();
-  assert.deepEqual(saved, [b]);
+  assert.deepEqual(saved, [a, b]);
   deleting.resolve();
   assert.equal((await result).ok, true);
   const state = store.getState();
-  assert.equal(state.syncState, 'syncing');
+  assert.equal(canvasSaves.hasUnsavedChanges('p:b'), true);
   assert.deepEqual(state.selectedNodeIds, ['shot-b']);
   for (const map of [state.canvases, state.historyPast, state.historyFuture]) {
     assert.deepEqual(Object.keys(map), ['p:b']);
   }
   writing.resolve();
   await tick();
-  assert.equal(store.getState().syncState, 'synced');
-  assert.deepEqual(saved, [b]);
+  assert.equal(canvasSaves.hasUnsavedChanges(), false);
+  assert.deepEqual(saved, [a, b]);
 });
 
-test('a failed delete resumes the original pending edit after navigation without writing the new canvas', async (t) => {
-  const { store, api, ApiError, a, tick } = await loadCanvasDeletion(t);
+test('a failed delete retains the saved canvas without retrying its PUT or writing the new canvas', async (t) => {
+  const { store, api, ApiError, canvasSaves, a, tick } = await loadCanvasDeletion(t);
   const deleting = Promise.withResolvers<void>();
   const saved: unknown[] = [];
   api.deleteCanvas = async () => { await deleting.promise; throw new ApiError('disk failure', 500); };
   api.saveCanvas = async (project: string, doc: unknown) => { saved.push([project, doc]); return doc; };
   const { saveActiveCanvas, deleteCanvas } = store.getState();
   await saveActiveCanvas();
-  store.setState({ activeCanvasId: 'b', syncState: 'error' });
+  store.setState({ activeCanvasId: 'b' });
   const result = deleteCanvas('p', 'a', { silentError: true });
   await tick();
-  assert.deepEqual(saved, []);
+  assert.deepEqual(saved, [['p', a]]);
+  assert.equal(canvasSaves.hasUnsavedChanges('p:a'), false);
   deleting.resolve();
   assert.equal((await result).ok, false);
   await tick();
   assert.deepEqual(saved, [['p', a]]);
   assert.equal(store.getState().activeCanvasId, 'b');
-  assert.equal(store.getState().syncState, 'error');
+  assert.equal(canvasSaves.hasUnsavedChanges(), false);
   assert.equal(store.getState().canvases['p:a'], a);
 });
 
+test('cancelling a delete after a failed save retains the pending document for retry', async (t) => {
+  const { store, api, canvasSaves, a } = await loadCanvasDeletion(t);
+  let prompts = 0;
+  let deletes = 0;
+  Object.assign(window, { confirm: () => { prompts++; return false; } });
+  api.saveCanvas = async () => { throw new Error('offline'); };
+  api.deleteCanvas = async () => { deletes++; };
+  const { saveActiveCanvas, deleteCanvas } = store.getState();
+  await saveActiveCanvas();
+  const result = await deleteCanvas('p', 'a');
+  assert.equal(result.cancelled, true);
+  assert.equal(prompts, 1);
+  assert.equal(deletes, 0);
+  assert.equal(store.getState().canvases['p:a'], a);
+  assert.equal(canvasSaves.hasUnsavedChanges('p:a'), true);
+  api.saveCanvas = async () => a;
+  assert.equal(await canvasSaves.flushAll(), true);
+});
+
 test('delete waits for an in-flight save or take, then respects a switch to another project', async (t) => {
-  const { store, api, a, b, tick } = await loadCanvasDeletion(t);
+  const { store, api, canvasSaves, a, b, tick } = await loadCanvasDeletion(t);
   const { saveActiveCanvas, selectNodeTake, deleteCanvas } = store.getState();
   for (const operation of ['save', 'take', 'save then take']) {
     const writing = Promise.withResolvers<void>();
@@ -499,7 +539,8 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
     const deletion = deleteCanvas('p', 'a');
     await tick();
     assert.deepEqual(calls, [first], 'DELETE must wait for the outstanding request');
-    store.setState({ activeProjectId: 'other', activeCanvasId: 'a', syncState: 'error' });
+    store.setState({ activeProjectId: 'other', activeCanvasId: 'a' });
+    canvasSaves.enqueue('other:a', async () => calls.push('other save'));
     writing.resolve();
     const [, result] = await Promise.all([write, deletion, followingTake]);
     assert.equal(await sending, false);
@@ -511,6 +552,9 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
     assert.equal(state.canvases['p:a'], undefined);
     assert.equal(state.activeProjectId, 'other');
     assert.equal(state.activeCanvasId, 'a');
-    assert.equal(state.syncState, 'error');
+    assert.equal(canvasSaves.hasUnsavedChanges('p:a'), false);
+    assert.equal(canvasSaves.hasUnsavedChanges('other:a'), true);
+    await canvasSaves.flush('other:a');
+    assert.equal(calls.at(-1), 'other save');
   }
 });
