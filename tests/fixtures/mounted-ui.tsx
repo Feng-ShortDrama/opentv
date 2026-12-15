@@ -10,6 +10,7 @@ import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TemplateQuickEdit } from '@/components/canvas/TemplateQuickEdit';
 import { HomeView } from '@/components/home/HomeView';
 import { ProjectTabBar } from '@/components/chrome/ProjectTabBar';
+import { ProjectActionsProvider } from '@/components/chrome/ProjectActions';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { RouteLoadingFallback } from '@/components/common/RouteBoundary';
 import { PortalContainer } from '@/productRoot';
@@ -34,7 +35,7 @@ state.getActiveCanvas = () => ({
   id: 'example', projectId: 'test', name: 'Example', createdAt: '', updatedAt: '', nodes, edges: [],
 });
 const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.render(
-  <MemoryRouter>
+  <MemoryRouter initialEntries={['/projects/test/canvas/example']}><ProjectActionsProvider>
     <PortalContainer value={portals}>
       <div className="otv-app">
         <ProjectTabBar />
@@ -50,7 +51,7 @@ const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.rende
         )}
       </div>
     </PortalContainer>
-  </MemoryRouter>,
+  </ProjectActionsProvider></MemoryRouter>,
 );
 render('initial');
 Object.assign(window, {

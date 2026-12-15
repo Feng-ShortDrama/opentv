@@ -230,21 +230,47 @@ async function main() {
     await sleep(250);
 
     // 2. Verify Home subviews: Projects, Assets, Plugins, Usage Analytics, Featured Templates Remix
+    const sidebarHeader = () => page.$$eval('.otv-row1-start > *', elements =>
+      elements.map(el => [el.textContent, el.getAttribute('aria-label'), el.getBoundingClientRect().toJSON()]),
+    );
+    const homeHeader = await sidebarHeader();
+    assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
+    assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
+    await page.waitForFunction(() => document.querySelector('[data-testid="nav-usage"]')?.textContent.includes('$'));
+    const checkPageTitle = async () => {
+      await page.waitForSelector('main h1.otv-page-title', { visible: true });
+      const title = await page.$eval('main h1', el => [
+        getComputedStyle(el).fontSize, getComputedStyle(el).fontWeight, el.closest('div').querySelectorAll(':scope > svg, h1 svg').length,
+      ]);
+      assert.deepEqual(title, ['20px', '700', 0]);
+    };
     for (const [navId, expectedTestId] of [
       ['nav-projects', '[data-testid="projects-view"]'],
       ['nav-assets', '[data-testid="assets-view"]'],
+      ['nav-mcp', '[data-testid="mcp-hub-view"]'],
       ['nav-plugins', '[data-testid="plugins-view"]'],
+      ['nav-academy', 'main h1.otv-page-title'],
+      ['nav-challenge', 'main h1.otv-page-title'],
     ]) {
       await page.click(`[data-testid="${navId}"]`);
       await page.waitForSelector(expectedTestId, { timeout: 10_000 });
       await checkCampaignPosition();
-      assert.ok(await page.$('[data-testid="tab-home-btn"]'));
+      await checkPageTitle();
+      assert.deepEqual(await sidebarHeader(), homeHeader, navId);
+      const gap = await page.evaluate(() => {
+        const banner = document.querySelector('.otv-announcement');
+        const content = document.querySelector('.otv-home-container');
+        return content.getBoundingClientRect().top - banner.getBoundingClientRect().bottom;
+      });
+      assert.equal(gap, 16, navId);
+      assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
       await sleep(200);
     }
 
     // Usage & Cost Analytics view
     await page.click('[data-testid="nav-usage"]');
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
+    await checkPageTitle();
     await sleep(450);
     await assertNoHorizontalOverflow(page, 'Usage Analytics 1440px');
     await capture(
@@ -257,6 +283,7 @@ async function main() {
     // Featured Templates Remix -> opens real multi-node template project
     await page.click('[data-testid="nav-featured"]');
     await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
+    await checkPageTitle();
     const remixBtn = await page.waitForSelector('[data-testid="remix-template-tpl-comic-changan-16x9"]:enabled', {
       timeout: 10_000,
     });

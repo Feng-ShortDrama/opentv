@@ -61,19 +61,56 @@
   --otv-accent: var(--od-accent);
   --otv-accent-hover: var(--od-accent-hover);
   --otv-accent-soft: color-mix(in srgb, var(--od-accent) 14%, var(--otv-surface-1));
+  --otv-accent-soft-hover: color-mix(in srgb, var(--od-accent) 22%, var(--otv-surface-1));
   --otv-accent-text: var(--od-success);
   --otv-cyan: var(--od-info, var(--od-accent));
   --otv-cyan-soft: color-mix(in srgb, var(--od-info, var(--od-accent)) 14%, var(--otv-surface-1));
   --otv-gold: var(--od-gold);
   --otv-gold-soft: color-mix(in srgb, var(--od-gold) 16%, var(--otv-surface-1));
+  --otv-gold-soft-hover: color-mix(in srgb, var(--od-gold) 24%, var(--otv-surface-1));
+
+  /* Membership & Analytics Viz (derived from open-design-ui --od-* semantic tokens) */
+  --otv-member-ink: var(--od-gold);
+  --otv-member-ink-muted: color-mix(in srgb, var(--od-gold) 74%, var(--otv-text-2));
+  --otv-member-surface: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--od-gold) 10%, var(--otv-surface-1)) 0%,
+    var(--otv-surface-1) 58%,
+    color-mix(in srgb, var(--od-gold) 14%, var(--otv-surface-1)) 100%
+  );
+  --otv-member-surface-flat: color-mix(in srgb, var(--od-gold) 8%, var(--otv-surface-1));
+  --otv-member-pill-bg: color-mix(in srgb, var(--od-gold) 15%, var(--otv-surface-1));
+  --otv-member-pill-border: color-mix(in srgb, var(--od-gold) 32%, var(--od-border));
+  --otv-member-border: color-mix(in srgb, var(--od-gold) 26%, var(--od-border));
+  --otv-member-border-strong: color-mix(in srgb, var(--od-gold) 48%, var(--od-border));
+  --otv-member-cta-bg: var(--otv-cta-bg);
+  --otv-member-cta-hover: var(--otv-cta-hover);
+  --otv-member-cta-text: var(--otv-cta-text);
+  --otv-pass-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-gold)) 0%,
+    color-mix(in srgb, var(--od-neutral-n11) 95%, var(--od-neutral-n0)) 56%,
+    color-mix(in srgb, var(--od-neutral-n11) 84%, var(--od-gold)) 100%
+  );
+  --otv-pass-border: color-mix(in srgb, var(--od-gold) 36%, var(--od-neutral-n11));
+  --otv-pass-text: var(--od-neutral-n0);
+  --otv-pass-muted: color-mix(in srgb, var(--od-neutral-n0) 72%, var(--od-neutral-n11));
+  --otv-pass-gold: color-mix(in srgb, var(--od-gold) 78%, var(--od-neutral-n0));
+  --otv-pass-divider: color-mix(in srgb, var(--od-neutral-n0) 14%, var(--od-neutral-n11));
+  --otv-viz-1: var(--od-gold);
+  --otv-viz-2: var(--otv-text-2);
+  --otv-viz-3: var(--otv-text-3);
+  --otv-viz-4: var(--od-border-strong);
 
   /* Semantic status */
   --otv-success: var(--od-success);
   --otv-success-soft: color-mix(in srgb, var(--od-success) 15%, var(--otv-surface-1));
+  --otv-success-soft-hover: color-mix(in srgb, var(--od-success) 24%, var(--otv-surface-1));
   --otv-warning: var(--od-warning);
   --otv-warning-soft: color-mix(in srgb, var(--od-warning) 16%, var(--otv-surface-1));
   --otv-danger: var(--od-danger-ink, var(--od-danger));
   --otv-danger-soft: color-mix(in srgb, var(--od-danger) 15%, var(--otv-surface-1));
+  --otv-danger-soft-hover: color-mix(in srgb, var(--od-danger) 24%, var(--otv-surface-1));
 
   /* Borders, edges, focus & scrollbars */
   --otv-border: var(--od-border);
@@ -96,9 +133,18 @@
     color-mix(in srgb, var(--color-brand-gradient-to, var(--od-success)) 14%, var(--otv-surface-1)) 0%,
     color-mix(in srgb, var(--color-brand-gradient-from, var(--od-accent)) 14%, var(--otv-surface-1)) 100%
   );
+  --otv-banner-border: var(--otv-member-border);
   --otv-banner-text: var(--otv-text-1);
+  --otv-banner-text-muted: var(--otv-text-2);
+  --otv-banner-accent: var(--otv-member-ink);
   --otv-banner-cta-bg: var(--otv-cta-bg);
+  --otv-banner-cta-hover: var(--otv-cta-hover);
   --otv-banner-cta-text: var(--otv-cta-text);
+  --otv-banner-close-bg: transparent;
+  --otv-banner-close-hover: var(--otv-hover);
+  --otv-banner-badge-bg: var(--otv-member-pill-bg);
+  --otv-banner-badge-border: var(--otv-member-pill-border);
+  --otv-banner-badge-text: var(--otv-member-ink);
   --otv-grad-promo: linear-gradient(
     135deg,
     color-mix(in srgb, var(--color-brand-gradient-to, var(--od-success)) 18%, var(--otv-surface-1)) 0%,
@@ -116,10 +162,14 @@
   --otv-control-h: var(--od-control);
   --otv-row-1-h: 40px;
   --otv-row-2-h: 46px;
-  --otv-rail-w: 58px;
+  --otv-rail-w: 66px;
+  --otv-rail-btn-w: 58px;
   --otv-drawer-w: 316px;
   --otv-agent-w: 368px;
   --otv-sidebar-w: 212px;
+  --otv-storyboard-sidebar-w: 280px;
+  --otv-sc-nav-w: 232px;
+  --otv-sc-list-w: 256px;
   --otv-radius-xs: var(--od-radius-sm);
   --otv-radius-sm: var(--od-radius-md);
   --otv-radius-md: var(--od-radius-lg);
@@ -139,6 +189,40 @@
   --otv-preview-dark-surface: color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-neutral-n0));
   --otv-preview-dark-bar: color-mix(in srgb, var(--od-neutral-n11) 82%, var(--od-neutral-n0));
   --otv-preview-dark-ink: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
+}
+
+/* ==================== Responsive Breakpoint Ladder ==================== */
+@media (max-width: 1279px) {
+  :root {
+    --otv-agent-w: 316px;
+    --otv-drawer-w: 300px;
+    --otv-sc-nav-w: 204px;
+    --otv-sc-list-w: 224px;
+    --otv-storyboard-sidebar-w: 244px;
+  }
+}
+
+@media (max-width: 1024px) {
+  :root {
+    --otv-sidebar-w: 184px;
+    --otv-agent-w: 300px;
+    --otv-storyboard-sidebar-w: 220px;
+  }
+}
+
+@media (max-width: 960px) {
+  :root {
+    --otv-row-2-h: 44px;
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --otv-rail-w: 48px;
+    --otv-rail-btn-w: 36px;
+    --otv-row-1-h: 38px;
+    --otv-row-2-h: 42px;
+  }
 }
 
 :root[data-theme='dark'] {

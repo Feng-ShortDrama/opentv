@@ -81,7 +81,7 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   await page.waitForSelector('[data-opentv-portals] [role=menuitem]');
   await page.keyboard.press('Escape');
   for (const [view, trigger, content] of [
-    ['showHome', 'home-settings', 'home-agent'],
+    ['showHome', 'home-agent', 'home-agent-option-opentv-native'],
     ['showHome', 'home-import-menu', 'home-import-zip'],
     ['showQuickEdit', 'quick-edit-image', 'quick-target-first'],
   ]) {
@@ -94,7 +94,7 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   }
   await page.evaluate('window.showStage()');
   await page.waitForSelector('.otv-stage3d-placeholder');
-  assert.equal(await page.$$eval('.otv-node .react-flow__handle', handles => handles.length), 2);
+  assert.equal(await page.$$eval('.otv-node .react-flow__handle', handles => handles.length), 3);
   const placeholder = await page.$eval('.otv-node', el => el.getBoundingClientRect().height);
   release();
   await page.waitForSelector('.otv-stage3d-placeholder button');

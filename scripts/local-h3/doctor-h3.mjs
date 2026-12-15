@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statfsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -171,17 +171,63 @@ async function fetchJson(url, timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
+function hasIncompleteWeightDownloads(rootDir) {
+  try {
+    if (!existsSync(rootDir)) return false;
+    const entries = readdirSync(rootDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (/\.(incomplete|part|tmp)$/i.test(entry.name)) return true;
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
+        const subEntries = readdirSync(path.join(rootDir, entry.name));
+        if (subEntries.some((name) => /\.(incomplete|part|tmp)$/i.test(name))) return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function hasVerifiedH3cWeights(dirPath) {
   try {
     if (!existsSync(dirPath)) return false;
+    const fl2vaDir = path.join(dirPath, 'FL2VA');
+    if (hasIncompleteWeightDownloads(fl2vaDir)) return false;
     if (existsSync(path.join(dirPath, '.fl2va-complete'))) return true;
-    // Also accept manually placed / offline-dir symlinked weights if transformer config + safetensors exist
-    const transformerDir = path.join(dirPath, 'FL2VA', 'transformer');
-    if (existsSync(path.join(transformerDir, 'config.json'))) {
-      const files = readdirSync(transformerDir);
-      if (files.some((f) => f.endsWith('.safetensors'))) return true;
+
+    // For manually placed / --offline-dir weights (without .fl2va-complete),
+    // verify the full transformer shard set is present rather than a single partial shard.
+    const transformerDir = path.join(fl2vaDir, 'transformer');
+    if (!existsSync(path.join(transformerDir, 'config.json'))) return false;
+
+    const indexPath = path.join(transformerDir, 'model.safetensors.index.json');
+    if (existsSync(indexPath)) {
+      const parsed = JSON.parse(readFileSync(indexPath, 'utf8'));
+      const shards = new Set(Object.values(parsed?.weight_map ?? {}).filter((v) => typeof v === 'string'));
+      if (shards.size === 0) return false;
+      for (const shard of shards) {
+        const shardPath = path.join(transformerDir, shard);
+        if (!existsSync(shardPath) || statSync(shardPath).size <= 0) return false;
+      }
+      return true;
     }
-    return false;
+
+    const files = readdirSync(transformerDir);
+    const sharded = files
+      .map((f) => /^model-(\d+)-of-(\d+)\.safetensors$/i.exec(f))
+      .filter(Boolean);
+    if (sharded.length > 0) {
+      const expectedTotal = Number(sharded[0][2]);
+      if (!Number.isFinite(expectedTotal) || expectedTotal <= 0) return false;
+      const present = new Set(sharded.map((m) => Number(m[1])));
+      for (let i = 1; i <= expectedTotal; i++) {
+        if (!present.has(i)) return false;
+      }
+      return true;
+    }
+
+    const singlePath = path.join(transformerDir, 'model.safetensors');
+    return existsSync(singlePath) && statSync(singlePath).size > 0;
   } catch {
     return false;
   }

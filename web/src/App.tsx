@@ -1,4 +1,5 @@
 import { RouterProvider } from 'react-router';
+import { IconTooltips } from './components/common/IconTooltips';
 import { createAppRouter } from './router';
 import { registerTrackingLoader } from './tracking/tracert';
 
@@ -14,7 +15,12 @@ function getAppRouter() {
 }
 
 export function App() {
-  return <RouterProvider router={getAppRouter()} />;
+  return (
+    <>
+      <RouterProvider router={getAppRouter()} />
+      <IconTooltips />
+    </>
+  );
 }
 
 export default App;

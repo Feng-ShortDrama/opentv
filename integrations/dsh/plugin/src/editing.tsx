@@ -9,6 +9,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 export interface StudioDeepLink {
   projectId?: string;
+  canvasId?: string;
   templateId?: string;
   page?: string;
   view?: string;
@@ -144,6 +145,9 @@ export function buildStudioIframeUrl(
   if (deepLink?.projectId) {
     url.searchParams.set('projectId', deepLink.projectId);
   }
+  if (deepLink?.canvasId) {
+    url.searchParams.set('canvasId', deepLink.canvasId);
+  }
   if (deepLink?.templateId) {
     url.searchParams.set('templateId', deepLink.templateId);
   }
@@ -167,6 +171,9 @@ export function buildStandaloneStudioUrl(
   const url = new URL(safeOrigin);
   if (deepLink?.projectId) {
     url.searchParams.set('projectId', deepLink.projectId);
+  }
+  if (deepLink?.canvasId) {
+    url.searchParams.set('canvasId', deepLink.canvasId);
   }
   if (deepLink?.templateId) {
     url.searchParams.set('templateId', deepLink.templateId);

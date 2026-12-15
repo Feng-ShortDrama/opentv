@@ -1,0 +1,56 @@
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '../../router/paths';
+import { useAppStore } from '../../store/useAppStore';
+
+function useProjectActionState() {
+  const navigate = useNavigate();
+  const locale = useAppStore((s) => s.locale);
+  const projects = useAppStore((s) => s.projects);
+  const createProject = useAppStore((s) => s.createProject);
+  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [creating, setCreating] = useState(false);
+  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
+  const busy = creating || openingCaseId !== null || !projectsLoaded;
+
+  const navigateToProject = (projectId: string, canvasId?: string | null) => {
+    const proj = projects.find((p) => p.id === projectId);
+    const targetCanvas = canvasId ?? proj?.activeCanvasId ?? proj?.canvases?.[0]?.id;
+    void navigate(buildWorkspacePath(projectId, 'canvas', targetCanvas));
+  };
+
+  const handleQuickNew = async () => {
+    if (busy) return;
+    setCreating(true);
+    try {
+      const num = projects.length + 1;
+      const created = await createProject({
+        name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      });
+      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : (locale === 'zh-CN' ? '新建项目失败' : 'Failed to create project'), 'error');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew, navigateToProject };
+}
+
+const ProjectActions = createContext<ReturnType<typeof useProjectActionState> | null>(null);
+
+export function ProjectActionsProvider({ children }: { children: ReactNode }) {
+  const actions = useProjectActionState();
+  return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;
+}
+
+export function useProjectActions() {
+  const actions = useContext(ProjectActions);
+  if (!actions) throw new Error('Missing ProjectActionsProvider');
+  return actions;
+}

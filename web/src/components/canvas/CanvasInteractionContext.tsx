@@ -1,0 +1,40 @@
+import { createContext, useContext } from 'react';
+import type { PortChannel } from '@shared/canvas-ports';
+import type { NodeType } from '@shared/types';
+
+export interface ActiveConnectState {
+  nodeId: string;
+  nodeType: NodeType;
+  nodeMode?: string;
+  handleId: string | null;
+  handleType: 'source' | 'target';
+  channel: PortChannel;
+}
+
+export interface PortQuickAddPayload {
+  nodeId: string;
+  nodeType: NodeType;
+  nodeLabel: string;
+  nodeMode?: string;
+  direction: 'downstream' | 'upstream';
+  handleId: string;
+  clientX: number;
+  clientY: number;
+}
+
+export interface CanvasInteractionContextValue {
+  activeConnect: ActiveConnectState | null;
+  onPortQuickAdd: (payload: PortQuickAddPayload) => void;
+}
+
+const DEFAULT_VALUE: CanvasInteractionContextValue = {
+  activeConnect: null,
+  onPortQuickAdd: () => {},
+};
+
+export const CanvasInteractionContext =
+  createContext<CanvasInteractionContextValue>(DEFAULT_VALUE);
+
+export function useCanvasInteraction(): CanvasInteractionContextValue {
+  return useContext(CanvasInteractionContext);
+}

@@ -1,903 +1,877 @@
-import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
   AtSign,
   Bot,
-  CheckCircle2,
   ChevronDown,
-  Cpu,
-  Loader2,
-  Maximize2,
+  Download,
+  ExternalLink,
+  FileCode2,
+  Film,
+  Layers,
   Minimize2,
   PanelRightClose,
+  Play,
   Plus,
   Send,
+  ShieldCheck,
   Slash,
   Sparkles,
-  Upload,
+  Square,
+  Trash2,
+  User,
+  Wand2,
   X,
-  AlertCircle,
 } from 'lucide-react';
+import type {
+  AgentChoiceCardResponse,
+  AgentFollowUpMode,
+  AgentPermissionMode,
+} from '@shared/agent-types';
+import { summarizeAgentSession } from '@shared/agent-utils';
+import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
+import { api } from '@/api/client';
+import { useAppStore } from '@/store/useAppStore';
+import { AgentModelPicker } from './AgentModelPicker';
+import { ExecutionTimeline } from './ExecutionTimeline';
+import { FilePreviewModal } from './FilePreviewModal';
+import { SessionDrawer } from './SessionDrawer';
+import { useReadTaskResults } from './useReadTaskResults';
+import './agent-panel.css';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
-import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
-import { SelectDropdown } from '../common/SelectDropdown';
-import '../canvas/workspace-panels.css';
 
-const QUICK_AGENT_PROMPTS_ZH = [
-  {
-    title: '读本地剧本生成分镜',
-    prompt: '请读取当前项目文件夹与画布上下文，帮我拆解成 3 个电影感 9:16 分镜节点并连接成完整工作流。',
-  },
-  {
-    title: '漫剧角色与分镜生成',
-    prompt: '为《赛博长安》国风赛博漫剧创建角色设定节点、3个关键帧（Nano Banana 3）与动态视频节点，并串连到剪辑器。',
-  },
-  {
-    title: '用 H3/HappyWan 低成本生视频',
-    prompt: '使用 @h3-developer ($0.015/s) 和 @happywan ($0.045/s) 1/10 成本视频模型构建两条高效生视频节点并运行测试。',
-  },
-  {
-    title: '自动组装短剧并合成成片',
-    prompt: '将画布上所有已生成的视频片段与配音音轨连接到 FFmpeg 剪辑器，并直接调用 opentv_stitch_video 合成最终 MP4 成片。',
-  },
-];
+type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
-const QUICK_AGENT_PROMPTS_EN = [
-  {
-    title: 'Read local script & build shots',
-    prompt: 'Inspect the local project folder and build a 3-shot 9:16 storyboard DAG workflow on the canvas.',
-  },
-  {
-    title: 'Motion comic character & panels',
-    prompt: 'Create a Cyber ChangAn motion comic workflow with character sheet, Nano Banana 3 keyframes, and video clips.',
-  },
-  {
-    title: '1/10-cost H3 / HappyWan video',
-    prompt: 'Add video nodes using minimax/h3-developer ($0.015/s) and alibaba/happywan ($0.045/s) for ultra-low-cost clips.',
-  },
-  {
-    title: 'Auto-assemble & stitch MP4',
-    prompt: 'Connect all generated video & audio nodes into an Editor node and run opentv_stitch_video to export final MP4.',
-  },
-];
-
-const SLASH_COMMANDS = [
-  { cmd: '/director', label: 'AI 导演拆解分镜', insert: '请作为 AI 导演帮我拆解故事分镜并自动生成节点工作流：' },
-  { cmd: '/short-drama', label: '9:16 短剧全流程', insert: '请帮我搭建一套 9:16 竖屏短剧工作流（剧本 -> 关键帧 -> H3 $0.015/s -> TTS -> FFmpeg 合成）：' },
-  { cmd: '/comic-drama', label: '国风赛博漫剧全流程', insert: '请帮我搭建国风赛博漫剧工作流（角色设定 -> 漫剧分格 -> 视频动效 -> 旁白 -> 成片）：' },
-  { cmd: '/stitch', label: 'FFmpeg 合成成片', insert: '请汇总当前画布的所有视频片段和音频，调用 opentv_stitch_video 导出最终 MP4 成片。' },
-];
+const EMPTY_SESSIONS: AgentSession[] = [];
 
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const projects = useAppStore((s) => s.projects);
+  const canvas = useAppStore((s) => s.getActiveCanvas());
+  const models = useAppStore((s) => s.models);
+  const sessions = useAppStore((s) => (activeProjectId ? s.sessions[activeProjectId] ?? EMPTY_SESSIONS : EMPTY_SESSIONS));
+  const activeSessionId = useAppStore((s) =>
+    activeProjectId ? s.activeSessionId[activeProjectId] ?? '' : '',
+  );
+  const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
-  const sessionsMap = useAppStore((s) => s.sessions);
-  const activeSessionMap = useAppStore((s) => s.activeSessionId);
-  const localAgents = useAppStore((s) => s.localAgents);
-  const models = useAppStore((s) => s.models);
-  const providers = useAppStore((s) => s.providers);
-  const accountStatus = useAppStore((s) => s.accountStatus);
-  const openSettings = useAppStore((s) => s.openSettings);
-  const canvas = useAppStore((s) => s.getActiveCanvas());
-  const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
-  const selectNode = useAppStore((s) => s.selectNode);
-  const projectAssets = useAppStore((s) => s.projectAssets);
+  const userSettings = useAppStore((s) => s.userSettings);
+  const agentTasks = useAppStore((s) => s.agentTasks);
+
+  const loadSessions = useAppStore((s) => s.loadSessions);
   const createSession = useAppStore((s) => s.createSession);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
-  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
-  const uploadAsset = useAppStore((s) => s.uploadAsset);
-  const pushToast = useAppStore((s) => s.pushToast);
-
-  const [input, setInput] = useState('');
-  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
-  const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
-  const [modelChoice, setSelectedModelId] = useState<string>();
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
-  const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
-  const [mentions, setMentions] = useState<MentionItem[]>([]);
-  const [attachments, setAttachments] = useState<AssetRef[]>([]);
-  const [mentionOpen, setMentionOpen] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState('');
-  const [slashOpen, setSlashOpen] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  const [sending, setSending] = useState(false);
-
-  // Floating drag coordinates
-  const [floatPos, setFloatPos] = useState({ x: 0, y: 96 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const streamEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composerRef = useRef<HTMLDivElement>(null);
+  const updateAgentSession = useAppStore((s) => s.updateAgentSession);
+  const startAgentTurn = useAppStore((s) => s.startAgentTurn);
+  const stopAgentSession = useAppStore((s) => s.stopAgentSession);
+  const updateQueuedAgentMessage = useAppStore((s) => s.updateQueuedAgentMessage);
+  const deleteQueuedAgentMessage = useAppStore((s) => s.deleteQueuedAgentMessage);
+  const sendQueuedAgentMessageNow = useAppStore((s) => s.sendQueuedAgentMessageNow);
+  const compactAgentSession = useAppStore((s) => s.compactAgentSession);
 
   const isZh = locale === 'zh-CN';
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+
+  const activeSession = useMemo(() => {
+    if (!sessions.length) return null;
+    return sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  }, [sessions, activeSessionId]);
+
+  const { markRead, isUnread } = useReadTaskResults();
+
+  const [input, setInput] = useState('');
+  const [mentions, setMentions] = useState<MentionItem[]>([]);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionTab, setMentionTab] = useState<MentionTab>('node');
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [followUpMode, setFollowUpMode] = useState<AgentFollowUpMode>('queue');
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState('');
+
+  // Draft agent/model/reasoning before a session exists
+  const rawDefId = userSettings.defaultAgent?.agentId;
+  const defaultAgentId =
+    !rawDefId || rawDefId === 'builtin' || rawDefId === 'native' ? 'opentv-native' : rawDefId;
+  const defaultModelId = userSettings.defaultAgent?.modelId || DEFAULT_MODEL_BY_MODALITY.text;
+  const defaultReasoning = userSettings.defaultAgent?.reasoning;
+
+  const rawActiveId = activeSession?.agentId ?? defaultAgentId;
+  const currentAgentId =
+    rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
+  const currentModelId = activeSession?.modelId ?? defaultModelId;
+  const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
+  const currentMode: AgentExecutionMode = activeSession?.mode ?? 'auto';
+  const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? 'auto';
+
+  const streamEndRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setFloatPos({ x: Math.max(24, window.innerWidth - 416), y: 96 });
-  }, []);
-
-  const sessions = activeProjectId ? sessionsMap[activeProjectId] ?? [] : [];
-  const activeSessionId = activeProjectId ? activeSessionMap[activeProjectId] : undefined;
-  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-
-  useEffect(() => {
-    setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
-    setSelectedModelId(activeSession?.modelId);
-    if (activeSession) {
-      if (activeSession.mode) setExecMode(activeSession.mode);
+    if (activeProjectId) {
+      void loadSessions(activeProjectId);
     }
-  }, [activeSession?.id]);
+  }, [activeProjectId, loadSessions]);
 
+  // Mark active session completed turn as read when viewed
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSession?.messages.length]);
+    if (
+      activeSession &&
+      agentDock !== 'closed' &&
+      activeSession.state !== 'running' &&
+      activeSession.lastTurnId
+    ) {
+      markRead(activeSession.id, activeSession.lastTurnId);
+    }
+  }, [activeSession, agentDock, markRead]);
 
+  // Auto-scroll when messages or turn activity updates
   useEffect(() => {
-    if (!mentionOpen && !slashOpen) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMentionOpen(false);
-        setSlashOpen(false);
-      }
-    };
-    const onOutsideClick = (e: MouseEvent) => {
+    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [
+    activeSession?.messages.length,
+    activeSession?.turnActivity?.phase,
+    activeSession?.state,
+  ]);
+
+  // Dismiss mention/slash popovers on outside click or Escape
+  useEffect(() => {
+    if (!mentionOpen && !slashOpen && !drawerOpen) return;
+    const onDown = (e: MouseEvent) => {
       if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
         setMentionOpen(false);
         setSlashOpen(false);
       }
     };
-    window.addEventListener('keydown', onEsc);
-    window.addEventListener('mousedown', onOutsideClick);
-    return () => {
-      window.removeEventListener('keydown', onEsc);
-      window.removeEventListener('mousedown', onOutsideClick);
-    };
-  }, [mentionOpen, slashOpen]);
-
-  // Dragging logic for floating mode
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragRef.current) return;
-      const dx = e.clientX - dragRef.current.startX;
-      const dy = e.clientY - dragRef.current.startY;
-      setFloatPos({
-        x: Math.min(Math.max(12, dragRef.current.origX + dx), Math.max(12, window.innerWidth - 412)),
-        y: Math.min(Math.max(12, dragRef.current.origY + dy), Math.max(12, window.innerHeight - 160)),
-      });
-    };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, []);
-
-  const nativeModelCheck = useMemo(() => {
-    if (selectedAgentId !== 'opentv-native') {
-      return { ready: true as const };
-    }
-    const effectiveModelId = selectedModelId || textModels[0]?.id || '';
-    const modelObj =
-      textModels.find((m) => m.id === effectiveModelId) ??
-      models.find((m) => m.id === effectiveModelId);
-    if (modelObj?.providerKind === 'opendesign-account') {
-      if (accountStatus?.signedIn) return { ready: true as const };
-      return {
-        ready: false as const,
-        modelName: modelObj.displayName,
-        providerName: 'OpenDesign',
-        reason: isZh
-          ? `当前文本模型「${modelObj.displayName}」（OpenDesign）需要登录 OpenDesign 账号后才能使用。`
-          : `Text model "${modelObj.displayName}" (OpenDesign) requires signing in to OpenDesign first.`,
-      };
-    }
-    const providerId = modelObj?.providerId ?? 'atlascloud';
-    const provider = providers.find((p) => p.id === providerId);
-    const providerName = provider?.name ?? providerId;
-    const modelName = modelObj?.displayName ?? effectiveModelId;
-
-    if (!provider) {
-      return { ready: true as const };
-    }
-    if (provider.kind === 'opendesign-account') {
-      if (accountStatus?.signedIn) return { ready: true as const };
-      return {
-        ready: false as const,
-        modelName,
-        providerName,
-        reason: isZh
-          ? `当前文本模型「${modelName}」（供应商：${providerName}）需要登录 OpenDesign 账号后才能使用。`
-          : `Text model "${modelName}" (${providerName}) requires signing in to OpenDesign first.`,
-      };
-    }
-    if (provider.kind === 'local-video') {
-      return { ready: true as const };
-    }
-    if (!provider.enabled || !provider.hasApiKey) {
-      return {
-        ready: false as const,
-        modelName,
-        providerName,
-        reason: isZh
-          ? `当前文本模型「${modelName}」（供应商：${providerName}）尚未配置 API Key，请先配置密钥或切换其他可用模型。`
-          : `Text model "${modelName}" (${providerName}) has no API key configured. Configure credentials or switch models before sending.`,
-      };
-    }
-    return { ready: true as const };
-  }, [
-    selectedAgentId,
-    selectedModelId,
-    textModels,
-    models,
-    providers,
-    accountStatus?.signedIn,
-    isZh,
-  ]);
-  const canvasNodes = canvas?.nodes ?? [];
-  const selectedNodes = useMemo(
-    () => canvasNodes.filter((n) => selectedNodeIds.includes(n.id)),
-    [canvasNodes, selectedNodeIds],
-  );
-  const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
-
-  // Mention autocomplete items: Models (including H3-Highspeed / HappyWan / MAGI-2 / Seedance / Kling) + Nodes + Assets
-  const mentionCandidates: MentionItem[] = useMemo(() => {
-    const items: MentionItem[] = [];
-    for (const m of models) {
-      if (m.modality === 'video' || m.modality === 'image' || m.modality === 'audio' || m.featured) {
-        items.push({
-          kind: 'model',
-          id: m.id,
-          label: m.displayName,
-          sublabel: m.priceLabel ?? m.id,
-          value: m.id,
-          modality: m.modality,
-        });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMentionOpen(false);
+        setSlashOpen(false);
+        setDrawerOpen(false);
       }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mentionOpen, slashOpen, drawerOpen]);
+
+  const unreadCount = useMemo(() => {
+    const curProjectTasks = sessions.map((s) => summarizeAgentSession(s, activeProject?.name));
+    const allMap = new Map<string, ReturnType<typeof summarizeAgentSession>>();
+    for (const t of agentTasks) allMap.set(t.id, t);
+    for (const t of curProjectTasks) allMap.set(t.id, t);
+    let count = 0;
+    for (const t of allMap.values()) {
+      if (isUnread(t)) count += 1;
     }
-    for (const n of canvasNodes) {
-      items.push({
-        kind: 'node',
-        id: n.id,
-        label: n.data.label,
-        sublabel: n.type,
-        value: n.id,
-        nodeType: n.type,
+    return count;
+  }, [sessions, agentTasks, activeProject?.name, isUnread]);
+
+  const mentionCandidates = useMemo<Record<MentionTab, MentionItem[]>>(() => {
+    const nodes = (canvas?.nodes ?? []).map<MentionItem>((n) => ({
+      kind: 'node',
+      id: n.id,
+      label: n.data.label,
+      sublabel: n.type,
+      value: `@node:${n.id}`,
+      nodeType: n.type,
+    }));
+
+    const entities = (activeProject?.entities ?? []).map<MentionItem>((e) => ({
+      kind: 'entity',
+      id: e.id,
+      label: e.name,
+      sublabel: e.kind,
+      value: `@entity:${e.id}`,
+    }));
+
+    const topModels = models.slice(0, 20).map<MentionItem>((m) => ({
+      kind: 'model',
+      id: m.id,
+      label: m.displayName,
+      sublabel: `${m.modality} · ${m.priceLabel || m.costTier}`,
+      value: `@model:${m.id}`,
+      modality: m.modality,
+    }));
+
+    const fileList: MentionItem[] = [
+      {
+        kind: 'file',
+        id: 'project.json',
+        label: 'project.json',
+        sublabel: isZh ? '项目配置与设定集' : 'Project metadata',
+        value: 'project.json',
+        relativePath: 'project.json',
+      },
+    ];
+    for (const c of activeProject?.canvases ?? []) {
+      fileList.push({
+        kind: 'file',
+        id: c.file,
+        label: c.name || c.file,
+        sublabel: c.file,
+        value: c.file,
+        relativePath: c.file,
       });
     }
-    for (const a of assets) {
-      items.push({
-        kind: 'asset',
-        id: a.id,
-        label: a.name,
-        sublabel: a.relativePath,
-        value: a.relativePath,
-        relativePath: a.relativePath,
+
+    return { node: nodes, entity: entities, model: topModels, file: fileList };
+  }, [canvas?.nodes, activeProject, models, isZh]);
+
+  const slashCommands = useMemo(
+    () => [
+      {
+        cmd: '/plan',
+        label: isZh ? '/plan 切换方案规划模式' : '/plan Switch to Plan mode',
+        action: 'mode:plan',
+      },
+      {
+        cmd: '/compact',
+        label: isZh ? '/compact 压缩当前会话上下文' : '/compact Summarize & compact context',
+        action: 'compact',
+      },
+      {
+        cmd: '/export',
+        label: isZh ? '/export 导出 Markdown 剧本与记录' : '/export Download Markdown transcript',
+        action: 'export',
+      },
+      {
+        cmd: '/story',
+        label: isZh ? '/story 创建古风短剧分镜工作流' : '/story Create short-drama workflow',
+        text: isZh
+          ? '为我策划一部 4 个镜头的古风短剧分镜，抽取主角与场景设定并搭建完整画布。'
+          : 'Plan a 4-shot drama storyboard, extract character/scene entities, and build the canvas workflow.',
+      },
+      {
+        cmd: '/storyboard',
+        label: isZh ? '/storyboard 根据画布节点生成动态分镜' : '/storyboard Build visual storyboard from nodes',
+        text: isZh
+          ? '检查当前画布节点与人物设定，补全缺失分镜生图、生视频和配音剪辑链路。'
+          : 'Inspect existing canvas nodes and characters, then wire missing image, video, audio, and editor nodes.',
+      },
+    ],
+    [isZh],
+  );
+
+  const ensureSession = async () => {
+    if (!activeProjectId) return null;
+    if (activeSession) return activeSession;
+    return createSession(activeProjectId, {
+      agentId: defaultAgentId,
+      modelId: defaultModelId,
+      reasoning: defaultReasoning,
+      mode: 'auto',
+    });
+  };
+
+  const handleModelPickerSelect = async (next: {
+    agentId: string;
+    modelId: string;
+    reasoning?: string;
+  }) => {
+    if (activeProjectId && activeSession) {
+      await updateAgentSession(activeProjectId, activeSession.id, {
+        agentId: next.agentId,
+        modelId: next.modelId,
+        reasoning: next.reasoning ?? '',
+      });
+    } else if (activeProjectId) {
+      await createSession(activeProjectId, {
+        agentId: next.agentId,
+        modelId: next.modelId,
+        reasoning: next.reasoning,
+        mode: currentMode,
+        permissionMode: currentPermissionMode,
       });
     }
-    const q = mentionQuery.trim().toLowerCase();
-    if (!q) return items.slice(0, 18);
-    return items
-      .filter(
-        (it) =>
-          it.label.toLowerCase().includes(q) ||
-          it.id.toLowerCase().includes(q) ||
-          (it.sublabel ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 18);
-  }, [models, canvasNodes, assets, mentionQuery]);
+  };
+
+  const handleSendText = async (
+    textToSend: string,
+    extra?: {
+      clearInput?: boolean;
+      choiceCardResponse?: AgentChoiceCardResponse;
+    },
+  ) => {
+    const trimmed = textToSend.trim();
+    if (!trimmed || !activeProjectId) return;
+    const sess = await ensureSession();
+    if (!sess) return;
+
+    const currentMentions = extra?.clearInput !== false ? mentions : [];
+    if (extra?.clearInput !== false) {
+      setInput('');
+      setMentions([]);
+      setMentionOpen(false);
+      setSlashOpen(false);
+    }
+
+    await startAgentTurn(activeProjectId, sess.id, {
+      content: trimmed,
+      agentId: currentAgentId,
+      modelId: currentModelId,
+      reasoning: currentReasoning,
+      mode: currentMode,
+      permissionMode: currentPermissionMode,
+      followUpMode,
+      mentions: currentMentions,
+      selectedNodeIds,
+      choiceCardResponse: extra?.choiceCardResponse,
+    });
+  };
+
+  const addMention = (item: MentionItem) => {
+    if (!mentions.some((m) => m.kind === item.kind && m.id === item.id)) {
+      setMentions((prev) => [...prev, item]);
+    }
+    const token = item.kind === 'file' ? `@file:${item.label} ` : `${item.value} `;
+    setInput((prev) => (prev.endsWith('@') ? `${prev.slice(0, -1)}${token}` : `${prev}${prev ? ' ' : ''}${token}`));
+    setMentionOpen(false);
+  };
+
+  const applySlashCommand = async (cmd: (typeof slashCommands)[number]) => {
+    setSlashOpen(false);
+    if (cmd.action === 'mode:plan' && activeProjectId && activeSession) {
+      await updateAgentSession(activeProjectId, activeSession.id, { mode: 'plan' });
+      setInput('');
+      return;
+    }
+    if (cmd.action === 'compact' && activeProjectId && activeSession) {
+      await compactAgentSession(activeProjectId, activeSession.id);
+      setInput('');
+      return;
+    }
+    if (cmd.action === 'export' && activeProjectId && activeSession) {
+      window.open(api.getAgentSessionExportUrl(activeProjectId, activeSession.id), '_blank');
+      setInput('');
+      return;
+    }
+    if (cmd.text) {
+      setInput(cmd.text);
+    }
+  };
+
+  if (!activeProjectId) return null;
 
   if (agentDock === 'closed') {
     return (
       <Button
-        type="button"
         variant="primary"
-        size="lg"
+        size="md"
+        type="button"
         className="otv-agent-reopen-pill"
-        icon={<Sparkles size={14} aria-hidden="true" />}
         onClick={() => setAgentDock('sidebar')}
+        title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
       >
-        <span>OpenTV Agent</span>
+        <Sparkles size={15} />
+        <span>Agent</span>
+        {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
       </Button>
     );
   }
 
-  const handleInputChange = (val: string) => {
-    setInput(val);
-    const atMatch = val.match(/@([^\s@]{0,24})$/);
-    if (atMatch) {
-      setMentionQuery(atMatch[1]);
-      setMentionOpen(true);
-      setSlashOpen(false);
-      return;
-    }
-    setMentionOpen(false);
-    if (val.startsWith('/') && !val.includes(' ')) {
-      setSlashOpen(true);
-    } else {
-      setSlashOpen(false);
-    }
-  };
-
-  const pickMention = (item: MentionItem) => {
-    const cleaned = input.replace(/@([^\s@]{0,24})$/, '');
-    const spacer = cleaned && !cleaned.endsWith(' ') ? ' ' : '';
-    setInput(`${cleaned}${spacer}@${item.label} `);
-    setMentions((prev) => (prev.some((m) => m.id === item.id && m.kind === item.kind) ? prev : [...prev, item]));
-    setMentionOpen(false);
-    setMentionQuery('');
-    textareaRef.current?.focus();
-  };
-
-  const handleUploadAttachment = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !activeProjectId) return;
-    try {
-      for (const file of Array.from(files)) {
-        const uploaded = await uploadAsset(activeProjectId, file);
-        setAttachments((prev) => [...prev, uploaded]);
-      }
-      pushToast(isZh ? '已附加本地文件到对话' : 'Attached file to Agent context', 'success');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
-    }
-  };
-
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || !activeProjectId || sending) return;
-    if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
-      pushToast(nativeModelCheck.reason, 'warning');
-      return;
-    }
-    const prevInput = input;
-    const currentMentions = mentions;
-    const currentAttachments = attachments;
-    setSending(true);
-    try {
-      let sid = activeSession?.id;
-      if (!sid) {
-        const created = await createSession(activeProjectId, {
-          agentId: selectedAgentId,
-          modelId: selectedModelId,
-          mode: execMode,
-        });
-        sid = created.id;
-      }
-      if (!overrideText) setInput('');
-      setMentions([]);
-      setAttachments([]);
-      await sendAgentMessage(activeProjectId, sid, {
-        content: text,
-        agentId: selectedAgentId,
-        modelId: selectedModelId,
-        mode: execMode,
-        mentions: currentMentions,
-        attachments: currentAttachments,
-        selectedNodeIds,
-      });
-    } catch {
-      if (!overrideText) setInput(prevInput);
-      setMentions(currentMentions);
-      setAttachments(currentAttachments);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleNewSession = async () => {
-    if (!activeProjectId) return;
-    await createSession(activeProjectId, {
-      title: isZh ? `新对话 ${sessions.length + 1}` : `Session ${sessions.length + 1}`,
-      agentId: selectedAgentId,
-      modelId: selectedModelId || undefined,
-      mode: execMode,
-    });
-  };
-
-  const quickPrompts = isZh ? QUICK_AGENT_PROMPTS_ZH : QUICK_AGENT_PROMPTS_EN;
-  const messages = activeSession?.messages ?? [];
-  const activeAgentLabel =
-    selectedAgentId === 'opentv-native'
-      ? isZh
-        ? '内置 Agent'
-        : 'Native Agent'
-      : localAgents.find((a) => a.id === selectedAgentId)?.label ?? selectedAgentId;
-  const activeModelLabel =
-    textModels.find((m) => m.id === selectedModelId)?.displayName ?? selectedModelId;
-
+  const isRunning = activeSession?.state === 'running';
+  const queuedMessages = activeSession?.queuedMessages ?? [];
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
-  const panelStyle: React.CSSProperties | undefined =
-    agentDock === 'floating' ? { left: `${floatPos.x}px`, top: `${floatPos.y}px` } : undefined;
+
+  const starterPrompts = isZh
+    ? [
+        {
+          icon: <Film size={14} />,
+          title: '古风奇幻短片工作流',
+          prompt: '策划一个 16:9 赛博古风短片《赛博长安》，生成剧本、人物设定、分镜首帧图、5秒视频及配音剪辑节点。',
+        },
+        {
+          icon: <User size={14} />,
+          title: '抽离并锁定角色资产',
+          prompt: '分析当前项目中的人物与场景，提取核心视觉描述为角色与场景设定卡，确保多镜头一致。',
+        },
+        {
+          icon: <Wand2 size={14} />,
+          title: '智能补全并运行画布',
+          prompt: '检查当前画布缺失的下游节点与提示词，补全连线并在确认方案后启动工作流。',
+        },
+      ]
+    : [
+        {
+          icon: <Film size={14} />,
+          title: 'Short Drama Workflow',
+          prompt: 'Plan a 16:9 cyberpunk ancient drama workflow with script, character bible, storyboard keyframes, video clips, and voiceover.',
+        },
+        {
+          icon: <User size={14} />,
+          title: 'Save Character & Scene Sheets',
+          prompt: 'Review the project and create reusable character and scene cards for consistent shot generation.',
+        },
+        {
+          icon: <Wand2 size={14} />,
+          title: 'Complete & Run Workflow',
+          prompt: 'Inspect current nodes, connect missing media pipelines, and propose next steps.',
+        },
+      ];
 
   return (
-    <aside className={panelClass} style={panelStyle} aria-label="OpenTV Agent">
-      {/* Clean Single-Row Header matching LibTV */}
-      <div
-        className="otv-agent-header"
-        style={agentDock === 'floating' ? { cursor: 'grab' } : undefined}
-        onMouseDown={(e) => {
-          if (agentDock !== 'floating') return;
-          const target = e.target as HTMLElement;
-          if (target.closest('button, select, input')) return;
-          dragRef.current = {
-            startX: e.clientX,
-            startY: e.clientY,
-            origX: floatPos.x,
-            origY: floatPos.y,
-          };
-        }}
-      >
+    <aside className={panelClass}>
+      {/* Header */}
+      <div className="otv-agent-header">
         <div className="otv-agent-header-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 auto' }}>
-            <SelectDropdown
-              variant="ghost"
-              size="md"
-              style={{
-                flex: '1 1 auto',
-                minWidth: 0,
-                fontWeight: 600,
-                paddingLeft: 'var(--od-space-6)',
-                paddingRight: 'var(--od-space-6)',
-              }}
-              value={activeSession?.id ?? ''}
-              onValueChange={(val) => {
-                if (activeProjectId && val) setActiveSession(activeProjectId, val);
-              }}
-              ariaLabel={isZh ? '切换对话' : 'Switch session'}
-              options={
-                sessions.length === 0
-                  ? [{ value: '', label: isZh ? '新对话' : 'New Chat' }]
-                  : sessions.map((s) => ({ value: s.id, label: s.title }))
-              }
-            />
-            <span className="otv-badge" style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}>
-              {isZh ? '本地' : 'Local'}
+          <Button variant="plain"
+            type="button"
+            className="otv-session-trigger-btn"
+            onClick={() => setDrawerOpen((v) => !v)}
+            title={isZh ? '切换会话 / 查看全部任务' : 'Switch session / All tasks'}
+          >
+            {isRunning ? (
+              <span className="otv-state-dot is-running" />
+            ) : unreadCount > 0 ? (
+              <span className="otv-unread-badge">{unreadCount}</span>
+            ) : (
+              <Bot size={13} className="otv-picker-icon" />
+            )}
+            <span className="otv-truncate">
+              {activeSession?.title || (isZh ? '新导演对话' : 'New Session')}
             </span>
-          </div>
+            <ChevronDown size={12} />
+          </Button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-            <IconButton
+          <div className="otv-session-head-btns">
+            <Button variant="plain"
               type="button"
-              variant="ghost"
-              size="md"
-              title={isZh ? '新建对话' : 'New Session'}
-              aria-label={isZh ? '新建对话' : 'New Session'}
-              icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}
-              onClick={() => void handleNewSession()}
-            />
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="md"
-              title={isZh ? '切换 Agent / 模型' : 'Agent & Model Settings'}
-              aria-label={isZh ? '切换 Agent / 模型' : 'Agent & Model Settings'}
-              icon={<Cpu size={14} strokeWidth={1.7} aria-hidden="true" />}
-              onClick={() => setConfigOpen((v) => !v)}
-            />
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="md"
-              title={agentDock === 'floating' ? (isZh ? '停靠右侧栏' : 'Dock Sidebar') : isZh ? '浮动窗口' : 'Float Window'}
-              aria-label={agentDock === 'floating' ? (isZh ? '停靠右侧栏' : 'Dock Sidebar') : isZh ? '浮动窗口' : 'Float Window'}
-              icon={
-                agentDock === 'floating' ? (
-                  <Minimize2 size={14} strokeWidth={1.7} aria-hidden="true" />
-                ) : (
-                  <Maximize2 size={14} strokeWidth={1.7} aria-hidden="true" />
-                )
+              className="otv-icon-action"
+              onClick={() =>
+                void createSession(activeProjectId, {
+                  agentId: currentAgentId,
+                  modelId: currentModelId,
+                  reasoning: currentReasoning,
+                  mode: currentMode,
+                })
               }
+              title={isZh ? '新建会话' : 'New session'}
+            >
+              <Plus size={14} />
+            </Button>
+            {activeSession && activeSession.messages.length > 0 && (
+              <>
+                <Button variant="plain"
+                  type="button"
+                  className="otv-icon-action"
+                  onClick={() => void compactAgentSession(activeProjectId, activeSession.id)}
+                  title={isZh ? '压缩上下文' : 'Compact context'}
+                >
+                  <Minimize2 size={13} />
+                </Button>
+                <a
+                  className="otv-icon-action"
+                  href={api.getAgentSessionExportUrl(activeProjectId, activeSession.id)}
+                  download={`session-${activeSession.id}.md`}
+                  title={isZh ? '导出 Markdown' : 'Export Markdown'}
+                >
+                  <Download size={13} />
+                </a>
+              </>
+            )}
+            <Button variant="plain"
+              type="button"
+              className="otv-icon-action"
               onClick={() => setAgentDock(agentDock === 'floating' ? 'sidebar' : 'floating')}
-            />
-            <IconButton
+              title={agentDock === 'floating' ? (isZh ? '停靠右侧栏' : 'Dock Sidebar') : isZh ? '浮动窗口' : 'Float Window'}
+            >
+              <ExternalLink size={13} />
+            </Button>
+            <Button variant="plain"
               type="button"
-              variant="ghost"
-              size="md"
-              title={isZh ? '收起 Agent 面板' : 'Close Agent Panel'}
-              aria-label={isZh ? '收起 Agent 面板' : 'Close Agent Panel'}
-              icon={
-                agentDock === 'floating' ? (
-                  <X size={14} strokeWidth={1.7} aria-hidden="true" />
-                ) : (
-                  <PanelRightClose size={14} strokeWidth={1.7} aria-hidden="true" />
-                )
-              }
+              className="otv-icon-action"
               onClick={() => setAgentDock('closed')}
-            />
+              title={isZh ? '收起面板' : 'Collapse'}
+            >
+              <PanelRightClose size={14} />
+            </Button>
           </div>
         </div>
 
-        {configOpen && (
-          <div className="otv-agent-header-row" style={{ paddingTop: 4 }}>
-            <SelectDropdown
-              size="md"
-              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
-              value={selectedAgentId}
-              onValueChange={setSelectedAgentId}
-              ariaLabel={isZh ? '选择 Agent' : 'Select Agent'}
-              options={[
-                {
-                  value: 'opentv-native',
-                  label: isZh ? 'OpenTV 内置 Agent' : 'OpenTV Native Agent',
-                },
-                ...localAgents.map((a) => ({
-                  value: a.id,
-                  label: a.installed ? a.label : `${a.label} ${isZh ? '(未安装)' : '(Not Installed)'}`,
-                  disabled: !a.installed,
-                })),
-              ]}
-            />
-
-            <SelectDropdown
-              size="md"
-              placement="bottom-end"
-              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
-              value={selectedModelId}
-              onValueChange={setSelectedModelId}
-              ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-              options={textModels.map((m) => ({
-                value: m.id,
-                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
-              }))}
-            />
-          </div>
-        )}
+        <SessionDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          activeProjectId={activeProjectId}
+          activeSessionId={activeSession?.id || ''}
+          isZh={isZh}
+          isUnread={isUnread}
+        />
       </div>
 
-      {/* Message Stream or Empty State */}
+      {/* Main timeline or empty state */}
       <div className="otv-agent-stream">
-        {messages.length === 0 ? (
+        {!activeSession || activeSession.messages.length === 0 ? (
           <div className="otv-agent-empty">
             <div className="otv-agent-hero-icon">
-              <Bot size={24} />
+              <Sparkles size={20} />
             </div>
-            <div style={{ fontSize: 14, fontWeight: 600, maxWidth: 260 }}>
-              {isZh ? '让创作 Agent 直接操控画布与本地项目' : 'Let Creative Agents Orchestrate Your Canvas & Folder'}
+            <div style={{ fontSize: 'var(--od-text-md)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
+              {isZh ? 'OpenTV Super Agent 导演台' : 'OpenTV Super Agent'}
             </div>
-            <div className="otv-subtle" style={{ fontSize: 12, maxWidth: 280 }}>
+            <div style={{ fontSize: 'var(--od-text-sm)', color: 'var(--otv-text-2)', lineHeight: 1.5 }}>
               {isZh
-                ? '输入需求或 @模型 / @节点 / @资产，内置或本地 CLI Agent 将自动搭建并运行分镜工作流。'
-                : 'Describe a short drama or @mention models, nodes, and local files.'}
+                ? '可调用 29+ 本地 CLI 与原生工作流工具：剧本策划、@人物资产锁定、节点搭建与成片合成。'
+                : 'Orchestrates canvas DAGs, @character bible entities, and 29+ local CLIs.'}
             </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, width: '100%', marginTop: 4 }}>
-              {quickPrompts.map((qp) => (
-                <Button
-                  key={qp.title}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%', marginTop: 'var(--od-space-6)' }}>
+              {starterPrompts.map((p, idx) => (
+                <Button variant="plain"
+                  key={idx}
                   type="button"
-                  variant="plain"
                   className="otv-agent-prompt-card"
-                  onClick={() => void handleSend(qp.prompt)}
+                  onClick={() => void handleSendText(p.prompt, { clearInput: false })}
                 >
-                  <span>{qp.title}</span>
-                  <ArrowRight size={13} className="otv-subtle" style={{ flexShrink: 0 }} aria-hidden="true" />
+                  <span style={{ color: 'var(--otv-accent-text)', marginTop: 'var(--od-space-2)' }}>{p.icon}</span>
+                  <div>
+                    <div style={{ fontSize: 'var(--od-text-sm)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
+                      {p.title}
+                    </div>
+                    <div style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', marginTop: 'var(--od-space-2)' }}>
+                      {p.prompt}
+                    </div>
+                  </div>
                 </Button>
               ))}
             </div>
           </div>
         ) : (
-          messages.map((msg) =>
-            msg.role === 'user' ? (
-              <div key={msg.id} className="otv-msg-user">
-                {msg.content}
-              </div>
-            ) : (
-              <div key={msg.id} className="otv-msg-assistant">
-                {msg.toolCalls && msg.toolCalls.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    {msg.toolCalls.map((tc) => (
-                      <details key={tc.id} className="otv-tool-chip">
-                        <summary>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            {tc.status === 'running' ? (
-                              <Loader2 ref={animateSpinner} size={12} className="otv-spin" />
-                            ) : tc.status === 'error' ? (
-                              <AlertCircle size={12} style={{ color: 'var(--otv-danger)' }} />
-                            ) : (
-                              <CheckCircle2 size={12} style={{ color: 'var(--otv-success)' }} />
-                            )}
-                            <code>{tc.name}</code>
-                          </span>
-                          <ChevronDown size={12} className="otv-subtle" />
-                        </summary>
-                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <pre className="otv-code-block" style={{ padding: '6px 8px', fontSize: 10.5 }}>
-                            {JSON.stringify(tc.arguments, null, 2)}
-                          </pre>
-                          {(tc.resultSummary || tc.error) && (
-                            <div className="otv-muted" style={{ fontSize: 11 }}>
-                              {tc.error ?? tc.resultSummary}
-                            </div>
-                          )}
-                        </div>
-                      </details>
-                    ))}
-                  </div>
-                )}
-
-                <div>
-                  {msg.content || (msg.streaming ? (isZh ? '思考与编排工作流中...' : 'Orchestrating workflow...') : '')}
-                </div>
-              </div>
-            ),
-          )
+          <ExecutionTimeline
+            session={activeSession}
+            isZh={isZh}
+            onChoiceSubmit={(summaryText, choiceCardResponse) =>
+              void handleSendText(summaryText, { clearInput: false, choiceCardResponse })
+            }
+            onContinueTurn={(promptText) =>
+              void handleSendText(promptText, { clearInput: false })
+            }
+          />
         )}
         <div ref={streamEndRef} />
       </div>
 
       {/* Composer */}
       <div ref={composerRef} className="otv-agent-composer">
-        {/* @ Mention Autocomplete Popover */}
-        {mentionOpen && (
-          <div className="otv-popover otv-mention-popover">
-            <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }}>
-              {isZh ? '提及 @模型 / @节点 / @资源' : 'Mention @Model / @Node / @Asset'}
-            </div>
-            {mentionCandidates.length === 0 ? (
-              <div className="otv-subtle" style={{ fontSize: 11.5, padding: '8px' }}>
-                {isZh ? '无匹配结果' : 'No matches'}
-              </div>
-            ) : (
-              mentionCandidates.map((item) => (
-                <Button
-                  key={`${item.kind}:${item.id}`}
+        {/* Queued follow-ups tray */}
+        {(queuedMessages.length > 0 || isRunning) && activeSession && (
+          <div className="otv-queue-tray">
+            <div className="otv-queue-header">
+              <span>
+                {queuedMessages.length > 0
+                  ? isZh ? `排队跟进消息 (${queuedMessages.length})` : `Queued (${queuedMessages.length})`
+                  : isZh ? '运行中追加消息策略' : 'Follow-up while running'}
+              </span>
+              <div className="otv-queue-mode-toggle">
+                <Button variant="plain"
                   type="button"
-                  variant="plain"
-                  className="otv-mention-item"
-                  onClick={() => pickMention(item)}
+                  className={`otv-scope-tab ${followUpMode === 'steer' ? 'is-active' : ''}`}
+                  onClick={() => setFollowUpMode('steer')}
                 >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-                    <span style={{ fontWeight: 600 }}>{item.label}</span>
+                  {isZh ? '即时插话' : 'Steer'}
+                </Button>
+                <Button variant="plain"
+                  type="button"
+                  className={`otv-scope-tab ${followUpMode === 'queue' ? 'is-active' : ''}`}
+                  onClick={() => setFollowUpMode('queue')}
+                >
+                  {isZh ? '排队等待' : 'Queue'}
+                </Button>
+              </div>
+            </div>
+
+            {queuedMessages.map((q) => (
+              <div key={q.id} className="otv-queue-item">
+                {editingQueueId === q.id ? (
+                  <input
+                    type="text"
+                    className="otv-session-rename-input"
+                    value={editingQueueText}
+                    autoFocus
+                    onChange={(e) => setEditingQueueText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        void updateQueuedAgentMessage(activeProjectId, activeSession.id, q.id, editingQueueText);
+                        setEditingQueueId(null);
+                      }
+                      if (e.key === 'Escape') setEditingQueueId(null);
+                    }}
+                    onBlur={() => {
+                      void updateQueuedAgentMessage(activeProjectId, activeSession.id, q.id, editingQueueText);
+                      setEditingQueueId(null);
+                    }}
+                  />
+                ) : (
+                  <span
+                    className="otv-queue-text otv-truncate"
+                    onClick={() => {
+                      setEditingQueueId(q.id);
+                      setEditingQueueText(q.content);
+                    }}
+                    title={q.content}
+                  >
+                    {q.content}
+                  </span>
+                )}
+                <div className="otv-queue-actions">
+                  <Button variant="plain"
+                    type="button"
+                    className="otv-icon-action"
+                    onClick={() => void sendQueuedAgentMessageNow(activeProjectId, activeSession.id, q.id)}
+                    title={isZh ? '立即发送（打断当前步骤）' : 'Send now'}
+                  >
+                    <Play size={11} />
+                  </Button>
+                  <Button variant="plain"
+                    type="button"
+                    className="otv-icon-action is-danger"
+                    onClick={() => void deleteQueuedAgentMessage(activeProjectId, activeSession.id, q.id)}
+                    title={isZh ? '删除' : 'Remove'}
+                  >
+                    <Trash2 size={11} />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* @ Mention popover */}
+        {mentionOpen && (
+          <div className="otv-mention-popover">
+            <div className="otv-mention-tabs">
+              {(
+                [
+                  { id: 'node', label: isZh ? '节点' : 'Nodes' },
+                  { id: 'entity', label: isZh ? '人物/场景' : 'Characters' },
+                  { id: 'model', label: isZh ? '模型' : 'Models' },
+                  { id: 'file', label: isZh ? '文件' : 'Files' },
+                ] as const
+              ).map((tab) => (
+                <Button variant="plain"
+                  key={tab.id}
+                  type="button"
+                  className={`otv-mention-tab ${mentionTab === tab.id ? 'is-active' : ''}`}
+                  onClick={() => setMentionTab(tab.id)}
+                >
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
+            <div style={{ maxHeight: 200, overflowY: 'auto', padding: 'var(--od-space-4)' }}>
+              {mentionCandidates[mentionTab].length === 0 ? (
+                <div style={{ padding: 'var(--od-space-12)', fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', textAlign: 'center' }}>
+                  {isZh ? '暂无可引用项' : 'No items'}
+                </div>
+              ) : (
+                mentionCandidates[mentionTab].map((item) => (
+                  <Button variant="plain"
+                    key={`${item.kind}:${item.id}`}
+                    type="button"
+                    className="otv-picker-row"
+                    style={{ width: '100%' }}
+                    onClick={() => addMention(item)}
+                  >
+                    <span className="otv-truncate">{item.label}</span>
                     {item.sublabel && (
-                      <span className="otv-subtle" style={{ fontSize: 10.5 }}>
+                      <span style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', flexShrink: 0 }}>
                         {item.sublabel}
                       </span>
                     )}
-                  </div>
-                  <span
-                    className={`otv-badge ${
-                      item.kind === 'model' ? 'otv-badge-gold' : item.kind === 'node' ? 'otv-badge-accent' : 'otv-badge-cyan'
-                    }`}
-                  >
-                    {item.kind === 'model'
-                      ? isZh
-                        ? '模型'
-                        : 'Model'
-                      : item.kind === 'node'
-                        ? isZh
-                          ? '节点'
-                          : 'Node'
-                        : isZh
-                          ? '资源'
-                          : 'Asset'}
-                  </span>
-                </Button>
-              ))
-            )}
+                  </Button>
+                ))
+              )}
+            </div>
           </div>
         )}
 
-        {/* / Skill Shortcut Menu */}
+        {/* Slash command popover */}
         {slashOpen && (
-          <div className="otv-popover otv-mention-popover">
-            <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }}>
-              {isZh ? '内置创作技能快捷指令' : 'Built-in Skill Shortcuts'}
-            </div>
-            {SLASH_COMMANDS.map((sc) => (
-              <Button
-                key={sc.cmd}
+          <div className="otv-mention-popover" style={{ padding: 'var(--od-space-6)' }}>
+            {slashCommands.map((cmd) => (
+              <Button variant="plain"
+                key={cmd.cmd}
                 type="button"
-                variant="plain"
-                className="otv-mention-item"
-                onClick={() => {
-                  setInput(sc.insert);
-                  setSlashOpen(false);
-                  textareaRef.current?.focus();
-                }}
+                className="otv-picker-row"
+                style={{ width: '100%' }}
+                onClick={() => void applySlashCommand(cmd)}
               >
-                <span style={{ fontWeight: 600 }}>{sc.cmd}</span>
-                <span className="otv-subtle" style={{ fontSize: 11 }}>{sc.label}</span>
+                <span className="otv-truncate">{cmd.label}</span>
               </Button>
             ))}
           </div>
         )}
 
-        {/* Attached Selected Node Chips & Uploaded Files */}
-        {(selectedNodes.length > 0 || attachments.length > 0 || mentions.length > 0) && (
+        {/* Selected mentions + selected canvas nodes */}
+        {(mentions.length > 0 || selectedNodeIds.length > 0) && (
           <div className="otv-agent-chips-row">
-            {selectedNodes.map((n) => (
-              <span key={n.id} className="otv-badge otv-badge-accent">
-                <span>{n.data.label}</span>
-                <Button
+            {selectedNodeIds.length > 0 && (
+              <span className="otv-user-mention-tag">
+                <Layers size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
+                {isZh ? `已选中 ${selectedNodeIds.length} 个画布节点` : `${selectedNodeIds.length} nodes selected`}
+              </span>
+            )}
+            {mentions.map((m) => (
+              <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
+                {m.kind === 'entity' ? (
+                  <User size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
+                ) : m.kind === 'file' ? (
+                  <FileCode2 size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
+                ) : null}
+                <span>@{m.label}</span>
+                <Button variant="plain"
                   type="button"
-                  variant="plain"
-                  style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
-                  aria-label="Detach node"
-                  onClick={() => selectNode(null)}
+                  style={{ border: 0, background: 'transparent', color: 'inherit', marginLeft: 'var(--od-space-4)', cursor: 'pointer', padding: 0 }}
+                  onClick={() => setMentions((prev) => prev.filter((x) => !(x.kind === m.kind && x.id === m.id)))}
                 >
-                  <X size={11} aria-hidden="true" />
+                  <X size={10} />
                 </Button>
               </span>
             ))}
-            {attachments.map((att, idx) => (
-              <span key={`${att.relativePath}-${idx}`} className="otv-badge otv-badge-cyan">
-                <span>{att.name}</span>
-                <Button
-                  type="button"
-                  variant="plain"
-                  style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
-                  aria-label={isZh ? '移除附件' : 'Remove attachment'}
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <X size={11} aria-hidden="true" />
-                </Button>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {selectedAgentId === 'opentv-native' && !nativeModelCheck.ready && (
-          <div
-            data-testid="agent-provider-missing-banner"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-6)',
-              padding: 'var(--od-space-8) var(--od-space-10)',
-              marginBottom: 'var(--od-space-6)',
-              borderRadius: 'var(--od-radius-md)',
-              background: 'var(--otv-surface-2)',
-              border: '1px solid var(--otv-border)',
-              fontSize: 'var(--od-text-xs)',
-              lineHeight: 1.45,
-            }}
-          >
-            <div className="otv-muted">{nativeModelCheck.reason}</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => openSettings('providers')}
-              >
-                {isZh ? '配置供应商密钥' : 'Configure API Key'}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setConfigOpen(true)}
-              >
-                {isZh ? '切换文本模型' : 'Switch Model'}
-              </Button>
-            </div>
           </div>
         )}
 
         <div className="otv-agent-composer-box">
           <textarea
-            ref={textareaRef}
             rows={2}
             value={input}
-            onChange={(e) => handleInputChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && (mentionOpen || slashOpen)) {
-                e.preventDefault();
-                setMentionOpen(false);
+            onChange={(e) => {
+              const val = e.target.value;
+              setInput(val);
+              if (val.endsWith('@')) {
+                setMentionOpen(true);
                 setSlashOpen(false);
-                return;
+              } else if (val === '/') {
+                setSlashOpen(true);
+                setMentionOpen(false);
               }
-              if (e.key === 'Enter' && !e.shiftKey) {
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void handleSend();
+                if (input.trim()) {
+                  void handleSendText(input);
+                }
               }
             }}
             placeholder={
               isZh
-                ? '输入 @ 引用节点，或指定模型完成任务...'
-                : 'Type @ to reference nodes or specify a model...'
+                ? '输入 @ 引用节点/人物/模型，/ 快捷指令，发送给导演 Agent...'
+                : 'Type @ for nodes/characters/models, / for commands...'
             }
           />
 
-          <div className="otv-agent-header-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)', flex: '1 1 0', minWidth: 0, overflow: 'hidden' }}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                style={{ display: 'none' }}
-                onChange={(e) => void handleUploadAttachment(e.target.files)}
-              />
-              <IconButton
+          <div className="otv-agent-composer-toolbar">
+            <div className="otv-agent-composer-left">
+              <Button variant="plain"
                 type="button"
-                variant="ghost"
-                size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
-                title={isZh ? '上传本地文件/剧本' : 'Upload file'}
-                aria-label={isZh ? '上传本地文件/剧本' : 'Upload file'}
-                icon={<Upload size={13} strokeWidth={1.7} aria-hidden="true" />}
-                onClick={() => fileInputRef.current?.click()}
-              />
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
-                title={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
-                aria-label={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
-                icon={<AtSign size={13} strokeWidth={1.7} aria-hidden="true" />}
+                className="otv-icon-action"
                 onClick={() => {
                   setMentionOpen((v) => !v);
                   setSlashOpen(false);
                 }}
-              />
-              <IconButton
+                title={isZh ? '引用 @节点 / @人物 / @模型' : 'Mention @'}
+              >
+                <AtSign size={13} />
+              </Button>
+              <Button variant="plain"
                 type="button"
-                variant="ghost"
-                size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
-                title={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
-                aria-label={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
-                icon={<Slash size={13} strokeWidth={1.7} aria-hidden="true" />}
+                className="otv-icon-action"
                 onClick={() => {
                   setSlashOpen((v) => !v);
                   setMentionOpen(false);
                 }}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                style={{ height: 25, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', minWidth: 0, maxWidth: 108, overflow: 'hidden' }}
-                onClick={() => setConfigOpen((v) => !v)}
-                title={`${activeAgentLabel} · ${activeModelLabel}`}
+                title={isZh ? '快捷指令 /' : 'Slash commands'}
               >
-                <span className="otv-tab-label">{activeAgentLabel}</span>
+                <Slash size={13} />
               </Button>
+              <AgentModelPicker
+                agentId={currentAgentId}
+                modelId={currentModelId}
+                reasoning={currentReasoning}
+                align="end"
+                compact
+                isZh={isZh}
+                onSelect={handleModelPickerSelect}
+              />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
-              <SelectDropdown
-                variant="ghost"
-                size="sm"
-                placement="top-end"
-                style={{ fontSize: 'var(--od-text-sm)' }}
-                value={execMode}
-                onValueChange={(val) => setExecMode(val as AgentExecutionMode)}
-                ariaLabel={isZh ? '执行模式' : 'Execution Mode'}
-                options={[
-                  { value: 'auto', label: isZh ? '自动' : 'Auto' },
-                  { value: 'plan', label: isZh ? '仅规划' : 'Plan' },
-                  { value: 'canvas-only', label: isZh ? '仅改画布' : 'Canvas Only' },
-                ]}
-              />
-
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                className="otv-btn-primary"
-                loading={sending}
-                disabled={!input.trim() || !activeProjectId}
-                icon={sending ? undefined : <Send size={12} aria-hidden="true" />}
-                onClick={() => void handleSend()}
+            <div className="otv-agent-composer-right">
+              <select
+                className="otv-composer-ctrl-select"
+                value={currentMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as AgentExecutionMode;
+                  if (activeProjectId && activeSession) {
+                    void updateAgentSession(activeProjectId, activeSession.id, { mode: nextMode });
+                  }
+                }}
+                title={isZh ? '执行策略' : 'Execution Mode'}
               >
-                <span>{isZh ? '发送' : 'Send'}</span>
+                <option value="auto">{isZh ? '自动' : 'Auto'}</option>
+                <option value="plan">{isZh ? '规划' : 'Plan'}</option>
+                <option value="canvas-only">{isZh ? '画布' : 'Canvas'}</option>
+              </select>
+
+              <Button variant="plain"
+                type="button"
+                className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
+                onClick={() => {
+                  const nextPerm: AgentPermissionMode =
+                    currentPermissionMode === 'on-request' ? 'auto' : 'on-request';
+                  if (activeProjectId && activeSession) {
+                    void updateAgentSession(activeProjectId, activeSession.id, {
+                      permissionMode: nextPerm,
+                    });
+                  }
+                }}
+                title={
+                  currentPermissionMode === 'on-request'
+                    ? isZh ? '关键写入前弹出确认' : 'Ask before edits'
+                    : isZh ? '自动授权工具执行' : 'Auto-approve tools'
+                }
+              >
+                <ShieldCheck size={11} />
+                <span>
+                  {currentPermissionMode === 'on-request'
+                    ? isZh ? '确认' : 'Ask'
+                    : isZh ? '直行' : 'Auto'}
+                </span>
               </Button>
+
+              {isRunning && !input.trim() ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
+                  title={isZh ? '停止当前执行' : 'Stop'}
+                >
+                  <Square size={12} />
+                  <span>{isZh ? '停止' : 'Stop'}</span>
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  className="otv-btn-primary"
+                  disabled={!input.trim()}
+                  onClick={() => void handleSendText(input)}
+                >
+                  <Send size={12} />
+                  <span>{isZh ? '发送' : 'Send'}</span>
+                </Button>
+              )}
             </div>
           </div>
         </div>
       </div>
+
+      <FilePreviewModal isZh={isZh} />
     </aside>
   );
 };

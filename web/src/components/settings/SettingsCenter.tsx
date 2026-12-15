@@ -30,6 +30,7 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
@@ -493,11 +494,7 @@ export function SettingsCenter() {
               </div>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-card-pad">
-                <UsageView />
-              </div>
-            </div>
+            <UsageView embedded />
           </div>
         </div>
       );
@@ -582,7 +579,13 @@ export function SettingsCenter() {
                   size="lg"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
-                  value={userSettings.defaultAgent?.agentId ?? 'opentv-native'}
+                  value={
+                    !userSettings.defaultAgent?.agentId ||
+                    userSettings.defaultAgent.agentId === 'builtin' ||
+                    userSettings.defaultAgent.agentId === 'native'
+                      ? 'opentv-native'
+                      : userSettings.defaultAgent.agentId
+                  }
                   ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
                   onValueChange={async (val) => {
                     await setDefaultAgent(val);
@@ -595,6 +598,7 @@ export function SettingsCenter() {
                     },
                     ...localAgents.map((a) => ({
                       value: a.id,
+                      disabled: !a.installed,
                       label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
                     })),
                   ]}
@@ -624,8 +628,16 @@ export function SettingsCenter() {
               </div>
 
               {modalityRows.map((row) => {
-                const list = modelsByModality[row.id];
-                const currentVal = userSettings.defaultModels?.[row.id] ?? list[0]?.id ?? '';
+                const list = [...modelsByModality[row.id]].sort(
+                  (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+                );
+                const availableList = list.filter(isModelAvailable);
+                const savedVal = userSettings.defaultModels?.[row.id];
+                const savedModel = savedVal ? list.find((m) => m.id === savedVal) : undefined;
+                const savedUnavailable = Boolean(savedModel && !isModelAvailable(savedModel));
+                const currentVal = savedUnavailable
+                  ? ''
+                  : savedVal || (availableList[0]?.id ?? '');
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -637,18 +649,43 @@ export function SettingsCenter() {
                       placement="bottom-end"
                       style={{ minWidth: 200, maxWidth: 260 }}
                       value={currentVal}
+                      placeholder={
+                        savedUnavailable
+                          ? isZh
+                            ? '当前默认不可用，请重新选择'
+                            : 'Default unavailable — select one'
+                          : isZh
+                            ? '暂无可用模型'
+                            : 'No available models'
+                      }
+                      testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
-                        await setDefaultModel(row.id, val);
-                        pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        const saved = await setDefaultModel(row.id, val);
+                        if (saved) {
+                          pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        }
                       }}
                       options={
                         list.length === 0
-                          ? [{ value: currentVal, label: currentVal || '—' }]
-                          : list.map((m) => ({
-                              value: m.id,
-                              label: `${m.name} (${m.providerId})`,
-                            }))
+                          ? [{ value: currentVal, label: currentVal || '—', disabled: !currentVal }]
+                          : list.map((m) => {
+                              const available = isModelAvailable(m);
+                              const unavailableTag = !available
+                                ? isZh
+                                  ? m.disabledReason
+                                    ? ` · 不可用（${m.disabledReason}）`
+                                    : ' · 不可用'
+                                  : m.disabledReason
+                                    ? ` · Unavailable (${m.disabledReason})`
+                                    : ' · Unavailable'
+                                : '';
+                              return {
+                                value: m.id,
+                                disabled: !available,
+                                label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
+                              };
+                            })
                       }
                     />
                   </div>
@@ -663,7 +700,7 @@ export function SettingsCenter() {
     if (section === 'mcp') {
       const clients = mcpConfig?.clients ?? [];
       const selectedClient = clients.find((c) => c.id === activeMcpClient) ?? clients[0];
-      const mcpToolCount = mcpConfig?.tools?.length ?? 28;
+      const mcpToolCount = mcpConfig?.tools?.length;
 
       return (
         <div className="otv-sc-page">
@@ -674,8 +711,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenTV 的 ${mcpToolCount} 个 Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount} Headless MCP tools.`}
+                  ? `将 OpenTV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 

@@ -13,6 +13,7 @@ test('standalone migrates each legacy preference once using the product schema',
   });
   const { schemaVersion, legacyKeys } = manifest.od.storage;
   assert.deepEqual(legacyKeys.map(({ key }) => key), [
+    'canvasMinimapVisible', 'agent.favorites.v1', 'agent.memory.v1',
     'theme', 'locale', 'userPresets', 'canvasInputMode', 'canvasScrollbarMode',
   ]);
   for (const { key, legacy } of legacyKeys) {

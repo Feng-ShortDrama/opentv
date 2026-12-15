@@ -2,6 +2,7 @@
   "extends": "../../web/tsconfig.json",
   "compilerOptions": {
     "target": "ES2024",
+    "types": ["vite/client", "node"],
     "paths": {
       "@shared/*": ["../../shared/*"],
       "@/*": ["../../web/src/*"],

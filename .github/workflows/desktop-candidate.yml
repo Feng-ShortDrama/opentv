@@ -66,7 +66,7 @@ jobs:
         with:
           msystem: UCRT64
           install: >-
-            make diffutils tar gzip xz curl perl
+            make diffutils patch tar gzip xz curl perl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
       - name: Build Windows media tools
         if: runner.os == 'Windows'

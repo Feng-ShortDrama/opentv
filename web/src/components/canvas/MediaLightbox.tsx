@@ -2,9 +2,11 @@ import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
+import { useI18n } from '@/store/useAppStore';
 import type { MediaPreviewPayload } from '@/utils/nodeVisuals';
 
 export const MediaLightbox: React.FC = () => {
+  const t = useI18n();
   const [payload, setPayload] = useState<MediaPreviewPayload | null>(null);
 
   useEffect(() => {
@@ -69,7 +71,7 @@ export const MediaLightbox: React.FC = () => {
               variant="ghost"
               size="sm"
               onClick={() => setPayload(null)}
-              aria-label="Close preview"
+              aria-label={t.app.close}
               icon={<X size={16} aria-hidden="true" />}
             />
           </div>

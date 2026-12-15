@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { use } from "react";
+import { PortalContainer } from "../../productRoot";
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -8,13 +10,68 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
+import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
+import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useProjectActions } from './ProjectActions';
+
+// Private builds can provide a count without exposing a GitHub token.
+const starSnapshot = import.meta.env.VITE_OPENTV_GITHUB_STARS;
+const compactStars = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+let starRequest: { expires: number; count: Promise<number | undefined> } | undefined;
+
+function getGitHubStars() {
+  if (starRequest && starRequest.expires > Date.now()) return starRequest.count;
+  const count = fetch('https://api.github.com/repos/nexu-io/opentv', {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    signal: AbortSignal.timeout(5000),
+  }).then(async (res) => {
+    if (!res.ok) return;
+    const { stargazers_count: stars } = await res.json();
+    return Number.isSafeInteger(stars) && stars >= 0 ? Number(stars) : undefined;
+  }).catch(() => undefined);
+  starRequest = { expires: Date.now() + 10 * 60_000, count };
+  return count;
+}
+
+function GitHubStarLink() {
+  const mounted = use(PortalContainer) !== undefined;
+  const locale = useAppStore((s) => s.locale);
+  const [stars, setStars] = useState<number | undefined>(
+    /^\d+$/.test(starSnapshot) ? Number(starSnapshot) : undefined,
+  );
+  useEffect(() => {
+    if (mounted) return;
+    let active = true;
+    void getGitHubStars().then(count => {
+      if (active && count !== undefined) setStars(count);
+    });
+    return () => { active = false; };
+  }, [mounted]);
+
+  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenTV 点 Star' : 'Star OpenTV on GitHub';
+  const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
+  return (
+    <a
+      className={buttonClasses('ghost', buttonSizes.md, 'otv-github-stars')}
+      data-odui-component="link-button"
+      href="https://github.com/nexu-io/opentv"
+      target="_blank"
+      rel="noopener noreferrer"
+      title={label}
+      aria-label={label}
+    >
+      <GitHubIcon size={18} aria-hidden="true" />
+      {stars !== undefined && compactStars.format(stars)}
+    </a>
+  );
+}
 
 interface DesktopHint {
   platform?: 'darwin' | 'win32' | 'linux';
@@ -28,17 +85,13 @@ export function ProjectTabBar() {
 
   const showAnnouncement = useAppStore((s) => !s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
-  const isHome = location.pathname === '/';
+  const homeTab = pathToHomeTab(location.pathname);
+  const isHome = homeTab === 'home';
 
-  const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
+  const { projects, navigateToProject, busy, handleQuickNew } = useProjectActions();
   const openProjectIds = useAppStore((s) => s.openProjectIds);
-
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
-  const createProject = useAppStore((s) => s.createProject);
   const openModal = useAppStore((s) => s.openModal);
-
-  const [creating, setCreating] = useState(false);
 
   const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
@@ -52,29 +105,6 @@ export function ProjectTabBar() {
       : { paddingLeft: desktop?.insetLeft ?? 76 }
     : undefined;
 
-  const navigateToProject = (projectId: string, canvasId?: string | null) => {
-    const proj = projects.find((p) => p.id === projectId);
-    const targetCanvas = canvasId ?? proj?.activeCanvasId ?? proj?.canvases?.[0]?.id;
-    void navigate(buildWorkspacePath(projectId, 'canvas', targetCanvas));
-  };
-
-  const handleQuickNew = async () => {
-    if (creating) return;
-    setCreating(true);
-    try {
-      const num = projects.length + 1;
-      const created = await createProject({
-        name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
-        kind: 'short-drama',
-        aspectRatio: '9:16',
-      });
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-    } finally {
-      setCreating(false);
-    }
-  };
-
   const handleCloseTab = (pid: string) => {
     const result = closeProjectTab(pid);
     if (!result.wasActive) return;
@@ -85,29 +115,51 @@ export function ProjectTabBar() {
     }
   };
 
+  // Keep space for window controls when the desktop title bar has no announcement.
+  const sidebarOnly = homeTab && !isHome && (!isElectron || showAnnouncement)
+    && !projects.some(project => openProjectIds.includes(project.id));
+
   const tabBar = (
     <header
-      className="otv-row1"
-      style={showAnnouncement ? undefined : windowInsets}
+      className={homeTab ? 'otv-row1 otv-row1-with-sidebar' : 'otv-row1'}
+      data-sidebar-only={sidebarOnly || undefined}
+      style={showAnnouncement ? undefined : { paddingRight: windowInsets?.paddingRight }}
       data-testid="project-tab-bar"
     >
       <div className="otv-row1-left">
-        {isHome ? (
-          <span className="otv-wordmark">OpenTV</span>
-        ) : (
-          <>
+        <div
+          className="otv-row1-start"
+          style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
+        >
+          {homeTab ? (
+            <>
+              <span className="otv-wordmark">OpenTV</span>
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="md"
+                disabled={busy}
+                onClick={() => void handleQuickNew()}
+                aria-label={t.app.newProject}
+                icon={<Plus size={18} aria-hidden="true" />}
+                data-testid="new-canvas-card"
+              />
+            </>
+          ) : (
             <IconButton
               type="button"
               variant="ghost"
               size="md"
               onClick={() => void navigate('/')}
-              title={t.app.home}
-              aria-label={t.app.home}
+              title={t.app.backToCreate}
+              aria-label={t.app.backToCreate}
               icon={<Home size={14} strokeWidth={1.7} aria-hidden="true" />}
               data-testid="tab-home-btn"
             />
-            <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
-          </>
+          )}
+        </div>
+        {!homeTab && (
+          <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
         )}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
@@ -131,7 +183,7 @@ export function ProjectTabBar() {
                   type="button"
                   variant="plain"
                   className="otv-tab-close"
-                  aria-label={`Close ${proj.name}`}
+                  aria-label={`${t.app.close} ${proj.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleCloseTab(pid);
@@ -144,12 +196,12 @@ export function ProjectTabBar() {
           })}
         </div>
 
-        {!isHome && (
+        {!homeTab && (
           <IconButton
             type="button"
             variant="ghost"
             size="md"
-            disabled={creating}
+            disabled={busy}
             onClick={() => void handleQuickNew()}
             title={t.app.newProject}
             aria-label={t.app.newProject}
@@ -160,8 +212,9 @@ export function ProjectTabBar() {
       </div>
 
       <div className="otv-row1-right">
+        {!homeTab && (
         <ProjectSwitcher
-          creating={creating}
+          creating={busy}
           handleQuickNew={handleQuickNew}
           navigateToProject={navigateToProject}
           trigger={
@@ -176,16 +229,22 @@ export function ProjectTabBar() {
             />
           }
         />
+        )}
+        {isHome && <GitHubStarLink />}
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={() => openModal('settings', 'feedback')}
-          icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
-        >
-          <span>{t.app.feedback}</span>
-        </Button>
+        {parsedWorkspace && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            onClick={() => openModal('settings', 'feedback')}
+            title={t.app.feedback}
+            aria-label={t.app.feedback}
+            icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
+          >
+            <span className="otv-row1-btn-label">{t.app.feedback}</span>
+          </Button>
+        )}
       </div>
     </header>
   );

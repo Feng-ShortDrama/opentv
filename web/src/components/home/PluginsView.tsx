@@ -1,186 +1,217 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  ArrowRight,
-  Bot,
+  Box,
   Check,
-  Copy,
+  Clapperboard,
+  FileArchive,
   FileText,
+  FolderOpen,
   FolderSync,
   Globe,
-  Plug,
-  RefreshCw,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
-import { Link } from 'react-router';
-import { homeTabToPath } from '../../router/paths';
+import { Button } from 'open-design-ui/button';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import './plugins-view.css';
 
-const BUILT_IN_SKILLS = [
+interface BuiltInSkillItem {
+  id: string;
+  icon: typeof Sparkles;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  promptZh: string;
+  promptEn: string;
+}
+
+const BUILT_IN_SKILLS: BuiltInSkillItem[] = [
   {
     id: 'opentv-director',
-    name: 'opentv-director',
-    titleZh: 'OpenTV 无限画布导演技能',
-    titleEn: 'OpenTV Canvas Director Skill',
-    descZh: '将自然语言创意直接转化为画布节点工作流（文本 -> 分镜 -> 关键帧 -> 视频 -> 配音 -> FFmpeg 合成）。',
-    descEn: 'Convert natural language ideas into wired canvas DAG workflows and run generation via MCP.',
+    icon: Wand2,
+    titleZh: '无限画布导演',
+    titleEn: 'Canvas Director',
+    descZh: '把自然语言创意拆解并编排为完整画布工作流（脚本 → 关键帧 → 视频 → 配音 → 合成）。',
+    descEn: 'Turn natural-language ideas into wired canvas workflows from script and keyframes to final cut.',
+    promptZh: '使用 OpenTV 的 opentv-director 技能，帮我把这段创意搭成一条可运行的画布工作流：',
+    promptEn: 'Use the OpenTV opentv-director skill to turn this idea into a runnable canvas workflow:',
   },
   {
     id: 'opentv-short-drama',
-    name: 'opentv-short-drama',
-    titleZh: '9:16 竖屏短剧全流程技能',
-    titleEn: '9:16 Vertical Short Drama Playbook',
-    descZh: '3秒黄金钩子开场、角色一致性、H3/HappyWan 低成本生视频与竖屏字幕安全区排版。',
-    descEn: 'End-to-end vertical short drama pipeline with 3s viral hooks, H3/HappyWan clips, and FFmpeg merge.',
+    icon: Clapperboard,
+    titleZh: '9:16 竖屏短剧',
+    titleEn: '9:16 Vertical Short Drama',
+    descZh: '3 秒黄金钩子开场、角色一致性、低成本视频生成与竖屏字幕安全区排版。',
+    descEn: 'Vertical short drama pipeline with 3s hooks, character lock, low-cost video clips, and FFmpeg merge.',
+    promptZh: '使用 OpenTV 的 opentv-short-drama 技能，帮我规划一部 9:16 竖屏短剧的分镜与画布：',
+    promptEn: 'Use the OpenTV opentv-short-drama skill to plan a 9:16 vertical short drama storyboard and canvas:',
   },
   {
     id: 'opentv-comic-drama',
-    name: 'opentv-comic-drama',
-    titleZh: '国风/二次元漫剧制作技能',
-    titleEn: 'Motion Comic Production Playbook',
-    descZh: '小说/脚本拆解 -> Nano Banana 3 / GPT Image 2.6 定妆与条漫帧 -> 动效视频与旁白成片。',
-    descEn: 'Novel-to-comic pipeline using Nano Banana 3 character sheets, dynamic panels, and voiceover.',
+    icon: Sparkles,
+    titleZh: '国风 / 二次元漫剧',
+    titleEn: 'Motion Comic Playbook',
+    descZh: '小说或脚本拆解、角色定妆表、条漫分镜帧与动态视频旁白成片。',
+    descEn: 'Novel-to-comic pipeline covering character sheets, dynamic comic panels, motion clips, and voiceover.',
+    promptZh: '使用 OpenTV 的 opentv-comic-drama 技能，帮我把这段故事做成角色定妆与漫剧分镜画布：',
+    promptEn: 'Use the OpenTV opentv-comic-drama skill to build character sheets and a motion comic canvas for this story:',
+  },
+  {
+    id: 'opentv-3d-sculta',
+    icon: Box,
+    titleZh: '3D 场景预演（Sculta）',
+    titleEn: '3D Scene Blocking (Sculta)',
+    descZh: '参数化搭建 3D 场景与道具，输出多视角参考图对齐后续生图与生视频构图。',
+    descEn: 'Parametrically block 3D scenes and props, then render multi-view references for consistent image/video shots.',
+    promptZh: '使用 OpenTV 的 opentv-3d-sculta 技能，帮我搭建一个 3D 预演场景并输出多视角参考图：',
+    promptEn: 'Use the OpenTV opentv-3d-sculta skill to build a 3D blocking scene and render multi-view references:',
   },
 ];
 
-const WORKSPACE_PLUGINS = [
-  {
-    id: 'local-folder-sync',
-    icon: FolderSync,
-    status: 'active' as const,
-    titleZh: '本地文件夹双向同步 & 项目包',
-    titleEn: 'Local Folder Sync & .opentv.zip',
-    descZh: '挂载任意本地目录并通过 fs.watch 实时双向同步画布 JSON、素材与会话，支持单文件 .opentv.zip 打包迁移。',
-    descEn: 'Mount any local folder with live fs.watch canvas/asset sync and portable .opentv.zip archives.',
-  },
+const UPCOMING_IMPORTERS = [
   {
     id: 'feishu-doc-importer',
     icon: FileText,
-    status: 'upcoming' as const,
-    titleZh: '飞书文档剧本导入插件',
-    titleEn: 'Feishu / Lark Doc Script Plugin',
-    descZh: '双模式（lark-cli / OpenAPI）直读飞书云文档剧本与角色设定集，粘贴链接一键拆成短漫剧工作流。',
-    descEn: 'Read scripts & story bibles directly from Feishu/Lark Docs and turn them into shot workflows.',
+    titleZh: '飞书文档剧本导入',
+    titleEn: 'Feishu / Lark Doc Importer',
   },
   {
     id: 'web-markdown-importer',
     icon: Globe,
-    status: 'upcoming' as const,
-    titleZh: '通用网页 & Markdown 剧本导入',
+    titleZh: '网页 & Markdown 剧本导入',
     titleEn: 'Web & Markdown Importer',
-    descZh: '导入本地 Markdown、小说大纲或公开网页内容，自动提取角色/场景实体并生成分镜画布。',
-    descEn: 'Import Markdown, outlines, or web articles to extract entities and seed storyboard canvases.',
   },
 ];
 
 export function PluginsView() {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
-  const mcpConfig = useAppStore((s) => s.mcpConfig);
-  const refreshAgents = useAppStore((s) => s.refreshAgents);
-  const refreshMcpConfig = useAppStore((s) => s.refreshMcpConfig);
   const openModal = useAppStore((s) => s.openModal);
+  const importProjectZip = useAppStore((s) => s.importProjectZip);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const schedule = useScopedTimeout();
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [importingZip, setImportingZip] = useState(false);
 
-  const copyText = async (id: string, text: string) => {
+  const copyPrompt = async (id: string, text: string) => {
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', 'true');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
       setCopiedId(id);
       schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
-    } catch {
-      // ignore
+    } else {
+      pushToast(
+        isZh ? '自动复制失败，请手动复制' : 'Clipboard unavailable — please copy manually',
+        'error',
+      );
     }
   };
 
-  const toolCount = mcpConfig?.tools?.length ?? 28;
-  const hostCount = mcpConfig?.clients?.length ?? 8;
+  const handleZipImport = async (file: File | undefined) => {
+    if (!file || importingZip) return;
+    setImportingZip(true);
+    try {
+      const imported = await importProjectZip(file);
+      pushToast(isZh ? '项目包导入成功' : 'Project imported', 'success');
+      const cid =
+        useAppStore.getState().activeCanvasId ??
+        imported.activeCanvasId ??
+        imported.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
+    } finally {
+      setImportingZip(false);
+    }
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }} data-testid="plugins-view">
-      <div className="otv-page-header">
-        <div>
-          <h1 className="otv-page-title">{t.plugins.title}</h1>
-          <div className="otv-page-subtitle">{t.plugins.subtitle}</div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            icon={<RefreshCw size={14} aria-hidden="true" />}
-            onClick={() => {
-              void refreshAgents();
-              void refreshMcpConfig();
-            }}
-          >
-            <span>{t.app.refresh}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            icon={<Bot size={14} aria-hidden="true" />}
-            onClick={() => openModal('settings', 'agents')}
-          >
-            <span>{t.settings.creativeAgent}</span>
-          </Button>
-        </div>
+    <div className="otv-plugins-page" data-testid="plugins-view">
+      {/* Minimal Header */}
+      <div className="otv-plugins-header">
+        <h1 className="otv-page-title">{t.plugins.title}</h1>
+        <div className="otv-page-subtitle">{t.plugins.subtitle}</div>
       </div>
 
-      {/* Dedicated MCP Hub Cross-Link Banner */}
-      <section className="otv-card otv-card-pad" style={{ gap: 12 }}>
-        <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <Plug size={18} className="otv-accent-text" />
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>
-                {isZh ? 'MCP 无头接入中心已独立升级' : 'Dedicated Headless MCP Hub'}
-              </div>
-              <div className="otv-subtle" style={{ fontSize: 12, marginTop: 2 }}>
-                {isZh
-                  ? `含 ${toolCount} 个 Headless MCP 工具全景、${hostCount} 个外部 Agent 宿主一键写入与实时握手自检。`
-                  : `Explore all ${toolCount} headless MCP tools, ${hostCount} agent host configs, and real-time handshake checks.`}
-              </div>
-            </div>
-          </div>
-          <Link
-            to={homeTabToPath('mcp')}
-            data-odui-component="button"
-            className={buttonClasses('primary', buttonSizes.lg)}
-            data-testid="goto-mcp-hub"
-          >
-            <span>{isZh ? '前往 MCP 页面' : 'Open MCP Hub'}</span>
-            <ArrowRight size={14} aria-hidden="true" />
-          </Link>
+      {/* Built-in Creative Skills (all 4 real bundled skills) */}
+      <section className="otv-plugins-section">
+        <div className="otv-plugins-section-head">
+          <h2 className="otv-plugins-section-title">{t.plugins.builtInSkills}</h2>
+          <span className="otv-plugins-section-hint">
+            {isZh
+              ? '已内置，连接 MCP 后自动同步到外部 Agent'
+              : 'Bundled — auto-synced when connected via MCP'}
+          </span>
         </div>
-      </section>
 
-      {/* Workspace & Document Plugins */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
-          {isZh ? '外部文档与工作区插件' : 'Workspace & Document Plugins'}
-        </h2>
-        <div className="otv-grid-3">
-          {WORKSPACE_PLUGINS.map((plugin) => {
-            const Icon = plugin.icon;
-            const isActive = plugin.status === 'active';
+        <div className="otv-grid-2">
+          {BUILT_IN_SKILLS.map((skill) => {
+            const Icon = skill.icon;
+            const promptText = isZh ? skill.promptZh : skill.promptEn;
             return (
-              <div key={plugin.id} className="otv-card otv-card-pad" style={{ gap: 8 }}>
-                <div className="otv-form-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <Icon size={15} className="otv-accent-text" />
-                    <strong style={{ fontSize: 13 }}>{isZh ? plugin.titleZh : plugin.titleEn}</strong>
+              <div key={skill.id} className="otv-card otv-plugins-skill-card">
+                <div className="otv-plugins-skill-body">
+                  <div className="otv-plugins-skill-head">
+                    <Icon size={15} className="otv-accent-text" aria-hidden="true" />
+                    <strong className="otv-plugins-skill-title">
+                      {isZh ? skill.titleZh : skill.titleEn}
+                    </strong>
                   </div>
-                  <span className={`otv-badge ${isActive ? 'otv-badge-success' : ''}`}>
-                    {isActive ? (isZh ? '已启用' : 'Active') : isZh ? '即将上线' : 'Planned'}
-                  </span>
+                  <div className="otv-plugins-skill-desc">
+                    {isZh ? skill.descZh : skill.descEn}
+                  </div>
                 </div>
-                <div className="otv-muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
-                  {isZh ? plugin.descZh : plugin.descEn}
+
+                <div className="otv-plugins-skill-footer">
+                  <span className="otv-plugins-skill-slug">{skill.id}</span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={copiedId === skill.id ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
+                    onClick={() => void copyPrompt(skill.id, promptText)}
+                  >
+                    <span>
+                      {copiedId === skill.id
+                        ? t.app.copied
+                        : isZh
+                          ? '复制调用指令'
+                          : 'Copy Prompt'}
+                    </span>
+                  </Button>
                 </div>
               </div>
             );
@@ -188,37 +219,79 @@ export function PluginsView() {
         </div>
       </section>
 
-      {/* Built-in Skills */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>{t.plugins.builtInSkills}</h2>
-        <div className="otv-grid-3">
-          {BUILT_IN_SKILLS.map((skill) => {
-            const uri = `opentv://skills/${skill.id.replace('opentv-', '')}`;
-            return (
-              <div key={skill.id} className="otv-card otv-card-pad" style={{ gap: 8 }}>
-                <div className="otv-form-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Sparkles size={15} className="otv-accent-text" />
-                    <strong style={{ fontSize: 13 }}>{isZh ? skill.titleZh : skill.titleEn}</strong>
-                  </div>
-                  <span className="otv-badge otv-badge-accent">SKILL.md</span>
-                </div>
-                <div className="otv-muted" style={{ fontSize: 12, lineHeight: 1.55 }}>
-                  {isZh ? skill.descZh : skill.descEn}
-                </div>
-                <div className="otv-form-row" style={{ marginTop: 2 }}>
-                  <code style={{ fontSize: 11, color: 'var(--otv-text-subtle)' }}>{uri}</code>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    icon={copiedId === uri ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                    onClick={() => void copyText(uri, uri)}
-                  >
-                    <span>{copiedId === uri ? t.app.copied : t.app.copy}</span>
-                  </Button>
-                </div>
+      {/* Actionable Workspace Extension + Subtle Upcoming Strip */}
+      <section className="otv-plugins-section">
+        <h2 className="otv-plugins-section-title">
+          {isZh ? '工作区与导入扩展' : 'Workspace & Importers'}
+        </h2>
+
+        <div className="otv-card otv-plugins-ext-card">
+          <div className="otv-plugins-ext-main">
+            <FolderSync size={17} className="otv-accent-text otv-plugins-ext-icon" aria-hidden="true" />
+            <div className="otv-plugins-ext-body">
+              <div className="otv-plugins-ext-title-row">
+                <strong className="otv-plugins-ext-title">
+                  {isZh ? '本地文件夹同步 & .opentv.zip' : 'Local Folder Sync & .opentv.zip'}
+                </strong>
+                <span className="otv-badge otv-badge-success">
+                  {isZh ? '已启用' : 'Active'}
+                </span>
               </div>
+              <div className="otv-plugins-ext-desc">
+                {isZh
+                  ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opentv.zip 项目包。'
+                  : 'Mount any local folder for live canvas/asset sync, or import a portable .opentv.zip archive.'}
+              </div>
+            </div>
+          </div>
+
+          <div className="otv-plugins-ext-actions">
+            <Button
+              type="button"
+              variant="primary"
+              size="lg"
+              icon={<FolderOpen size={14} aria-hidden="true" />}
+              onClick={() => openModal('link-folder')}
+              data-testid="plugins-link-folder-btn"
+            >
+              <span>{t.home.linkFolder}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              loading={importingZip}
+              icon={importingZip ? undefined : <FileArchive size={14} aria-hidden="true" />}
+              onClick={() => zipInputRef.current?.click()}
+              data-testid="plugins-import-zip-btn"
+            >
+              <span>{t.home.importZip}</span>
+            </Button>
+            <input
+              ref={zipInputRef}
+              type="file"
+              accept=".zip,.opentv.zip"
+              hidden
+              onChange={(e) => {
+                void handleZipImport(e.currentTarget.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="otv-plugins-upcoming">
+          <span className="otv-plugins-upcoming-label">
+            {isZh ? '即将支持' : 'Coming soon'}
+          </span>
+          {UPCOMING_IMPORTERS.map((item, idx) => {
+            const Icon = item.icon;
+            return (
+              <span key={item.id} className="otv-plugins-upcoming-item">
+                {idx > 0 && <span className="otv-plugins-upcoming-dot" aria-hidden="true" />}
+                <Icon size={12} aria-hidden="true" />
+                <span>{isZh ? item.titleZh : item.titleEn}</span>
+              </span>
             );
           })}
         </div>
