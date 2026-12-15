@@ -37,6 +37,7 @@ import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/h
 import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
 import {
   clearRuntimeStateIfOwned,
+  DEFAULT_OPENTV_PORT,
   resolveRuntimeStatePath,
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
@@ -192,7 +193,7 @@ export async function createServer(
 
   const host = options.host ?? '127.0.0.1';
   const configuredPort =
-    options.port ?? Number(process.env.OPENTV_PORT || process.env.PORT || 41730);
+    options.port ?? Number(process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT);
   const webDistDir = path.resolve(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
@@ -225,7 +226,7 @@ export async function createServer(
     createWorkflowProviderAdapter(providers),
   );
 
-  let currentBaseUrl = `http://${host}:${configuredPort || 41730}`;
+  let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();

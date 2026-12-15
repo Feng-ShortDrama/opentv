@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import type {
@@ -11,6 +12,7 @@ import type {
 import {
   buildAssetUrl,
   ProjectStore,
+  readJsonFile,
   sanitizeFilename,
   writeJsonAtomic,
 } from './store.ts';
@@ -25,11 +27,37 @@ function isSafeArchiveRelativePath(rel: string): boolean {
   return parts.every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
+type ArchivedProject = Omit<ProjectMetadata, 'rootDir'> & { rootDir?: string };
+
+// Tool summaries can contain truncated, stringified JSON. Scrub strings as
+// well as structured fields, without treating API URLs as filesystem paths.
+function archiveJson(value: unknown, projectRoot: string): string {
+  const roots = [projectRoot, os.homedir()]
+    .filter((dir) => dir !== path.parse(dir).root)
+    .flatMap((dir) => dir.includes('\\') ? [dir, JSON.stringify(dir).slice(1, -1)] : [dir]);
+  return JSON.stringify(value, (key, field) => {
+    if (key === 'rootDir') return undefined;
+    if (typeof field !== 'string') return field;
+    if (/^(?:\/api\/|https?:\/\/)\S*$/i.test(field)) return field;
+    if (/(?:path|dir|file|url)$/i.test(key) && path.win32.isAbsolute(field)) return '[local]';
+
+    let text = field;
+    for (const root of roots) text = text.replaceAll(root, '[local]');
+    // Also cover stale paths from another machine, external imports and
+    // diagnostics, including Windows paths in a project exported on Unix.
+    return text.replace(
+      /(^|[\s"'(=:\x60])(?:file:\/\/|[a-z]:[\\/]|\\\\|\/(?!api\/|\/)(?=[^/\s"']+\/))[^\s"'<>\x60]*/gi,
+      '$1[local]',
+    );
+  }, 2);
+}
+
 async function addDirectoryToZip(
   zipFolder: JSZip,
-  absDir: string,
+  projectRoot: string,
   relPrefix: string,
 ): Promise<void> {
+  const absDir = path.join(projectRoot, relPrefix);
   if (!existsSync(absDir)) return;
   const entries = await readdir(absDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -37,12 +65,16 @@ async function addDirectoryToZip(
       continue;
     }
     const full = path.join(absDir, entry.name);
-    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const rel = `${relPrefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      await addDirectoryToZip(zipFolder, full, rel);
+      await addDirectoryToZip(zipFolder, projectRoot, rel);
     } else if (entry.isFile()) {
-      const content = await readFile(full);
-      zipFolder.file(rel, content);
+      if (rel.startsWith('assets/')) {
+        zipFolder.file(rel, await readFile(full));
+      } else if (rel.endsWith('.json')) {
+        const doc = await readJsonFile(full);
+        zipFolder.file(rel, archiveJson(doc, projectRoot));
+      }
     }
   }
 }
@@ -60,16 +92,17 @@ export async function exportProjectZip(
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;
 
-  rootFolder.file('project.json', JSON.stringify(project, null, 2));
+  rootFolder.file('project.json', archiveJson(project, project.rootDir));
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   if (existsSync(assetsIndexPath)) {
-    rootFolder.file('assets-index.json', await readFile(assetsIndexPath));
+    const index = await readJsonFile(assetsIndexPath);
+    rootFolder.file('assets-index.json', archiveJson(index, project.rootDir));
   }
 
-  await addDirectoryToZip(rootFolder, path.join(project.rootDir, 'canvases'), 'canvases');
-  await addDirectoryToZip(rootFolder, path.join(project.rootDir, 'assets'), 'assets');
-  await addDirectoryToZip(rootFolder, path.join(project.rootDir, 'sessions'), 'sessions');
+  for (const directory of ['canvases', 'assets', 'sessions']) {
+    await addDirectoryToZip(rootFolder, project.rootDir, directory);
+  }
 
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
@@ -139,7 +172,7 @@ export async function importProjectZip(
     throw new Error('Invalid OpenTV archive: missing project.json');
   }
 
-  const parsedMeta = JSON.parse(projectJsonBuf.toString('utf8')) as ProjectMetadata;
+  const parsedMeta = JSON.parse(projectJsonBuf.toString('utf8')) as ArchivedProject;
   await store.ensureRoot();
 
   const existingCollision = parsedMeta.id
