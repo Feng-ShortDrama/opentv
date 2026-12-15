@@ -1,0 +1,65 @@
+import { compatibleMediaFallback } from './compatible-provider.ts';
+import { isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
+import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
+import { normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
+import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
+
+export function missingAccountModelMessage(modality: ModelModality | 'specialized', zh: boolean): string {
+  if (modality === 'specialized') {
+    return zh
+      ? '当前 OpenDesign 账号没有与此模式匹配的模型。可以换一个可用模型，或在设置里配置自带 Key。'
+      : 'No OpenDesign model matches this mode. Switch to an available model or configure your own API key in Settings.';
+  }
+  const label = { text: '文本', image: '图片', video: '视频', audio: '音频' }[modality];
+  return zh
+    ? `当前 OpenDesign 账号没有可用的${label}模型。可以换一个可用模型，或在设置里配置自带 Key。`
+    : `Your OpenDesign account has no available ${modality} models. Switch to an available model or configure your own API key in Settings.`;
+}
+
+// Plain text and manually authored shots don't need inference. Leave other providers' pins alone.
+export function accountModality(type: NodeType, data: Partial<CanvasNodeData>): ModelModality | undefined {
+  if (type === 'editor' || type === 'stage3d') return;
+  if (type === 'text' && !data.model && data.mode !== 'llm') return;
+  if (type === 'script' && data.mode === 'manual' && data.scriptShots?.length) return;
+  if (data.providerId && !['atlascloud', 'opendesign-account'].includes(data.providerId)) return;
+  if (/^(local\/|fal:|wavespeed:)/.test(data.model ?? '')) return;
+  return type === 'script' || type === 'director' ? 'text' : type;
+}
+
+export function accountCandidates(models: ModelDescriptor[], modality: ModelModality) {
+  return models.filter(m => m.providerKind === 'opendesign-account' && m.modality === modality && isModelAvailable(m));
+}
+
+export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[]) {
+  return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates);
+}
+
+function isSpecializedMode(mode: string): boolean {
+  const videoMode = normalizeVideoMode(mode);
+  return videoMode === 'lipsync' || videoMode === 'upscale' || videoMode === 'video-extend' ||
+    normalizeImageMode(mode) === 'upscale';
+}
+
+export function requiresSpecializedModel(data: Partial<CanvasNodeData>): boolean {
+  if (data.mode && isSpecializedMode(data.mode)) return true;
+  const preset = data.model && findCuratedModel(data.model);
+  if (!preset) return false;
+  // The image upscaler also advertises image-to-image as its input format.
+  if (preset.categories.includes('IMAGE-UPSCALE')) return true;
+  const modes = preset.supportedModes;
+  return Boolean(modes?.length && modes.every(isSpecializedMode));
+}
+
+export function missingAccountRequirement(
+  modality: ModelModality,
+  data: Partial<CanvasNodeData>,
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+) {
+  const candidates = accountCandidates(models, modality);
+  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates)) {
+    return 'specialized';
+  }
+  if (candidates.length || compatibleMediaFallback(providers, modality, data.model, data.providerId)) return;
+  return modality;
+}

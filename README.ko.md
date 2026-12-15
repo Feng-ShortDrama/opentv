@@ -8,8 +8,8 @@
 
 <p align="center">
   <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.18+"></a>
-  <a href="LICENSE"><img src="docs/assets/readme/badges/license.svg" alt="Apache 2.0 license"></a>
-  <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.svg" alt="Built by OpenDesign"></a>
+  <a href="LICENSE"><img src="docs/assets/readme/badges/license.ko.svg" alt="Apache 2.0 라이선스"></a>
+  <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.ko.svg" alt="OpenDesign 제작"></a>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 
 OpenTV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
-- 🚀 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **28개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
+- 🚀 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **35개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
 - 🎬 **원클릭 리믹스 워크플로우.** 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
 - 💰 **드라마 한 편으로 글로벌 수익화: 제작 → 다국어 현지화 → 글로벌 배포.** **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
@@ -70,10 +70,11 @@ OpenTV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이버펑�
 
 ### 3. 기본 제공 프로덕션 Skill
 
-[`skills/`](skills/)에 포함되어 있으며 MCP Resources로도 노출됩니다:
+[`skills/`](skills/)에 포함되어 있으며 5개 MCP Resources(실시간 캔버스 상태 `opentv://project/current/canvas` 포함)로도 노출됩니다:
 - **`opentv-director`** (`opentv://skills/director`): 무한 캔버스 DAG 설계, 캐릭터 일관성 잠금, 멀티 테이크 관리.
 - **`opentv-short-drama`** (`opentv://skills/short-drama`): 9:16 세로형 숏드라마 3초 후킹 구성과 1/10 비용 모델 라우팅.
 - **`opentv-comic-drama`** (`opentv://skills/comic-drama`): 소설 스토리보드 분할, 캐릭터 시트 고정, 모션 코믹 합성.
+- **`opentv-3d-sculta`** (`opentv://skills/sculta-3d`): GPU 불필요 순수 Rust **Sculta** 3D 화이트박스 블로킹 및 다각도 렌더링 연동.
 
 ### 4. 소스에서 Web Studio 실행 (브라우저 모드)
 
@@ -175,7 +176,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 | 비교 항목 | 클로즈드 SaaS 스튜디오 | OpenTV |
 | --- | --- | --- |
-| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 28 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
+| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 35 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
 | **동시성 및 배치 생성** | 엄격한 단일 작업 대기열 | **로컬 병렬 스케줄링** + 멀티 프로바이더 BYOK + SHA-256 낙관적 락 |
 | **모델 & 제작 단가** | 자체 크레딧 과금 (편당 `~$15–$50+`) | **오픈 BYOK** (631+ 모델) + **OpenDesign Go** 원가 직결 (**편당 `~$1.50–$3.50`**) |
 | **통합 플랜** | 코딩 에이전트와 영상 크레딧 별도 결제 | **원플랜 동기화**: 데스크톱 `cc-switch` 연동(예정)으로 에이전트+영상 통합 이용 |
@@ -255,7 +256,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 | 영역 | 현재 지원 | 로드맵 (개발 중) |
 | --- | --- | --- |
 | **100+ 인기 템플릿** | 기본 4종 템플릿 + 캔버스 저장 + `.opentv.zip` | **TOP 100 숏드라마·연재 모션 코믹·광고 템플릿** (Vigloo / ReelShort / DramaBox 스타일) |
-| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 28 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
+| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 35 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
 | **고급 VLM & 3D 프리비즈** | `text` / `script` / `director` LLM 노드 | **GPT-6.3 Astra 프레임 분석 & 자동 자막** + **Blender / 순수 Rust 3D (`Sculta`)** 블록아웃 렌더링 |
 | **로컬 `$0/s` GPU 추론** | 듀얼 게이트웨이 (OpenDesign Go + BYOK) + Electron | **데스크톱 원클릭 로컬 MiniMax H3 / ComfyUI** (API 비용 없이 무제한 생성) |
 | **플러그인 & Skill 마켓** | 기본 3종 Skill + MCP Resources | **Feishu / Notion / 웹소설 연동 플러그인** + **OpenTV Skill 마켓플레이스** |
@@ -263,7 +264,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless MCP 설정 및 28개 도구
+## 🛠️ Headless MCP 설정 및 35개 도구
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -322,14 +323,16 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 }
 ```
 
-### 28개 Headless MCP 도구
+### 35개 Headless MCP 도구
 
 | 그룹 | 도구 | 용도 |
 | --- | --- | --- |
-| **프로젝트·진단 (6)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_list_canvases`, `opentv_create_canvas` | 환경/FFmpeg 점검, 프로젝트 및 캔버스 탭 관리 |
+| **계정 (2)** | `opentv_account_login`, `opentv_account_status` | 브라우저 OpenDesign 로그인 및 API 키 상태 점검 |
+| **프로젝트·진단 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 환경/FFmpeg 점검, 프로젝트, 미리보기 및 캔버스 탭 관리 |
 | **캔버스 그래프 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | 노드 CRUD, 테이크 전환, DAG 일괄 생성 및 낙관적 락 |
 | **에셋·품질 검사 (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | 로컬 파일 가져오기, 캐릭터·보이스 추출, FFprobe 검증 |
 | **실행·모델 (6)** | `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | 단일 샷/전체 DAG 실행, 비동기 작업 제어, 631+ 모델 검색 |
+| **3D 블로킹·Local H3 (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Rust Sculta `.glb` 생성, 다각도 뷰, `stage3d` 카메라 갱신 및 Local H3 GPU 확인 |
 | **마스터링·템플릿 (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | FFmpeg 합성·SRT 임베딩, `.opentv.zip` 내보내기, 템플릿 생성 |
 
 <a id="community"></a>

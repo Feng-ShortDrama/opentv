@@ -10,6 +10,7 @@ import type {
   CanvasDocument,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   ProjectStore,
@@ -170,7 +171,19 @@ export async function exportProjectZip(
     new Set(project.canvases?.map((ref) => ref.file)),
   );
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
-  await addDirectoryToZip(rootFolder, project.rootDir, 'sessions', serialize);
+  await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
+  // Overlay current sessions by filename in the existing portable layout.
+  // Never include other agent state or copy session JSON without redaction.
+  const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
+  if (existsSync(runtimeDir)) {
+    for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
+      const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
+      if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
+        rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
+      }
+    }
+  }
 
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
@@ -316,7 +329,7 @@ export async function importProjectZip(
       continue;
     }
 
-    if (relName.startsWith('sessions/') && relName.endsWith('.json')) {
+    if (SESSION_DIRECTORIES.some((dir) => relName.startsWith(`${dir}/`)) && relName.endsWith('.json')) {
       const session = sessionDocument(data, newProjectId);
       if (session !== undefined) await writeJsonAtomic(targetPath, session);
       continue;

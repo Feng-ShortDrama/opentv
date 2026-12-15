@@ -48,6 +48,14 @@ const CATEGORY_LABELS: Record<ToolFilterCategory, { zh: string; en: string }> = 
 };
 
 const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
+  opentv_account_login: {
+    summary: '获取 OpenDesign 浏览器授权链接，重复调用可继续当前登录。',
+    keywords: '登录 账号 授权 login OpenDesign',
+  },
+  opentv_account_status: {
+    summary: '检查 OpenDesign 登录状态、自带密钥配置和浏览器确认进度。',
+    keywords: '登录 账号 状态 密钥 BYOK OpenDesign',
+  },
   opentv_doctor: {
     summary: '检查本机环境、模型供应商、FFmpeg/FFprobe 与项目目录就绪状态（自动脱敏）。',
     keywords: '诊断 自检 环境 健康 检查 doctor ffmpeg',
@@ -770,7 +778,7 @@ export function McpView() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
+                  size="xs"
                   loading={syncingAll}
                   disabled={anyHostBusy}
                   icon={syncingAll ? undefined : <RefreshCw size={12} aria-hidden="true" />}
@@ -848,7 +856,7 @@ export function McpView() {
               {syncNotice && (
                 <Alert
                   variant={syncNotice.ok ? 'success' : 'error'}
-                  className="w-full"
+                  className="w-full rounded-xl"
                   description={syncNotice.message}
                 />
               )}
@@ -912,7 +920,7 @@ export function McpView() {
                     <Button
                       type="button"
                       variant="primary"
-                      size="sm"
+                      size="xs"
                       icon={copiedId === 'dsh-plugin-start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                       onClick={() => void copyText('dsh-plugin-start', activeClient.nativePlugin!.startCommand)}
                     >
@@ -927,7 +935,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="sm"
+                        size="xs"
                         icon={copiedId === 'dsh-plugin-cfg' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                         onClick={() => void copyText('dsh-plugin-cfg', activeClient.nativePlugin!.configText)}
                       >
@@ -964,7 +972,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant="primary"
-                        size="lg"
+                        size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                         icon={installingHostId === activeClient.id ? undefined : <Download size={14} aria-hidden="true" />}
@@ -977,7 +985,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant={activeConnStatus === 'connected' ? 'secondary' : 'primary'}
-                        size="lg"
+                        size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                         icon={installingHostId === activeClient.id ? undefined : <Download size={14} aria-hidden="true" />}
@@ -1006,7 +1014,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant="primary"
-                        size="lg"
+                        size="sm"
                         loading={deeplinkingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                         icon={deeplinkingHostId === activeClient.id ? undefined : <ExternalLink size={14} aria-hidden="true" />}
@@ -1020,7 +1028,7 @@ export function McpView() {
                         <Button
                           type="button"
                           variant="primary"
-                          size="lg"
+                          size="sm"
                           icon={copiedId === activeClient.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                           onClick={() => void copyText(activeClient.id, activeConfigText)}
                         >
@@ -1029,7 +1037,7 @@ export function McpView() {
                         <Button
                           type="button"
                           variant="secondary"
-                          size="lg"
+                          size="sm"
                           loading={installingHostId === activeClient.id}
                           disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                           icon={installingHostId === activeClient.id ? undefined : <Download size={13} aria-hidden="true" />}
@@ -1047,7 +1055,7 @@ export function McpView() {
                         <Button
                           type="button"
                           variant="secondary"
-                          size="lg"
+                          size="sm"
                           loading={deeplinkingHostId === activeClient.id}
                           disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                           icon={deeplinkingHostId === activeClient.id ? undefined : <ExternalLink size={13} aria-hidden="true" />}
@@ -1064,7 +1072,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="lg"
+                        size="sm"
                         loading={uninstallingHostId === activeClient.id}
                         disabled={anyHostBusy}
                         icon={uninstallingHostId === activeClient.id ? undefined : <Unplug size={13} aria-hidden="true" />}
@@ -1079,7 +1087,7 @@ export function McpView() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="lg"
+                        size="sm"
                         icon={copiedId === activeClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                         onClick={() => void copyText(activeClient.id, activeConfigText)}
                       >
@@ -1092,7 +1100,7 @@ export function McpView() {
                   {activeFeedback && (
                     <Alert
                       variant={activeFeedback.ok ? 'success' : activeFeedback.conflict ? 'warning' : 'error'}
-                      className="w-full"
+                      className="w-full rounded-xl"
                       description={
                         <div>
                           <div>{activeFeedback.message}</div>
@@ -1101,7 +1109,7 @@ export function McpView() {
                               <Button
                                 type="button"
                                 variant="primary"
-                                size="sm"
+                                size="xs"
                                 loading={installingHostId === activeClient.id}
                                 disabled={anyHostBusy}
                                 onClick={() => void installToHost(activeClient, { force: true })}
@@ -1112,7 +1120,7 @@ export function McpView() {
                               <Button
                                 type="button"
                                 variant="secondary"
-                                size="sm"
+                                size="xs"
                                 onClick={() =>
                                   setHostInstallStatus((prev) => {
                                     const next = { ...prev };
@@ -1143,8 +1151,8 @@ export function McpView() {
                       <code title={starterPrompt}>{starterPrompt}</code>
                       <Button
                         type="button"
-                        variant="secondary"
-                        size="sm"
+                        variant="outline"
+                        size="xs"
                         icon={copiedId === 'starter-prompt' ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
                         onClick={() => void copyText('starter-prompt', starterPrompt)}
                         data-testid="mcp-starter-prompt-copy"
@@ -1238,8 +1246,8 @@ export function McpView() {
                           </code>
                           <Button
                             type="button"
-                            variant="secondary"
-                            size="sm"
+                            variant="outline"
+                            size="xs"
                             icon={copiedId === `plugin-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() =>
                               void copyText(`plugin-${activeClient.id}`, activeClient.pluginInstallCommand!)
@@ -1258,8 +1266,8 @@ export function McpView() {
                           <code title={activeSetupCommand}>{activeSetupCommand}</code>
                           <Button
                             type="button"
-                            variant="secondary"
-                            size="sm"
+                            variant="outline"
+                            size="xs"
                             icon={copiedId === `cmd-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`cmd-${activeClient.id}`, activeSetupCommand)}
                           >
@@ -1285,8 +1293,8 @@ export function McpView() {
                           <code title={endpointUrl}>{endpointUrl}</code>
                           <Button
                             type="button"
-                            variant="secondary"
-                            size="sm"
+                            variant="outline"
+                            size="xs"
                             icon={copiedId === 'endpoint' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText('endpoint', endpointUrl)}
                           >
@@ -1300,8 +1308,8 @@ export function McpView() {
                           <code title={stdioCmd}>{stdioCmd}</code>
                           <Button
                             type="button"
-                            variant="secondary"
-                            size="sm"
+                            variant="outline"
+                            size="xs"
                             icon={copiedId === 'stdio' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText('stdio', stdioCmd)}
                           >
@@ -1365,7 +1373,7 @@ export function McpView() {
                             <Button
                               type="button"
                               variant="ghost"
-                              size="sm"
+                              size="xs"
                               icon={<X size={12} aria-hidden="true" />}
                               aria-label={isZh ? '关闭诊断结果' : 'Dismiss diagnostics'}
                               onClick={() => {
@@ -1376,7 +1384,7 @@ export function McpView() {
                           </div>
                         </div>
                         {mcpCheckError && (
-                          <Alert variant="error" className="w-full" description={mcpCheckError} />
+                          <Alert variant="error" className="w-full rounded-xl" description={mcpCheckError} />
                         )}
                         {mcpCheck && (
                           <div className="otv-grid-2">

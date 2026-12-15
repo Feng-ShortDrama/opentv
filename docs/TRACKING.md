@@ -64,7 +64,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `page_engagement` | 界面（SDK 自动） | Web / Desktop 前端 | 前台活跃停留心跳（15s 间隔，分析侧按 `engagement_id` 取最大 `sample_seq`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews.engagement`） | 页面有效停留时长 |
 | `page_performance` | 性能（SDK 自动） | Web / Desktop 前端 | 硬加载 Web Vitals（TTFB/FCP/LCP/CLS/INP）、软路由绘制耗时与长任务（`load+final` 两阶段快照） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`webPerformance`） | 首屏与切页性能监控 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 关键创作/配置/登录交互及出站 OpenDesign Go / Pricing / 升级 / 充值点击时（统一收口在 Zustand Store Action 与 `AttributedOutboundLink`） | [`web/src/store/useAppStore.ts`](../web/src/store/useAppStore.ts)、[`web/src/components/common/AttributedOutboundLink.tsx`](../web/src/components/common/AttributedOutboundLink.tsx) | 核心功能点击意图与转化漏斗起点 |
-| `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 启动的 OpenDesign (`vela`) 登录流程到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)、[`server/providers/opendesign.ts`](../server/providers/opendesign.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
+| `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录流程到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts)、[`server/providers/opendesign.ts`](../server/providers/opendesign.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 | 项目创建、模板实例化、本地目录关联或 `.opentv.zip` 导入成功 | [`server/index.ts`](../server/index.ts) | 发起创作数、入口来源分布、模板复用率 |
 | `generation_finished` | 业务事实 | Node 服务端 | 单个画布节点执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../nodes/:nid/run`） | 节点生成成功率、模型分布、耗时与估算成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
@@ -91,7 +91,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | `area` | `element` | 额外维度字段 | 触发入口 |
 | --- | --- | --- | --- |
-| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 首页/顶部栏新建空白项目 |
+| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 项目页、工作区顶部栏或嵌入模式首页新建空白项目 |
 | `project_create` | `create_from_template` | `template_id` | 模板/社区一键创建项目 |
 | `workspace_chrome` | `switch_view_mode` | `view_mode`（`'canvas' \| 'storyboard'`） | 切换无限画布 / 故事板视图 |
 | `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings' \| 'provider-setup'`）、`trigger`（仅配置引导，`run_node` 或 `run_workflow`，不含节点标题或提示词）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
@@ -109,7 +109,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
   - `source_product`: 固定 `'opentv'`
   - `source_detail`: 固定 `'opentv_studio_login'`
   - `hook_id`: 白名单触点 ID（见第 5 节，缺省回退 `'settings_account_signin'`）
-  - `entry_id`: 与前端 `account.signin_click` 共用的 UUID（单次登录尝试唯一关联键）
+  - `entry_id`: 由 MCP 生成或与前端 `account.signin_click` 共用的 UUID（单次登录尝试唯一关联键）
   - `entry_occurred_at`: ISO-8601 UTC 时间戳
   - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
   - `duration_ms`: `number`（必填，整数毫秒）
@@ -210,6 +210,8 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `utm_source` | 固定 `opentv` | 客户端引流来源 |
 | `utm_medium` | `pricing_modal` / `settings_account` / `settings_usage` 等 | 站内触点模块 |
 | `utm_campaign` | `pricing` / `opendesign_go` / `billing_upgrade` / `billing_recharge` | 转化目标分类 |
+| `od_placement_id` | 当前项目的模板 ID（可选） | 关闭归因时省略 |
+| `plan` | 推荐套餐（可选，当前为 `plus`） | 关闭归因时省略 |
 | `utm_content` | 同 `hook_id` | 细粒度按钮位 |
 
 - **隐私退化规则**：当用户关闭遥测开关、开启 DNT/GPC、或环境强制关闭遥测时，`AttributedOutboundLink` 响应退化为干净目标 URL（不附带任何 `od_*` / `utm_*` 追踪参数），且点击不发送任何埋点。
@@ -217,7 +219,9 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
   - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
   - 定价弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`
   - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
-  - 其他登录入口：`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`
+  - MCP 登录入口：`mcp_account_signin`（`surface=external_mcp`）。`opentv_account_login` 和 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`。仅发起登录的调用绑定 `account_sign_in_result`，已登录、复用流程及轮询不重复计数。授权链接、凭据和 vela 输出不得上报。
+  - 其他登录入口：`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`（节点或恢复条，复用 `account/signin_click`）
+  - 多模态转化的 area / element（element 与 hook_id 相同）为 `canvas_node_error/node_402_topup`、`canvas_node_error/node_403_upgrade`、`model_picker/model_picker_upgrade`、`export_modal/export_first_upgrade`
 
 ### 5.4 仓库 README 与宣发外链规范
 
@@ -225,6 +229,8 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 - `README.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en`
 - `README.zh-CN.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh`
+- `README.ja.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja`
+- `README.ko.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko`
 - `install.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md`
 
 ---

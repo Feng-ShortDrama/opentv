@@ -56,7 +56,9 @@ const bridge: OpenTVDesktopBridge = {
       callback(action);
     };
     ipcRenderer.on('opentv:menu-action', handler);
-    return () => ipcRenderer.removeListener('opentv:menu-action', handler);
+    return () => {
+      ipcRenderer.removeListener('opentv:menu-action', handler);
+    };
   },
 };
 

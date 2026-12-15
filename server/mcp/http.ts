@@ -958,6 +958,7 @@ export async function handleMcpHttp(
     state: session ? session.state : fallbackState,
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
     transport: 'http',
+    locale: req.headers.get('accept-language')?.split(',')[0]?.trim(),
     trackingContext: extractRequestTrackingContext(req, 'external_mcp'),
   };
 

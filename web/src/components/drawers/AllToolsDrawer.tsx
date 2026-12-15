@@ -311,7 +311,7 @@ export const AllToolsDrawer: React.FC = () => {
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="xs"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
           icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
@@ -357,7 +357,7 @@ export const AllToolsDrawer: React.FC = () => {
                       <IconButton
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="xs"
                         aria-label={isZh ? '删除自定义模板' : 'Delete template'}
                         title={isZh ? '删除自定义模板' : 'Delete template'}
                         icon={<Trash2 size={12} aria-hidden="true" />}
@@ -375,7 +375,7 @@ export const AllToolsDrawer: React.FC = () => {
                     <Button
                       type="button"
                       variant="primary"
-                      size="sm"
+                      size="xs"
                       onClick={async () => {
                         const created = await createCanvasFromTemplate(tpl.id, tpl.name);
                         if (created && activeProjectId) {

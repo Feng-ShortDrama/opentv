@@ -42,5 +42,5 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   win.addEventListener('focus', poll);
   doc.addEventListener('visibilitychange', onVisibility);
   timer = win.setTimeout(poll, 2500);
-  return stop;
+  return Object.assign(stop, { isActive: () => !stopped });
 }
