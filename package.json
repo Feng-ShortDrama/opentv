@@ -66,7 +66,7 @@
     "jsonc-parser": "^3.3.1",
     "jszip": "^3.10.2",
     "lucide-react": "^1.91.0",
-    "open-design-ui": "^0.2.1",
+    "open-design-ui": "^0.2.2",
     "proper-lockfile": "^4.1.2",
     "react": "^19.2.9",
     "react-dom": "^19.2.9",

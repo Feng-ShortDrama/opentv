@@ -7,6 +7,7 @@ import {
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
 import { useAppStore } from '../../store/useAppStore';
+import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
   buildAttributedOutboundUrl,
   createTrackingEntryId,
@@ -22,6 +23,8 @@ export interface AttributedOutboundLinkProps {
   readonly element: string;
   readonly medium?: string;
   readonly campaign?: string;
+  readonly placementId?: string;
+  readonly recommendedPlan?: string;
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
   readonly className?: string;
@@ -38,8 +41,10 @@ export function AttributedOutboundLink({
   element,
   medium,
   campaign,
+  placementId,
+  recommendedPlan,
   variant = 'secondary',
-  size = 'lg',
+  size = 'sm',
   className,
   style,
   testId,
@@ -47,6 +52,16 @@ export function AttributedOutboundLink({
   children,
 }: AttributedOutboundLinkProps) {
   const locale = useAppStore((s) => s.locale);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const projects = useAppStore((s) => s.projects);
+  const markCheckoutOutbound = useAppStore((s) => s.markCheckoutOutbound);
+  const effectivePlacementId = useMemo(() => {
+    if (placementId) return placementId;
+    const activeProject = activeProjectId
+      ? projects.find((project) => project.id === activeProjectId)
+      : undefined;
+    return resolveTemplatePlacementId(activeProject);
+  }, [placementId, activeProjectId, projects]);
   const trackingStatus = useSyncExternalStore(
     subscribeTrackingStatus,
     getTrackingRuntimeStatus,
@@ -72,12 +87,25 @@ export function AttributedOutboundLink({
         locale,
         medium,
         campaign,
+        placementId: effectivePlacementId,
+        recommendedPlan,
       }),
     // trackingStatus.active ensures href flips reactively when telemetry consent or DNT changes.
-    [targetKind, hookId, entryId, locale, medium, campaign, trackingStatus.active],
+    [
+      targetKind,
+      hookId,
+      entryId,
+      locale,
+      medium,
+      campaign,
+      effectivePlacementId,
+      recommendedPlan,
+      trackingStatus.active,
+    ],
   );
 
   const handleActivate = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (targetKind !== 'go') markCheckoutOutbound();
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
       hookId,
@@ -85,6 +113,8 @@ export function AttributedOutboundLink({
       locale,
       medium,
       campaign,
+      placementId: effectivePlacementId,
+      recommendedPlan,
       occurredAt: new Date(),
     });
     // Guarantee the navigated URL and element_clicked carry the exact same entry_id and entry_at.

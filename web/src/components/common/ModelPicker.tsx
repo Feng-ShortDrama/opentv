@@ -57,7 +57,7 @@ export function ModelPicker({ trigger, options, value, onValueChange, placement,
               <Search size={15} aria-hidden="true" />
               <Combobox.Input ref={input} placeholder={t.home.searchModels} aria-label={t.home.searchModels} />
               <Combobox.Clear render={
-                <IconButton type="button" variant="ghost" size="sm"
+                <IconButton type="button" variant="ghost" size="xs"
                   aria-label={t.home.clearSearch} icon={<X size={14} aria-hidden="true" />} />
               } />
             </div>

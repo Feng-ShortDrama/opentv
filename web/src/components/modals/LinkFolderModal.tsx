@@ -66,7 +66,7 @@ export function LinkFolderModal() {
           <IconButton
             type="button"
             variant="ghost"
-            size="md"
+            size="xs"
             aria-label={locale === 'zh-CN' ? '关闭' : 'Close'}
             icon={<X size={16} aria-hidden="true" />}
             onClick={closeModal}
@@ -89,7 +89,7 @@ export function LinkFolderModal() {
                   required
                 />
                 {host.available(folder) && (
-                  <Button type="button" variant="secondary" size="lg" onClick={() => void handleBrowse()}>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void handleBrowse()}>
                     {locale === 'zh-CN' ? '选择...' : 'Browse...'}
                   </Button>
                 )}
@@ -110,13 +110,13 @@ export function LinkFolderModal() {
           </div>
 
           <div className="otv-modal-footer">
-            <Button type="button" variant="secondary" size="lg" onClick={closeModal}>
+            <Button type="button" variant="secondary" size="sm" onClick={closeModal}>
               {t.app.cancel}
             </Button>
             <Button
               type="submit"
               variant="primary"
-              size="lg"
+              size="sm"
               loading={loading}
               disabled={!rootDir.trim()}
             >

@@ -54,7 +54,7 @@ function GitHubStarLink() {
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
-      className={buttonClasses('ghost', buttonSizes.md, 'otv-github-stars')}
+      className={buttonClasses('ghost', buttonSizes.xs, 'otv-github-stars')}
       data-odui-component="link-button"
       href="https://github.com/nexu-io/opentv"
       target="_blank"
@@ -114,24 +114,12 @@ export function ProjectTabBar() {
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
         >
           {homeTab ? (
-            <>
-              <span className="otv-wordmark">OpenTV</span>
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="md"
-                disabled={busy}
-                onClick={() => void handleQuickNew()}
-                aria-label={t.app.newProject}
-                icon={<Plus size={18} aria-hidden="true" />}
-                data-testid="new-canvas-card"
-              />
-            </>
+            <span className="otv-wordmark">OpenTV</span>
           ) : (
             <IconButton
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               onClick={() => void navigate('/')}
               title={t.app.backToCreate}
               aria-label={t.app.backToCreate}
@@ -182,7 +170,7 @@ export function ProjectTabBar() {
           <IconButton
             type="button"
             variant="ghost"
-            size="md"
+            size="xs"
             disabled={busy}
             onClick={() => void handleQuickNew()}
             title={t.app.newProject}
@@ -201,7 +189,7 @@ export function ProjectTabBar() {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="xs"
             onClick={() => openModal('settings', 'feedback')}
             title={t.app.feedback}
             aria-label={t.app.feedback}
@@ -220,7 +208,7 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
+            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>
@@ -228,7 +216,7 @@ export function ProjectTabBar() {
           <IconButton
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             onClick={dismissAnnouncement}
             aria-label={t.home.dismissBanner}
             data-testid="dismiss-banner"

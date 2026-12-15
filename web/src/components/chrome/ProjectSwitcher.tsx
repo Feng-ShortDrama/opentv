@@ -97,7 +97,7 @@ export function ProjectSwitcher() {
           <IconButton
             type="button"
             variant="ghost"
-            size="md"
+            size="xs"
             aria-label={t.app.projectSwitcher}
             icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
             data-testid="tab-switcher-btn"

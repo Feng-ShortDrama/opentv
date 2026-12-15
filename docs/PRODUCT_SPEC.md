@@ -39,6 +39,8 @@
     └── <sessionId>.json          # AgentSession message & tool-call history
 ```
 
+Portable ZIPs store each conversation once in `sessions/<sessionId>.json`. The runtime reads that location and writes new or continued conversations to `agent/sessions/<sessionId>.json`. When both copies exist, the runtime and exporter prefer the current copy in `agent/sessions/`. Opening a legacy conversation leaves the original file unchanged.
+
 ---
 
 ## 3. Core Node Types & DAG Execution
