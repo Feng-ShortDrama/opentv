@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
-  BarChart3,
+  ChevronUp,
+  Cloud,
   FolderKanban,
   Gem,
   HelpCircle,
@@ -43,29 +44,23 @@ function SidebarUsage() {
     if (projectCount !== null && useAppStore.getState().homeTab !== 'usage') void refreshUsage();
   }, [projectCount, refreshUsage]);
 
-  const count = usage?.totalGenerations;
   const cost = usage?.totalCostUsd;
-  const amount = cost === undefined ? '' : '$' + cost.toLocaleString(locale, {
+  const amount = cost === undefined ? '—' : '$' + cost.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const runs = count === undefined ? '' : locale === 'zh-CN'
-    ? `${count.toLocaleString(locale)} 次生成`
-    : `${count.toLocaleString(locale)} ${count === 1 ? 'run' : 'runs'}`;
-  const summary = usage ? `${runs} · ${amount}` : '—';
+  const description = `${t.app.localUsage} · ${amount}`;
 
   return (
     <NavLink
       to={homeTabToPath('usage')}
-      className={({ isActive }) => `otv-nav-item otv-sidebar-usage ${isActive ? 'active' : ''}`}
+      className="otv-sidebar-usage"
       data-testid="nav-usage"
-      title={`${t.app.localUsage} · ${summary}`}
+      title={description}
+      aria-label={description}
+      data-long-amount={amount.length > 6 || undefined}
     >
-      <BarChart3 size={15} strokeWidth={1.7} aria-hidden="true" />
-      <span>
-        {t.app.localUsage}
-        <span className="otv-sidebar-usage-summary">{summary}</span>
-      </span>
+      <span>{t.app.spend} </span>{amount}
     </NavLink>
   );
 }
@@ -168,42 +163,26 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
           <Divider hairline="subtle" className="my-1.5" />
 
-          <SidebarUsage />
-
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  style={{ height: 42 }}
-                  data-testid="sidebar-user-btn"
-                >
-                  <Avatar
-                    size={28}
-                    variant="accent"
-                    fallback={avatarInitial}
-                    alt={userLabel}
-                  />
-                  <div style={{ minWidth: 0, textAlign: 'left' }}>
-                    <div
-                      style={{
-                        fontSize: 'var(--od-text-sm)',
-                        fontWeight: 600,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {userLabel}
-                    </div>
-                    <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
-                    </div>
-                  </div>
-                </Button>
-              }
-            />
+            <div className="otv-sidebar-account">
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-nav-item otv-sidebar-user"
+                    data-testid="sidebar-user-btn"
+                  >
+                    <Avatar size={28} variant="accent" fallback={avatarInitial} alt="" />
+                    <span className="otv-sidebar-name" title={userLabel}>
+                      {accountStatus?.signedIn ? userLabel : t.app.localKeys}
+                    </span>
+                    <ChevronUp size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <SidebarUsage />
+            </div>
 
             <PopoverContent
               placement="top-start"
@@ -212,6 +191,17 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               positionerClassName="otv-od-positioner"
               className="otv-user-popover"
             >
+              {accountStatus?.signedIn && (
+                <>
+                  <div className="otv-user-pref-row">
+                    <span className="otv-user-pref-title">
+                      <Cloud size={14} aria-hidden="true" />
+                      OpenDesign Cloud
+                    </span>
+                  </div>
+                  <Divider hairline="subtle" />
+                </>
+              )}
               <div className="otv-user-pref-row">
                 <span className="otv-user-pref-title">
                   <Palette size={14} aria-hidden="true" />
