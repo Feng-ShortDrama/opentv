@@ -14,7 +14,7 @@
 4. **Agent-Native & MCP-First**:
    - **Built-in OpenTV Agent** with native tool calling, streaming SSE output, and `@model` / `@node` / `@asset` / `@file` mention chips.
    - **Local CLI Agent Bridge**: Discover and run `codex`, `agy` (Antigravity), `claude`, `opencode`, or custom CLI agents directly inside the project folder with MCP wired in.
-   - **18 Atomic MCP Tools** exposed over both Stdio (`npm run mcp`) and Streamable HTTP (`/mcp`).
+   - **MCP tools** including [OpenDesign sign-in and status](MCP.md) exposed over both Stdio (`npm run mcp`) and Streamable HTTP (`/mcp`).
 5. **Infinite Canvas ↔ Storyboard Dual View**:
    - Node-graph DAG authoring (`@xyflow/react`) with 7 node types (`text`, `script`, `image`, `video`, `director`, `editor`, `audio`), Material Square 6-tab presets, and a contextual floating Parameter Dock.
    - One-click switch to **Storyboard Mode** for shot-by-shot review, asset filtering, and deterministic **FFmpeg** stitching into playable `final.mp4`.

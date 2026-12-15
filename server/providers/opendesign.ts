@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -87,17 +87,15 @@ export interface AccountLoginFinishRecord {
 }
 
 export interface StartLoginOptions {
+  readonly requireAuthUrl?: boolean;
   readonly attribution?: AccountLoginAttribution;
   readonly onFinish?: (record: AccountLoginFinishRecord) => void;
 }
 
 interface PendingLoginState {
-  child: ChildProcess;
   authUrl?: string;
-  userCode?: string;
-  startedAt: number;
   error?: string;
-  finish: (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => void;
+  stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url') => void;
 }
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
@@ -359,7 +357,58 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
   return status;
 }
 
+// Vela output is meant for a terminal. Never forward arbitrary output or credential-bearing links.
+export function authorizationUrl(value?: string): string | undefined {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || !/(^|\.)open-design\.ai$/i.test(url.hostname) ||
+      url.username || url.password || url.hash ||
+      [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
+  return url.href;
+}
+
+// The npm launcher spawns a native vela process. Stop both before the parent exits.
+function terminateLoginTree(child: ChildProcess): void {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true, stdio: 'ignore', timeout: 3000,
+      });
+    } else {
+      process.kill(-child.pid, 'SIGKILL');
+    }
+  } catch {
+    child.kill('SIGKILL');
+  }
+}
+
+let loginGeneration = 0;
+
+export function cancelPendingLogin(): void {
+  // A request still checking whoami must not spawn a new child after shutdown.
+  loginGeneration++;
+  pendingLogin?.stop('cancelled');
+}
+
+export function isLoginPending(): boolean {
+  return pendingLogin !== null;
+}
+
+// Share the initial URL wait as well as the child across Studio and MCP requests.
+let startingLogin: Promise<AccountStatus> | undefined;
+
 export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  if (startingLogin) return startingLogin;
+  startingLogin = beginLogin(options);
+  try {
+    return await startingLogin;
+  } finally {
+    startingLogin = undefined;
+  }
+}
+
+async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const hookId = parseOpenTvHookId(options?.attribution?.hookId) ?? 'settings_account_signin';
   const entryId = parseTrackingUuid(options?.attribution?.entryId) ?? randomUUID();
   const rawEntryAt = options?.attribution?.entryOccurredAt;
@@ -386,10 +435,15 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
     }
   };
 
+  const generation = loginGeneration;
   const current = await getAccountStatus(true);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
+  if (generation !== loginGeneration) {
+    finishOnce('cancelled');
+    return current;
+  }
   if (!bin) {
     const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
     finishOnce('failure', errorMsg);
@@ -414,29 +468,43 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   };
   const child = spawn(bin, ['login'], {
     env,
+    detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
 
-  const state: PendingLoginState = { child, startedAt, finish: finishOnce };
-  pendingLogin = state;
-
   let output = '';
-  let resolvedInitialUrl: (() => void) | null = null;
+  const initialUrl = Promise.withResolvers<void>();
+  const state: PendingLoginState = {
+    stop(reason) {
+      if (pendingLogin !== state) return;
+      state.error = reason;
+      release();
+      terminateLoginTree(child);
+      finishOnce(reason === 'cancelled' ? 'cancelled' : 'failure', reason);
+    },
+  };
+  pendingLogin = state;
+  const expiry = setTimeout(() => state.stop('timeout'), 5 * 60_000);
+  expiry.unref();
+
+  function release() {
+    clearTimeout(expiry);
+    if (pendingLogin === state) pendingLogin = null;
+    clearOpenDesignCaches();
+    initialUrl.resolve();
+  }
 
   const handleChunk = (chunk: Buffer) => {
+    if (pendingLogin !== state || state.authUrl) return;
     output = (output + chunk.toString('utf8')).slice(-16_384);
     const urlMatch = /(?:Open this URL to continue:\s*\r?\n\s*|https:\/\/\S*open-design\.ai\S*)(https:\/\/\S+)/i.exec(output) ??
       /(https:\/\/[^\s"'<>]*open-design\.ai[^\s"'<>]*)/i.exec(output);
-    if (urlMatch?.[1]) {
-      state.authUrl = urlMatch[1];
-      resolvedInitialUrl?.();
-      resolvedInitialUrl = null;
-    }
-    const codeMatch = /Code:\s*([A-Z0-9-]{3,40})/i.exec(output);
-    if (codeMatch?.[1]) {
-      state.userCode = codeMatch[1];
-    }
+    if (!urlMatch?.[1]) return;
+    const url = authorizationUrl(urlMatch[1]);
+    if (!url) return state.stop('invalid_authorization_url');
+    state.authUrl = url;
+    initialUrl.resolve();
   };
 
   child.stdout?.on('data', handleChunk);
@@ -444,15 +512,11 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   child.stdin?.end();
 
   child.once('close', (code) => {
-    if (pendingLogin === state) {
-      pendingLogin = null;
-    }
+    if (pendingLogin !== state) return;
+    release();
     if (code !== 0 && !state.authUrl) {
       state.error = `vela login exited with status ${code ?? 'unknown'}`;
     }
-    clearOpenDesignCaches();
-    resolvedInitialUrl?.();
-    resolvedInitialUrl = null;
     if (code === 0) {
       void getAccountStatus(true)
         .then((after) => {
@@ -471,28 +535,26 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   });
 
   child.once('error', (err) => {
+    if (pendingLogin !== state) return;
     state.error = err.message;
-    if (pendingLogin === state) {
-      pendingLogin = null;
-    }
+    release();
     finishOnce('failure', err);
-    resolvedInitialUrl?.();
-    resolvedInitialUrl = null;
   });
 
   // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
   const waitAbort = new AbortController();
   try {
     await Promise.race([
-      new Promise<void>((resolve) => {
-        resolvedInitialUrl = resolve;
-      }),
+      initialUrl.promise,
       delay(2_500, undefined, { signal: waitAbort.signal }).catch(() => undefined),
     ]);
   } finally {
     waitAbort.abort();
   }
 
+  if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
+  if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
+  if (state.error) return { ...current, error: state.error };
   const refreshed = await getAccountStatus(true);
   return {
     ...refreshed,
@@ -502,16 +564,7 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
 }
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
-  if (pendingLogin) {
-    const activePending = pendingLogin;
-    pendingLogin = null;
-    activePending.finish('cancelled', 'cancelled');
-    try {
-      activePending.child.kill('SIGTERM');
-    } catch {
-      /* ignore */
-    }
-  }
+  cancelPendingLogin();
   const bin = await resolveVelaBinary();
   if (bin) {
     const { amrHome } = await resolveActiveCredentials();

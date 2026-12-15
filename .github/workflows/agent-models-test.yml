@@ -3,75 +3,36 @@ name: Agent models
 on:
   pull_request:
     paths:
-      - 'server/agent-models/**'
-      - 'server/agents/**'
-      - 'server/index.ts'
-      - 'server/mcp/hosts.ts'
-      - 'shared/types.ts'
-      - 'web/src/components/settings/**'
+      - 'server/**'
+      - 'shared/**'
+      - 'web/**'
       - 'tests/agent-models/**'
-      - 'package.json'
-      - 'package-lock.json'
+      - 'scripts/test-*.mjs'
+      - 'package*.json'
+      - 'tsconfig*.json'
       - '.github/workflows/agent-models-test.yml'
+      - '.github/workflows/offline-tests.yml'
+      - '!**/*.md'
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: agent-models-${{ github.ref }}
-  cancel-in-progress: true
+  group: agent-models-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   test:
-    env:
-      OPENTV_AGENT_MODELS: '1'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run typecheck
-      - name: Build settings UI for the browser test
-        if: runner.os == 'Linux'
-        run: |
-          npm run build
-          chrome="$(command -v google-chrome)"
-          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
-      - name: Test agent models with a temporary home
-        env:
-          HOME: ${{ runner.temp }}/opentv-home
-          USERPROFILE: ${{ runner.temp }}/opentv-home
-          APPDATA: ${{ runner.temp }}/opentv-home/AppData/Roaming
-          LOCALAPPDATA: ${{ runner.temp }}/opentv-home/AppData/Local
-          XDG_CONFIG_HOME: ${{ runner.temp }}/opentv-home/.config
-          CODEX_HOME: ''
-          CLAUDE_CONFIG_DIR: ''
-          OPENCODE_CONFIG_DIR: ''
-          OPENCODE_CONFIG: ''
-          OPENCODE_CONFIG_CONTENT: ''
-          HERMES_HOME: ''
-          HERMES_DATA_DIR_SUFFIX: ''
-          AGY_CONFIG_DIR: ''
-          OPENTV_HOME: ''
-          AMR_HOME: ${{ runner.temp }}/opentv-home/.amr
-          OPENTV_TELEMETRY: '0'
-          DO_NOT_TRACK: '1'
-          # Keep Node HTTP(S) and fetch on loopback during tests.
-          NODE_USE_ENV_PROXY: '1'
-          HTTP_PROXY: http://127.0.0.1:1
-          HTTPS_PROXY: http://127.0.0.1:1
-          NO_PROXY: localhost,127.0.0.1,[::1]
-        run: |
-          node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
-          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts"
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    uses: ./.github/workflows/offline-tests.yml
+    with:
+      os: ${{ matrix.os }}
+      agents: true
