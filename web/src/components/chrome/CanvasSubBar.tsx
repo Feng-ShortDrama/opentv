@@ -452,7 +452,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="lg"
           className="otv-btn-gold otv-hide-narrow"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing')}
+          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
           data-testid="open-pricing-btn"
         >
           <span>{t.workspace.openMembership}</span>
@@ -533,7 +533,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             ) : (
               <DropdownItem
                 icon={<LogIn size={14} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign()}
+                onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
               >
                 {t.app.signIn}
               </DropdownItem>

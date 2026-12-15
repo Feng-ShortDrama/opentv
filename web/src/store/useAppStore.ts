@@ -34,7 +34,9 @@ import { api, ApiError, JobCancelledError, observeJobs, type HealthResponse, typ
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
+import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
 import {
+  createTrackingEntryId,
   initWebTracking,
   syncTrackingConsent,
   syncTrackingIdentity,
@@ -459,7 +461,7 @@ export interface AppState {
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
-  loginOpenDesign: () => Promise<void>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -501,7 +503,11 @@ export interface AppState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
-  openModal: (kind: NonNullable<ModalState>['kind'], section?: string) => void;
+  openModal: (
+    kind: NonNullable<ModalState>['kind'],
+    section?: string,
+    hookId?: OpenTvHookId,
+  ) => void;
   closeModal: () => void;
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
@@ -627,6 +633,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             settingsR.status === 'fulfilled'
               ? Boolean(settingsR.value.telemetryEnabled)
               : false,
+          clearStoredOnDisable: settingsR.status === 'fulfilled',
           locale: currentState.locale,
           account: currentState.accountStatus,
         });
@@ -1923,10 +1930,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loginOpenDesign: async () => {
-    trackUiClick('account', 'signin_click');
+  loginOpenDesign: async (opts) => {
+    const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
+    const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
+    const entryOccurredAt = new Date().toISOString();
+    trackUiClick('account', 'signin_click', {
+      hook_id: hookId,
+      entry_id: entryId,
+      entry_occurred_at: entryOccurredAt,
+    });
     const attempt = ++loginAttempt;
-    const accountStatus = await api.startAccountLogin();
+    const accountStatus = await api.startAccountLogin({
+      hookId,
+      entryId,
+      entryOccurredAt,
+    });
     if (attempt !== loginAttempt) return;
     set({ accountStatus });
     syncTrackingIdentity(accountStatus);
@@ -2018,7 +2036,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (patch.telemetryEnabled !== undefined) {
+      if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
     } catch (err) {
@@ -2279,8 +2297,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ canvasScrollbarMode });
   },
 
-  openModal: (kind, section) => {
-    trackUiClick('overlay', 'open_modal', { modal_kind: kind });
+  openModal: (kind, section, hookId) => {
+    trackUiClick('overlay', 'open_modal', {
+      modal_kind: kind,
+      ...(hookId ? { hook_id: hookId } : {}),
+    });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
     } else if (kind === 'sculta-3d') {

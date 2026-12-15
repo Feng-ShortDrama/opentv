@@ -161,7 +161,7 @@ export function HomeView() {
               type="button"
               variant="primary"
               size="md"
-              onClick={() => openModal('pricing')}
+              onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
             >
               <span>{t.home.viewModels}</span>
               <ArrowRight size={13} aria-hidden="true" />

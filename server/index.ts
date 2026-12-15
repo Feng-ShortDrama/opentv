@@ -1624,7 +1624,31 @@ export async function createServer(
   });
 
   app.post('/api/account/login', async (c) => {
-    const account = await providers.startAccountLogin();
+    const body = (await c.req.json().catch(() => ({}))) as {
+      hookId?: unknown;
+      entryId?: unknown;
+      entryOccurredAt?: unknown;
+    };
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    const account = await providers.startAccountLogin({
+      attribution: {
+        hookId: typeof body.hookId === 'string' ? body.hookId : undefined,
+        entryId: typeof body.entryId === 'string' ? body.entryId : undefined,
+        entryOccurredAt:
+          typeof body.entryOccurredAt === 'string' ? body.entryOccurredAt : undefined,
+      },
+      onFinish: (record) => {
+        tracker.trackAccountSignInFinished({
+          hookId: record.hookId,
+          entryId: record.entryId,
+          entryOccurredAt: record.entryOccurredAt,
+          outcome: record.outcome,
+          durationMs: record.durationMs,
+          ...(record.error !== undefined ? { error: record.error } : {}),
+          ctx,
+        });
+      },
+    });
     return c.json({ account });
   });
 
