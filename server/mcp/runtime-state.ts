@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-export const DEFAULT_OPENTV_PORT = 41730;
+export { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
 export interface OpenTvRuntimeState {
   pid: number;

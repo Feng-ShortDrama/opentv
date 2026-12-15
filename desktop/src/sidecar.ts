@@ -3,9 +3,10 @@ import { existsSync, readdirSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
 const HEALTH_POLL_INTERVALS_MS = [40, 80, 120, 180, 250] as const;
-export const DEFAULT_SIDECAR_PORT = 41730;
+export const DEFAULT_SIDECAR_PORT = DEFAULT_OPENTV_PORT;
 
 export function resolveSidecarRuntimeBinary(options: {
   platform?: NodeJS.Platform;

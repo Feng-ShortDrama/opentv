@@ -218,11 +218,18 @@ test('session attachments, camera captures and templates store paths through leg
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
+  savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(path.join(project.rootDir, file), raw);
   const { buffer } = await exportProjectZip(store, project.id);
   const zip = await JSZip.loadAsync(buffer);
-  assert.doesNotMatch(await zip.file('example/' + file)!.async('string'), /\/api\//);
+  const archived = await zip.file('example/' + file)!.async('string');
+  assert.doesNotMatch(archived, /\/api\//);
+  const message = JSON.parse(archived).messages[0];
+  assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
+  assert.equal(message.attachments[0].relativePath, asset.relativePath);
+  assert.equal(message.attachments[1].url, external[1]);
+  assert.equal(await readFile(path.join(project.rootDir, file), 'utf8'), raw);
   zip.file('example/' + file, raw);
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
