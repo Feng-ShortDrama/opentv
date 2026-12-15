@@ -80,8 +80,8 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.ctrlKey) return;
-      const action = projectShortcut(event, event.target as HTMLElement | null, !!useAppStore.getState().modal);
-      if (!action || document.querySelector('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]')) return;
+      const action = projectShortcut(event, event.target as HTMLElement | null, useAppStore.getState(), document);
+      if (!action) return;
       event.preventDefault();
       onMenuAction(action);
     };

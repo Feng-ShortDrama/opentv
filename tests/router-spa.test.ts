@@ -46,25 +46,48 @@ describe('Desktop project shortcuts', () => {
   };
   const body = { tagName: 'BODY', isContentEditable: false };
 
+  const idle = { modal: null, filePreview: null };
+  const empty = { querySelectorAll: () => [] };
+
   it('maps Ctrl+N and Ctrl+O to the existing project menu actions', () => {
-    assert.equal(projectShortcut({ ...ctrl, key: 'n' }, body, false), 'new-project');
-    assert.equal(projectShortcut({ ...ctrl, key: 'O' }, body, false), 'link-folder');
-    assert.equal(projectShortcut({ ...ctrl, key: 's' }, body, false), null);
+    assert.equal(projectShortcut({ ...ctrl, key: 'n' }, body, idle, empty), 'new-project');
+    assert.equal(projectShortcut({ ...ctrl, key: 'O' }, body, idle, empty), 'link-folder');
+    assert.equal(projectShortcut({ ...ctrl, key: 's' }, body, idle, empty), null);
+  });
+
+  it('ignores both shortcuts during file preview or while a menu or popover is visible', () => {
+    const preview = { ...idle, filePreview: { projectId: 'p', path: 'notes.txt' } };
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      assert.equal(projectShortcut(event, body, preview, empty), null);
+      for (const selector of [
+        '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
+      ]) {
+        let visible = true;
+        const root = {
+          querySelectorAll: (query: string) =>
+            query.split(', ').includes(selector) ? [{ checkVisibility: () => visible }] : [],
+        };
+        assert.equal(projectShortcut(event, body, idle, root), null, selector);
+        visible = false;
+        assert.equal(projectShortcut(event, body, idle, root), key === 'n' ? 'new-project' : 'link-folder');
+      }
+    }
   });
 
   it('leaves editing, dialogs, repeated keys and other shortcuts alone', () => {
     for (const key of ['n', 'o']) {
       const event = { ...ctrl, key };
       for (const tagName of ['INPUT', 'SELECT', 'TEXTAREA']) {
-        assert.equal(projectShortcut(event, { ...body, tagName }, false), null);
+        assert.equal(projectShortcut(event, { ...body, tagName }, idle, empty), null);
       }
-      assert.equal(projectShortcut(event, { ...body, isContentEditable: true }, false), null);
-      assert.equal(projectShortcut(event, body, true), null);
+      assert.equal(projectShortcut(event, { ...body, isContentEditable: true }, idle, empty), null);
+      assert.equal(projectShortcut(event, body, { ...idle, modal: { kind: 'help' } }, empty), null);
       for (const change of [
         { ctrlKey: false }, { altKey: true }, { metaKey: true }, { shiftKey: true },
         { repeat: true }, { isComposing: true }, { defaultPrevented: true },
       ]) {
-        assert.equal(projectShortcut({ ...event, ...change }, body, false), null);
+        assert.equal(projectShortcut({ ...event, ...change }, body, idle, empty), null);
       }
     }
   });
