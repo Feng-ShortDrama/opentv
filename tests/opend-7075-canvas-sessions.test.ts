@@ -256,6 +256,12 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         },
       );
       assert.equal(mismatchMsgRes.status, 409);
+      const mismatch = await mismatchMsgRes.json();
+      assert.equal(mismatch.code, 'session_canvas_mismatch');
+      assert.equal(mismatch.sessionId, c1Session.id);
+      assert.equal(mismatch.sessionCanvasId, 'canvas-1');
+      assert.equal(mismatch.requestedCanvasId, canvas2.id);
+      assert.equal(handle.executor.listJobs(project.id).some(job => job.kind === 'agent-message'), false);
 
       // 6. Cross-canvas mismatch MUST ALSO return 409 while session is actively running (before existingRun branch!)
       let releaseTurn: (() => void) | undefined;

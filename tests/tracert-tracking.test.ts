@@ -965,7 +965,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const created = (await createRes.json()) as { project: { id: string } };
 
       // 3. Project ZIP export triggers export_finished
-      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export`, {
+      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export?wait=1`, {
         headers: {
           'X-Tracert-Session-Id': 'sess-corr-1',
           'X-Tracert-Anonymous-Id': 'anon-corr-1',
@@ -973,6 +973,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       });
       assert.equal(exportRes.status, 200);
       await exportRes.arrayBuffer();
+      handle.tracker.trackExportFinished({
+        exportKind: 'video_stitch', outcome: 'cancelled', durationMs: 1,
+      });
 
       // 4. MCP HTTP tool call triggers tool_call_finished
       const mcpRes = await fetch(`${url}/mcp`, {
@@ -1098,6 +1101,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.ok(exportEvt, 'Expected export_finished event');
       assert.equal(exportEvt.properties?.export_kind, 'project_zip');
       assert.equal(exportEvt.properties?.outcome, 'success');
+      await waitForCondition(() => collector.events.some(e => e.event === 'export_finished'
+        && e.properties?.export_kind === 'video_stitch' && e.properties.outcome === 'cancelled'));
 
       const mcpEvt = collector.events.find((e) => e.event === 'tool_call_finished');
       assert.ok(mcpEvt, 'Expected tool_call_finished event');

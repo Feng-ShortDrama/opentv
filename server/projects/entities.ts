@@ -15,6 +15,7 @@ const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
 export interface ExtractEntitiesOptions {
   signal?: AbortSignal;
+  onPersist?: () => void;
   text?: string;
   canvasId?: string;
   conversationKey?: string;
@@ -208,6 +209,8 @@ ${sourceText}
     extracted = deterministicFallbackEntities(sourceText);
   }
 
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   if (extracted.length === 0) {
     opts.signal?.throwIfAborted();
     extracted = deterministicFallbackEntities(sourceText);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +27,7 @@ import {
   readProjectFile,
 } from './schema.ts';
 
-const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
+export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
 
 function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -130,7 +131,10 @@ async function addDirectoryToZip(
       await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvasFiles);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
-        zipFolder.file(rel, await readFile(full));
+        // Open each input only as JSZip consumes it, even with thousands of clips.
+        zipFolder.file(rel, Readable.from((async function* () {
+          yield* createReadStream(full);
+        })(), { objectMode: false }));
       } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
         const canvas = await readProjectFile('canvas', full);
         zipFolder.file(rel, serialize(storedCanvas(canvas)));
@@ -144,10 +148,7 @@ async function addDirectoryToZip(
   }
 }
 
-export async function exportProjectZip(
-  store: ProjectStore,
-  projectId: string,
-): Promise<{ buffer: Buffer; filename: string }> {
+async function projectArchive(store: ProjectStore, projectId: string) {
   const project = await store.getProject(projectId);
   const slug =
     Array.from(
@@ -198,19 +199,30 @@ export async function exportProjectZip(
     }
   }
 
-  const buffer = await zip.generateAsync({
-    type: 'nodebuffer',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  });
-
-  return {
-    buffer,
-    filename: `${slug}.opentv.zip`,
-  };
+  return { zip, filename: `${slug}.opentv.zip` };
 }
 
-async function parseArchiveZip(zipBuffer: Buffer): Promise<{
+const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
+
+export async function exportProjectZip(store: ProjectStore, projectId: string) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
+}
+
+export async function streamProjectZip(store: ProjectStore, projectId: string, progress: (percent: number) => void) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  let last = 0;
+  const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
+    const step = Math.min(95, Math.floor(percent / 5) * 5);
+    if (step > last) {
+      last = step;
+      progress(step);
+    }
+  });
+  return { filename, stream };
+}
+
+async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number) => void): Promise<{
   fileMap: Map<string, Buffer>;
   parsedMeta: ProjectMetadata;
   parsedIndex: Record<string, AssetItem> | undefined;
@@ -253,6 +265,7 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
   }
 
   const fileMap = new Map<string, Buffer>();
+  let reported = 0;
   for (const [rawName, entry] of rawEntries) {
     const relName = prefix ? rawName.slice(prefix.length) : rawName;
     if (!isSafeArchiveRelativePath(relName)) {
@@ -260,6 +273,11 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
     }
     const data = await entry.async('nodebuffer');
     fileMap.set(relName, data);
+    const step = Math.floor(12 * fileMap.size / rawEntries.length) * 5;
+    if (step > reported) {
+      reported = step;
+      onProgress?.(step);
+    }
   }
 
   const projectJsonBuf = fileMap.get('project.json');
@@ -310,9 +328,9 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
 export async function importProjectZip(
   store: ProjectStore,
   zipBuffer: Buffer,
-  opts: { name?: string } = {},
+  opts: { name?: string; onProgress?: (percent: number) => void } = {},
 ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
-  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer, opts.onProgress);
   await store.ensureRoot();
 
   const existingCollision = parsedMeta.id
@@ -324,6 +342,7 @@ export async function importProjectZip(
       : `proj-${randomUUID().slice(0, 8)}`;
 
   const destRoot = path.join(store.projectsRoot, newProjectId);
+  opts.onProgress?.(70);
   await store.ensureProjectLayout(destRoot);
 
   const now = new Date().toISOString();

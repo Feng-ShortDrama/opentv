@@ -226,7 +226,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.ok(profile);
     t.mock.method(handle.providers, 'getAgentLinkProfile', async () => ({ ...profile, workspaceId: 'workspace-test' }));
     const before = workspaceRequests.length;
-    assert.equal((await post('messages', { content: 'hello' })).status, 200);
+    assert.equal((await post('messages?wait=1', { content: 'hello' })).status, 200);
     assert.deepEqual(workspaceRequests.slice(before), [
       ['/v1/models', 'workspace-test'], ['/v1/chat/completions', 'workspace-test'],
     ]);
@@ -322,7 +322,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const exists = async () => (await handle.store.getCanvas(project.id, canvas.id)).nodes.some(n => n.id === 'scene');
     await add();
     const offset = events.length;
-    const sync = await send('messages', { content: '删掉这个节点', selectedNodeIds: ['scene'] });
+    const sync = await send('messages?wait=1', { content: '删掉这个节点', selectedNodeIds: ['scene'] });
     assert.equal(sync.status, 200);
     const deleted = (await sync.json()).session;
     assert.equal(deleted.canUndoDeletion, true);
@@ -334,31 +334,31 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(restored.canUndoDeletion, false);
     assert.equal(await exists(), true);
     const confirm = next('agent:confirm');
-    const pending = send('messages', { content: 'delete' });
+    const pending = send('messages?wait=1', { content: 'delete' });
     const approvalId = (await confirm).payload?.requestId;
     assert.equal((await send('approve', { approvalId, decision: 'session' })).status, 200);
     assert.equal((await pending).status, 200);
     assert.equal(await exists(), false);
     await add();
-    assert.equal((await send('messages', { content: 'delete' })).status, 200);
+    assert.equal((await send('messages?wait=1', { content: 'delete' })).status, 200);
     assert.equal(await exists(), false);
     assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 1);
     const other = next('agent:confirm');
-    const isolated = post('messages', { content: 'delete' });
+    const isolated = post('messages?wait=1', { content: 'delete' });
     const { payload } = await other;
     await post('confirm', { requestId: payload?.requestId, approved: false });
     assert.equal((await isolated).status, 200);
   });
 
   await t.test('an import rejection is a client error and slash commands continue normally', async () => {
-    for (const route of ['messages', 'messages?async=1', 'turn']) {
+    for (const route of ['messages?wait=1', 'messages?async=1', 'turn']) {
       const response = await post(route, { content: 'import "' + path.join(home, '.pi', 'notes.md') + '"' });
       assert.equal(response.status, 400);
       const body = await response.json();
       assert.equal(body.code, 'invalid_agent_import');
       assert.doesNotMatch(JSON.stringify(body), /notes.md/);
     }
-    assert.equal((await post('messages', { content: '用 /imagine 风格生成分镜' })).status, 200);
+    assert.equal((await post('messages?wait=1', { content: '用 /imagine 风格生成分镜' })).status, 200);
   });
 
   await t.test('direct Sculta and preset builds wait for approval in auto mode', async t => {
@@ -366,7 +366,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     for (const [content, name] of [['direct build', 'opentv_build_3d_sculta'], ['scene preset', 'opentv_stage_update']]) {
       const handler = t.mock.method(OPENTV_MCP_TOOL_MAP.get(name)!, 'handler', async () => ({}));
       const confirm = next('agent:confirm');
-      const turn = post('messages', { content, mode: 'auto' });
+      const turn = post('messages?wait=1', { content, mode: 'auto' });
       const { payload } = await confirm;
       assert.equal(payload?.toolName, name);
       await post('confirm', { requestId: payload?.requestId, approved: false });
@@ -380,12 +380,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const scripts = path.join(project.rootDir, 'assets', 'scripts');
     const one = path.join(scripts, 'one.md');
     await mkdir(scripts, { recursive: true });
-    assert.equal((await post('messages', { content: 'script' })).status, 200);
+    assert.equal((await post('messages?wait=1', { content: 'script' })).status, 200);
     assert.equal(await readFile(one, 'utf8'), 'replacement');
     await writeFile(one, 'original');
     const before = requests.length;
     const confirm = next('agent:confirm');
-    const turn = post('messages', { content: 'script' });
+    const turn = post('messages?wait=1', { content: 'script' });
     const { payload } = await confirm;
     assert.equal(payload?.toolName, 'opentv_write_canvas_file');
     assert.equal(payload?.detail, 'assets/scripts/one.md');
@@ -401,7 +401,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const scripts = path.join(project.rootDir, 'assets', 'scripts');
     await writeFile(path.join(scripts, 'two.md'), 'original');
     const first = next('agent:confirm');
-    const turn = post('messages', { content: 'two scripts' });
+    const turn = post('messages?wait=1', { content: 'two scripts' });
     const a = (await first).payload;
     assert.equal(a?.detail, 'assets/scripts/one.md');
     const second = next('agent:confirm');
@@ -424,7 +424,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       assert.equal((await error).payload?.code, 'model_unavailable');
       assert.equal(requests.length, before + (emptyCatalog ? 0 : 1));
       emptyCatalog = false;
-      assert.equal((await post('messages', { content: 'recovered' })).status, 200);
+      assert.equal((await post('messages?wait=1', { content: 'recovered' })).status, 200);
     }
   });
 
@@ -570,7 +570,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
 
   await t.test('sync billing errors retain the account recovery contract', async () => {
     recharge = 'https://billing.open-design.ai/plans';
-    const response = await post('messages', { content: 'pay' });
+    const response = await post('messages?wait=1', { content: 'pay' });
     assert.equal(response.status, 402);
     const body = await response.json();
     assert.deepEqual(body.billing, {
@@ -647,7 +647,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const localModel = agentProviderModelId('local:one', 'gpt-4o');
     await send(localModel, 'openai-compatible');
     assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
-    await post('messages', { content: 'continue' });
+    await post('messages?wait=1', { content: 'continue' });
     await send(agentProviderModelId('other', 'gpt-4o'), 'openai-compatible');
     await send('opendesign:gpt-4o', 'finished');
     for (const modelId of ['gpt-4o', agentProviderModelId('missing', 'gpt-4o'), agentProviderModelId('local:one', 'no-credit')]) {
@@ -705,14 +705,14 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
     const run = t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!, 'handler', async () => ({ ok: true }));
     const offset = events.length;
-    const created = await post('messages', { content: 'host graph', mode: 'auto', modelId: 'director' });
+    const created = await post('messages?wait=1', { content: 'host graph', mode: 'auto', modelId: 'director' });
     assert.equal(created.status, 200);
     const host = (await handle.store.getCanvas(project.id, canvas.id)).nodes.find(n => n.data.label === 'Host');
     assert.ok(host?.data.model);
     assert.equal(host.data.providerId, 'opendesign-account');
     assert.match(host.data.model, /^opendesign:/);
     hostId = host.id;
-    const explicit = await post('messages', { content: '生成 Host' }, AbortSignal.timeout(8000));
+    const explicit = await post('messages?wait=1', { content: '生成 Host' }, AbortSignal.timeout(8000));
     assert.equal(explicit.status, 200);
     assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 0);
     assert.equal(run.mock.callCount(), 1);
@@ -726,7 +726,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
 
     const local = path.join(home, 'story one.txt');
     await writeFile(local, 'first take');
-    const imported = await post('messages', { content: '导入 "' + local + '"' });
+    const imported = await post('messages?wait=1', { content: '导入 "' + local + '"' });
     assert.equal(imported.status, 200);
     const ref = (await imported.json()).session.messages.findLast((msg: { role: string }) => msg.role === 'user').content.split('"')[1];
     assert.match(ref, /^assets\//);
@@ -739,7 +739,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const generate = t.mock.method(handle.agentRuntime.providers, 'generateText', async () => ({
       content: 'legacy', toolCalls: [],
     }));
-    const response = await post('messages', { content: 'legacy' });
+    const response = await post('messages?wait=1', { content: 'legacy' });
     assert.equal((await response.json()).session.messages.at(-1).content, 'legacy');
     delete process.env.OPENTV_PI_AGENT;
     assert.equal(generate.mock.callCount(), 1);

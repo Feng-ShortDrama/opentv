@@ -102,8 +102,8 @@ test('standalone and mounted clients share routes and receive their own asset UR
   assert.equal(mcp.status, 204);
   assert.match(mcp.headers.get('allow')!, /POST/);
   const prefixes = ['/api', '/api/opentv'];
-  const streams = await Promise.all(prefixes.map(async (prefix) => {
-    const response = await app.request(prefix + '/events');
+  const streamsFor = (projectId?: string) => Promise.all(prefixes.map(async (prefix) => {
+    const response = await app.request(prefix + '/events' + (projectId ? '?projectId=' + projectId : ''));
     assert.match(response.headers.get('content-type')!, /^text\/event-stream/);
     const reader = response.body!.getReader();
     t.after(() => reader.cancel());
@@ -112,9 +112,10 @@ test('standalone and mounted clients share routes and receive their own asset UR
       return JSON.parse(frame.split('\ndata: ')[1]);
     };
     assert.equal((await read()).type, 'connected');
-    return { prefix, read };
+    return { prefix, read, close: () => reader.cancel() };
   }));
 
+  const globalStreams = await streamsFor();
   let streamUrl = '';
   let prefix = '/api';
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -122,13 +123,16 @@ test('standalone and mounted clients share routes and receive their own asset UR
     const hosted = prefix === '/api/opentv';
     assert.equal(new Headers(init.headers).get('x-od-release'), hosted ? release : null);
     if (hosted) assert.equal(init.mode, 'same-origin');
-    if (url.endsWith('/events')) {
+    if (url.includes('/events')) {
       assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream');
       streamUrl = url;
     }
     if (url.endsWith('/messages')) {
       assert.equal(url, prefix + '/projects/p/agent/sessions/a%20b/messages');
-      return Response.json({ session: {} });
+      return Response.json({ jobId: 'message', job: { projectId: 'p' } }, { status: 202 });
+    }
+    if (url === prefix + '/jobs/message?projectId=p') {
+      return Response.json({ job: { status: 'completed' }, result: { session: {} } });
     }
     return app.request(url, init);
   });
@@ -143,13 +147,13 @@ test('standalone and mounted clients share routes and receive their own asset UR
       }
     }
     const events: string[] = [];
-    const stop = subscribeEvents((event: { type: string }) => events.push(event.type));
+    const stop = subscribeEvents((event: { type: string }) => events.push(event.type), 'test project');
     if (unmount) {
       await flush();
-      assert.equal(streamUrl, prefix + '/events');
+      assert.equal(streamUrl, prefix + '/events?projectId=test%20project');
       assert.deepEqual(events, ['connected']);
     } else {
-      assert.equal(sources.at(-1)!.url, prefix + '/events');
+      assert.equal(sources.at(-1)!.url, prefix + '/events?projectId=test%20project');
       for (const type of ['agent:thinking', 'agent:confirm']) {
         sources.at(-1)!.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ type }) }));
       }
@@ -175,6 +179,8 @@ test('standalone and mounted clients share routes and receive their own asset UR
       assert.equal((await res.json()).error, message);
     }
     const { project, canvas } = await api.createProject({ name: 'Example' });
+    for (const stream of globalStreams) assert.equal((await stream.read()).type, 'project:updated');
+    const streams = await streamsFor(project.id);
     const asset = await api.uploadAsset(project.id, new File(['pixels'], 'cover.png', { type: 'image/png' }));
     const file = `/projects/${project.id}/assets/file?path=${encodeURIComponent(asset.relativePath)}`;
     assert.equal(asset.url, prefix + file);
@@ -184,19 +190,48 @@ test('standalone and mounted clients share routes and receive their own asset UR
     assert.equal(api.getAssetFileUrl(project.id, asset.relativePath), prefix + file);
     assert.equal(await (await app.request(asset.url)).text(), 'pixels');
     for (const stream of streams) {
-      assert.equal((await stream.read()).type, 'project:updated');
+      const queued = await stream.read();
+      assert.equal(queued.type, 'job:progress');
+      assert.equal(queued.projectId, project.id);
+      assert.equal(queued.payload.job.status, 'queued');
+      assert.equal((await stream.read()).payload.job.status, 'running');
       const event = await stream.read();
       assert.equal(event.type, 'assets:updated');
       assert.equal(event.payload.asset.url, stream.prefix + file);
+      assert.equal((await stream.read()).payload.job.status, 'completed');
     }
     const saved = await api.saveCanvas(project.id, { ...canvas, name: 'Saved canvas' });
     const latest = await api.getCanvas(project.id, canvas.id, AbortSignal.timeout(6000));
     assert.equal(latest.revision, saved.revision);
     assert.equal(latest.name, 'Saved canvas');
-    for (const stream of streams) assert.equal((await stream.read()).type, 'canvas:updated');
-    const zip = api.getExportProjectUrl(project.id);
-    assert.equal(zip, `${prefix}/projects/${project.id}/export`);
-    assert.equal((await app.request(zip)).status, 200);
+    for (const stream of streams) {
+      assert.equal((await stream.read()).type, 'canvas:updated');
+      await stream.close();
+    }
+
+    const uploaded = await app.request(`${prefix}/projects/${project.id}/assets?wait=1&filename=sync.png`, {
+      method: 'POST', body: 'pixels', headers: { 'Content-Type': 'image/png' },
+    });
+    assert.equal(uploaded.status, 201);
+    const syncAsset = (await uploaded.json()).asset;
+    assert.equal(syncAsset.url, api.getAssetFileUrl(project.id, syncAsset.relativePath));
+    const { downloadUrl } = await api.exportProject(project.id);
+    const [job] = await api.listJobs(project.id);
+    assert.equal(job.kind, 'export');
+    assert.equal(downloadUrl, `${prefix}/jobs/${job.id}/download?projectId=${project.id}`);
+    assert.equal((await api.cancelJob(job.id, project.id)).ok, false);
+    for (const base of prefixes) {
+      const snapshot = await app.request(`${base}/jobs/${job.id}?projectId=${project.id}`);
+      assert.equal(snapshot.headers.get('cache-control'), 'no-store');
+      const zip = (await snapshot.json()).result.downloadUrl;
+      assert.equal(zip, `${base}/jobs/${job.id}/download?projectId=${project.id}`);
+      const partial = await app.request(zip, { headers: { Range: 'bytes=0-1' } });
+      assert.equal(partial.status, 206);
+      assert.equal(await partial.text(), 'PK');
+    }
+    const syncZip = await app.request(`${prefix}/projects/${project.id}/export?wait=1`);
+    assert.equal(syncZip.status, 200);
+    assert.equal(syncZip.headers.get('content-type'), 'application/zip');
     assert.equal((await app.request(prefix + '/missing')).status, 404);
     const invalid = await app.request(origin + prefix + '/agent-models/models', { headers: { Host: 'localhost' } });
     assert.equal(invalid.status, 400);
@@ -208,6 +243,26 @@ test('standalone and mounted clients share routes and receive their own asset UR
     assert.equal((await forbidden.json()).error.code, 'forbidden');
     unmount?.();
   }
+});
+
+test('session changes and unmount stop a sleeping job poll before the next request', async (t) => {
+  const { api, mountApi, session, change } = await clientFixture(t);
+  const calls: string[] = [];
+  const sdk = {
+    session,
+    async fetch(url: string) {
+      calls.push(url);
+      return Response.json({ jobId: 'old', job: { projectId: 'p' } }, { status: 202 });
+    },
+  };
+  const dispose = mountApi({ manifest, sdk });
+  for (const stop of [() => change({ state: 'signed-in' }), dispose]) {
+    const pending = api.exportProject('p');
+    await flush();
+    stop();
+    await assert.rejects(pending, { name: 'AbortError' });
+  }
+  assert.deepEqual(calls, Array(2).fill('/api/opentv/projects/p/export'));
 });
 
 test('failed writes notify the shell once and keep SSE alive without an account change', async (t) => {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
 import { eventBus } from '../server/events.ts';
@@ -108,6 +109,44 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('retries only transient job reads, stops on abort and removes expired jobs', async () => {
+    const job = {
+      id: 'jid', projectId: 'project name', canvasId: 'canvas', kind: 'node',
+      status: 'running', progress: 10, startedAt: new Date().toISOString(),
+    };
+    const ticket = { jobId: job.id, job };
+    const calls: string[] = [];
+    const send = async <T>(url: string): Promise<T> => {
+      calls.push(url);
+      if (calls.length === 1) return ticket as T;
+      if (calls.length === 2) throw new ApiError('Transient', 503);
+      return { job: { ...job, status: 'completed' }, result: 'ok' } as T;
+    };
+    assert.equal(await pollJob(send, '/submit'), 'ok');
+    const path = '/jobs/jid?projectId=project%20name';
+    assert.deepEqual(calls, ['/submit', path, path]);
+    for (const error of [new DOMException('Account changed', 'AbortError'), new ApiError('Gone', 404)]) {
+      let reads = 0;
+      let removed = false;
+      await assert.rejects(pollJob(async <T>(url: string) => {
+        if (url === '/submit') return ticket as T;
+        reads++;
+        throw error;
+      }, '/submit', {}, (_, expired) => { removed = !!expired; }), error);
+      assert.equal(reads, 1);
+      assert.equal(removed, error instanceof ApiError);
+    }
+    const controller = new AbortController();
+    for (const abort of [() => abortJobRequests(), () => controller.abort()]) {
+      const pending = pollJob(async <T>(url: string) => {
+        assert.equal(url, '/submit');
+        return ticket as T;
+      }, '/submit', { signal: controller.signal }, () => queueMicrotask(abort));
+      await assert.rejects(pending, { name: 'AbortError' });
+    }
+    await assert.rejects(pollJob(async <T>() => ticket as T, '/submit', {}, undefined, 5), { name: 'TimeoutError' });
   });
 
   it('maps home tabs and workspace paths cleanly using History API paths without hash', () => {
@@ -389,7 +428,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.$('.otv-project-open :is(button, a)'), null);
       assert.equal(await page.$$eval('.otv-project-open time[datetime][title]', times => times.length), 3);
       await page.focus('.otv-project-open');
-      for (const selector of ['a[download]', 'button']) {
+      for (const selector of ['button[aria-label^="Export project "]', 'button[aria-label^="Delete "]']) {
         await page.keyboard.press('Tab');
         assert.ok(await page.evaluate(s => document.activeElement?.matches('.otv-project-actions ' + s), selector));
       }
@@ -967,6 +1006,27 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         (el) => (el as HTMLInputElement).value,
       );
       assert.equal(titleVal, 'Router Test Drama');
+
+      // Verify the standalone UI follows 202 -> polling -> attachment, without navigation.
+      const downloadPath = await makeTempDir('opentv-download-');
+      const client = await page.createCDPSession();
+      await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+      await page.click('[data-testid="export-settings-btn"]');
+      await page.waitForSelector('[data-testid="export-tab-bundle"]');
+      await page.click('[data-testid="export-tab-bundle"]');
+      await page.waitForSelector('[data-testid="export-bundle-download"]');
+      const polled = page.waitForResponse(r => r.url().startsWith(url + '/api/jobs/') && r.status() === 200);
+      const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);
+      await page.click('[data-testid="export-bundle-download"]');
+      const { jobId } = await (await exported).json() as { jobId: string };
+      assert.equal((await polled).url(), `${url}/api/jobs/${jobId}?projectId=${project.id}`);
+      const zipPath = path.join(downloadPath, 'router-test-drama.opentv.zip');
+      for (let i = 0; i < 100 && !existsSync(zipPath); i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal((await readFile(zipPath)).subarray(0, 2).toString(), 'PK');
+      assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
+      await page.click('[data-testid="export-modal"] .otv-modal-header button');
 
       // 5. Switch to Storyboard via CanvasBottomBar -> URL updates, reload works, Back/Forward syncs!
       await page.evaluate(() => {
