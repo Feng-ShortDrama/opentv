@@ -48,6 +48,8 @@ extracting FFmpeg 8.1.4, OpenH264 2.7.0 and zlib 1.4. It builds standalone
 LGPL 2.1+ FFmpeg programs with GPL, nonfree, version3, network protocols
 and external library autodetection disabled. OpenH264 replaces x264
 for H.264 output. The MP4 pipeline also uses native AAC and mov_text.
+On x86-64, install `patch` for the [FFmpeg vertical scaling fix](https://github.com/FFmpeg/FFmpeg/commit/62285be0096319310d7012bbab1739db79926c4d).
+The build script verifies the patched file and ships the patch with the sources.
 Set MEDIA_JOBS for compiler parallelism (default 4). Build macOS with
 Xcode command-line tools and pkg-config. Both Mac builds set
 `MACOSX_DEPLOYMENT_TARGET=12.0` for all media dependencies, ffmpeg and
