@@ -35,7 +35,7 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
-  const sessionExpired = useAppStore((s) => s.sessionExpired);
+  const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
   const handleReturnFromCheckout = useAppStore((s) => s.handleReturnFromCheckout);

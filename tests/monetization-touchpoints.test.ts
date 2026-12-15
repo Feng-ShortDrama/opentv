@@ -40,6 +40,10 @@ test('classifyNodeError classifies billing/auth errors and isolates 429/503', ()
     'tier_limit_exceeded',
   );
   assert.equal(classifyNodeError({ body: { authExpired: true } }), 'auth_expired');
+  const stale = { billing: { code: 'insufficient_balance' } };
+  assert.equal(classifyNodeError({ status: 429, body: stale }), 'rate_limited');
+  assert.equal(classifyNodeError({ status: 500, body: stale }), undefined);
+  assert.equal(classifyNodeError(new Error('HTTP 599: insufficient balance')), undefined);
   assert.equal(
     classifyNodeError(new Error('OpenDesign image submit HTTP 402: insufficient balance')),
     'insufficient_balance',

@@ -652,7 +652,7 @@ export class TemplateStore {
       const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
-      return { project, canvas, template };
+      return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
     }
 
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
@@ -674,7 +674,7 @@ export class TemplateStore {
       initialNodes: nodes,
       initialEdges: edges,
     });
-    return { project, canvas, template };
+    return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
   }
 
   async instantiateCanvas(

@@ -105,7 +105,7 @@ export function AttributedOutboundLink({
   );
 
   const handleActivate = (event: MouseEvent<HTMLAnchorElement>) => {
-    markCheckoutOutbound();
+    if (targetKind !== 'go') markCheckoutOutbound();
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
       hookId,
