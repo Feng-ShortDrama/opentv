@@ -424,6 +424,46 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('stops the sidecar with project and session event streams still open', async () => {
+    const dir = await makeTempDir('opentv-sse-shutdown-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      enableWatcher: false, writeRuntimeState: false,
+    });
+    const clients = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+      const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+      const { url } = await handle.listen();
+      const readers = await Promise.all([
+        '/api/events', `/api/projects/${project.id}/agent/sessions/${session.id}/events`,
+      ].map(async endpoint => {
+        const response = await fetch(url + endpoint, { signal: clients.signal });
+        assert.equal(response.status, 200);
+        const reader = response.body!.getReader();
+        assert.ok(!(await reader.read()).done);
+        return reader;
+      }));
+      // A hidden Electron window keeps its HTTP streams open until after
+      // shutdown. They must finish before the 3.5 s forced-stop deadline.
+      await Promise.race([
+        Promise.all([handle.close(), ...readers.map(async reader => {
+          while (!(await reader.read()).done) { /* drain queued events */ }
+        })]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
+        }),
+      ]);
+      assert.equal(handle.server.listening, false);
+    } finally {
+      clearTimeout(timer);
+      clients.abort();
+      if (handle.server.listening) await handle.close();
+    }
+  });
+
   it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
     const chrome = resolveChromeBinary();
     if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
