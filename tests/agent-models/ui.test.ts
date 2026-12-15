@@ -43,6 +43,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
   let signedIn = false;
   let keyReady = false;
   let previews = 0;
+  let modelError = '';
   let failRefresh = false;
   let holdRefresh: Promise<void> | undefined;
   const started = Promise.withResolvers<void>();
@@ -68,6 +69,9 @@ test('Local Agents previews the selected model, requires confirmation and restor
         if (failRefresh) return json({ error: { message: 'Unavailable' } }, 500);
         if (holdRefresh) { started.resolve(); await holdRefresh; }
         return json({ signedIn, keyReady, agents });
+      case '/api/agent-models/models?agent=claude':
+        if (modelError) return json({ error: { code: modelError } }, 400);
+        return json({ models: [{ id: 'claude-test', name: 'Test' }] });
       case '/api/agent-models/models?agent=antigravity':
         return json({ models: [
           { id: 'model-a', name: 'Model A' },
@@ -134,6 +138,25 @@ test('Local Agents previews the selected model, requires confirmation and restor
   assert.ok(await page.$('[data-agent="opencode"] button:disabled'));
   assert.ok(await page.$('[data-agent="hermes"] button:disabled'));
   await capture('overview');
+  const drifted = '[data-agent="claude"] button:enabled';
+  assert.equal(await page.$$eval(drifted, buttons => buttons.length), 2);
+  for (const [code, message] of [
+    ['link_failed', '拉取 GO 模型失败'], ['forbidden', '仅允许从本机'],
+    ['invalid_request', '请求无效'], ['write_failed', '文件权限或配置文件格式'],
+  ]) {
+    modelError = code;
+    await page.click(drifted + ':last-child');
+    await page.waitForSelector('dialog [role="alert"]');
+    assert.ok((await text()).includes(message));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog', { hidden: true });
+  }
+  modelError = '';
+  await page.click(drifted + ':last-child');
+  await page.waitForSelector('dialog select:enabled');
+  assert.equal(await page.$eval('dialog select', el => el.value), 'claude-test');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('dialog', { hidden: true });
   await page.click(action);
   await page.waitForSelector('dialog select:enabled');
   assert.equal(await page.$eval('dialog select', (el) => el.value), 'model-b');

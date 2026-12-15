@@ -39,6 +39,9 @@ function describeError(code: string | undefined, zh: boolean) {
     case 'unsupported': return zh ? '此 Agent 暂不支持切换。' : 'This Agent does not support switching.';
     case 'conflict': return zh ? '配置已变动，请刷新后重试。' : 'Configuration changed. Refresh and try again.';
     case 'preview_expired': return zh ? '预览已过期，请重新预览。' : 'Preview expired. Preview the changes again.';
+    case 'link_failed': return zh ? '拉取 GO 模型失败，请检查网络后重试。' : 'Could not load GO models. Check your connection and try again.';
+    case 'forbidden': return zh ? '仅允许从本机 OpenTV 页面操作。' : 'Use the OpenTV page on this computer to make changes.';
+    case 'invalid_request': return zh ? '请求无效，请刷新页面后重试。' : 'Invalid request. Refresh the page and try again.';
     case 'write_failed': return zh ? '无法写入配置，请检查文件权限或配置文件格式。' : 'Could not save changes. Check file permissions or the configuration format.';
     default: return zh ? '操作失败，请刷新状态后重试。' : 'Operation failed. Refresh the status and try again.';
   }
@@ -140,7 +143,7 @@ export function AgentModelsPanel({ status, setStatus }: {
             <div key={JSON.stringify([agent, file, field])}>
               <strong>{status?.agents.find((a) => a.id === agent)?.displayName ?? agent}</strong>
               {' · '}<code>{file} · {field}</code>
-              <div>{zh ? '这个字段之后被改过，未自动恢复。' : 'This field was changed later and was not restored automatically.'}</div>
+              <div>{zh ? '已保留这个字段的用户修改，未自动恢复。' : 'Your change to this field was kept and was not restored automatically.'}</div>
             </div>
           ))}
         </div>
@@ -175,12 +178,13 @@ export function AgentModelsPanel({ status, setStatus }: {
               <div className="otv-sc-row-desc" data-state={agent.state}>{describeState(agent, zh)}</div>
               {agent.notes.map((note, i) => <div key={i} className="otv-sc-row-desc">{note}</div>)}
             </div>
-            {canRestore(agent) ? (
+            {canRestore(agent) && (
               <Button variant="secondary" disabled={writing} onClick={() => void restore(agent.id)}>
                 {zh ? '恢复原配置' : 'Restore original'}
               </Button>
-            ) : (
-              <Button variant="primary" disabled={busy || !!authError || !agent.installed || agent.state !== 'original'}
+            )}
+            {agent.state !== 'switched' && (
+              <Button variant="primary" disabled={busy || !!authError || !agent.installed || !['original', 'drifted'].includes(agent.state)}
                 onClick={() => setSelected(agent)}>
                 {zh ? '使用 OpenDesign GO' : 'Use OpenDesign GO'}
               </Button>
