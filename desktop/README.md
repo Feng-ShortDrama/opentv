@@ -1,7 +1,7 @@
 # Desktop candidates
 
 From the repository root on Linux x64 with Node 24, npm, Bash, GNU make,
-a C/C++ toolchain, pkg-config, curl, tar, gzip and xz, run
+a C/C++ toolchain, patch, pkg-config, curl, tar, gzip and xz, run
 
 ```sh
 npm ci
@@ -86,6 +86,11 @@ picker button and bridge, HTTP and stdio MCP handshakes, runtime state,
 media status in Settings → Privacy, project API
 and canvas, then closes the window, checks the sidecar PID and repeats
 with the saved project after a full restart.
+
+The packaging hook on every platform sends a black 320×180 clip through
+the packaged stitch endpoint. It decodes the first 1080×1920 frame and
+checks every Y, U and V sample against limited-range black (16, 128, 128)
+with a tolerance of four levels for H.264 compression.
 
 Run twice. Each run exports an MP4 through the packaged stitch endpoint
 and probes H.264, AAC and timed text, with an empty PATH and no overrides.
