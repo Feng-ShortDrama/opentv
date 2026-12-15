@@ -23,6 +23,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { AgentModelPicker } from './AgentModelPicker';
 import '../canvas/workspace-panels.css';
 
 const QUICK_AGENT_PROMPTS_ZH = [
@@ -543,18 +544,15 @@ export const AgentPanel: React.FC = () => {
               ]}
             />
 
-            <SelectDropdown
-              size="md"
-              placement="bottom-end"
-              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
-              disabled={!textModels.length} placeholder={noModels}
+            <AgentModelPicker
+              disabled={!textModels.length}
+              placeholder={noModels}
               value={selectedModelId}
+              models={textModels}
               onValueChange={setSelectedModelId}
+              isZh={isZh}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-              options={textModels.map((m) => ({
-                value: m.id,
-                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
-              }))}
+              style={{ flex: '1 1 0' }}
             />
           </div>
         )}

@@ -21,7 +21,11 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
-import { computeEstimatedCostUsd, getCostSavingsBadge } from '@shared/model-presets';
+import {
+  computeEstimatedCostUsd,
+  DEFAULT_MODEL_BY_MODALITY,
+  getCostSavingsBadge,
+} from '@shared/model-presets';
 import {
   getAllowedAspectRatios,
   getAllowedDurations,
@@ -29,8 +33,17 @@ import {
   matchOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '@shared/model-capabilities';
+import {
+  computeVisiblePromptLength,
+  formatFallbackMentionLabel,
+  formatSlotLabel,
+  type PromptMentionKind,
+  type PromptMentionRef,
+} from '@shared/prompt-mentions';
 import type {
   AspectRatio,
+  AssetItem,
+  AssetRef,
   CanvasNode,
   MaterialCategory,
   MaterialPreset,
@@ -47,6 +60,10 @@ import {
   type DockPopoverAlign,
   type DockPopoverLayoutResult,
 } from './dockPopoverPosition';
+import {
+  PromptMentionEditor,
+  type PromptMentionEditorHandle,
+} from './PromptMentionEditor';
 
 type DockPopover =
   | null
@@ -196,6 +213,11 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
       data-popover-kind={kind}
       data-popover-placement={layout?.placement}
       data-testid={dataTestId}
+      onMouseDown={(e) => {
+        if (kind === 'at-ref' && !(e.target as HTMLElement).closest('button, input')) {
+          e.preventDefault();
+        }
+      }}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -208,6 +230,8 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
 interface NodeParamDockProps {
   node: CanvasNode;
   anchorStyle?: React.CSSProperties;
+  placement?: 'bottom' | 'top';
+  popoverDirection?: 'up' | 'down';
 }
 
 function getModalityForNode(type: CanvasNode['type']): ModelModality {
@@ -217,7 +241,12 @@ function getModalityForNode(type: CanvasNode['type']): ModelModality {
   return 'text';
 }
 
-export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle }) => {
+export const NodeParamDock: React.FC<NodeParamDockProps> = ({
+  node,
+  anchorStyle,
+  placement = 'bottom',
+  popoverDirection,
+}) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
@@ -245,7 +274,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const [atQuery, setAtQuery] = useState('');
 
   const uploadRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const promptEditorRef = useRef<PromptMentionEditorHandle>(null);
+  const atTriggerActiveRef = useRef(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const triggerRefs = useRef<Partial<Record<DockPopoverKind, HTMLElement | null>>>({});
@@ -300,6 +330,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      atTriggerActiveRef.current = false;
       setOpenPop(null);
     };
     const onOutsidePointer = (e: Event) => {
@@ -308,8 +339,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       if (popoverRef.current?.contains(target)) return;
       const targetEl = target instanceof Element ? target : target.parentElement;
       if (targetEl?.closest('.otv-od-positioner')) return;
+      if (openPopKind === 'at-ref' && targetEl?.closest('.otv-dock-prompt-rich')) return;
       const activeTrigger = triggerRefs.current[openPopKind];
       if (activeTrigger?.contains(target)) return;
+      atTriggerActiveRef.current = false;
       setOpenPop(null);
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -492,7 +525,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
     const supportsMode = currentModel?.supportedModes?.includes(modeId);
     if (!supportsMode) {
-      if (modeId === 'lipsync') patch.model = 'veed/lipsync';
+      if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
+      else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
+      else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
+      else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
+      else if (modeId === 'lipsync') patch.model = 'veed/lipsync';
       else if (modeId === 'video-extend') patch.model = 'alibaba/happywan/video-extend';
       else if (modeId === 'reference-to-video') patch.model = 'minimax/h3-fast/reference-to-video';
       else if (modeId === 'first-last-frame') patch.model = 'black-forest-labs/flux-3/first-last-frame-to-video';
@@ -585,27 +622,83 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     }
   };
 
-  const insertReference = (refText: string, connectNodeId?: string) => {
-    const prev = node.data.prompt ?? '';
-    const cleaned = prev.endsWith(`@${atQuery}`) ? prev.slice(0, prev.length - (`@${atQuery}`).length) : prev;
-    const spacer = cleaned && !cleaned.endsWith(' ') ? ' ' : '';
-    updateNode(node.id, { prompt: `${cleaned}${spacer}${refText} ` });
-    if (connectNodeId && connectNodeId !== node.id) {
-      connectNodes(connectNodeId, node.id);
+  const insertReference = (
+    token: string,
+    opts?: { connectNodeId?: string; attachAsset?: AssetItem },
+  ) => {
+    if (opts?.connectNodeId && opts.connectNodeId !== node.id) {
+      connectNodes(opts.connectNodeId, node.id);
     }
+    if (
+      opts?.attachAsset &&
+      (opts.attachAsset.kind === 'image' ||
+        opts.attachAsset.kind === 'video' ||
+        opts.attachAsset.kind === 'audio')
+    ) {
+      const a = opts.attachAsset;
+      const alreadyAttached =
+        (node.data.inputAssets ?? []).some(
+          (item) => item.id === a.id || item.relativePath === a.relativePath,
+        ) ||
+        upstreamThumbs.some(
+          (item) => item.relativePath === a.relativePath || item.assetId === a.id,
+        );
+      if (!alreadyAttached) {
+        const assetRef: AssetRef = {
+          id: a.id,
+          relativePath: a.relativePath,
+          url: a.url,
+          kind: a.kind,
+          category: a.category,
+          role: a.role ?? 'reference',
+          mimeType: a.mimeType,
+          name: a.name,
+          width: a.width,
+          height: a.height,
+          durationSec: a.durationSec,
+          sizeBytes: a.sizeBytes,
+          createdAt: a.createdAt,
+        };
+        updateNode(node.id, { inputAssets: [...(node.data.inputAssets ?? []), assetRef] });
+      }
+    }
+
+    const replaceTriggerQuery = atTriggerActiveRef.current ? atQuery : null;
+    if (promptEditorRef.current) {
+      promptEditorRef.current.insertMention(token, { replaceTriggerQuery });
+    } else {
+      const prev = node.data.prompt ?? '';
+      const cleaned =
+        replaceTriggerQuery !== null && prev.endsWith(`@${replaceTriggerQuery}`)
+          ? prev.slice(0, prev.length - (`@${replaceTriggerQuery}`).length)
+          : prev;
+      const spacer = cleaned && !cleaned.endsWith(' ') ? ' ' : '';
+      updateNode(
+        node.id,
+        node.type === 'audio'
+          ? { prompt: `${cleaned}${spacer}@[${token}] `, dialogueText: `${cleaned}${spacer}@[${token}] ` }
+          : { prompt: `${cleaned}${spacer}@[${token}] ` },
+      );
+    }
+
+    atTriggerActiveRef.current = false;
     setOpenPop(null);
     setAtQuery('');
-    textareaRef.current?.focus();
   };
 
   const handlePromptChange = (val: string) => {
     updateNode(node.id, node.type === 'audio' ? { prompt: val, dialogueText: val } : { prompt: val });
-    const match = val.match(/@([^\s@]{0,20})$/);
-    if (match) {
-      setAtQuery(match[1]);
+  };
+
+  const handleAtTrigger = (query: string | null) => {
+    if (query !== null) {
+      atTriggerActiveRef.current = true;
+      setAtQuery(query);
       setOpenPop({ kind: 'at-ref' });
-    } else if (openPop?.kind === 'at-ref') {
-      setOpenPop(null);
+    } else if (atTriggerActiveRef.current) {
+      atTriggerActiveRef.current = false;
+      setAtQuery('');
+      setOpenPop((prev) => (prev?.kind === 'at-ref' ? null : prev));
     }
   };
 
@@ -668,27 +761,168 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     const incomingIds = new Set(
       (canvas?.edges ?? []).filter((e) => e.target === node.id).map((e) => e.source),
     );
-    const items: Array<{ id: string; label: string; url?: string; kind: string; removableIndex?: number }> = [];
+    const items: Array<{
+      id: string;
+      token: string;
+      label: string;
+      slotIndex: number;
+      slotLabel: string;
+      url?: string;
+      kind: PromptMentionKind;
+      nodeId?: string;
+      relativePath?: string;
+      assetId?: string;
+      removableIndex?: number;
+      hasDuplicateLabel?: boolean;
+    }> = [];
     for (const n of canvas?.nodes ?? []) {
       if (!incomingIds.has(n.id)) continue;
       const out = n.data.outputAssets?.[0];
       if (!out) continue;
       const url = api.getAssetFileUrl(activeProjectId, out);
-      items.push({ id: `up-${n.id}`, label: n.data.label, url, kind: out.kind });
+      const kind: PromptMentionKind =
+        out.kind === 'image' || out.kind === 'video' || out.kind === 'audio' ? out.kind : 'other';
+      const slotIndex = items.length + 1;
+      items.push({
+        id: `up-${n.id}`,
+        token: n.data.label,
+        label: n.data.label,
+        slotIndex,
+        slotLabel: formatSlotLabel(kind, slotIndex, isZh),
+        url,
+        kind,
+        nodeId: n.id,
+        relativePath: out.relativePath,
+        assetId: out.id,
+      });
     }
     (node.data.inputAssets ?? []).forEach((a, idx) => {
       const url = api.getAssetFileUrl(activeProjectId, a);
-      items.push({ id: `in-${a.id}-${idx}`, label: a.name, url, kind: a.kind, removableIndex: idx });
+      const kind: PromptMentionKind =
+        a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' ? a.kind : 'other';
+      const slotIndex = items.length + 1;
+      items.push({
+        id: `in-${a.id}-${idx}`,
+        token: a.name,
+        label: a.name,
+        slotIndex,
+        slotLabel: formatSlotLabel(kind, slotIndex, isZh),
+        url,
+        kind,
+        relativePath: a.relativePath,
+        assetId: a.id,
+        removableIndex: idx,
+      });
     });
-    return items;
-  }, [canvas?.edges, canvas?.nodes, node.id, node.data.inputAssets, activeProjectId]);
 
-  const promptLength = (node.data.prompt ?? '').length;
+    // Disambiguate duplicate raw labels/filenames across multiple slots so clicking slot #2 never resolves to slot #1
+    const labelCounts = new Map<string, number>();
+    for (const item of items) {
+      const key = item.label.trim().toLowerCase();
+      labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+    }
+    return items.map((item) => {
+      const isDup = (labelCounts.get(item.label.trim().toLowerCase()) ?? 0) > 1;
+      return isDup
+        ? { ...item, token: item.slotLabel, hasDuplicateLabel: true }
+        : item;
+    });
+  }, [canvas?.edges, canvas?.nodes, node.id, node.data.inputAssets, activeProjectId, isZh]);
+
+  const promptMentionRefs = useMemo<PromptMentionRef[]>(() => {
+    const list: PromptMentionRef[] = [];
+    const seenTokens = new Set<string>();
+
+    for (const item of upstreamThumbs) {
+      const aliases = [
+        item.slotLabel,
+        item.hasDuplicateLabel ? undefined : item.label,
+        item.nodeId,
+        item.relativePath,
+        item.assetId,
+        formatSlotLabel(item.kind, item.slotIndex, !isZh),
+      ].filter((v): v is string => Boolean(v));
+      list.push({
+        token: item.token,
+        aliases,
+        displayLabel: item.slotLabel,
+        fullTitle: `${item.slotLabel} · ${item.label}`,
+        kind: item.kind,
+        thumbUrl: item.kind === 'image' ? item.url : undefined,
+        slotIndex: item.slotIndex,
+      });
+      seenTokens.add(item.token);
+    }
+
+    for (const n of otherNodes) {
+      if (seenTokens.has(n.data.label)) continue;
+      const out = n.data.outputAssets?.[0];
+      const thumbUrl = out?.kind === 'image' ? api.getAssetFileUrl(activeProjectId, out) : undefined;
+      list.push({
+        token: n.data.label,
+        aliases: [n.id],
+        displayLabel: n.data.label,
+        fullTitle: n.data.label,
+        kind: n.type,
+        thumbUrl,
+      });
+      seenTokens.add(n.data.label);
+    }
+
+    for (const a of assets) {
+      if (seenTokens.has(a.name)) continue;
+      const kind: PromptMentionKind =
+        a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' ? a.kind : 'other';
+      list.push({
+        token: a.name,
+        aliases: [a.relativePath, a.id],
+        displayLabel: formatFallbackMentionLabel(a.name, kind, isZh),
+        fullTitle: a.name,
+        kind,
+        thumbUrl: a.kind === 'image' ? api.getAssetFileUrl(activeProjectId, a) : undefined,
+      });
+      seenTokens.add(a.name);
+    }
+
+    return list;
+  }, [upstreamThumbs, otherNodes, assets, activeProjectId, isZh]);
+
+  const filteredAttachedThumbs = useMemo(() => {
+    const q = atQuery.trim().toLowerCase();
+    if (!q) return upstreamThumbs;
+    return upstreamThumbs.filter(
+      (item) =>
+        item.slotLabel.toLowerCase().includes(q) ||
+        item.label.toLowerCase().includes(q) ||
+        String(item.slotIndex).includes(q),
+    );
+  }, [upstreamThumbs, atQuery]);
+
+  const attachedAssetPaths = useMemo(
+    () => new Set(upstreamThumbs.map((item) => item.relativePath).filter(Boolean)),
+    [upstreamThumbs],
+  );
+
+  const filteredUnattachedAssets = useMemo(
+    () => filteredRefAssets.filter((a) => !attachedAssetPaths.has(a.relativePath)),
+    [filteredRefAssets, attachedAssetPaths],
+  );
+
+  const promptValue = isAudioNode
+    ? (node.data.prompt ?? node.data.dialogueText ?? '')
+    : (node.data.prompt ?? '');
+  const promptLength = useMemo(
+    () => computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
+    [promptValue, promptMentionRefs, isZh],
+  );
+  const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   return (
     <div
       ref={dockRef}
-      className="otv-param-dock-wrap"
+      className="otv-param-dock-wrap nowheel"
+      data-placement={placement}
+      data-popover-direction={resolvedPopoverDirection}
       style={anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
@@ -705,21 +939,32 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         {/* Row 1 (LibTV-style compact reference slots + unified presets/more triggers) */}
         <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
-            {upstreamThumbs.slice(0, 5).map((refItem, idx) => (
-              <div key={refItem.id} className="otv-dock-ref-thumb" title={refItem.label}>
+            {upstreamThumbs.slice(0, 12).map((refItem) => (
+              <div
+                key={refItem.id}
+                className="otv-dock-ref-thumb otv-dock-ref-thumb-clickable"
+                title={
+                  isZh
+                    ? `点击插入「${refItem.slotLabel}」（${refItem.label}）`
+                    : `Click to insert "${refItem.slotLabel}" (${refItem.label})`
+                }
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertReference(refItem.token)}
+              >
                 {refItem.kind === 'image' && refItem.url ? (
-                  <img src={refItem.url} alt={refItem.label} />
+                  <img src={refItem.url} alt={refItem.slotLabel} />
                 ) : (
-                  <span className="otv-dock-ref-fallback">{idx + 1}</span>
+                  <span className="otv-dock-ref-fallback">{refItem.slotIndex}</span>
                 )}
-                <span className="otv-dock-ref-index">{idx + 1}</span>
+                <span className="otv-dock-ref-index">{refItem.slotIndex}</span>
                 {typeof refItem.removableIndex === 'number' && (
                   <Button
                     type="button"
                     variant="plain"
                     className="otv-dock-ref-remove"
                     aria-label="Remove reference"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const next = (node.data.inputAssets ?? []).filter((_, i) => i !== refItem.removableIndex);
                       updateNode(node.id, { inputAssets: next });
                     }}
@@ -785,7 +1030,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         type="button"
                         variant="plain"
                         className="otv-mention-item"
-                        onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertReference(n.data.label, { connectNodeId: n.id })}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
                           <Link2 size={12} className="otv-subtle" aria-hidden="true" />
@@ -925,7 +1171,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 variant="plain"
                 className={cn('otv-dock-ghost-pill', openPop?.kind === 'at-ref' && 'active')}
                 aria-expanded={openPop?.kind === 'at-ref'}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  atTriggerActiveRef.current = false;
                   setAtQuery('');
                   setOpenPop((prev) => (prev?.kind === 'at-ref' ? null : { kind: 'at-ref' }));
                 }}
@@ -934,7 +1182,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               >
                 <AtSign size={12} aria-hidden="true" />
               </Button>
-
               {openPop?.kind === 'at-ref' && (
                 <DockPopoverPortal
                   kind="at-ref"
@@ -965,39 +1212,133 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       size="sm"
                       aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
                       icon={<X size={12} aria-hidden="true" />}
-                      onClick={() => setOpenPop(null)}
+                      onClick={() => {
+                        atTriggerActiveRef.current = false;
+                        setOpenPop(null);
+                      }}
                     />
                   </div>
-                  {filteredRefNodes.length === 0 && filteredRefAssets.length === 0 ? (
+                  {filteredAttachedThumbs.length === 0 &&
+                  filteredRefNodes.length === 0 &&
+                  filteredUnattachedAssets.length === 0 ? (
                     <div className="otv-dock-popover-empty">
                       {isZh ? '暂无可引用的节点或资产' : 'No nodes or assets available to reference'}
                     </div>
                   ) : (
                     <div className="otv-dock-popover-scroll-tight">
-                      {filteredRefNodes.map((n) => (
-                        <Button
-                          key={n.id}
-                          type="button"
-                          variant="plain"
-                          className="otv-mention-item"
-                          onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
-                        >
-                          <span>@{n.data.label}</span>
-                          <span className="otv-badge">{n.type}</span>
-                        </Button>
-                      ))}
-                      {filteredRefAssets.map((a) => (
-                        <Button
-                          key={a.relativePath}
-                          type="button"
-                          variant="plain"
-                          className="otv-mention-item"
-                          onClick={() => insertReference(`@[${a.name}]`)}
-                        >
-                          <span>@{a.name}</span>
-                          <span className="otv-badge otv-badge-cyan">{a.kind}</span>
-                        </Button>
-                      ))}
+                      {filteredAttachedThumbs.length > 0 && (
+                        <>
+                          <div className="otv-mention-section-label">
+                            {isZh ? '当前参考素材' : 'Attached Refs'}
+                          </div>
+                          {filteredAttachedThumbs.map((item) => (
+                            <Button
+                              key={item.id}
+                              type="button"
+                              variant="plain"
+                              className="otv-mention-item"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => insertReference(item.token)}
+                            >
+                              <span className="otv-mention-option-main">
+                                {item.kind === 'image' && item.url ? (
+                                  <img
+                                    src={item.url}
+                                    alt={item.slotLabel}
+                                    className="otv-mention-option-thumb"
+                                  />
+                                ) : null}
+                                <span className="otv-mention-option-text">
+                                  <span className="otv-mention-option-title">{item.slotLabel}</span>
+                                  <span className="otv-mention-option-sub">{item.label}</span>
+                                </span>
+                              </span>
+                              <span className="otv-badge otv-badge-accent">#{item.slotIndex}</span>
+                            </Button>
+                          ))}
+                        </>
+                      )}
+                      {filteredRefNodes.length > 0 && (
+                        <>
+                          <div className="otv-mention-section-label">
+                            {isZh ? '画布节点' : 'Canvas Nodes'}
+                          </div>
+                          {filteredRefNodes.map((n) => {
+                            const out = n.data.outputAssets?.[0];
+                            const thumbUrl =
+                              out?.kind === 'image'
+                                ? api.getAssetFileUrl(activeProjectId, out)
+                                : undefined;
+                            return (
+                              <Button
+                                key={n.id}
+                                type="button"
+                                variant="plain"
+                                className="otv-mention-item"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => insertReference(n.data.label, { connectNodeId: n.id })}
+                              >
+                                <span className="otv-mention-option-main">
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={n.data.label}
+                                      className="otv-mention-option-thumb"
+                                    />
+                                  ) : null}
+                                  <span className="otv-mention-option-title">{n.data.label}</span>
+                                </span>
+                                <span className="otv-badge">{n.type}</span>
+                              </Button>
+                            );
+                          })}
+                        </>
+                      )}
+                      {filteredUnattachedAssets.length > 0 && (
+                        <>
+                          <div className="otv-mention-section-label">
+                            {isZh ? '项目素材库' : 'Project Assets'}
+                          </div>
+                          {filteredUnattachedAssets.map((a) => {
+                            const thumbUrl =
+                              a.kind === 'image'
+                                ? api.getAssetFileUrl(activeProjectId, a)
+                                : undefined;
+                            const kind: PromptMentionKind =
+                              a.kind === 'image' || a.kind === 'video' || a.kind === 'audio'
+                                ? a.kind
+                                : 'other';
+                            const cleanTitle = formatFallbackMentionLabel(a.name, kind, isZh);
+                            return (
+                              <Button
+                                key={a.relativePath}
+                                type="button"
+                                variant="plain"
+                                className="otv-mention-item"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => insertReference(a.name, { attachAsset: a })}
+                              >
+                                <span className="otv-mention-option-main">
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={cleanTitle}
+                                      className="otv-mention-option-thumb"
+                                    />
+                                  ) : null}
+                                  <span className="otv-mention-option-text">
+                                    <span className="otv-mention-option-title">{cleanTitle}</span>
+                                    {cleanTitle !== a.name && (
+                                      <span className="otv-mention-option-sub">{a.name}</span>
+                                    )}
+                                  </span>
+                                </span>
+                                <span className="otv-badge otv-badge-cyan">{a.kind}</span>
+                              </Button>
+                            );
+                          })}
+                        </>
+                      )}
                     </div>
                   )}
                 </DockPopoverPortal>
@@ -1058,18 +1399,22 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           </div>
         </div>
 
-        {/* Row 2: Clean Prompt Area */}
+        {/* Row 2: LibTV-style Inline Mention Prompt Area */}
         <div style={{ position: 'relative' }}>
-          <textarea
-            ref={textareaRef}
-            className="otv-dock-prompt-input nowheel"
-            rows={2}
-            value={isAudioNode ? (node.data.prompt ?? node.data.dialogueText ?? '') : (node.data.prompt ?? '')}
-            onChange={(e) => handlePromptChange(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                handleRun();
+          <PromptMentionEditor
+            ref={promptEditorRef}
+            value={promptValue}
+            refs={promptMentionRefs}
+            isZh={isZh}
+            ariaLabel={isAudioNode ? (isZh ? '音频脚本与描述' : 'Audio prompt') : isZh ? '节点提示词' : 'Node prompt'}
+            onChange={handlePromptChange}
+            onAtTrigger={handleAtTrigger}
+            onSubmit={handleRun}
+            onEditorMouseDown={() => {
+              if (openPop && openPop.kind !== 'at-ref') {
+                setOpenPop(null);
+              } else if (openPop?.kind === 'at-ref' && !atTriggerActiveRef.current) {
+                setOpenPop(null);
               }
             }}
             placeholder={
@@ -1078,8 +1423,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   ? '输入角色对白、旁白台词，或描述场景音效 / 背景音乐（Cmd/Ctrl+Enter 运行）…'
                   : 'Enter dialogue, voiceover script, or SFX/BGM description (Cmd/Ctrl+Enter to run)…'
                 : isZh
-                  ? '描述你想生成的画面、运镜或对白，输入 @ 引用画布节点（Cmd/Ctrl+Enter 运行）…'
-                  : 'Describe frame, motion, or dialogue, type @ to reference nodes (Cmd/Ctrl+Enter to run)…'
+                  ? '描述你想生成的画面、运镜或对白，输入 @ 引用画布节点或参考素材（Cmd/Ctrl+Enter 运行）…'
+                  : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
           {promptLength > 0 && (
@@ -1323,7 +1668,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Mode Picker */}
-            <div className="otv-popover-anchor">
+            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
               <Button
                 ref={triggerRefHandlers.modes}
                 type="button"
@@ -1373,7 +1718,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Aspect / Resolution / Duration / Audio Popover */}
-            <div className="otv-popover-anchor">
+            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
               <Button
                 ref={triggerRefHandlers.params}
                 type="button"

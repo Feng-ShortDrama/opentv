@@ -211,6 +211,9 @@ export interface CanvasNodeData extends Record<string, unknown> {
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
+  stale?: boolean;
+  staleReason?: string;
+  staleSince?: string;
   speakerVoice?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;

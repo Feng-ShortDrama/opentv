@@ -46,6 +46,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
@@ -202,6 +203,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <div className="otv-canvas-tabs">
           {canvases.map((c) => {
             const isActive = c.id === activeCanvasId;
+            const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
+            const displayNodeCount = liveDoc ? liveDoc.nodes.length : c.nodeCount;
             return (
               <Button
                 key={c.id}
@@ -211,9 +214,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 onClick={() => void navigate(buildWorkspacePath(project.id, viewMode, c.id))}
               >
                 <span>{c.name}</span>
-                {typeof c.nodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 11 }}>
-                    {c.nodeCount}
+                {typeof displayNodeCount === 'number' && (
+                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                    {displayNodeCount}
                   </span>
                 )}
               </Button>

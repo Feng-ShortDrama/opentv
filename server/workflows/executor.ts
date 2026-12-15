@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
   computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
@@ -497,6 +498,55 @@ export class WorkflowExecutor {
     return canvas;
   }
 
+  private async propagateDownstreamStale(
+    projectId: string,
+    canvas: CanvasDocument,
+    sourceNodeId: string,
+    reason: string,
+  ): Promise<{ canvas: CanvasDocument; staleIds: string[] }> {
+    const preview = markDownstreamStale(
+      canvas.nodes,
+      canvas.edges,
+      [sourceNodeId],
+      reason,
+    );
+    if (preview.staleIds.length === 0) {
+      return { canvas, staleIds: [] };
+    }
+
+    const { canvas: updatedCanvas, meta: staleIds } = await this.store.mutateCanvas(
+      projectId,
+      canvas.id,
+      (latestCanvas) => {
+        const marked = markDownstreamStale(
+          latestCanvas.nodes,
+          latestCanvas.edges,
+          [sourceNodeId],
+          reason,
+        );
+        return {
+          patch: marked.staleIds.length > 0 ? { nodes: marked.nodes } : {},
+          meta: marked.staleIds,
+        };
+      },
+    );
+
+    for (const staleId of staleIds) {
+      const staleNode = updatedCanvas.nodes.find((n) => n.id === staleId);
+      if (staleNode) {
+        emitEvent({
+          type: 'node:updated',
+          projectId,
+          canvasId: updatedCanvas.id,
+          nodeId: staleId,
+          payload: { node: staleNode },
+        });
+      }
+    }
+
+    return { canvas: updatedCanvas, staleIds };
+  }
+
   private async resolvePresetSnippets(node: CanvasNode): Promise<string[]> {
     const presets = node.data.presets;
     if (!presets) return [];
@@ -514,21 +564,6 @@ export class WorkflowExecutor {
     return ids
       .map((id) => byId.get(id)?.promptSnippet)
       .filter((s): s is string => Boolean(s));
-  }
-
-  private getUpstreamNodes(canvas: CanvasDocument, nodeId: string): CanvasNode[] {
-    const incomingEdges = canvas.edges.filter((e) => e.target === nodeId);
-    const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
-    const result: CanvasNode[] = [];
-    const seen = new Set<string>();
-    for (const edge of incomingEdges) {
-      const src = byId.get(edge.source);
-      if (src && !seen.has(src.id)) {
-        seen.add(src.id);
-        result.push(src);
-      }
-    }
-    return result;
   }
 
   private async resolveConsistencyContext(
@@ -627,39 +662,64 @@ export class WorkflowExecutor {
     }>;
   }> {
     const projectId = project.id;
-    const upstreamNodes = this.getUpstreamNodes(canvas, node.id).sort((a, b) => {
-      const dy = a.position.y - b.position.y;
-      return Math.abs(dy) > 20 ? dy : a.position.x - b.position.x;
-    });
+    const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
+    const incomingEntries = canvas.edges
+      .filter((e) => e.target === node.id)
+      .map((edge) => ({ edge, source: byId.get(edge.source) }))
+      .filter((entry): entry is { edge: CanvasEdge; source: CanvasNode } => Boolean(entry.source))
+      .sort((a, b) => {
+        const dy = a.source.position.y - b.source.position.y;
+        if (Math.abs(dy) > 20) return dy;
+        const dx = a.source.position.x - b.source.position.x;
+        if (dx !== 0) return dx;
+        return a.edge.id.localeCompare(b.edge.id);
+      });
+
     const promptParts: string[] = [];
     const shots: ScriptShot[] = [];
-    const imageAssets: AssetRef[] = [];
+    const imageEntries: Array<{ ref: AssetRef; targetHandle?: string }> = [];
     const videoAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
+    const seenTextNodeIds = new Set<string>();
+    const seenVideoKeys = new Set<string>();
+    const seenAudioKeys = new Set<string>();
 
-    for (const up of upstreamNodes) {
+    for (const { edge, source: up } of incomingEntries) {
+      const targetHandle = edge.targetHandle?.trim() || undefined;
+
       if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
-        const txt = (up.data.outputText || up.data.prompt || '').trim();
-        if (txt) {
-          promptParts.push(txt);
-        }
-        if (up.data.scriptShots?.length) {
-          shots.push(...up.data.scriptShots);
+        if (!seenTextNodeIds.has(up.id)) {
+          seenTextNodeIds.add(up.id);
+          const txt = (up.data.outputText || up.data.prompt || '').trim();
+          if (txt) {
+            promptParts.push(txt);
+          }
+          if (up.data.scriptShots?.length) {
+            shots.push(...up.data.scriptShots);
+          }
         }
       }
       if (up.type === 'image') {
         const refs = up.data.outputAssets?.length
           ? up.data.outputAssets
           : up.data.inputAssets ?? [];
-        imageAssets.push(...refs.filter((r) => r.kind === 'image'));
+        for (const r of refs) {
+          if (r.kind === 'image') {
+            imageEntries.push({ ref: r, targetHandle });
+          }
+        }
       }
-      if (up.type === 'video') {
+      if (up.type === 'video' || up.type === 'editor') {
         const refs = up.data.outputAssets?.length
           ? up.data.outputAssets
           : up.data.inputAssets ?? [];
         for (const r of refs) {
           if (r.kind === 'video') {
-            videoAssets.push({ ref: r, node: up });
+            const key = `${up.id}:${r.id}:${r.relativePath}`;
+            if (!seenVideoKeys.has(key)) {
+              seenVideoKeys.add(key);
+              videoAssets.push({ ref: r, node: up });
+            }
           }
         }
       }
@@ -669,39 +729,62 @@ export class WorkflowExecutor {
           : up.data.inputAssets ?? [];
         for (const r of refs) {
           if (r.kind === 'audio') {
-            audioAssets.push({ ref: r, node: up });
+            const key = `${up.id}:${r.id}:${r.relativePath}`;
+            if (!seenAudioKeys.has(key)) {
+              seenAudioKeys.add(key);
+              audioAssets.push({ ref: r, node: up });
+            }
           }
         }
       }
     }
 
     for (const ownRef of node.data.inputAssets ?? []) {
-      if (ownRef.kind === 'image') imageAssets.push(ownRef);
+      if (ownRef.kind === 'image') imageEntries.push({ ref: ownRef });
       if (ownRef.kind === 'video') videoAssets.push({ ref: ownRef, node });
       if (ownRef.kind === 'audio') audioAssets.push({ ref: ownRef, node });
     }
 
-    const resolvedImages: Array<{ path: string; ref: AssetRef }> = [];
-    for (const ref of imageAssets) {
+    const resolvedImages: Array<{ path: string; ref: AssetRef; targetHandle?: string }> = [];
+    for (const entry of imageEntries) {
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
-          ref.relativePath,
+          entry.ref.relativePath,
         );
-        resolvedImages.push({ path: abs, ref });
+        resolvedImages.push({
+          path: abs,
+          ref: entry.ref,
+          targetHandle: entry.targetHandle,
+        });
       } catch {
         // Skip invalid asset path
       }
     }
 
-    const endFrame = resolvedImages.find((i) => i.ref.role === 'end_frame');
+    const handleFirstFrame = resolvedImages.find((i) => i.targetHandle === 'first_frame');
+    const handleLastFrame = resolvedImages.find((i) => i.targetHandle === 'last_frame');
+    const handleRefImages = resolvedImages.filter((i) => i.targetHandle === 'ref_image');
+    const legacyImages = resolvedImages.filter(
+      (i) => !i.targetHandle || i.targetHandle === 'in',
+    );
+    const nonLastImages = resolvedImages.filter(
+      (i) => i.targetHandle !== 'last_frame',
+    );
+
     const firstFrame =
-      resolvedImages.find((i) => i.ref.role === 'first_frame') ?? resolvedImages[0];
+      handleFirstFrame ??
+      legacyImages.find((i) => i.ref.role === 'first_frame') ??
+      legacyImages[0] ??
+      nonLastImages.find((i) => i.ref.role === 'first_frame') ??
+      nonLastImages[0];
+    const roleEndFrame = resolvedImages.find(
+      (i) => i.ref.role === 'end_frame' && i !== firstFrame,
+    );
     const lastFrame =
-      endFrame ??
-      (resolvedImages.length > 1 && resolvedImages[1] !== firstFrame
-        ? resolvedImages[1]
-        : undefined);
+      handleLastFrame ??
+      roleEndFrame ??
+      (firstFrame ? legacyImages.find((i) => i !== firstFrame) : undefined);
 
     const videoClipPaths: Array<{ path: string; durationSec?: number }> = [];
     const videoNodeIdToClipIndex = new Map<string, number>();
@@ -786,6 +869,11 @@ export class WorkflowExecutor {
       node,
     );
     const mergedRefPaths = [...consistency.refImagePaths];
+    for (const img of handleRefImages) {
+      if (!mergedRefPaths.includes(img.path)) {
+        mergedRefPaths.push(img.path);
+      }
+    }
     for (const img of resolvedImages) {
       if (!mergedRefPaths.includes(img.path)) {
         mergedRefPaths.push(img.path);
@@ -887,6 +975,9 @@ export class WorkflowExecutor {
     canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
       lastJobId: jobId,
       errorMessage: undefined,
+      stale: false,
+      staleReason: undefined,
+      staleSince: undefined,
     });
 
     try {
@@ -1352,9 +1443,29 @@ export class WorkflowExecutor {
           lastCostUsd: costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
         },
         jobId,
       );
+
+      const nodeLabel = latestNode.data.label || effectiveNode.type;
+      const stalePropagated = await this.propagateDownstreamStale(
+        project.id,
+        canvas,
+        nodeId,
+        `上游节点「${nodeLabel}」已更新`,
+      );
+      if (stalePropagated.staleIds.length > 0) {
+        canvas = stalePropagated.canvas;
+        emitEvent({
+          type: 'canvas:updated',
+          projectId: project.id,
+          canvasId: canvas.id,
+          payload: { canvas },
+        });
+      }
 
       if (costUsd > 0) {
         const updatedProject = await this.store.addProjectCost(project.id, costUsd);
@@ -1392,6 +1503,9 @@ export class WorkflowExecutor {
         {
           errorMessage: isCancelled ? undefined : msg,
           lastDurationMs: Date.now() - startMs,
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
         },
         jobId,
       );
@@ -1441,20 +1555,29 @@ export class WorkflowExecutor {
         ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
       },
     });
+    const nodeLabel = updated.node.data.label || updated.node.type;
+    const stalePropagated = await this.propagateDownstreamStale(
+      projectId,
+      updated.canvas,
+      nodeId,
+      `上游节点「${nodeLabel}」已切换至版本 v${takeIndex + 1}`,
+    );
+    const nextCanvas = stalePropagated.canvas;
+    const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updated.node;
     emitEvent({
       type: 'node:updated',
       projectId,
-      canvasId: updated.canvas.id,
+      canvasId: nextCanvas.id,
       nodeId,
-      payload: { node: updated.node },
+      payload: { node: nextNode },
     });
     emitEvent({
       type: 'canvas:updated',
       projectId,
-      canvasId: updated.canvas.id,
-      payload: { canvas: updated.canvas },
+      canvasId: nextCanvas.id,
+      payload: { canvas: nextCanvas },
     });
-    return { node: updated.node, canvas: updated.canvas };
+    return { node: nextNode, canvas: nextCanvas };
   }
 
   private async autoWireDirectorShots(
