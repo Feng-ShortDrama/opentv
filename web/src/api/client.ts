@@ -623,7 +623,7 @@ export const api = {
       selectedNodeIds?: string[];
       canvasId?: string;
     },
-  ): Promise<{ sessionId: string; messageId: string }> {
+  ): Promise<{ sessionId: string; messageId: string } | { session: AgentSession }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -631,8 +631,9 @@ export const api = {
   },
 
   abortAgentTurn(projectId: string, sessionId: string) {
-    return request<void>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/abort`, {
+    return request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/abort`, {
       method: 'POST',
+      body: '{}',
     });
   },
 

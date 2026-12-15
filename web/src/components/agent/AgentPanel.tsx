@@ -24,7 +24,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import { AgentConfirmDialog, AgentErrorNotice } from './AgentFeedback';
 import '../canvas/workspace-panels.css';
 
@@ -88,6 +88,7 @@ export const AgentPanel: React.FC = () => {
   const projectAssets = useAppStore((s) => s.projectAssets);
   const createSession = useAppStore((s) => s.createSession);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const loadSessions = useAppStore((s) => s.loadSessions);
   const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -106,6 +107,7 @@ export const AgentPanel: React.FC = () => {
   const [slashOpen, setSlashOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const [stoppingSession, setStoppingSession] = useState<string>();
 
   // Floating drag coordinates
   const [floatPos, setFloatPos] = useState({ x: 0, y: 96 });
@@ -124,6 +126,14 @@ export const AgentPanel: React.FC = () => {
   const sessions = activeProjectId ? sessionsMap[activeProjectId] ?? [] : [];
   const activeSessionId = activeProjectId ? activeSessionMap[activeProjectId] : undefined;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+
+  const streaming = activeSession?.messages.at(-1)?.streaming;
+  const stopping = !!stoppingSession && stoppingSession === activeSession?.id;
+  useEffect(() => {
+    if (stoppingSession && !sessions.find((s) => s.id === stoppingSession)?.messages.at(-1)?.streaming) {
+      setStoppingSession(undefined);
+    }
+  }, [sessions, stoppingSession]);
 
   useEffect(() => {
     setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
@@ -290,14 +300,20 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
-  const streaming = activeSession?.messages.at(-1)?.streaming;
   const handleStop = async () => {
-    if (!activeProjectId || !activeSession) return;
+    if (!activeProjectId || !activeSession || stopping) return;
+    const sessionId = activeSession.id;
+    setStoppingSession(sessionId);
     try {
-      await api.abortAgentTurn(activeProjectId, activeSession.id);
-    } catch {
-      pushToast(isZh ? '停止生成失败，请重试。' : 'Could not stop generation. Please retry.', 'error');
+      const result = await api.abortAgentTurn(activeProjectId, sessionId);
+      if (result.ok) return; // Keep Stop disabled until the terminal frame.
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) {
+        pushToast(isZh ? '停止生成失败，请重试。' : 'Could not stop generation. Please retry.', 'error');
+      }
     }
+    await loadSessions(activeProjectId);
+    setStoppingSession((id) => id === sessionId ? undefined : id);
   };
 
   const handleSend = async (overrideText?: string) => {
@@ -805,7 +821,7 @@ export const AgentPanel: React.FC = () => {
                 size="sm"
                 className="otv-btn-primary"
                 loading={!streaming && sending}
-                disabled={!activeProjectId || (!streaming && !input.trim())}
+                disabled={!activeProjectId || (streaming ? stopping : !input.trim())}
                 icon={streaming ? <Square size={12} aria-hidden="true" /> : <Send size={12} aria-hidden="true" />}
                 onClick={() => streaming ? void handleStop() : void handleSend()}
               >
