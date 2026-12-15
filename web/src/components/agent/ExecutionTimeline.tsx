@@ -472,7 +472,7 @@ const ApprovalCard: React.FC<{
 }> = ({ approval, projectId, sessionId, isZh }) => {
   const copy = useAppStore(s => getTranslations(s.locale).agentFeedback);
   const titles = copy.toolTitles;
-  const title = approval.kind === 'tool' && approval.target && Object.hasOwn(titles, approval.target)
+  const title = (approval.kind === 'tool' || approval.kind === 'file') && approval.target && Object.hasOwn(titles, approval.target)
     ? titles[approval.target as keyof typeof titles] : approval.title;
   const paid = approval.target === 'opentv_run_node' || approval.target === 'opentv_run_workflow' ||
     approval.target === 'opentv_extract_entities';
@@ -619,6 +619,7 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
 }) => {
   const copy = useAppStore(s => getTranslations(s.locale).agentFeedback);
   const pushToast = useAppStore(s => s.pushToast);
+  const [undoing, setUndoing] = useState(false);
   const authRequired = session.turnError?.code === 'not_signed_in' || session.errorCode === 'AUTH_ERROR';
   const billingTitle = session.turnError?.code === 'insufficient_balance' ? copy.balanceTitle
     : session.turnError?.code === 'tier_limit_exceeded' ? copy.tierTitle : undefined;
@@ -749,8 +750,17 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
 
       {session.canUndoDeletion && !session.turnActivity && (
         <Button variant="secondary" size="sm" type="button"
-          onClick={() => void api.undoAgentDeletion(session.projectId, session.id)
-            .catch(() => pushToast(copy.undoFailed, 'error'))}>
+          disabled={undoing}
+          onClick={async () => {
+            setUndoing(true);
+            try {
+              await api.undoAgentDeletion(session.projectId, session.id);
+            } catch {
+              pushToast(copy.undoFailed, 'error');
+            } finally {
+              setUndoing(false);
+            }
+          }}>
           {copy.undo}
         </Button>
       )}

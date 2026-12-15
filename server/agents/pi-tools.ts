@@ -67,6 +67,7 @@ const workspaceTools = new Set([
   'opentv_account_login', 'opentv_account_status',
 ]);
 const projectDescriptions: Record<string, string> = {
+  opentv_local_h3_status: 'Inspect local MiniMax H3 and Sculta readiness (status only).',
   opentv_export_project: 'Save a new ZIP archive in this project’s exports folder.',
   opentv_import_asset: 'Attach an existing project asset by assetRelativePath or create a media node for it.',
   opentv_inspect_media: 'Probe an existing project asset by relativePath or a node’s outputs by nodeId.',
@@ -99,6 +100,11 @@ function compatibleSchema(value: unknown): unknown {
 
 function parametersFor(name: string, schema: Args) {
   const properties = { ...schema.properties as Args };
+  if (name === 'opentv_local_h3_status') {
+    delete properties.action;
+    delete properties.mirror;
+    delete properties.engine;
+  }
   delete properties.projectId;
   delete properties.outputPath;
   delete properties.filePath;
@@ -115,6 +121,18 @@ function parametersFor(name: string, schema: Args) {
     properties.audioPaths = { ...audio, items: { anyOf: [audio.items, { type: 'string', minLength: 1 }] } };
   }
   return compatibleSchema({ ...schema, properties, required }) as Args;
+}
+
+export async function canonicalProjectRoot(projectDir: string) {
+  if ((await lstat(projectDir)).isSymbolicLink()) throw new Error('Linked project roots are not permitted.');
+  return realpath(projectDir);
+}
+
+export async function canvasScriptPath(projectDir: string, relative: string) {
+  if (!/^assets\/scripts\/[^/]+\.(txt|md|json|srt)$/i.test(relative)) throw Error('Use assets/scripts/');
+  const root = await canonicalProjectRoot(projectDir);
+  await checkProjectPath(root, relative);
+  return path.resolve(root, relative);
 }
 
 // Check each component so a linked ancestor or dangling symlink cannot
@@ -274,7 +292,8 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
   return listMcpToolSchemas().filter(tool => !workspaceTools.has(tool.name)).map((tool): OpenTvAgentTool => {
     const { name, description, inputSchema, annotations } = tool;
     // Archive export writes a file despite its MCP read-only hint.
-    const readOnly = annotations?.readOnlyHint === true && name !== 'opentv_export_project';
+    const readOnly = name === 'opentv_local_h3_status' ||
+      (annotations?.readOnlyHint === true && name !== 'opentv_export_project');
     const parameters = parametersFor(name, inputSchema);
     const allowed = new Set(Object.keys(parameters.properties as Args));
     return {
@@ -291,6 +310,8 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
             if (allowed.has(key)) args[key] = value;
           }
         }
+        // The external MCP tool can start an installer. The embedded adapter can only inspect it.
+        if (name === 'opentv_local_h3_status') args.action = 'status';
         const buildsScene = name === 'opentv_stage_update' && Boolean(args.presetId) && !args.glbRelativePath;
         if ((mode === 'plan' && !readOnly) || (mode === 'canvas-only' && (executionOrExport.has(name) || buildsScene))) {
           return failure(`Tool ${name} is disabled in ${mode} mode.`);
@@ -298,8 +319,7 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
         const run = async () => {
           signal?.throwIfAborted();
           const projectRoot = await deps.projectStore.resolveProjectRoot(projectId);
-          if ((await lstat(projectRoot)).isSymbolicLink()) return failure('Linked project roots are not permitted.');
-          const root = await realpath(projectRoot);
+          const root = await canonicalProjectRoot(projectRoot);
           const sanitize = await resultSanitizer(projectRoot);
           try {
             const canvasId = args.canvasId ?? ctx.canvasId;

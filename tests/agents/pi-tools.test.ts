@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { OpenTvToolContext, OpenTvToolResult } from '../../server/agents/pi-contract.ts';
 import { createOpenTvAgentTools } from '../../server/agents/pi-tools.ts';
-import { NATIVE_AGENT_TOOLS } from '../../server/agents/runtime.ts';
+import { AgentRuntime, NATIVE_AGENT_TOOLS } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../../server/media/ffmpeg.ts';
 import {
@@ -41,6 +41,55 @@ function text(result: OpenTvToolResult) {
   assert.equal(first.type, 'text');
   return first.text;
 }
+
+test('embedded H3 readiness is read-only in every mode, including forged setup arguments', async t => {
+  const { ctx, tool } = await fixture(t);
+  const status = tool('local_h3_status');
+  assert.equal(status.readOnly, true);
+  assert.deepEqual(Object.keys(status.parameters.properties as object), ['refresh']);
+  assert.doesNotMatch(status.description, /start|install/i);
+  const external = OPENTV_MCP_TOOL_MAP.get(status.name)!;
+  assert.ok(Object.hasOwn(external.inputShape, 'action'));
+  const handler = t.mock.method(external, 'handler', async () => ({ available: false }));
+  for (const mode of ['auto', 'plan', 'canvas-only'] as const) {
+    for (const askBeforeExecution of [true, false]) {
+      const result = await status.execute({ action: 'start', mirror: 'cn', engine: 'h3c', refresh: true },
+        { ...ctx, mode, askBeforeExecution });
+      assert.ok(!result.isError);
+      const [args] = handler.mock.calls.at(-1)!.arguments;
+      assert.equal(args.action, 'status');
+      assert.equal(args.refresh, true);
+      assert.ok(!('mirror' in args || 'engine' in args));
+    }
+  }
+});
+
+test('native script tools accept a linked parent but refuse a linked project root even on creation', async t => {
+  const { deps, ctx, root } = await fixture(t);
+  const runtime = new AgentRuntime(deps);
+  const session = await runtime.createSession(ctx.projectId);
+  const dir = await deps.projectStore.resolveProjectRoot(ctx.projectId);
+  const parent = path.join(root, 'alias');
+  await symlink(path.dirname(dir), parent, 'junction');
+  let via = path.join(parent, path.basename(dir));
+  t.mock.method(deps.projectStore, 'resolveProjectRoot', async () => via);
+  const relativePath = 'assets/scripts/notes.md';
+  await runtime.executeNativeTool(session, 'write_canvas_file', { relativePath, content: 'original' });
+  assert.deepEqual(await runtime.executeNativeTool(session, 'read_canvas_file', { relativePath }),
+    { relativePath, content: 'original' });
+  const stitch = t.mock.method(ffmpegMedia, 'stitchClips', async () => ({}));
+  await runtime.executeNativeTool(session, 'stitch_video_clips', { clipUrlsOrPaths: ['assets/scripts/notes.md'] });
+  assert.equal(stitch.mock.callCount(), 1);
+  via = path.join(root, 'linked-project');
+  await symlink(dir, via, 'junction');
+  for (const [name, args] of [
+    ['write_canvas_file', { relativePath: 'assets/scripts/new.md', content: 'bad' }],
+    ['read_canvas_file', { relativePath }],
+    ['stitch_video_clips', { clipUrlsOrPaths: [relativePath] }],
+  ] as const) await assert.rejects(runtime.executeNativeTool(session, name, args), /Linked project roots/);
+  assert.equal(stitch.mock.callCount(), 1);
+  await assert.rejects(readFile(path.join(dir, 'assets/scripts/new.md')), { code: 'ENOENT' });
+});
 
 test('all 29 project tools execute in process against a session project', async t => {
   const { deps, ctx, tool, tools, root } = await fixture(t);

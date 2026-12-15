@@ -936,6 +936,8 @@ export async function stageAgySessionMcpPlugin(
   return { pluginDir, cleanup };
 }
 
+type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
+
 export class AgentRuntime {
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
@@ -948,7 +950,7 @@ export class AgentRuntime {
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
-  private readonly removed = new Map<string, { canvasId: string; node: CanvasNode; edges: CanvasEdge[] }[]>();
+  private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
@@ -1542,7 +1544,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const key = runKey(projectId, sessionId);
     const stack = this.removed.get(key);
     const last = stack?.at(-1);
-    if (!stack || !last || this.activeRuns.has(key)) return null;
+    if (!stack || !last || this.activeRuns.has(key) || this.starting.has(key)) return null;
+    const gate = Promise.withResolvers<void>();
+    this.starting.set(key, gate.promise);
+    try {
+      return await this.restoreDeletedNode(projectId, sessionId, stack, last);
+    } finally {
+      this.starting.delete(key);
+      gate.resolve();
+    }
+  }
+
+  private async restoreDeletedNode(projectId: string, sessionId: string, stack: DeletedNode[], last: DeletedNode) {
     const session = await this.getSession(projectId, sessionId);
     if (!session) return null;
     const { canvas } = await this.projectStore.mutateCanvas(projectId, last.canvasId, current => {
@@ -1555,6 +1568,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     });
     stack.pop();
     session.canUndoDeletion = !!stack.length;
+    session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
     this.emitSessionSnapshot(session);
     emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
@@ -1586,6 +1600,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     name: string,
     args: Record<string, unknown>,
     projectDir: string,
+    piOverwriteApproved?: boolean,
   ): Promise<{
     result: unknown;
     fileOps?: AgentFileOperation[];
@@ -1808,15 +1823,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           typeof args.audioUrlOrPath === 'string' && args.audioUrlOrPath.trim()
             ? [{ path: resolveLocalMedia(args.audioUrlOrPath.trim()), role: 'voiceover' as const }]
             : undefined;
-        const { checkProjectPath } = await import('./pi-tools.ts');
+        const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
+        const root = await canonicalProjectRoot(projectDir);
         for (const item of [...clips, ...(audioTracks ?? [])]) {
           const rel = path.relative(projectDir, item.path).split(path.sep).join('/');
           if (!rel.startsWith('assets/')) throw Error('请先把文件拖进对话。');
-          await checkProjectPath(projectDir, rel);
+          await checkProjectPath(root, rel);
+          item.path = path.join(root, rel);
         }
-        await checkProjectPath(projectDir, 'assets/videos');
+        await checkProjectPath(root, 'assets/videos');
         const filename = `final-${randomUUID()}.mp4`;
-        const outputPath = path.join(projectDir, 'assets', 'videos', filename);
+        const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
         await ffmpegMedia.stitchClips({
           clips,
@@ -1835,10 +1852,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       case 'read_canvas_file':
       case 'write_canvas_file': {
         const rel = String(args.relativePath || '');
-        if (!/^assets\/scripts\/[^/]+\.(txt|md|json|srt)$/i.test(rel)) throw Error('Use assets/scripts/');
-        const { checkProjectPath } = await import('./pi-tools.ts');
-        await checkProjectPath(projectDir, rel);
-        const resolved = path.resolve(projectDir, rel);
+        const { canvasScriptPath } = await import('./pi-tools.ts');
+        const resolved = await canvasScriptPath(projectDir, rel);
         if (name === 'read_canvas_file') {
           const content = await readFile(resolved, 'utf8');
           return { result: { relativePath: rel, content } };
@@ -1856,12 +1871,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         // is created exclusively so it cannot overwrite a concurrent edit.
         const tool = 'opentv_write_canvas_file';
         const key = runKey(projectId, session.id);
-        if ((existed || session.permissionMode === 'on-request') && !this.grants.get(key)?.has(tool) &&
+        if (piOverwriteApproved === false && existed) throw Error('File appeared after the write check. Retry the edit.');
+        if (piOverwriteApproved === undefined && (existed || session.permissionMode === 'on-request') &&
+            !this.grants.get(key)?.has(tool) &&
             !await this.requestApproval(session.id, projectId, 'file', existed ? '确认覆盖已有文件？' : '确认写入文件？', rel, tool)) {
           throw Error('用户取消了该操作');
         }
         this.activeRuns.get(key)?.abortController.signal.throwIfAborted();
-        await checkProjectPath(projectDir, rel);
+        if (await canvasScriptPath(projectDir, rel) !== resolved) throw Error('Project path changed.');
         await mkdir(path.dirname(resolved), { recursive: true });
         const { addedLines, removedLines, diffPreview } = buildUnifiedDiffPreview(prevContent, nextContent);
         await writeFile(resolved, nextContent, { encoding: 'utf8', flag: existed ? 'w' : 'wx' });
@@ -1885,7 +1902,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             else files.push(rel);
           }
         };
-        await walk(projectDir);
+        const { canonicalProjectRoot } = await import('./pi-tools.ts');
+        await walk(await canonicalProjectRoot(projectDir));
         return { result: { files } };
       }
       case 'list_models': {
@@ -2127,10 +2145,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
         const aspect = (typeof args.aspectRatio === 'string' ? args.aspectRatio : project.aspectRatio) as AspectRatio;
         const dims = dimensionsForAspectRatio(aspect);
-        const { checkProjectPath } = await import('./pi-tools.ts');
-        await checkProjectPath(projectDir, 'assets/videos');
+        const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
+        const root = await canonicalProjectRoot(projectDir);
+        await checkProjectPath(root, 'assets/videos');
         const outName = `final-${randomUUID()}.mp4`;
-        const outAbs = path.join(project.rootDir, 'assets', 'videos', outName);
+        const outAbs = path.join(root, 'assets', 'videos', outName);
         const stitched = await ffmpegMedia.stitchClips({
           clips: resolvedClips,
           audioTracks: resolvedAudio,
@@ -2138,7 +2157,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           width: dims.width,
           height: dims.height,
         });
-        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(project.rootDir, stitched.outputPath), {
+        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(root, stitched.outputPath), {
           kind: 'video',
           category: 'final',
           role: 'final',
@@ -3332,7 +3351,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
       if (pi) {
         const { runPiTurn } = await import('./pi-embedded.ts');
-        const { resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
+        const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
+        const approvedScripts = new Map<string, string>();
         const sanitize = await resultSanitizer(projectDir);
         const key = runKey(projectId, sessionId);
         const canvas = await this.projectStore.getCanvas(projectId, session.canvasId);
@@ -3347,11 +3367,29 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           extraTools.push({
             name: 'opentv_' + spec.name, parameters: spec.parameters, description: spec.description,
             readOnly, needsConfirm: false,
-            execute: async (raw) => {
+            prepare: spec.name !== 'write_canvas_file' ? undefined : async (args, ctx, callId) => {
+              const rel = String(args.relativePath || '');
+              const file = await canvasScriptPath(projectDir, rel);
+              const exists = await stat(file).then(() => true, error => {
+                if (error.code !== 'ENOENT') throw error;
+                return false;
+              });
+              if (!exists && !ctx.askBeforeExecution) return true;
+              const toolName = 'opentv_write_canvas_file';
+              if (!ctx.authorized?.(toolName, args) && !await ctx.confirm({
+                toolName, title: 'Write canvas script', detail: rel,
+              })) return false;
+              if (exists) approvedScripts.set(callId, rel);
+              return true;
+            },
+            execute: async (raw, ctx) => {
               const args = raw as Record<string, unknown>;
+              const id = ctx.callId ?? '';
+              const overwrite = approvedScripts.has(id) && approvedScripts.get(id) === args.relativePath;
+              approvedScripts.delete(id);
               const execute = async () => {
                 signal.throwIfAborted();
-                const out = await this.executeNativeToolInternal(session, spec.name, args, projectDir);
+                const out = await this.executeNativeToolInternal(session, spec.name, args, projectDir, overwrite);
                 if (out.plan) await callbacks.onPlanUpdate(out.plan);
                 for (const file of out.fileOps ?? []) turnChangedFilesMap.set(file.path, file);
                 const text = sanitize(JSON.stringify(out.result)).slice(0, 24000);

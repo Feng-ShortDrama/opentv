@@ -59,11 +59,14 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   const beforeTool = async (raw: unknown) => {
-    const { toolName, input: supplied } = raw as ToolCallEvent;
+    const { toolCallId, toolName, input: supplied } = raw as ToolCallEvent;
     const input: Record<string, unknown> = supplied;
     const tool = tools.find((item) => item.name === toolName);
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
+    }
+    if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) {
+      return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
     }
     if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
         ctx.authorized?.(toolName, input)) return;
@@ -104,11 +107,11 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
     name: tool.name, label: tool.name, description: tool.description,
     parameters: tool.parameters as ToolDefinition['parameters'],
     executionMode: tool.readOnly ? 'parallel' : 'sequential',
-    async execute(_id, args, signal, update) {
+    async execute(callId, args, signal, update) {
       // The adapter owns the project write queue, including writes still draining after abort.
       const combined = signal ? AbortSignal.any([context.signal, signal]) : context.signal;
       combined.throwIfAborted();
-      const result = await tool.execute(args, { ...context, signal: combined }, (text) => {
+      const result = await tool.execute(args, { ...context, callId, signal: combined }, (text) => {
         update?.({ content: [{ type: 'text', text }], details: {} });
       });
       if (result.canvasChanged) {

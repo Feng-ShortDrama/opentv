@@ -32,6 +32,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   }> = [];
   let pending = Promise.withResolvers<void>();
   const workspaceRequests: Array<[string, string | undefined]> = [];
+  let emptyCatalog = false;
   let hostId = '';
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
@@ -46,8 +47,11 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     authorized &&= req.headers.authorization === 'Bearer fixture-runtime';
     if (req.url === '/v1/models') {
       res.setHeader('Content-Type', 'application/json');
-      return res.end(JSON.stringify({ data: [
-        { id: 'disabled', enabled: false }, { id: 'gpt-4o' },
+      return res.end(JSON.stringify({ data: emptyCatalog ? [] : [
+        { id: 'disabled', enabled: false }, { id: 'unavailable', available: false },
+        { id: 'locked', status: 'plan_required', default: true }, { id: 'restricted', status: 'not_entitled' },
+        { id: 'video', architecture: { output_modalities: ['video'] } },
+        { id: 'gpt-4o', architecture: { output_modalities: [] } },
         { id: 'director', default: true, context_length: 64000, max_completion_tokens: 8000,
           supports_reasoning: true, architecture: { input_modalities: ['image', 'text'] } },
       ] }));
@@ -76,7 +80,24 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       pending.resolve();
       return;
     }
-    if (input === 'host graph' || input === '生成 Host' || input === 'propose') {
+    if (input === 'stream disconnect') {
+      send({ content: 'interrupted' });
+      setTimeout(() => res.destroy(), 100);
+      return;
+    }
+    if (input === 'script' || input === 'two scripts') {
+      const names = input === 'script' ? ['one'] : ['one', 'two'];
+      send({ tool_calls: names.map((id, index) => ({
+        id, index, type: 'function', function: {
+          name: 'opentv_write_canvas_file',
+          arguments: JSON.stringify({ relativePath: 'assets/scripts/' + id + '.md', content: 'replacement' }),
+        },
+      })) }, 'tool_calls');
+    } else if (input === 'direct build') {
+      send({ tool_calls: [{ id: 'build', index: 0, type: 'function', function: {
+        name: 'opentv_build_3d_sculta', arguments: JSON.stringify({ presetId: 'cyber-street-lamp' }),
+      } }] }, 'tool_calls');
+    } else if (input === 'host graph' || input === '生成 Host' || input === 'propose') {
       const create = input === 'host graph';
       send({ tool_calls: [{ id: 'host', index: 0, type: 'function', function: {
         name: create ? 'opentv_create_canvas_node' : 'opentv_run_node',
@@ -303,9 +324,14 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const offset = events.length;
     const sync = await send('messages', { content: '删掉这个节点', selectedNodeIds: ['scene'] });
     assert.equal(sync.status, 200);
-    assert.equal((await sync.json()).session.canUndoDeletion, true);
+    const deleted = (await sync.json()).session;
+    assert.equal(deleted.canUndoDeletion, true);
     assert.equal(await exists(), false);
-    assert.equal((await send('undo-deletion')).status, 200);
+    const [first, second] = await Promise.all([send('undo-deletion'), send('undo-deletion')]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+    const restored = (await (first.ok ? first : second).json()).session;
+    assert.ok(restored.updatedAt > deleted.updatedAt);
+    assert.equal(restored.canUndoDeletion, false);
     assert.equal(await exists(), true);
     const confirm = next('agent:confirm');
     const pending = send('messages', { content: 'delete' });
@@ -317,6 +343,84 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await send('messages', { content: 'delete' })).status, 200);
     assert.equal(await exists(), false);
     assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 1);
+  });
+
+  await t.test('an import rejection is a client error and slash commands continue normally', async () => {
+    for (const route of ['messages', 'messages?async=1', 'turn']) {
+      const response = await post(route, { content: 'import "' + path.join(home, '.pi', 'notes.md') + '"' });
+      assert.equal(response.status, 400);
+      const body = await response.json();
+      assert.equal(body.code, 'invalid_agent_import');
+      assert.doesNotMatch(JSON.stringify(body), /notes.md/);
+    }
+    assert.equal((await post('messages', { content: '用 /imagine 风格生成分镜' })).status, 200);
+  });
+
+  await t.test('direct Sculta and preset builds wait for approval in auto mode', async t => {
+    const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
+    for (const [content, name] of [['direct build', 'opentv_build_3d_sculta'], ['scene preset', 'opentv_stage_update']]) {
+      const handler = t.mock.method(OPENTV_MCP_TOOL_MAP.get(name)!, 'handler', async () => ({}));
+      const confirm = next('agent:confirm');
+      const turn = post('messages', { content, mode: 'auto' });
+      const { payload } = await confirm;
+      assert.equal(payload?.toolName, name);
+      await post('confirm', { requestId: payload?.requestId, approved: false });
+      assert.equal((await turn).status, 200);
+      assert.equal(handler.mock.callCount(), 0);
+    }
+  });
+
+  await t.test('script approvals do not hold the write queue and denial stops inference', async () => {
+    const { serializeWrite } = await import('../server/agents/pi-tools.ts');
+    const scripts = path.join(project.rootDir, 'assets', 'scripts');
+    const one = path.join(scripts, 'one.md');
+    await mkdir(scripts, { recursive: true });
+    assert.equal((await post('messages', { content: 'script' })).status, 200);
+    assert.equal(await readFile(one, 'utf8'), 'replacement');
+    await writeFile(one, 'original');
+    const before = requests.length;
+    const confirm = next('agent:confirm');
+    const turn = post('messages', { content: 'script' });
+    const { payload } = await confirm;
+    assert.equal(payload?.toolName, 'opentv_write_canvas_file');
+    assert.equal(payload?.detail, 'assets/scripts/one.md');
+    await serializeWrite(project.id, async () => ({ content: [] }));
+    await post('confirm', { requestId: payload?.requestId, approved: false });
+    const result = (await (await turn).json()).session;
+    assert.equal(requests.length, before + 1);
+    assert.equal(result.messages.at(-1).approvalDeclined, true);
+    assert.equal(await readFile(one, 'utf8'), 'original');
+  });
+
+  await t.test('two overwrite calls in one step need separate decisions in order', async () => {
+    const scripts = path.join(project.rootDir, 'assets', 'scripts');
+    await writeFile(path.join(scripts, 'two.md'), 'original');
+    const first = next('agent:confirm');
+    const turn = post('messages', { content: 'two scripts' });
+    const a = (await first).payload;
+    assert.equal(a?.detail, 'assets/scripts/one.md');
+    const second = next('agent:confirm');
+    await post('confirm', { requestId: a?.requestId, approved: true });
+    const b = (await second).payload;
+    assert.notEqual(a?.requestId, b?.requestId);
+    assert.equal(b?.detail, 'assets/scripts/two.md');
+    await post('confirm', { requestId: b?.requestId, approved: false });
+    assert.equal((await turn).status, 200);
+    assert.equal(await readFile(path.join(scripts, 'one.md'), 'utf8'), 'replacement');
+    assert.equal(await readFile(path.join(scripts, 'two.md'), 'utf8'), 'original');
+  });
+
+  await t.test('empty signed-in catalog and broken streams fail cleanly and the following turn works', async () => {
+    for (const content of ['empty catalog', 'stream disconnect']) {
+      emptyCatalog = content === 'empty catalog';
+      const before = requests.length;
+      const error = next('agent:error');
+      await post('messages?wait=0', { content, modelId: 'opendesign:director' });
+      assert.equal((await error).payload?.code, 'model_unavailable');
+      assert.equal(requests.length, before + (emptyCatalog ? 0 : 1));
+      emptyCatalog = false;
+      assert.equal((await post('messages', { content: 'recovered' })).status, 200);
+    }
   });
 
   await t.test('several calls in the same assistant step are persisted in order', async () => {
@@ -553,6 +657,17 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.ok(local.authorized() && other.authorized());
     await handle.providers.upsertProvider({ id: 'local:one', enabled: false });
     await handle.providers.upsertProvider({ id: 'other', enabled: false });
+    const { selectAgentModel } = await import('../server/agents/pi-models.ts');
+    const original = handle.providers.listModels.bind(handle.providers);
+    const offline = t.mock.method(handle.providers, 'listModels', async (opts: { providerId?: string }) => {
+      if (opts.providerId === 'atlascloud') throw Error('offline');
+      return original(opts);
+    });
+    const select = (model: string) => selectAgentModel(handle.providers, model, new AbortController().signal);
+    assert.equal((await select('byok')).source.providerId, 'openai-compatible');
+    assert.equal((await select('director')).source.id, 'opentv-vela');
+    await assert.rejects(select(agentProviderModelId('atlascloud', 'atlas-text')), { code: 'model_unavailable' });
+    offline.mock.restore();
     const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
     await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
     assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));

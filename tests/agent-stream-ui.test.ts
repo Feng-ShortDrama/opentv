@@ -32,6 +32,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const sessions = '/api/projects/' + projectId + '/agent/sessions';
   let stream: ServerResponse | undefined;
   let accepts = 0;
+  let undos = 0;
+  const undo = Promise.withResolvers<void>();
   let reads = 0;
   const decisions: unknown[] = [];
   const emit = (type: AppEventType, payload: Record<string, unknown>) => {
@@ -84,6 +86,10 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
               Object.assign(session, { state: 'running', error: undefined, turnError: undefined, updatedAt: createdAt });
               return json({ session, queued: false });
             }
+            case sessions + '/' + sessionId + '/undo-deletion':
+              undos++;
+              await undo.promise;
+              return json({ session });
             case sessions + '/' + sessionId + '/approve':
               decisions.push(body);
               Object.assign(session, { state: 'running', approvals: [], updatedAt: new Date().toISOString() });
@@ -163,8 +169,31 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   }
   assert.deepEqual(decisions, [{ approvalId: 'one', decision: 'deny' }, { approvalId: 'two', decision: 'session' }]);
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Stale frame')), false);
+  snapshot({ state: 'waiting', approvals: [{
+    id: 'file', kind: 'file', target: 'opentv_write_canvas_file', title: 'legacy', detail: 'assets/scripts/one.md',
+  }] });
+  await visible('Write or replace a canvas script');
+  await visible('assets/scripts/one.md');
+  await click('Deny');
+  await until(() => decisions.length === 3);
+  await visible('Stop');
   await finish('Saved answer');
   await visible('Saved answer');
+  snapshot({ canUndoDeletion: true, turnActivity: undefined });
+  await click('Undo node deletion');
+  await until(() => undos === 1);
+  try {
+    const disabled = await page.evaluate(() => {
+      const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Undo node deletion')!;
+      button.click();
+      return button.disabled;
+    });
+    assert.equal(disabled, true);
+    assert.equal(undos, 1);
+  } finally {
+    undo.resolve();
+  }
+  snapshot({ canUndoDeletion: false });
   const fallback = 'https://go.open-design.ai/';
   for (const [rechargeUrl, expected] of [
     ['https://billing.open-design.ai/top-up', 'https://billing.open-design.ai/top-up'],

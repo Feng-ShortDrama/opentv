@@ -12,6 +12,7 @@ export interface ToolConfirmRequest {
 
 export interface OpenTvToolContext {
   projectId: string;
+  callId?: string;
   canvasId?: string;
   mode: AgentMode;
   signal?: AbortSignal;
@@ -40,6 +41,8 @@ export interface OpenTvAgentTool {
   readOnly: boolean;
   /** 花钱或破坏性操作（批量生成、删除、覆盖导出等），执行前要 confirm */
   needsConfirm: boolean;
+  /** Dynamic checks run before entering the project write queue. False ends the turn. */
+  prepare?(args: Record<string, unknown>, ctx: OpenTvToolContext, callId: string): Promise<boolean>;
   execute(args: unknown, ctx: OpenTvToolContext, onUpdate?: (text: string) => void): Promise<OpenTvToolResult>;
 }
 

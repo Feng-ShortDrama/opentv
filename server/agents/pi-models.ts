@@ -3,7 +3,7 @@ import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import { SwitchError } from '../agent-models/error.ts';
 import { createLink } from '../agent-models/link.ts';
-import { linkRoot } from '../providers/link.ts';
+import { isLinkTextOutputModel, linkRoot, parseUpstreamAvailability } from '../providers/link.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
@@ -46,8 +46,7 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
     async listModels(signal) {
       if (!(await profile)?.runtimeKey) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
       const { data } = await link.loadCatalog(signal);
-      return data.filter((row) => row.enabled !== false &&
-        (!row.architecture?.output_modalities || row.architecture.output_modalities.includes('text')))
+      return data.filter((row) => isLinkTextOutputModel(row) && parseUpstreamAvailability(row).available)
         .map(modelInfo);
     },
   };
@@ -92,7 +91,11 @@ export async function selectAgentModel(
     for (const source of await compatibleSources(providers)) {
       if (providerId && source.providerId !== providerId) continue;
       signal.throwIfAborted();
-      const choices = await source.listModels(signal);
+      const choices = await source.listModels(signal).catch(() => {
+        signal.throwIfAborted();
+        if (providerId) throw unavailable();
+        return [];
+      });
       if (!requested && choices.length) return { source, model: choices.find((m) => m.isDefault) ?? choices[0] };
       const selected = choices.find((m) => m.id === model);
       if (selected) matches.push({ source, model: selected });

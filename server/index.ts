@@ -103,6 +103,7 @@ import {
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { AgentImportError } from './agents/turn-policy.ts';
 import { AgentTurnError } from './agents/turn-error.ts';
 import { LinkError } from './providers/link.ts';
 import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
@@ -302,6 +303,9 @@ export async function createServer(
       if (err.authExpired) {
         return c.json({ error: err.message, authExpired: true }, 401);
       }
+    }
+    if (err instanceof AgentImportError) {
+      return c.json({ error: err.message, code: 'invalid_agent_import' }, 400);
     }
     if (err instanceof NoAccountModelError) {
       return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);

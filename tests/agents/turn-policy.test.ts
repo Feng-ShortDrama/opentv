@@ -27,7 +27,11 @@ test('only the current user command grants its targets once on this canvas', () 
   for (const phrase of ['不要删除 one', '删除场景', '删除 one？', '如何删除 one', 'delete one if ready', 'say “delete one”']) {
     assert.equal(turnAuthorization(phrase, ['one'], nodes)('opentv_delete_node', { nodeId: 'one' }), false);
   }
-  for (const name of ['export_project', 'stitch_video', 'cancel_job', 'build_3d_sculta', 'render_3d_views']) {
+  assert.equal(requiresConfirmation('opentv_build_3d_sculta', {}), true);
+  assert.equal(requiresConfirmation('opentv_stage_update', { presetId: 'scene' }), true);
+  assert.equal(requiresConfirmation('opentv_stage_update', { actors: [] }), false);
+  assert.equal(requiresConfirmation('opentv_stage_update', { presetId: 'scene', glbRelativePath: 'assets/scene.glb' }), false);
+  for (const name of ['export_project', 'stitch_video', 'cancel_job', 'render_3d_views']) {
     assert.equal(requiresConfirmation('opentv_' + name, {}), false);
   }
   assert.equal(requiresConfirmation('opentv_batch_build_workflow', {}), false);
@@ -40,6 +44,17 @@ test('direct imports copy named files into assets and reject sensitive or linked
   const store = new ProjectStore(path.join(root, 'projects'));
   const { project } = await store.createProject({ name: 'Files' });
   const send = (text: string) => importTurnFiles(store, project.id, text, new AbortController().signal);
+  for (const text of ['用 /imagine 风格生成分镜', '/imagine art', 'use /draw to sketch']) {
+    assert.equal(await send(text), text);
+  }
+  for (const dir of ['.gemini', '.hermes', '.pi', '.opencode', '.dsh']) {
+    const file = path.join(root, dir, 'notes.md');
+    await mkdir(path.dirname(file));
+    await writeFile(file, 'private');
+    assert.equal(isAgentAssetPath(file), false);
+    assert.equal(isAgentAssetPath('C:\\Users\\Author\\' + dir.toUpperCase() + '\\notes.md'), false);
+    await assert.rejects(send('import "' + file + '"'), /拖进对话/);
+  }
   const file = path.join(root, 'scene one.txt');
   await writeFile(file, 'first');
   assert.equal(await send('不要导入 "' + file + '"'), '不要导入 "' + file + '"');

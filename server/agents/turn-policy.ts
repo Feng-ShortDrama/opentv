@@ -6,6 +6,8 @@ import { isAgentAssetPath } from '../../shared/agent-import.ts';
 import type { CanvasNode } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
 
+export class AgentImportError extends Error {}
+
 const guidance = '请把普通素材拖进对话，或在当前消息里用引号写出文件的完整路径。不能导入敏感文件。';
 const importCommand = /^(?:请|帮我|请帮我|把|请把|将|请将|please\s+)?(?:导入|添加|使用|用|上传|加载|import\b|add\b|use\b|load\b|attach\b)/i;
 
@@ -19,6 +21,8 @@ export async function importTurnFiles(store: ProjectStore, projectId: string, te
   let result = input;
   for (const match of matches) {
     const raw = match[1] ?? match[2];
+    // Slash commands in prose are not filenames. Quoted paths still validate.
+    if (!match[1] && /^\/[\w-]+$/.test(raw)) continue;
     try {
       signal.throwIfAborted();
       const file = raw.startsWith('~/') ? path.join(homedir(), raw.slice(2)) : raw;
@@ -43,7 +47,7 @@ export async function importTurnFiles(store: ProjectStore, projectId: string, te
       }
     } catch {
       signal.throwIfAborted();
-      throw new Error(guidance);
+      throw new AgentImportError(guidance);
     }
   }
   return result;
@@ -52,6 +56,8 @@ export async function importTurnFiles(store: ProjectStore, projectId: string, te
 export function requiresConfirmation(name: string, args: Record<string, unknown>) {
   switch (name) {
     case 'opentv_batch_build_workflow': return args.replaceExisting === true;
+    case 'opentv_stage_update': return Boolean(args.presetId) && !args.glbRelativePath;
+    case 'opentv_build_3d_sculta':
     case 'opentv_run_node':
     case 'opentv_run_workflow':
     case 'opentv_delete_node':
