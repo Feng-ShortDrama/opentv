@@ -386,9 +386,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
       await expectPrompt(() => page.evaluate(() => location.reload()));
       await expectPrompt(() => page.close({ runBeforeUnload: true }));
+      let discard = false;
       page.on('dialog', dialog => {
         prompts.push(dialog.type());
-        void dialog.dismiss();
+        void (discard ? dialog.accept() : dialog.dismiss());
       });
       assert.deepEqual(prompts, ['confirm', 'confirm', 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
@@ -410,6 +411,22 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const persisted = await handle.store.getCanvas(project.id, canvas.id);
       assert.equal(persisted.nodes[0].data.prompt, 'final');
       assert.equal(prompts.length, 4);
+
+      // Closing the newly created project reactivates the old tab from cache.
+      await switchTab();
+      await page.waitForSelector(input);
+      await page.click(input);
+      offline = true;
+      await page.keyboard.type('discard me');
+      await page.waitForSelector(retry);
+      discard = true;
+      await page.click('[data-testid="tab-add-project-btn"]');
+      await page.waitForSelector('.otv-tab-pill:not(.active)');
+      await page.waitForSelector(input, { hidden: true });
+      await page.click('.otv-tab-pill.active .otv-tab-close');
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
+      assert.deepEqual(prompts.slice(4), ['confirm']);
     } finally {
       await browser.close();
       await handle.close();

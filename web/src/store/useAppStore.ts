@@ -395,11 +395,27 @@ export function useCanvasSaveStatus() {
 
 let leaving: Promise<boolean> | undefined;
 export function confirmCanvasLeave() {
-  return leaving ??= canvasSaves.canLeave(() => window.confirm(
-    useAppStore.getState().locale === 'zh-CN'
+  return leaving ??= canvasSaves.canLeave(() => {
+    const state = useAppStore.getState();
+    const discard = window.confirm(state.locale === 'zh-CN'
       ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
-      : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.',
-  )).finally(() => { leaving = undefined; });
+      : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.');
+    if (!discard) return false;
+
+    // Closing another project tab can reactivate this one directly from cache.
+    // Drop only discarded documents and their undo stacks before switching.
+    const canvases = { ...state.canvases };
+    const historyPast = { ...state.historyPast };
+    const historyFuture = { ...state.historyFuture };
+    for (const key of Object.keys(canvases)) {
+      if (!hasUnsavedChanges(key)) continue;
+      delete canvases[key];
+      delete historyPast[key];
+      delete historyFuture[key];
+    }
+    useAppStore.setState({ canvases, historyPast, historyFuture, canUndo: false, canRedo: false });
+    return true;
+  }).finally(() => { leaving = undefined; });
 }
 
 // A delayed event, job response or background GET must not roll the editor
