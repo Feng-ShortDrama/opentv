@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   ArrowUp,
-  Bot,
   Box,
   FileArchive,
   FolderOpen,
@@ -134,7 +133,6 @@ export function HomeView() {
             <SelectDropdown
               size="md"
               variant="ghost"
-              icon={<Bot size={16} aria-hidden="true" />}
               value={selectedAgentId}
               onValueChange={setSelectedAgentId}
               ariaLabel="Agent"
