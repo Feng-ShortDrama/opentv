@@ -10,6 +10,10 @@ export function paths(ctx: AgentContext) {
   return ctx.platform === 'win32' ? path.win32 : path.posix;
 }
 
+export function missingCli(code: unknown, windows: boolean) {
+  return code === 'ENOENT' || (windows && Number(code) === 9009);
+}
+
 // Both CLIs ship native binaries and Windows npm shims. Only fixed command
 // names reach cmd.exe. Never include CLI output in errors or status notes.
 export async function probeCli(
@@ -19,11 +23,25 @@ export async function probeCli(
   const win = ctx.platform === 'win32';
   const p = paths(ctx);
   const env = { ...ctx.env };
-  const dirs = [env.PATH || env.Path, p.join(ctx.home, '.local', 'bin'), p.join(ctx.home, '.npm-global', 'bin')];
+  const dirs = (env.PATH || env.Path || '').split(p.delimiter)
+    .map(dir => win ? dir.trim().replace(/^"(.*)"$/, '$1') : dir)
+    .filter(p.isAbsolute);
+  dirs.push(...['.local/bin', '.npm-global/bin', '.volta/bin', '.asdf/shims', '.bun/bin'].map(dir => p.join(ctx.home, dir)));
   if (win && env.APPDATA) dirs.push(p.join(env.APPDATA, 'npm'));
   if (ctx.platform === 'darwin') dirs.push('/opt/homebrew/bin', '/usr/local/bin');
   env.PATH = dirs.filter(Boolean).join(p.delimiter);
-  if (win) delete env.Path;
+  if (win) {
+    delete env.Path;
+    const extensions = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(ext => /^\.(com|exe|bat|cmd)$/i.test(ext));
+    let found = false;
+    for (const dir of dirs) {
+      if ((await Promise.all(extensions.map(ext => ctx.exists(p.join(dir, name + ext))))).some(Boolean)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return result;
+  }
   try {
     const command = win ? p.join(env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : name;
     const args = win ? ['/d', '/c', name, '--version'] : ['--version'];
@@ -33,7 +51,7 @@ export async function probeCli(
     result.version = /\b\d+\.\d+\.\d+\b/.exec(stdout + '\n' + stderr)?.[0];
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || (win && Number(code) === 1)) return result;
+    if (missingCli(code, win)) return result;
   }
   result.installed = true;
   if (!result.version) {
@@ -83,32 +101,34 @@ function routingConflict(config: unknown) {
   // of our bearer token. Never redirect those credentials to another host.
   const provider = lookup(config, ['model_providers', 'opendesign']);
   if (provider !== undefined && (!provider || typeof provider !== 'object' || Array.isArray(provider)
-    || ['auth', 'env_key', 'http_headers', 'env_http_headers', 'query_params', 'gateway_oauth']
+    || ['aws', 'auth', 'env_key', 'http_headers', 'env_http_headers', 'query_params', 'gateway_oauth']
       .some(key => Object.hasOwn(provider, key)))) {
     return '已有的 opendesign 服务商配置存在冲突。';
   }
 }
 
+async function readToml(ctx: AgentContext, file: string) {
+  const raw = await ctx.readText(file);
+  return raw === null ? undefined : parseConfig('toml', raw);
+}
+
 async function unsupported(ctx: AgentContext) {
-  for (const key of ['CODEX_MODEL', 'CODEX_MODEL_PROVIDER', 'CODEX_PROFILE']) {
-    if (ctx.env[key]) return `环境变量 ${key} 可能覆盖 Codex 配置。`;
-  }
   const p = paths(ctx);
   const system = ctx.platform === 'win32'
     ? p.join(ctx.env.ProgramData || 'C:\\ProgramData', 'OpenAI', 'Codex') : '/etc/codex';
-  const systemConfig = parseConfig('toml', await ctx.readText(p.join(system, 'config.toml')) ?? '');
+  const systemConfig = await readToml(ctx, p.join(system, 'config.toml'));
   const conflict = routingConflict(systemConfig);
   if (conflict) return conflict;
   for (const file of ['requirements.toml', 'managed_config.toml']) {
-    const policy = parseConfig('toml', await ctx.readText(p.join(system, file)) ?? '');
+    const policy = await readToml(ctx, p.join(system, file));
     const allowed = lookup(policy, ['allowed_model_providers']);
     if (['model', 'model_provider', 'model_catalog_json'].some(key => lookup(policy, [key]) !== undefined)
       || lookup(policy, ['model_providers', 'opendesign']) !== undefined
-      || (Array.isArray(allowed) && !allowed.includes('opendesign'))) {
+      || allowed !== undefined) {
       return '组织策略限制了 Codex 模型或服务商。';
     }
   }
-  return routingConflict(parseConfig('toml', await ctx.readText(configFile(ctx)) ?? ''));
+  return routingConflict(await readToml(ctx, configFile(ctx)));
 }
 
 export const codexAdapter: AgentAdapter = {
@@ -133,7 +153,8 @@ export const codexAdapter: AgentAdapter = {
   },
   async verify(ctx, target) {
     try {
-      const config = parseConfig('toml', await ctx.readText(configFile(ctx)) ?? '');
+      const config = await readToml(ctx, configFile(ctx));
+      if (config === undefined) return { ok: false, problems: ['config.toml'] };
       const conflict = routingConflict(config);
       if (conflict) return { ok: false, problems: [conflict] };
       return verifyFields(config, fields(target));

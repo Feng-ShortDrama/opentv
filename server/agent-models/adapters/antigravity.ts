@@ -1,6 +1,7 @@
 // Gateway projection and install locations adapted from farion1231/cc-switch (MIT),
 // agy_config.rs, live/project/agy.rs and services/provider/agy_direct.rs.
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { AgentAdapter, AgentContext, DetectResult, FieldEdit, SwitchTarget } from '../types.ts';
@@ -24,36 +25,53 @@ function paths(ctx: AgentContext) {
 }
 
 function version(value: unknown): string | undefined {
-  return typeof value === 'string' ? /^v?(\d+\.\d+(?:\.\d+){0,2})$/.exec(value.trim())?.[1] : undefined;
+  return typeof value === 'string' ? /^v?(\d+\.\d+(?:\.\d+){0,2})(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(value.trim())?.[1] : undefined;
 }
 
 async function readMetadata(ctx: AgentContext, file: string) {
   try {
-    return JSON.parse(await ctx.readText(file) ?? 'null');
+    return JSON.parse((await ctx.readText(file) ?? 'null').replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }
 }
 
+async function managedGateway(ctx: AgentContext, file: string) {
+  try {
+    const text = await ctx.readText(file);
+    if (text === null) return await ctx.exists(file);
+    const policy = JSON.parse(text.replace(/^\uFEFF/, ''));
+    return !policy || typeof policy !== 'object' || Array.isArray(policy)
+      || Object.hasOwn(policy, 'gateway') || Object.hasOwn(policy, 'models');
+  } catch {
+    return true;
+  }
+}
+
 const run = promisify(execFile);
+
+export function windowsProbeEnv(ctx: AgentContext, file: string) {
+  const { SYSTEMROOT, WINDIR, TEMP, USERPROFILE, PATH } = paths(ctx).env;
+  return { SYSTEMROOT: SYSTEMROOT || 'C:\\Windows', WINDIR, TEMP, USERPROFILE, PATH, AGY_DESKTOP_FILE: file };
+}
 
 // Packaged desktop releases may omit resources/app/package.json or use a binary plist.
 // Read native metadata without launching the desktop or interpolating paths into commands.
 async function nativeVersion(ctx: AgentContext, file: string) {
   if (ctx.platform !== process.platform) return undefined;
-  const options = { timeout: 3000, maxBuffer: 16384, windowsHide: true };
+  const options = { timeout: 5000, maxBuffer: 16384, windowsHide: true };
   try {
     if (ctx.platform === 'darwin') {
       const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', file], options);
       return version(stdout);
     }
     if (ctx.platform === 'win32') {
-      const root = ctx.env.SystemRoot || 'C:\\Windows';
-      const shell = win32.join(root, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+      const env = windowsProbeEnv(ctx, file);
+      const shell = win32.join(env.SYSTEMROOT, 'System32/WindowsPowerShell/v1.0/powershell.exe');
       const { stdout } = await run(shell, [
         '-NoProfile', '-NonInteractive', '-Command',
         '[System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:AGY_DESKTOP_FILE).ProductVersion',
-      ], { ...options, env: { SystemRoot: root, AGY_DESKTOP_FILE: file } });
+      ], { ...options, env });
       return version(stdout);
     }
   } catch {
@@ -81,11 +99,13 @@ async function desktop(ctx: AgentContext): Promise<Installation | undefined> {
     const windows = ctx.platform === 'win32';
     const dirs = windows
       ? [path.join(local, 'Programs', 'Antigravity'), path.join(env.PROGRAMFILES || 'C:\\Program Files', 'Antigravity')]
-      : ['/opt/Antigravity', '/usr/bin', '/usr/local/bin', home('.local/bin'), home('.local/share/antigravity')];
+      : ['/opt/Antigravity', '/usr/share/antigravity', '/usr/lib/antigravity',
+        '/usr/bin', '/usr/local/bin', home('.local/bin'), home('.local/share/antigravity')];
     for (const dir of dirs) {
       const binary = path.join(dir, windows ? 'Antigravity.exe' : 'antigravity');
       if (!await ctx.exists(binary)) continue;
-      const resources = path.join(dir, 'resources');
+      const executable = windows ? binary : await realpath(binary).catch(() => binary);
+      const resources = path.join(path.dirname(executable), 'resources');
       // The older VS Code-based IDE uses the same product name.
       if (await ctx.exists(path.join(resources, 'app/product.json'))) continue;
       const pkg = await readMetadata(ctx, path.join(resources, 'app/package.json'));
@@ -101,7 +121,7 @@ async function desktop(ctx: AgentContext): Promise<Installation | undefined> {
       }
     }
   }
-  return await ctx.exists(home('.gemini/antigravity')) ? {} : undefined;
+  return undefined;
 }
 
 async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installation | undefined> {
@@ -118,7 +138,8 @@ async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installati
     if (!probeVersion || ctx.platform !== process.platform) return {};
     try {
       const { stdout, stderr } = await run(binary, ['--version'], {
-        cwd: ctx.home, env: ctx.env, timeout: 3000, maxBuffer: 16384, windowsHide: true,
+        cwd: path.parse(binary).root, env: { ...ctx.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+        timeout: 3000, maxBuffer: 16384, windowsHide: true,
       });
       return { version: /\bv?(\d+\.\d+\.\d+)\b/.exec(stdout + '\n' + stderr)?.[1] };
     } catch {
@@ -134,7 +155,7 @@ async function inspect(ctx: AgentContext, probeVersion: boolean): Promise<Detect
   const legacy = home('.antigravity/settings.json');
   const settings = home('.gemini/antigravity-cli/settings.json');
   const [app, agy, hasCurrent, hasLegacy, managed, preferences] = await Promise.all([
-    desktop(ctx), cli(ctx, probeVersion), ctx.exists(current), ctx.exists(legacy), ctx.exists(admin), readMetadata(ctx, settings),
+    desktop(ctx), cli(ctx, probeVersion), ctx.exists(current), ctx.exists(legacy), managedGateway(ctx, admin), readMetadata(ctx, settings),
   ]);
   // agy has its own release series. Only desktop versions determine the migration.
   const [major, minor] = app?.version?.split('.').map(Number) ?? [];
@@ -144,13 +165,19 @@ async function inspect(ctx: AgentContext, probeVersion: boolean): Promise<Detect
   const notes = [
     `桌面版：${app ? app.version ?? '已检测到，版本未知' : '未检测到'}。agy：${agy ? agy.version ?? '已检测到，版本未知' : '未检测到'}。`,
     `${app?.version ? '使用' : '未识别桌面版本，按现有文件推断使用'}${useLegacy ? '旧版 ~/.antigravity/settings.json' : '新版 ~/.gemini/config/config.json'}。`,
-    '网关开启期间无法使用 Google 登录。没有模型目录接口时，上下文窗口统一显示 200K。',
+    '使用 OpenDesign GO 期间，Antigravity 无法使用 Google 登录。没有模型目录接口时，上下文窗口统一显示 200K。',
     restartHint,
   ];
   const reasons: string[] = [];
   if (app?.version && before(15)) reasons.push('企业网关需要 Antigravity 2.15 或更高版本。');
+  if (!app && agy?.version) {
+    const [major, minor, patch] = agy.version.split('.').map(Number);
+    if (major < 1 || (major === 1 && (minor < 2 || (minor === 2 && patch < 15)))) {
+      reasons.push('请将 agy 升级到 1.2.15 或更高版本。');
+    }
+  }
   if (managed) reasons.push('检测到组织配置 admin_settings.json，可能覆盖用户网关。');
-  if (Object.entries(env).some(([name, value]) => name.startsWith('AGY_LLM_GATEWAY_') && value !== undefined)) {
+  if (Object.entries(env).some(([name, value]) => name.startsWith('AGY_LLM_GATEWAY_') && !!value?.trim())) {
     reasons.push('AGY_LLM_GATEWAY_* 环境变量可能覆盖用户网关。');
   }
   if (explicitGemini) {
@@ -168,10 +195,10 @@ async function inspect(ctx: AgentContext, probeVersion: boolean): Promise<Detect
 }
 
 function fields(target: SwitchTarget): FieldEdit[] {
-  const ids = new Set([...target.models, target.model]);
+  const ids = new Set([...target.models, target.model].filter(id => id.trim()));
   return [
     { path: ['gateway', 'enabled'], value: true },
-    { path: ['gateway', 'url'], value: target.linkBaseUrl.replace(/\/+$/, '') },
+    { path: ['gateway', 'url'], value: target.linkBaseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') },
     { path: ['gateway', 'apiKey'], value: target.apiKey, secret: true },
     { path: ['gateway', 'wireProtocol'], value: 'openai' },
     { path: ['models', 'defaultModelId'], value: target.model },

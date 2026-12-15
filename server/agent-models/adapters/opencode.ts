@@ -1,17 +1,30 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { posix, win32 } from 'node:path';
-import { findNodeAtLocation, parseTree, type ParseError } from 'jsonc-parser';
+import { findNodeAtLocation, getNodeValue, parseTree, type ParseError } from 'jsonc-parser';
 import type { AgentAdapter, AgentContext, FieldEdit, SwitchTarget } from '../types.ts';
 
 const provider = 'opentv-go';
 
+// Only fixed adapter messages are safe for display. Parser and filesystem
+// exceptions can contain configuration snippets or private paths.
+export class ConfigIssue extends Error {}
+export function reason(error: unknown, fallback: string) {
+  return error instanceof ConfigIssue ? error.message : fallback;
+}
+
 async function location(ctx: AgentContext) {
   const path = ctx.platform === 'win32' ? win32 : posix;
+  const explicit = ctx.env.OPENCODE_CONFIG?.trim();
+  if (explicit) {
+    if (!path.isAbsolute(explicit)) throw new ConfigIssue('OPENCODE_CONFIG 必须是绝对路径。');
+    const file = path.normalize(explicit);
+    return { dir: path.dirname(file), file, found: await ctx.exists(file) };
+  }
   const base = ctx.env.XDG_CONFIG_HOME?.trim() || path.join(ctx.home, '.config');
   const dir = ctx.env.OPENCODE_CONFIG_DIR?.trim() || path.join(base, 'opencode');
-  if (!path.isAbsolute(dir)) throw new Error('OpenCode 配置目录必须是绝对路径。');
-  for (const name of ['opencode.jsonc', 'opencode.json', 'config.json']) {
+  if (!path.isAbsolute(dir)) throw new ConfigIssue('OpenCode 配置目录必须是绝对路径。');
+  for (const name of ['opencode.jsonc', 'opencode.json']) {
     const file = path.join(dir, name);
     if (await ctx.exists(file)) return { dir, file, found: true };
   }
@@ -23,7 +36,8 @@ async function location(ctx: AgentContext) {
 export async function detectCli(ctx: AgentContext, name: 'opencode' | 'hermes') {
   const win = ctx.platform === 'win32';
   const path = win ? win32 : posix;
-  const dirs = (ctx.env.PATH ?? ctx.env.Path ?? '').split(path.delimiter);
+  const dirs = (ctx.env.PATH ?? ctx.env.Path ?? '').split(path.delimiter)
+    .map(dir => win ? dir.trim().replace(/^"(.*)"$/, '$1') : dir);
   dirs.push(path.join(ctx.home, '.local', 'bin'));
   if (name === 'opencode') dirs.push(path.join(ctx.home, '.opencode', 'bin'));
   if (win && ctx.env.APPDATA) dirs.push(path.join(ctx.env.APPDATA, 'npm'));
@@ -49,10 +63,13 @@ export async function detectCli(ctx: AgentContext, name: 'opencode' | 'hermes') 
 }
 
 async function config(ctx: AgentContext, file: string) {
+  if (ctx.env.OPENCODE_CONFIG_CONTENT?.trim()) {
+    throw new ConfigIssue('OPENCODE_CONFIG_CONTENT 可能覆盖文件设置，请先取消该环境变量。');
+  }
   const source = await ctx.readText(file);
   const errors: ParseError[] = [];
   const root = parseTree(source?.trim() || '{}', errors, { allowTrailingComma: true });
-  if (errors.length || root?.type !== 'object') throw new Error('OpenCode 配置不是有效的 JSONC 对象。');
+  if (errors.length || root?.type !== 'object') throw new ConfigIssue('OpenCode 配置不是有效的 JSONC 对象。');
 
   // Prefer an existing GO declaration, otherwise follow the file's provider schema.
   const native = findNodeAtLocation(root, ['providers']);
@@ -61,14 +78,17 @@ async function config(ctx: AgentContext, file: string) {
   const options = v2 ? 'settings' : 'options';
   for (const path of [[section], [section, provider], [section, provider, options], [section, provider, 'models']]) {
     const node = findNodeAtLocation(root, path);
-    if (node && node.type !== 'object') throw new Error('OpenCode 服务商配置必须是对象。');
+    if (node && node.type !== 'object') throw new ConfigIssue('OpenCode 服务商配置必须是对象。');
   }
   const list = (name: string) => findNodeAtLocation(root, [name])?.children?.map(node => node.value);
   const enabled = list('enabled_providers');
   if (list('disabled_providers')?.includes(provider) || (enabled && !enabled.includes(provider))) {
-    throw new Error('OpenCode 服务商列表未允许 OpenDesign GO。');
+    throw new ConfigIssue('OpenCode 服务商列表未允许 OpenDesign GO。');
   }
-  return { root, v2, section, options };
+  const policies = findNodeAtLocation(root, ['policies']);
+  const rules = policies ? JSON.stringify(getNodeValue(policies)) : '';
+  const policyWarning = rules.includes('"provider.use"') && rules.includes('"deny"');
+  return { root, v2, section, options, policyWarning };
 }
 
 function fields({ v2, section, options }: Awaited<ReturnType<typeof config>>, target: SwitchTarget): FieldEdit[] {
@@ -90,16 +110,25 @@ export const opencodeAdapter: AgentAdapter = {
   restartHint: '重启 OpenCode 并新开会话后生效。',
   async detect(ctx) {
     const cli = await detectCli(ctx, 'opencode');
-    const selected = await location(ctx).catch(() => null);
-    if (!selected) return { ...cli, configFiles: [], notes: [], unsupportedReason: '无法确定 OpenCode 配置路径。' };
-    const { dir, file, found } = selected;
-    const installed = cli.installed || found || await ctx.exists(dir);
-    const result = { ...cli, installed, configFiles: [file], notes: [] };
+    const notes: string[] = [];
+    let selected;
     try {
-      if (found) await config(ctx, file);
+      selected = await location(ctx);
+    } catch (error) {
+      return { ...cli, configFiles: [], notes, unsupportedReason: reason(error, '无法确定 OpenCode 配置路径。') };
+    }
+    const { dir, file, found } = selected;
+    const path = ctx.platform === 'win32' ? win32 : posix;
+    const legacy = path.join(dir, 'config.json');
+    if (legacy !== file && await ctx.exists(legacy)) notes.push('检测到旧版 config.json，切换不会修改该文件。');
+    const installed = cli.installed || found || await ctx.exists(dir);
+    const result = { ...cli, installed, configFiles: [file], notes };
+    try {
+      const current = await config(ctx, file);
+      if (current.policyWarning) notes.push('OpenCode policies 包含 provider.use 拒绝规则，可能阻止使用 OpenDesign GO。');
       return result;
-    } catch {
-      return { ...result, unsupportedReason: '请检查 OpenCode 配置格式及服务商启用列表。' };
+    } catch (error) {
+      return { ...result, unsupportedReason: reason(error, '无法读取 OpenCode 配置。') };
     }
   },
   async planEnable(ctx, target) {

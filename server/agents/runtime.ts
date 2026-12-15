@@ -483,7 +483,16 @@ export async function readSwitchedAgentModel(
 ): Promise<string | undefined> {
   const id = agentId === 'agy' ? 'antigravity' : agentId;
   if (id !== 'codex' && id !== 'claude' && id !== 'antigravity') return;
-  return readCommittedModel(home, id);
+  const model = await readCommittedModel(home, id);
+  if (model && id === 'antigravity') {
+    try {
+      const settings = await readFile(path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8');
+      if (JSON.parse(settings.replace(/^\uFEFF/, ''))?.modelProvider === 'gemini') return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    }
+  }
+  return model;
 }
 
 export function buildLocalCliInvocation(options: {
