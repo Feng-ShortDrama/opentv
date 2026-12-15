@@ -288,7 +288,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
 
     // 1. Trigger failing run (no AtlasCloud key configured)
     const runRes = await app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.ok(runRes.status >= 400);

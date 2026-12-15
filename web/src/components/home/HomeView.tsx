@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { use, useRef, useState } from 'react';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   ArrowUp,
@@ -9,14 +9,16 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
 import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
+import { modelKey } from '../../platform/models';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -30,6 +32,7 @@ export function HomeView() {
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const createProject = useAppStore((s) => s.createProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -40,7 +43,7 @@ export function HomeView() {
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const { textModels, selectedModelId, selectedKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId]);
   const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const zipInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -61,6 +64,7 @@ export function HomeView() {
       });
       return;
     }
+    if (!canUseModel()) return;
     if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
     try {
@@ -134,12 +138,12 @@ export function HomeView() {
                   icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
                 />
               } />
-              <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+              <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                 <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
-                <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
-                  <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
+                <DropdownItem data-testid="home-import-zip" disabled={!!importing} onClick={() => zipInputRef.current?.click()}>
+                  <FileArchive size={15} aria-hidden="true" />{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}
                 </DropdownItem>
               </DropdownContent>
             </Dropdown>
@@ -173,7 +177,7 @@ export function HomeView() {
               variant="ghost"
               icon={<Box size={15} aria-hidden="true" />}
               searchableModel
-              value={selectedModelId}
+              value={selectedKey}
               onValueChange={setSelectedModelId}
               ariaLabel={t.home.model}
               placeholder={noModels}
@@ -181,9 +185,9 @@ export function HomeView() {
               testId="home-model"
               options={textModels.map((m) => {
                 const available = isModelAvailable(m);
-                const baseLabel = m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
+                const baseLabel = "priceLabel" in m && m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
                 return {
-                  value: m.id,
+                  value: "providerId" in m ? modelKey(m) : m.id,
                   shortLabel: m.displayName,
                   disabled: !available,
                   label: available ? baseLabel : `${baseLabel}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,

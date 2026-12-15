@@ -146,6 +146,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  jobId?: string;
   idempotencyKey?: string;
   nodeIds?: string[];
   concurrency?: number;
@@ -288,7 +289,17 @@ export class NodeValidationError extends Error {
   }
 }
 
+export interface JobRetention {
+  ttlMs?: number;
+  maxFinished?: number;
+}
+
 export class WorkflowExecutor {
+  private retention: JobRetention;
+  private finished = new Map<string, NodeJS.Timeout>();
+  private managed = new Set<string>();
+  onForget?: (id: string) => void;
+
   private store: ProjectStore;
   private providers: ProviderGatewayLike;
   private jobs: Map<string, WorkflowJob> = new Map();
@@ -296,7 +307,8 @@ export class WorkflowExecutor {
   private abortControllers: Map<string, AbortController> = new Map();
   private activeNodeJobs: Map<string, string> = new Map();
 
-  constructor(store: ProjectStore, providers: ProviderGatewayLike) {
+  constructor(store: ProjectStore, providers: ProviderGatewayLike, retention: JobRetention = {}) {
+    this.retention = retention;
     this.store = store;
     this.providers = providers;
   }
@@ -318,7 +330,7 @@ export class WorkflowExecutor {
 
   cancelJob(jobId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
+    if (!job || job.cancellable === false || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
       return false;
     }
     this.cancelledJobs.add(jobId);
@@ -344,7 +356,57 @@ export class WorkflowExecutor {
     return true;
   }
 
+  private retain(id: string) {
+    if (this.managed.has(id) || this.finished.has(id)) return;
+    const timer = setTimeout(() => this.forgetJob(id), this.retention.ttlMs ?? 900_000);
+    this.finished.set(id, timer.unref());
+    while (this.finished.size > Math.max(1, this.retention.maxFinished ?? 256)) {
+      this.forgetJob(this.finished.keys().next().value!);
+    }
+  }
+
+  close() {
+    for (const controller of this.abortControllers.values()) controller.abort();
+    for (const id of this.finished.keys()) this.forgetJob(id);
+  }
+
+  forgetJob(id: string): void {
+    clearTimeout(this.finished.get(id));
+    this.finished.delete(id);
+    this.onForget?.(id);
+    this.jobs.delete(id);
+    this.cancelledJobs.delete(id);
+    this.abortControllers.delete(id);
+  }
+
+  reportProgress(id: string, progress: number, message: string, cancellable?: boolean) {
+    const job = this.jobs.get(id);
+    if (!job || job.finishedAt) return;
+    this.upsertJob({ ...job, progress, message, cancellable, status: 'running' });
+  }
+
+  submitJob(job: WorkflowJob, controller: AbortController) {
+    this.managed.add(job.id);
+    this.abortControllers.set(job.id, controller);
+    return this.upsertJob(job);
+  }
+
+  // HTTP completion is published only once its result is readable.
+  finishJob(job: WorkflowJob) {
+    this.managed.delete(job.id);
+    this.abortControllers.delete(job.id);
+    this.upsertJob(job);
+    this.retain(job.id);
+  }
+
   private upsertJob(job: WorkflowJob): WorkflowJob {
+    if (job.finishedAt && this.managed.has(job.id)) return job;
+    const current = this.jobs.get(job.id);
+    if (current?.status === 'cancelled') {
+      if (job.finishedAt) this.retain(job.id);
+      return current;
+    }
+    if (job.finishedAt) this.retain(job.id);
     this.jobs.set(job.id, job);
     emitEvent({
       type: 'job:progress',
@@ -1040,11 +1102,12 @@ export class WorkflowExecutor {
       effectiveNode,
     );
 
-    const jobId = options.jobId ?? `job-${randomUUID().slice(0, 8)}`;
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
+    const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
-    const controller = new AbortController();
+    const controller = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     const onParentAbort = () => controller.abort(options.signal?.reason);
@@ -1068,15 +1131,15 @@ export class WorkflowExecutor {
       startedAt,
     });
 
-    canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
-      lastJobId: jobId,
-      errorMessage: undefined,
-      stale: false,
-      staleReason: undefined,
-      staleSince: undefined,
-    });
-
     try {
+      canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+        lastJobId: jobId,
+        errorMessage: undefined,
+      });
+
       if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
         throw new Error('Job cancelled');
       }
@@ -1472,6 +1535,7 @@ export class WorkflowExecutor {
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
+          signal: controller.signal,
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
@@ -1507,6 +1571,8 @@ export class WorkflowExecutor {
       }
 
       const durationMs = Date.now() - startMs;
+      controller.signal.throwIfAborted();
+      job = this.upsertJob({ ...job, cancellable: false });
       const latestNode = canvas.nodes.find((n) => n.id === nodeId) ?? currentNode;
       const take: NodeTake = {
         id: `take-${randomUUID().slice(0, 6)}`,
@@ -1605,7 +1671,7 @@ export class WorkflowExecutor {
           staleSince: undefined,
         },
         jobId,
-      );
+      ).catch(() => undefined);
       this.upsertJob({
         ...job,
         status: isCancelled ? 'cancelled' : 'error',
@@ -1904,10 +1970,11 @@ export class WorkflowExecutor {
       }
     }
 
-    const jobId = `wf-${randomUUID().slice(0, 8)}`;
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
+    const jobId = options.jobId ?? `wf-${randomUUID()}`;
     const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;
     const startedAt = new Date().toISOString();
-    const wfController = new AbortController();
+    const wfController = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, wfController);
 
     let job = this.upsertJob({
@@ -1943,6 +2010,7 @@ export class WorkflowExecutor {
         }
 
         for (let i = 0; i < level.length; i += concurrency) {
+          wfController.signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
           const results = await Promise.allSettled(
             batch.map((node) =>
@@ -1973,6 +2041,7 @@ export class WorkflowExecutor {
       }
 
       const finalCanvas = await this.store.getCanvas(project.id, initialCanvas.id);
+      wfController.signal.throwIfAborted();
       job = this.upsertJob({
         ...job,
         status: 'completed',

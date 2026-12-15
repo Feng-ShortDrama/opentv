@@ -1,4 +1,4 @@
-import { lazy, useEffect, useState } from 'react';
+import { lazy, use, useEffect, useState } from 'react';
 import { AlertTriangle, FolderKanban, Home } from 'lucide-react';
 import { buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
@@ -7,6 +7,7 @@ import { LazyBoundary, RouteLoadingFallback } from '../components/common/RouteBo
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
 import { useAppStore } from '../store/useAppStore';
+import { PortalContainer } from '../productRoot';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const AgentPanel = lazy(() =>
@@ -184,7 +185,7 @@ export function WorkspaceLayout() {
     );
   }
 
-  const hostChrome = isHostChromeMode();
+  const hostChrome = !use(PortalContainer) && isHostChromeMode();
 
   return (
     <>

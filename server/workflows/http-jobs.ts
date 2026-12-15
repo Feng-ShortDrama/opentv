@@ -1,0 +1,268 @@
+import { basePath } from 'hono/route';
+import { buildAssetUrl } from '../../shared/asset-urls.ts';
+import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, open, readdir, rm, rmdir, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { Context } from 'hono';
+import type { WorkflowJob } from '../../shared/types.ts';
+import { NoAccountModelError } from '../providers/store.ts';
+import { OpenDesignMediaError } from '../providers/opendesign.ts';
+import { LinkError } from '../providers/link.ts';
+import type { JobRetention, WorkflowExecutor } from './executor.ts';
+
+export interface JobLimits extends JobRetention {
+  concurrency?: number;
+  resultBytes?: number;
+  archiveBytes?: number;
+  archiveCount?: number;
+  tempRoot?: string;
+}
+
+interface Operation {
+  jobId?: string;
+  signal: AbortSignal;
+  progress: (percent: number, message: string, cancellable?: boolean) => void;
+}
+
+type Submission = Pick<WorkflowJob, 'kind' | 'message' | 'cancellable'> &
+  Partial<Pick<WorkflowJob, 'projectId' | 'canvasId' | 'nodeId'>>;
+type Archive = { projectId: string; directory: string; filename: string; size: number };
+const filePath = (directory: string) => path.join(directory, 'bundle.zip');
+
+async function discard(directory: string) {
+  await rm(filePath(directory), { force: true });
+  await rmdir(directory);
+}
+
+// Do not remove another running sidecar's exports. The old directory format
+// had no process ID, so only reclaim those after the previous retention window.
+export async function cleanAbandonedExports(root = tmpdir()) {
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const match = /^opentv-export-(?:(\d+)-)?[A-Za-z0-9]{6}$/.exec(entry.name);
+    if (!entry.isDirectory() || !match) continue;
+    const directory = path.join(root, entry.name);
+    try {
+      if (match[1]) {
+        try {
+          process.kill(Number(match[1]), 0);
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+        }
+      } else if (Date.now() - (await stat(directory)).mtimeMs < 900_000) continue;
+      await discard(directory);
+    } catch {
+      // Another sidecar may already have reclaimed the same file.
+    }
+  }
+}
+
+export function downloadUrl(prefix: string, projectId: string, id: string) {
+  return `${prefix}/jobs/${encodeURIComponent(id)}/download?projectId=${encodeURIComponent(projectId)}`;
+}
+
+function byteRange(header: string, size: number) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+  if (!match || (!match[1] && !match[2])) return;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  if (start <= end && start < size) return { start, end };
+}
+
+// Only an individual, project-scoped read exposes results. The executor owns
+// terminal retention for every caller, including MCP, child jobs and wait=1.
+export class HttpJobs {
+  private executor: WorkflowExecutor;
+  private limits: JobLimits;
+  private results = new Map<string, { result: unknown; size: number }>();
+  private archives = new Map<string, Archive>();
+  private active = new Set<AbortController>();
+  private archiveBytes = 0;
+  private deleting = new Set<Promise<void>>();
+  private closed = false;
+
+  constructor(executor: WorkflowExecutor, limits: JobLimits = {}) {
+    this.executor = executor;
+    this.limits = limits;
+    executor.onForget = id => {
+      this.results.delete(id);
+      const archive = this.archives.get(id);
+      if (!archive) return;
+      this.archives.delete(id);
+      this.archiveBytes -= archive.size;
+      const deletion = discard(archive.directory).catch(() => {}).finally(() => this.deleting.delete(deletion));
+      this.deleting.add(deletion);
+    };
+  }
+
+  result(job: WorkflowJob) {
+    return this.results.get(job.id)?.result;
+  }
+
+  private save(job: WorkflowJob, result: unknown, optional = false) {
+    const limit = this.limits.resultBytes ?? 64 * 1024 * 1024;
+    const size = Buffer.byteLength(JSON.stringify(result));
+    if (size > limit) {
+      if (optional) return;
+      throw new Error('Job result exceeds storage limit');
+    }
+    let used = size;
+    for (const entry of this.results.values()) used += entry.size;
+    for (const [id, entry] of this.results) {
+      if (used <= limit) break;
+      used -= entry.size;
+      this.executor.forgetJob(id);
+    }
+    this.results.set(job.id, { result, size });
+  }
+
+  async run(c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200) {
+    if (this.closed || this.active.size >= (this.limits.concurrency ?? 8)) {
+      return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
+    }
+    const controller = new AbortController();
+    this.active.add(controller);
+    if (c.req.query('wait') === '1') {
+      try {
+        const result = await work({ signal: controller.signal, progress: () => {} });
+        return result instanceof Response ? result : c.body(serializeAssets(result, basePath(c)), status, { 'Content-Type': 'application/json' });
+      } finally {
+        this.active.delete(controller);
+      }
+    }
+
+    const id = randomUUID();
+    const queued = this.executor.submitJob({
+      // Imports have no project yet. Give them a private, unlisted scope.
+      projectId: spec.projectId ?? randomUUID(), canvasId: '', cancellable: false, ...spec,
+      id, startedAt: new Date().toISOString(), status: 'queued', progress: 0,
+    }, controller);
+    setImmediate(() => void this.execute(queued, controller, work));
+    return c.json({ jobId: id, job: queued }, 202, { 'Cache-Control': 'no-store' });
+  }
+
+  private async execute(queued: WorkflowJob, controller: AbortController, work: (operation: Operation) => Promise<unknown>) {
+    const { id } = queued;
+    const progress: Operation['progress'] = (percent, message, cancellable = queued.cancellable) => {
+      this.executor.reportProgress(id, percent, message, cancellable);
+    };
+    try {
+      controller.signal.throwIfAborted();
+      progress(1, queued.message ?? queued.kind);
+      const value = await work({ jobId: id, signal: controller.signal, progress });
+      controller.signal.throwIfAborted();
+      const job = this.executor.getJob(id)!;
+      const completed: WorkflowJob = {
+        ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
+      };
+      if (value && typeof value === 'object' && 'job' in value) {
+        const returned = value.job as WorkflowJob;
+        completed.message = returned.message;
+        completed.totalCostUsd = returned.totalCostUsd;
+        value.job = completed;
+      }
+      this.save(job, value);
+      this.executor.finishJob(completed);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof NoAccountModelError) {
+        this.save(queued, { status: 400, code: 'no_account_model_for_modality', modality: error.modality }, true);
+      } else if (error instanceof LinkError && error.billing) {
+        this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 400 : 402 }, true);
+      } else if (error instanceof OpenDesignMediaError) {
+        if (error.status === 429) this.save(queued, { status: 429 }, true);
+        else if (error.billing) this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402 }, true);
+        else if (error.authExpired) this.save(queued, { authExpired: true, status: 401 }, true);
+      }
+      this.executor.finishJob({
+        ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : 'error',
+        message, error: message, finishedAt: new Date().toISOString(),
+      });
+    } finally {
+      this.active.delete(controller);
+      if (this.closed) this.executor.forgetJob(id);
+    }
+  }
+
+  async archive(id: string, projectId: string, prefix: string, filename: string, stream: NodeJS.ReadableStream, signal: AbortSignal) {
+    const directory = await mkdtemp(path.join(this.limits.tempRoot ?? tmpdir(), `opentv-export-${process.pid}-`));
+    const limit = this.limits.archiveBytes ?? 2 * 1024 ** 3;
+    let size = 0;
+    // Charge chunks before writing so concurrent exports also share the quota.
+    const reserve = (bytes: number) => {
+      for (const oldId of this.archives.keys()) {
+        if (this.archiveBytes + bytes <= limit) break;
+        this.executor.forgetJob(oldId);
+      }
+      if (this.archiveBytes + bytes > limit) return false;
+      size += bytes;
+      this.archiveBytes += bytes;
+      return true;
+    };
+    try {
+      await pipeline(stream, new Transform({
+        transform(chunk, _encoding, done) {
+          done(reserve(chunk.length) ? null : new Error('Archive exceeds storage limit'), chunk);
+        },
+      }), createWriteStream(filePath(directory), { flags: 'wx', mode: 0o600 }), { signal });
+      signal.throwIfAborted();
+      while (this.archives.size >= Math.max(1, this.limits.archiveCount ?? 8)) {
+        this.executor.forgetJob(this.archives.keys().next().value!);
+      }
+      this.archives.set(id, { directory, filename, projectId, size });
+      return { filename, downloadUrl: downloadUrl(prefix, projectId, id) };
+    } catch (error) {
+      this.archiveBytes -= size;
+      await discard(directory).catch(() => {});
+      throw error;
+    }
+  }
+
+  async download(job: WorkflowJob, range?: string) {
+    const archive = this.archives.get(job.id);
+    if (!archive || job.projectId !== archive.projectId || job.status !== 'completed') {
+      return new Response('Archive not found', { status: 404 });
+    }
+    const { size, directory, filename } = archive;
+    const part = range ? byteRange(range, size) : undefined;
+    const headers = new Headers({
+      'Accept-Ranges': 'bytes',
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+      'Cache-Control': 'private, no-store',
+    });
+    if (range && !part) {
+      headers.set('Content-Range', `bytes */${size}`);
+      return new Response(null, { status: 416, headers });
+    }
+    if (part) headers.set('Content-Range', `bytes ${part.start}-${part.end}/${size}`);
+    headers.set('Content-Length', String(part ? part.end - part.start + 1 : size));
+    const file = await open(filePath(directory), 'r').catch(() => null);
+    if (!file) return new Response('Archive not found', { status: 404 });
+    return new Response(Readable.toWeb(file.createReadStream(part)) as ReadableStream, {
+      status: part ? 206 : 200, headers,
+    });
+  }
+
+  async close() {
+    this.closed = true;
+    for (const controller of this.active) controller.abort();
+    this.executor.close();
+    await Promise.all(this.deleting);
+  }
+}
+
+// The store and event bus are shared by both mounts. Rebase local file URLs
+// only on the wire, including nested node outputs, without changing the event.
+function serializeAssets(value: unknown, prefix: string): string {
+  if (prefix === standaloneApiPrefix) return JSON.stringify(value);
+  return JSON.stringify(value, (key, item) => {
+    if (key !== 'url' || typeof item !== 'string' || !item.startsWith('/')) return item;
+    return buildAssetUrl(null, item, prefix) || item;
+  });
+}

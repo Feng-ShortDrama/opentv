@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import {
@@ -31,7 +32,7 @@ import type {
   Stage3DCameraPin,
   Stage3DState,
 } from '@shared/types';
-import { api } from '@/api/client';
+import { api, JobCancelledError } from '@/api/client';
 import {
   GlbViewport,
   type GlbCameraController,
@@ -40,193 +41,7 @@ import {
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
-
-const STAGE3D_STYLE_ID = 'otv-stage3d-node-styles';
-
-function ensureStage3DStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(STAGE3D_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = STAGE3D_STYLE_ID;
-  style.textContent = `
-.otv-stage3d-wrap > .otv-node.wide {
-  width: 424px;
-}
-.otv-stage3d-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 7px 8px;
-  border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid var(--otv-border-subtle);
-}
-.otv-stage3d-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.otv-stage3d-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.otv-stage3d-chip:hover:not(:disabled) {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-.otv-stage3d-chip.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
-  border-color: var(--otv-accent);
-}
-.otv-stage3d-mini-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: var(--otv-radius-xs);
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  font-size: 10.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-.otv-stage3d-mini-btn:hover:not(:disabled) {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-.otv-stage3d-mini-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.otv-stage3d-slider-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-.otv-stage3d-slider-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.otv-stage3d-slider-item input[type="range"] {
-  width: 100%;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--otv-accent);
-  cursor: pointer;
-}
-.otv-stage3d-hud {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: var(--otv-radius-pill);
-  background: rgba(11, 12, 18, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f4f4f6;
-  font-size: 10.5px;
-  font-weight: 500;
-  pointer-events: none;
-  z-index: 3;
-}
-.otv-stage3d-actions {
-  display: grid;
-  grid-template-columns: auto 1fr 1.15fr;
-  gap: 6px;
-}
-.otv-stage3d-cam-bar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.otv-stage3d-cam-scroll {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.otv-stage3d-cam-scroll::-webkit-scrollbar {
-  display: none;
-}
-.otv-stage3d-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 2px;
-  border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid var(--otv-border-subtle);
-}
-.otv-stage3d-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: var(--otv-radius-xs);
-  background: transparent;
-  color: var(--otv-text-3);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease;
-}
-.otv-stage3d-tab:hover {
-  color: var(--otv-text-1);
-  background: var(--otv-hover);
-}
-.otv-stage3d-tab.active {
-  background: var(--otv-surface-2);
-  color: var(--otv-text-1);
-  font-weight: 600;
-}
-.otv-stage3d-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: var(--otv-radius-sm);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.otv-stage3d-action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-`;
-  document.head.appendChild(style);
-}
+import './Stage3DNode.css';
 
 const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
   'cyber-street-lamp': { zh: '赛博路灯', en: 'Cyber Lamp' },
@@ -435,10 +250,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const isZh = locale === 'zh-CN';
 
-  useEffect(() => {
-    ensureStage3DStyles();
-  }, []);
-
   const stage = useMemo(
     () => resolveStageState(nodeData.stage3d, isZh),
     [nodeData.stage3d, isZh],
@@ -599,6 +410,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         'success',
       );
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setBuilding(false);
@@ -1167,7 +979,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             disabled={building || !project}
             icon={
               building ? (
-                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
                 <Sparkles size={12} aria-hidden="true" />
               )
@@ -1730,7 +1542,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             aria-label={isZh ? '同步全机位' : 'Sync All Cams'}
           >
             {syncingCams ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Layers size={12} aria-hidden="true" />
             )}
@@ -1754,7 +1566,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             data-testid="stage3d-record-move-footer-btn"
           >
             {recordingMove ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Film size={12} aria-hidden="true" />
             )}
@@ -1774,7 +1586,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             }
           >
             {buildingVideo ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Video size={12} aria-hidden="true" />
             )}

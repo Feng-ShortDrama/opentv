@@ -936,7 +936,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   };
   await page.goto(url);
   const instantiate = (id: string) => page.evaluate(async templateId => {
-    const response = await fetch('/api/projects/from-template', {
+    const response = await fetch('/api/projects/from-template?wait=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId }),
     });
     return response.json();
@@ -944,7 +944,18 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const run = async () => {
     const result = page.waitForResponse(res => res.url().endsWith('/run'));
     await page.click('[data-testid="dock-run-btn"]');
-    return result;
+    const response = await result;
+    assert.equal(response.status(), 202);
+    const { jobId, job } = await response.json();
+    return page.evaluate(async ({ jobId, projectId }) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(projectId)}`);
+        const snapshot = await res.json();
+        if (['completed', 'error', 'cancelled'].includes(snapshot.job.status)) return snapshot;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('Timed out waiting for node job');
+    }, { jobId, projectId: job.projectId });
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
@@ -957,8 +968,9 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
   const response = await run();
-  assert.equal(response.status(), 400);
-  const error = await response.json();
+  assert.equal(response.job.status, 'error');
+  const error = response.result;
+  assert.equal(error.status, 400);
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
   assert.equal(error.billing, undefined);
@@ -979,7 +991,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     await page.waitForSelector(selector, { visible: true });
     await page.click(selector);
     await page.waitForSelector('[data-testid="dock-run-btn"]');
-    const result = await (await run()).json();
+    const { result } = await run();
     assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
     await capture('7088-' + type);
   }

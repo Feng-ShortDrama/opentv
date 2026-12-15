@@ -2109,3 +2109,9 @@
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
 }
+
+.otv-stage3d-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 326px;
+}

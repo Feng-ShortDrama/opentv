@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { Button, type ButtonSize } from 'open-design-ui/button';
 import { ModelPicker } from './ModelPicker';
@@ -82,6 +83,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
     <Dropdown onOpenChange={open => { if (open) props.onOpen?.(); }}>
       <DropdownTrigger render={trigger} />
       <DropdownContent
+        container={use(PortalContainer)}
         placement={placement}
         sideOffset={4}
         positionerClassName="otv-od-positioner"

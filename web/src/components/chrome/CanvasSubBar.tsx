@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -34,7 +35,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showAccountAction, showPricing, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
@@ -49,11 +50,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
-  const jobs = useAppStore((s) => s.jobs);
+  const allJobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
@@ -67,6 +69,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -86,6 +89,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const jobs = allJobs.filter(job => job.projectId === project.id);
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
@@ -505,7 +509,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     <span style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>{j.kind.toUpperCase()}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                       <span className="otv-badge">{j.status} · {j.progress}%</span>
-                      {(j.status === 'running' || j.status === 'queued') && (
+                      {j.cancellable !== false && (j.status === 'running' || j.status === 'queued') && (
                         <IconButton
                           type="button"
                           variant="ghost"
@@ -526,6 +530,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
+        {pricing && (
         <Button
           type="button"
           variant="secondary"
@@ -539,6 +544,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         >
           <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
+        )}
 
         <Button
           type="button"
@@ -579,6 +585,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="md"
             icon={<LogIn size={13} aria-hidden="true" />}
+            disabled={!accountAction}
+            title={accountAction ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
           >
@@ -601,6 +609,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             }
           />
           <DropdownContent
+            container={use(PortalContainer)}
             placement="bottom-end"
             positionerClassName="otv-od-positioner"
             style={{ width: 240 }}
@@ -622,7 +631,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             >
               {t.app.settings}
             </DropdownItem>
-            {accountStatus?.signedIn ? (
+            {accountAction && (accountStatus?.signedIn ? (
               <DropdownItem
                 icon={<LogOut size={14} aria-hidden="true" />}
                 onClick={() => void logoutOpenDesign()}
@@ -636,7 +645,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               >
                 {t.app.signIn}
               </DropdownItem>
-            )}
+            ))}
           </DropdownContent>
         </Dropdown>
         )}

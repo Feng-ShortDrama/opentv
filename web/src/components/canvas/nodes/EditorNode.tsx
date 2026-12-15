@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { Loader2, Pause, Play, Scissors } from 'lucide-react';
@@ -119,7 +120,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               disabled={isRunning}
               onClick={handleStitch}
             >
-              {isRunning ? <Loader2 size={11} className="otv-spin" /> : <Scissors size={11} aria-hidden="true" />}
+              {isRunning ? <Loader2 ref={animateSpinner} size={11} className="otv-spin" /> : <Scissors size={11} aria-hidden="true" />}
               <span>{isZh ? '重新合成' : 'Re-stitch'}</span>
             </Button>
           </div>

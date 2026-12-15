@@ -3,7 +3,7 @@ import { ArrowRight, ChevronRight, Crown, Gem, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showPricing, planLabel, useAppStore, useI18n } from '../../store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
 const MODALITY_VIZ_COLORS = [
@@ -103,11 +103,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const topModels = summary.byModel.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
-  const tierLabel = accountStatus?.signedIn
+  const pricing = useAppStore(showPricing);
+  const plan = useAppStore(planLabel);
+  const standalone = useAppStore(s => s.standalone);
+  const tierLabel = plan || (!standalone ? '' : accountStatus?.signedIn
     ? 'OpenDesign Cloud'
     : isZh
       ? '开源本地版'
-      : 'Local Studio';
+      : 'Local Studio');
 
   return (
     <div className="otv-usage-root" data-testid="usage-view">
@@ -118,14 +121,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-btn otv-btn-gold"
               onClick={() => openModal('pricing')}
             >
               <Gem size={13} />
               <span>{t.app.memberCenter}</span>
-            </Button>
+            </Button>)}
             <Button variant="plain"
               type="button"
               className="otv-btn"
@@ -193,14 +196,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
           <div className="otv-savings-pass-foot">
             <span>{tierLabel}</span>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
               onClick={() => openModal('pricing')}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <ArrowRight size={12} />
-            </Button>
+            </Button>)}
           </div>
         </div>
       </div>

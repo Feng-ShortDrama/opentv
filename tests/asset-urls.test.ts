@@ -157,7 +157,7 @@ test('legacy references keep their owner while new project copies survive source
   assert.equal(legacy.sourceProjectId, source.id);
   assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
 
-  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+  const response = await app.request(`/api/projects/${project.id}/assets/copy?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
   });
@@ -205,13 +205,30 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
+  // Tool output previews are truncated JSON persisted in the session and sent over SSE.
+  const native = await agentRuntime.createSession(project.id, {});
   t.mock.method(handle.providers, 'listModels', async () => []);
-  t.mock.method(handle.providers, 'generateText', async () => ({ content: 'Offline reply', toolCalls: [] }));
+  const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
+  const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
+  generate.mock.mockImplementationOnce(async () => ({
+    ...model, content: '',
+    toolCalls: [{
+      id: 'import', type: 'function' as const,
+      function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
+    }],
+  }));
+  const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
+  const tool = turn.messages.at(-1)?.toolCalls?.[0];
+  assert.equal(tool?.status, 'completed');
+  const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+  assert.ok(preview && preview.includes(asset.relativePath));
+  assert.doesNotMatch(preview, /\/api\//);
+  assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });

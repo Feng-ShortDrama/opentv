@@ -6,7 +6,7 @@ import {
   type ButtonVariant,
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
-import { useAppStore } from '../../store/useAppStore';
+import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
   buildAttributedOutboundUrl,
@@ -135,6 +135,27 @@ export function AttributedOutboundLink({
     }, 0);
   };
 
+  const standalone = useAppStore(s => s.standalone);
+  const canCheckout = useAppStore(showPricing);
+  const openModal = useAppStore(s => s.openModal);
+  if (!standalone && targetKind !== 'go') {
+    return (
+      <button
+        type="button"
+        disabled={!canCheckout}
+        title={canCheckout ? undefined : locale === 'zh-CN' ? '宿主未提供计费服务' : 'Host billing unavailable'}
+        data-odui-component="button"
+        data-hook-id={hookId}
+        data-testid={testId}
+        className={buttonClasses(variant, buttonSizes[size], className)}
+        style={style}
+        onClick={() => openModal('pricing', undefined, hookId)}
+      >
+        {icon}
+        {children}
+      </button>
+    );
+  }
   return (
     <a
       href={renderedLink.url}

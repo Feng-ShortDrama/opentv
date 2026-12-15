@@ -1,5 +1,13 @@
+import type { BillingSummary, HostError } from '@opendesignai/contracts';
+import {
+  accountSnapshot, accountStatus as toAccountStatus, catalogModels,
+  createStandaloneCapabilities, snapshotFor, type Capabilities,
+} from '../platform/capabilities';
+import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
+import { createCanvasSaves } from './canvasSaves';
 import { createElement, type ReactNode, useMemo } from 'react';
-import { create } from 'zustand';
+import type { Preferences } from './preferences';
+import { createStore, useStore, type StoreApi } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
@@ -16,7 +24,6 @@ import {
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
-import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import {
@@ -48,7 +55,6 @@ import type {
   MentionItem,
   ModelCatalogWarning,
   ModelDescriptor,
-  ModelModality,
   NodeType,
   ProjectMetadata,
   ProviderConfig,
@@ -59,7 +65,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
-import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { api, ApiError, JobCancelledError, observeJobs, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -72,7 +78,7 @@ import {
   syncTrackingLocale,
   trackUiClick,
 } from '../tracking/tracert';
-import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
+import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { classifyNodeError } from '../utils/monetization';
 import {
@@ -184,12 +190,12 @@ function billingNotice(billing: LinkBilling, zh: boolean) {
   );
 }
 
-const STORAGE_THEME = 'opentv.theme';
-const STORAGE_LOCALE = 'opentv.locale';
-const STORAGE_PRESETS = 'opentv.userPresets';
-const STORAGE_CANVAS_INPUT = 'opentv.canvasInputMode';
-const STORAGE_CANVAS_SCROLLBARS = 'opentv.canvasScrollbarMode';
-const STORAGE_CANVAS_MINIMAP = 'opentv.canvasMinimapVisible';
+const STORAGE_THEME = 'theme';
+const STORAGE_LOCALE = 'locale';
+const STORAGE_PRESETS = 'userPresets';
+const STORAGE_CANVAS_INPUT = 'canvasInputMode';
+const STORAGE_CANVAS_SCROLLBARS = 'canvasScrollbarMode';
+const STORAGE_CANVAS_MINIMAP = 'canvasMinimapVisible';
 
 const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'prompt',
@@ -243,17 +249,17 @@ function patchChangesStaleKeys(
   return { changed, isInputEdit };
 }
 
-function readStoredMinimapVisible(): boolean {
+function readStoredMinimapVisible(preferences: Preferences): boolean {
   try {
-    return localStorage.getItem(STORAGE_CANVAS_MINIMAP) === '1';
+    return preferences.get(STORAGE_CANVAS_MINIMAP) === '1';
   } catch {
     return false;
   }
 }
 
-function readStoredTheme(): ThemeMode {
+function readStoredTheme(preferences: Preferences): ThemeMode {
   try {
-    const v = localStorage.getItem(STORAGE_THEME);
+    const v = preferences.get(STORAGE_THEME);
     if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
     // ignore
@@ -261,9 +267,9 @@ function readStoredTheme(): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(): Locale {
+function readStoredLocale(preferences: Preferences): Locale {
   try {
-    const v = localStorage.getItem(STORAGE_LOCALE);
+    const v = preferences.get(STORAGE_LOCALE);
     if (v === 'en-US' || v === 'zh-CN') return v;
   } catch {
     // ignore
@@ -271,9 +277,9 @@ function readStoredLocale(): Locale {
   return 'zh-CN';
 }
 
-function readStoredPresets(): MaterialPreset[] {
+function readStoredPresets(preferences: Preferences): MaterialPreset[] {
   try {
-    const raw = localStorage.getItem(STORAGE_PRESETS);
+    const raw = preferences.get(STORAGE_PRESETS);
     if (raw) return JSON.parse(raw) as MaterialPreset[];
   } catch {
     // ignore
@@ -281,9 +287,9 @@ function readStoredPresets(): MaterialPreset[] {
   return [];
 }
 
-function readStoredCanvasInputMode(): CanvasInputMode {
+function readStoredCanvasInputMode(preferences: Preferences): CanvasInputMode {
   try {
-    const v = localStorage.getItem(STORAGE_CANVAS_INPUT);
+    const v = preferences.get(STORAGE_CANVAS_INPUT);
     if (v === 'auto' || v === 'trackpad' || v === 'mouse') return v;
   } catch {
     // ignore
@@ -291,9 +297,9 @@ function readStoredCanvasInputMode(): CanvasInputMode {
   return 'auto';
 }
 
-function readStoredCanvasScrollbarMode(): CanvasScrollbarMode {
+function readStoredCanvasScrollbarMode(preferences: Preferences): CanvasScrollbarMode {
   try {
-    const v = localStorage.getItem(STORAGE_CANVAS_SCROLLBARS);
+    const v = preferences.get(STORAGE_CANVAS_SCROLLBARS);
     if (v === 'auto' || v === 'always' || v === 'hidden') return v;
   } catch {
     // ignore
@@ -302,13 +308,16 @@ function readStoredCanvasScrollbarMode(): CanvasScrollbarMode {
 }
 
 function resolveTheme(theme: ThemeMode): 'dark' | 'light' {
-  return resolveThemeMode(theme);
+  if (theme === 'light' || theme === 'dark') return theme;
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-function applyThemeToDom(theme: ThemeMode) {
+function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
   const resolved = resolveTheme(theme);
-  document.documentElement.setAttribute('data-theme', resolved);
-  document.documentElement.style.colorScheme = resolved;
+  const target = root ?? document.documentElement;
+  target.setAttribute('data-theme', resolved);
+  target.style.colorScheme = resolved;
+  if (root) return;
   const desktopBridge = (
     window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
   ).__OPENTV_DESKTOP__;
@@ -361,6 +370,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
     base.model = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
+      undefined, undefined, { hostDefaults: state.standalone ? undefined : state.modelDefaults },
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
     const picked = selectMediaModel(
@@ -391,14 +401,10 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
-let modelRequest = 0;
-let loginAttempt = 0;
-let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
-let bootstrapPromise: Promise<void> | null = null;
-let workspaceNavSeq = 0;
-
 export interface AppState {
+  uiEvents: EventTarget;
+  installCapabilities: (next: Capabilities) => () => void;
+  preferences: Preferences;
   theme: ThemeMode;
   locale: Locale;
   bootstrapped: boolean;
@@ -430,6 +436,11 @@ export interface AppState {
   modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
+  billing: BillingSummary;
+  standalone: boolean;
+  canLogin: boolean;
+  canLogout: boolean;
+  modelDefaults: Record<string, string>;
   localAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
@@ -608,7 +619,7 @@ export interface AppState {
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
-  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -616,7 +627,7 @@ export interface AppState {
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
+  setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
@@ -751,12 +762,151 @@ export interface AppState {
   handleAppEvent: (event: AppEvent) => void;
 }
 
-const initialTheme = readStoredTheme();
-applyThemeToDom(initialTheme);
+interface ProductHost {
+  root: HTMLElement;
+  setLocale(locale: Locale): void;
+  locale: string;
+}
 
-export const useAppStore = create<AppState>((set, get) => ({
-  theme: initialTheme,
-  locale: readStoredLocale(),
+export const showPricing = (state: AppState) => state.standalone || state.billing.available;
+export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
+export const planLabel = (state: AppState) =>
+  (state.standalone && state.accountStatus?.plan) || state.billing.plan;
+
+function productLocale(locale: string): Locale {
+  return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
+}
+
+// OpenTV has a single active router. Give each mount fresh actions so late API
+// completions only update the store that issued them.
+let activeStore: StoreApi<AppState> | undefined;
+
+function currentStore() {
+  if (!activeStore) throw new Error('OpenTV is not mounted');
+  return activeStore;
+}
+
+export function useAppStore<T>(selector: (state: AppState) => T): T {
+  return useStore(currentStore(), selector);
+}
+
+useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
+export function setCapabilities(next: Capabilities) {
+  return currentStore().getState().installCapabilities(next);
+}
+useAppStore.getState = () => currentStore().getState();
+
+export function initializeStore(preferences: Preferences, host?: ProductHost) {
+  const lifetime = new AbortController();
+  const saves = createCanvasSaves();
+  const store = createAppStore(preferences, lifetime.signal, saves, host);
+  activeStore = store;
+  applyThemeToDom(store.getState().theme, host?.root);
+  return {
+    setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
+    setTheme(theme: 'dark' | 'light') {
+      store.setState({ theme });
+      applyThemeToDom(theme, host?.root);
+    },
+    dispose() {
+      lifetime.abort();
+      if (activeStore === store) activeStore = undefined;
+      return saves.flush();
+    },
+  };
+}
+
+function createAppStore(
+  preferences: Preferences,
+  signal: AbortSignal,
+  saves: ReturnType<typeof createCanvasSaves>,
+  host?: ProductHost,
+) {
+  let bootstrapPromise: Promise<void> | null = null;
+  let workspaceNavSeq = 0;
+  let modelRequest = 0;
+  let loginAttempt = 0;
+  let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
+  const standalone = createStandaloneCapabilities(
+    api,
+    () => store.setState({ modal: { kind: 'pricing' } }),
+    () => store.getState().userSettings.defaultModels,
+  );
+
+  let capabilities = standalone;
+  let unsubscribe: (() => void)[] = [];
+  let accountVersion = 0;
+  let billingVersion = 0;
+
+  // Install before bootstrap. A mount owns its subscriptions until disposal.
+  function setCapabilities(next: Capabilities) {
+    for (const off of unsubscribe) off();
+    unsubscribe = [];
+    stopLoginPoll?.();
+    capabilities = next;
+    ++modelRequest;
+    ++loginAttempt;
+    ++accountVersion;
+    ++billingVersion;
+    const local = next === standalone;
+    store.setState({
+      standalone: local,
+      canLogin: Boolean(next.auth?.login),
+      canLogout: Boolean(next.auth?.logout),
+      accountStatus: null,
+      billing: { available: false },
+      modelsLoaded: false,
+      models: local ? CURATED_MODELS : [],
+      modelDefaults: local ? modelDefaults(CURATED_MODELS, store.getState().userSettings.defaultModels) : {},
+    });
+    const listeners = [
+      next.session.on?.('accountChanged', (account) => {
+        ++accountVersion;
+        const version = ++billingVersion;
+        const accountStatus = toAccountStatus(account);
+        store.setState({ accountStatus, sessionExpired: false, billing: { available: false } });
+        syncTrackingIdentity(accountStatus);
+        void next.billing.getSummary({ refresh: true }).then((result) => {
+          if (version === billingVersion && result.ok) store.setState({ billing: result.data });
+        });
+        void store.getState().refreshModels({ refresh: true });
+      }),
+      next.billing.on?.('summaryChanged', (billing) => {
+        ++billingVersion;
+        store.setState({ billing });
+      }),
+      next.models?.on?.('catalogChanged', () => void store.getState().refreshModels({ refresh: true })),
+    ];
+    const owner = listeners.filter((off) => off !== undefined);
+    unsubscribe = owner;
+    return () => {
+      if (unsubscribe === owner) setCapabilities(standalone);
+    };
+  }
+
+  function reportCapabilityError(error: HostError) {
+    if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
+  }
+
+  const toastTimers = new Set<number>();
+  signal.addEventListener('abort', () => {
+    for (const off of unsubscribe) off();
+    ++billingVersion;
+    ++accountVersion;
+    ++modelRequest;
+    workspaceNavSeq++;
+    loginAttempt++;
+    stopLoginPoll?.();
+    for (const timer of toastTimers) window.clearTimeout(timer);
+  }, { once: true });
+
+  const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
+  installCapabilities: setCapabilities,
+  // Standalone also accepts existing browser integration events on window.
+  preferences,
+  uiEvents: host ? new EventTarget() : window,
+  theme: readStoredTheme(preferences),
+  locale: host ? productLocale(host.locale) : readStoredLocale(preferences),
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -789,17 +939,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedNodeIds: [],
   selectedEdgeIds: [],
   clipboard: null,
-  minimapVisible: readStoredMinimapVisible(),
+  minimapVisible: readStoredMinimapVisible(preferences),
 
   projectAssets: {},
   allAssets: [],
-  userPresets: readStoredPresets(),
+  userPresets: readStoredPresets(preferences),
 
   providers: [],
   models: CURATED_MODELS,
   modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
+  standalone: true,
+  canLogin: true,
+  canLogout: true,
+  billing: { available: false },
+  modelDefaults: {},
   localAgents: [],
   customAgents: [],
   sessions: {},
@@ -821,8 +976,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   viewMode: 'canvas',
   agentDock: 'sidebar',
   canvasToolMode: 'select',
-  canvasInputMode: readStoredCanvasInputMode(),
-  canvasScrollbarMode: readStoredCanvasScrollbarMode(),
+  canvasInputMode: readStoredCanvasInputMode(preferences),
+  canvasScrollbarMode: readStoredCanvasScrollbarMode(preferences),
   syncState: 'synced',
   modal: null,
   toasts: [],
@@ -856,9 +1011,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           set({ projectsLoaded: true });
         });
 
+      const accountAtStart = accountVersion;
+      const billingAtStart = billingVersion;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
-        api.getAccountStatus(),
+        accountSnapshot(capabilities),
         api.getSettings(),
         api.listProviders(),
       ]).then(([healthR, accountR, settingsR, providersR]) => {
@@ -866,13 +1023,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
+            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountVersion
+              ? { accountStatus: accountR.value.data.accountStatus,
+                  billing: billingAtStart === billingVersion ? accountR.value.data.billing : state.billing }
+              : {}),
+            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
             defaultResolution: nextSettings.defaultResolution ?? state.defaultResolution,
           };
         });
+        if (host) return;
         const currentState = get();
         void initWebTracking({
           telemetryEnabled:
@@ -895,9 +1057,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listJobs().then((jobs) => {
-          set({ jobs });
-        }).catch(() => undefined),
         api.listTemplates({ locale: get().locale }).then((templates) => {
           set({ templates });
         }).catch(() => undefined),
@@ -916,9 +1075,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTheme: (theme) => {
-    applyThemeToDom(theme);
+    applyThemeToDom(theme, host?.root);
     try {
-      localStorage.setItem(STORAGE_THEME, theme);
+      preferences.set(STORAGE_THEME, theme);
     } catch {
       // ignore
     }
@@ -931,8 +1090,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLocale: (locale) => {
+    if (host) {
+      host.setLocale(locale);
+      return;
+    }
     try {
-      localStorage.setItem(STORAGE_LOCALE, locale);
+      preferences.set(STORAGE_LOCALE, locale);
     } catch {
       // ignore
     }
@@ -2091,7 +2254,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleMinimap: () => {
     const next = !get().minimapVisible;
     try {
-      localStorage.setItem(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
+      preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
     } catch {
       // ignore
     }
@@ -2100,33 +2263,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
-    if (!targetProjectId || !targetCanvasId) return;
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-    }
+    if (!targetProjectId || !targetCanvasId || signal.aborted) return;
     set({ syncState: 'syncing' });
-    const persistNow = async () => {
+    await saves.schedule(async (saveSignal) => {
       const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
       if (!doc) return;
       try {
-        await api.saveCanvas(targetProjectId, doc);
+        await api.saveCanvas(targetProjectId, doc, saveSignal);
         set({ syncState: 'synced' });
       } catch {
         set({ syncState: 'error' });
       }
-    };
-    if (immediate) {
-      await persistNow();
-      return;
-    }
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
-      void persistNow();
-    }, 250);
+    }, immediate);
   },
 
   runNode: async (nodeId, overrides) => {
+    const { applyNodeOverrides, validateCanvasNodeInputs } = await import('@shared/node-validation');
     const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
@@ -2206,11 +2358,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      if (err instanceof JobCancelledError) {
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(nodeId, { status: 'idle', errorMessage: undefined }, false);
+        }
+        return;
+      }
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelDescriptor['modality'] } : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
       const msg = missing
-        ? missingAccountModelMessage(missing, locale === 'zh-CN')
+        ? (await import('@shared/account-models')).missingAccountModelMessage(missing, locale === 'zh-CN')
         : err instanceof Error ? err.message : 'Node execution failed';
       const isValidationError = detail?.code === 'node_validation_error';
       if (isValidationError) {
@@ -2238,6 +2396,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runWorkflow: async (nodeIds) => {
+    const { validateCanvasWorkflowInputs } = await import('@shared/node-validation');
     const { activeProjectId, activeCanvasId, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
@@ -2280,6 +2439,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
   },
@@ -2322,6 +2482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
       return res.asset;
     } catch (err) {
+      if (err instanceof JobCancelledError) return undefined;
       get().pushToast(err instanceof Error ? err.message : 'FFmpeg stitch failed', 'error');
       return undefined;
     }
@@ -2329,16 +2490,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   cancelJob: async (jobId) => {
     try {
-      const res = await api.cancelJob(jobId);
+      const job = get().jobs.find(j => j.id === jobId);
+      if (!job) return;
+      const res = await api.cancelJob(jobId, job.projectId);
       if (res.job) {
         set((state) => ({
           jobs: state.jobs.map((j) => (j.id === jobId ? res.job! : j)),
         }));
-      } else {
-        set((state) => ({
-          jobs: state.jobs.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)),
-        }));
       }
+      if (!res.ok) return;
       get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
@@ -2401,6 +2561,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return res.entities;
     } catch (err) {
+      if (err instanceof JobCancelledError) return [];
       get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error', linkBilling(err));
       return [];
     }
@@ -2586,7 +2747,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     const next = [item, ...get().userPresets];
     try {
-      localStorage.setItem(STORAGE_PRESETS, JSON.stringify(next));
+      preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -2596,7 +2757,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteUserPreset: (id) => {
     const next = get().userPresets.filter((p) => p.id !== id);
     try {
-      localStorage.setItem(STORAGE_PRESETS, JSON.stringify(next));
+      preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -2641,30 +2802,29 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshModels: async (opts) => {
     const request = ++modelRequest;
-    try {
-      const { models, warnings } = await api.listModelsWithWarnings(opts);
-      if (request === modelRequest && Array.isArray(models)) {
-        set({ models, modelsLoaded: true, modelWarnings: warnings });
-      }
-      return true;
-    } catch {
-      // keep existing catalog
-      return false;
-    }
+    if (!capabilities.models) return false;
+    const result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    if (request !== modelRequest || !result.ok) return false;
+    const catalog = result.data;
+    if (catalog.status === 'unavailable' || catalog.status === 'auth-required') return false;
+    const query = opts?.q?.trim().toLowerCase();
+    const models = catalogModels(catalog).filter((m) =>
+      (!opts?.providerId || m.providerId === opts.providerId) &&
+      (!query || [m.id, m.name, m.displayName, ...m.categories, ...(m.aliases ?? []), m.description]
+        .some((label) => label?.toLowerCase().includes(query))));
+    set({ models, modelsLoaded: true, modelDefaults: catalog.defaults, modelWarnings: catalog.warnings ?? [] });
+    return true;
   },
 
   refreshAccount: async (refresh) => {
-    try {
-      const accountStatus = await api.getAccountStatus(refresh);
-      set((state) => ({
-        accountStatus,
-        sessionExpired: accountStatus.signedIn ? false : state.sessionExpired,
-      }));
-      syncTrackingIdentity(accountStatus);
-      await get().refreshModels({ refresh });
-    } catch {
-      // ignore
-    }
+    const version = ++accountVersion;
+    const summary = billingVersion;
+    const result = await accountSnapshot(capabilities, refresh);
+    if (version !== accountVersion || !result.ok) return;
+    const { accountStatus, billing } = result.data;
+    set({ accountStatus, sessionExpired: accountStatus.signedIn ? false : get().sessionExpired, billing: summary === billingVersion ? billing : get().billing });
+    syncTrackingIdentity(accountStatus);
+    await get().refreshModels({ refresh });
   },
 
   markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
@@ -2673,6 +2833,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!get().pendingCheckoutRefresh) return;
     set({ pendingCheckoutRefresh: false });
     // An active browser login already refreshes on the same focus event.
+    if (!get().standalone) return get().refreshAccount(true);
     if (stopLoginPoll?.isActive()) return;
     const attempt = loginAttempt;
     const prev = get().accountStatus;
@@ -2702,6 +2863,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loginOpenDesign: async (opts) => {
+    if (!capabilities.auth?.login) return false;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
@@ -2713,47 +2875,56 @@ export const useAppStore = create<AppState>((set, get) => ({
     stopLoginPoll?.();
     set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
-    const accountStatus = await api.startAccountLogin({
-      hookId,
-      entryId,
-      entryOccurredAt,
-    });
-    if (attempt !== loginAttempt) return;
-    set({ accountStatus, sessionExpired: false });
+    const version = ++accountVersion;
+    const result = await capabilities.auth.login(get().standalone ? { hookId, entryId, entryOccurredAt } : undefined);
+    if (attempt !== loginAttempt) return false;
+    if (!result.ok) {
+      reportCapabilityError(result.error);
+      return false;
+    }
+    const { account, started } = result.data;
+    if (!started || !account || version !== accountVersion) return started;
+    const snapshot = await snapshotFor(capabilities, account);
+    if (attempt !== loginAttempt || version !== accountVersion) return started;
+    const { accountStatus } = snapshot;
+    set({ ...snapshot, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
-    } else if (!accountStatus.error && accountStatus.connectorInstalled) {
+    } else if (get().standalone && !accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
       stopLoginPoll = pollBrowserLogin(async () => {
         if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        const status = await api.getAccountStatus(true).catch(() => null);
+        const snapshot = await accountSnapshot(capabilities, true);
+        if (!snapshot.ok) return false;
+        const status = snapshot.data.accountStatus;
         if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         if (!status?.signedIn) return Boolean(status?.error);
-        set({ accountStatus: status, sessionExpired: false });
+        set({ ...snapshot.data, sessionExpired: false });
         syncTrackingIdentity(status);
         await get().refreshModels({ refresh: true });
         return true;
       });
     }
+    return started;
   },
 
   logoutOpenDesign: async () => {
+    if (!capabilities.auth?.logout) return;
     stopLoginPoll?.();
     ++loginAttempt;
+    const version = ++accountVersion;
     set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
-    try {
-      const accountStatus = await api.logoutAccount();
-      set((state) => ({
-        accountStatus,
-        modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
-      }));
-      syncTrackingIdentity(accountStatus);
-      await get().refreshModels();
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Logout failed', 'error');
-    }
+    const result = await capabilities.auth.logout();
+    if (version !== accountVersion) return;
+    if (!result.ok) return reportCapabilityError(result.error);
+    if (!result.data.account) return;
+    const snapshot = await snapshotFor(capabilities, result.data.account);
+    if (version !== accountVersion) return;
+    set({ ...snapshot, modelWarnings: get().modelWarnings.filter(w => w.providerId !== 'opendesign-account') });
+    syncTrackingIdentity(snapshot.accountStatus);
+    await get().refreshModels();
   },
 
   refreshAgents: async (refresh) => {
@@ -2789,10 +2960,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.getSettings();
       set({
         userSettings,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
+      if (!host) syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
     } catch {
       // ignore
     }
@@ -2803,10 +2975,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.updateSettings(patch);
       set({
         userSettings,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
+      if (!host && (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false)) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
       return true;
@@ -2816,10 +2989,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setDefaultModel: async (modality, modelId) => {
-    const target =
-      get().models.find((m) => m.id === modelId && m.modality === modality) ??
-      get().models.find((m) => m.id === modelId);
+  setDefaultModel: async (model) => {
+    const target = model;
     if (target && !isModelAvailable(target)) {
       const isZh = get().locale === 'zh-CN';
       get().pushToast(
@@ -2829,9 +3000,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return false;
     }
-    return get().updateUserSettings({
-      defaultModels: { [modality]: modelId },
-    });
+    const defaultModels = { ...get().userSettings.defaultModels, [model.modality]: model.id };
+    try {
+      const userSettings = await api.updateSettings({ defaultModels });
+      if (get().standalone) rememberProvider(model);
+      set({ userSettings, modelDefaults: { ...get().modelDefaults, [model.modality]: modelKey(model) } });
+      return true;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
+    }
   },
 
   setDefaultAgent: async (agentId, modelId, reasoning) => {
@@ -3330,7 +3508,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCanvasToolMode: (canvasToolMode) => set({ canvasToolMode }),
   setCanvasInputMode: (canvasInputMode) => {
     try {
-      localStorage.setItem(STORAGE_CANVAS_INPUT, canvasInputMode);
+      preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
     } catch {
       // ignore
     }
@@ -3338,7 +3516,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setCanvasScrollbarMode: (canvasScrollbarMode) => {
     try {
-      localStorage.setItem(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+      preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
     } catch {
       // ignore
     }
@@ -3352,6 +3530,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
+    } else if (kind === 'pricing') {
+      if (!showPricing(get())) return;
+      const mode = get().accountStatus?.signedIn ? 'upgrade' : 'guest';
+      const source = capabilities;
+      void source.billing.openUpgrade({ mode, hookId: 'opentv_pricing' }).then((result) => {
+        if (source !== capabilities) return;
+        if (!result.ok) reportCapabilityError(result.error);
+        else if (!result.data.opened) get().pushToast(get().locale === 'zh-CN' ? '无法打开套餐页面' : 'Cannot open pricing', 'error');
+      });
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {
@@ -3361,13 +3548,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeModal: () => set({ modal: null }),
 
   pushToast: (message, kind = 'info', billing) => {
+    if (signal.aborted) return;
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      toastTimers.delete(timer);
       get().dismissToast(id);
     }, 4200);
+    toastTimers.add(timer);
   },
 
   dismissToast: (id) =>
@@ -3375,6 +3565,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected' && state.activeProjectId) {
+      const projectId = state.activeProjectId;
+      const previous = new Set(state.jobs.filter(job => job.projectId === projectId));
+      void api.listJobs(projectId).then(jobs => {
+        if (get().activeProjectId !== projectId) return;
+        const ids = new Set(jobs.map(job => job.id));
+        set(current => ({ jobs: current.jobs.filter(job => !previous.has(job) || ids.has(job.id)) }));
+        for (const job of jobs.reverse()) updateJob(job);
+      }).catch(() => {});
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
@@ -3431,9 +3632,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (event.type === 'job:progress' && event.payload?.job) {
       const job = event.payload.job as WorkflowJob;
-      set((s) => ({
-        jobs: [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 30),
-      }));
+      updateJob(job);
       if (job.status === 'completed' || job.status === 'error') {
         if (event.projectId && event.canvasId) {
           void api
@@ -3571,47 +3770,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+  return store;
+}
 
-export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
-export function useAgentTextModels(agentId: string, selected?: string): {
-  textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
-  selectedModelId: string;
-};
-export function useAgentTextModels(agentId: string, selected?: string) {
+export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string): ReturnType<typeof selectTextModels> & { canUseModel: () => boolean };
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string): { textModels: (ModelDescriptor | { id: string; displayName: string; available?: boolean })[]; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string) {
   const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
   const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
-  return useMemo(
-    () => agentId === 'opentv-native'
-      ? selectTextModels(models, providers, signedIn, preferred, selected)
-      : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
-    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent],
+  const native = agentId === 'opentv-native';
+  const standalone = useAppStore((s) => s.standalone);
+  const defaults = useAppStore((s) => s.modelDefaults);
+  const selection = useMemo(
+    () => selectTextModels(models, providers, signedIn && native, preferred, selected, choice, {
+      native, hostDefaults: standalone ? undefined : defaults,
+    }),
+    [models, providers, signedIn, preferred, selected, choice, native, standalone, defaults],
   );
-}
 
-function selectTextModels(
-  models: ModelDescriptor[],
-  providers: ProviderConfig[],
-  signedIn?: boolean,
-  preferred?: string,
-  selected?: string,
-) {
-  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const available = scoped.filter(isModelAvailable);
-  const unavailable = scoped.filter((m) => !isModelAvailable(m));
-  const textModels = [...available, ...unavailable];
-  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? available.find((m) => m.providerKind === 'opendesign-account');
-  const model = available.find((m) => m.id === selected)
-    ?? available.find((m) => m.id === preferred)
-    ?? (atlas && available.find((m) => m.providerId === atlas.id))
-    ?? account ?? available[0];
-  return { textModels, selectedModelId: model?.id ?? '' };
+  function canUseModel() {
+    if (!native || !selection.unavailable) return true;
+    const { pushToast, locale } = useAppStore.getState();
+    pushToast(locale === 'zh-CN'
+      ? '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。'
+      : 'This model is unavailable or has multiple providers. Choose another model.', 'error');
+    return false;
+  }
+  if (!native) {
+    const cli = selectCliModels(agent, choice ?? selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined);
+    return { ...cli, selectedKey: cli.selectedModelId, unavailable: false, canUseModel };
+  }
+  return { ...selection, canUseModel };
 }
 
 function selectMediaModel(
@@ -3657,3 +3850,16 @@ export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);
   return getTranslations(locale);
 }
+
+// Polling also drives the jobs menu when SSE is disconnected. A delayed
+// submission or progress response must never regress a terminal event.
+function updateJob(job: WorkflowJob, expired = false) {
+  activeStore?.setState(state => {
+    if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
+    const previous = state.jobs.find(j => j.id === job.id);
+    if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
+    return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
+  });
+}
+
+observeJobs(updateJob);

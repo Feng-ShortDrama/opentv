@@ -6,10 +6,13 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { registerExamplePreviews } from './example-previews.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { basePath } from 'hono/route';
+import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -71,10 +74,11 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from './media/sculta.ts';
-import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
+import { standaloneApiPrefix, hostedApiPrefix } from '../shared/api-prefix.ts';
+import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
-import { exportProjectZip, importProjectZip } from './projects/archive.ts';
+import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   CanvasRevisionConflictError,
@@ -110,6 +114,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
+import { HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -136,6 +141,10 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 };
 
 export interface ServerOptions {
+  jobLimits?: JobLimits;
+  // Standalone owns the entire local store. A hosted adapter must supply
+  // authorization before sharing a backend between users.
+  canAccessProject?: (request: Request, projectId: string) => boolean;
   port?: number;
   host?: string;
   projectsDir?: string;
@@ -224,6 +233,20 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   }
 }
 
+// The store and event bus are shared by both mounts. Rebase local file URLs
+// only on the wire, including nested node outputs, without changing the event.
+function serializeAssets(value: unknown, prefix: string): string {
+  if (prefix === standaloneApiPrefix) return JSON.stringify(value);
+  return JSON.stringify(value, (key, item) => {
+    if (key !== 'url' || typeof item !== 'string' || !item.startsWith('/')) return item;
+    return buildAssetUrl(null, item, prefix) || item;
+  });
+}
+
+function assetResponse(c: Context, value: unknown, status: 200 | 201 = 200) {
+  return c.body(serializeAssets(value, basePath(c)), status, { 'Content-Type': 'application/json' });
+}
+
 export async function createServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
@@ -262,8 +285,11 @@ export async function createServer(
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
+    options.jobLimits,
   );
 
+  await cleanAbandonedExports(options.jobLimits?.tempRoot);
+  const jobs = new HttpJobs(executor, options.jobLimits);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
@@ -278,9 +304,10 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const api = new Hono();
   const agentModels = createAgentService();
   await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
-  app.route('/api/agent-models', agentRoutes(agentModels));
+  api.route('/agent-models', agentRoutes(agentModels));
 
   // Global error handler
   app.onError((err, c) => {
@@ -352,7 +379,7 @@ export async function createServer(
 
   // ==================== HEALTH & SSE ====================
 
-  app.get('/api/health', async (c) => {
+  api.get('/health', async (c) => {
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
@@ -362,13 +389,21 @@ export async function createServer(
     });
   });
 
-  app.get('/api/tracking/config', (c) => {
+  api.get('/tracking/config', (c) => {
     return c.json(tracker.getBrowserRuntimeConfig(), 200, {
       'Cache-Control': 'no-store',
     });
   });
 
-  app.get('/api/events', (c) => {
+  const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
+  api.use('/projects/:id/*', async (c, next) => {
+    if (!allowed(c, c.req.param('id'))) return c.notFound();
+    await next();
+  });
+  api.get('/events', (c) => {
+    const prefix = basePath(c);
+    const scope = c.req.query('projectId');
+    if (scope && !allowed(c, scope)) return c.notFound();
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -391,7 +426,7 @@ export async function createServer(
       start(controller) {
         const sendEvent = (evt: { type: string; [key: string]: unknown }) => {
           if (closed) return;
-          const chunk = `event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
+          const chunk = `event: ${evt.type}\ndata: ${serializeAssets(evt, prefix)}\n\n`;
           controller.enqueue(encoder.encode(chunk));
         };
 
@@ -402,6 +437,9 @@ export async function createServer(
         });
 
         unsubscribe = eventBus.subscribe((evt) => {
+          if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
+          if (evt.projectId && !allowed(c, evt.projectId)) return;
+          if (evt.type !== 'project:updated' && evt.projectId && scope !== evt.projectId) return;
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
@@ -446,13 +484,13 @@ export async function createServer(
 
   // ==================== PROJECTS ====================
 
-  app.get('/api/projects', async (c) => {
+  api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
     return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
   });
 
-  app.post('/api/projects', async (c) => {
+  api.post('/projects', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
@@ -512,7 +550,7 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/link', async (c) => {
+  api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
       rootDir: string;
       name?: string;
@@ -544,7 +582,10 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/import', async (c) => {
+  api.post('/projects/import', (c, next) => bodyLimit({
+    maxSize: MAX_ARCHIVE_BYTES + (c.req.header('content-type')?.includes('multipart/form-data') ? 1024 * 1024 : 0),
+    onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
+  })(c, next), async (c) => {
     const contentType = c.req.header('content-type') || '';
     let buffer: Buffer;
     let customName: string | undefined;
@@ -555,6 +596,7 @@ export async function createServer(
       if (!fileEntry || typeof fileEntry === 'string') {
         return c.json({ error: 'Missing ZIP file field "file"' }, 400);
       }
+      if (fileEntry.size > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
       buffer = Buffer.from(await fileEntry.arrayBuffer());
       const nameEntry = form.get('name');
       if (typeof nameEntry === 'string' && nameEntry.trim()) {
@@ -565,25 +607,33 @@ export async function createServer(
       customName = c.req.query('name') || undefined;
     }
 
-    const result = await importProjectZip(store, buffer, { name: customName });
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
-    emitEvent({
-      type: 'project:updated',
-      projectId: result.project.id,
-      payload: { project: result.project },
-    });
-    tracker.trackWorkCreated({
-      source: 'import_zip',
-      kind: result.project.kind,
-      aspectRatio: result.project.aspectRatio,
-      ctx: extractRequestTrackingContext(c.req.raw),
-    });
-    return c.json(result, 201);
+    if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
+      const result = await importProjectZip(store, buffer, {
+        name: customName,
+        onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
+      });
+      progress(90, '正在注册项目');
+      if (options.enableWatcher !== false) {
+        watcher.watchProject(result.project);
+      }
+      emitEvent({
+        type: 'project:updated',
+        projectId: result.project.id,
+        payload: { project: result.project },
+      });
+      tracker.trackWorkCreated({
+        source: 'import_zip',
+        kind: result.project.kind,
+        aspectRatio: result.project.aspectRatio,
+        ctx,
+      });
+      return result;
+    }, 201);
   });
 
-  app.get('/api/projects/:id', async (c) => {
+  api.get('/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
@@ -618,10 +668,10 @@ export async function createServer(
     return c.json({ project });
   };
 
-  app.patch('/api/projects/:id', handleProjectUpdate);
-  app.put('/api/projects/:id', handleProjectUpdate);
+  api.patch('/projects/:id', handleProjectUpdate);
+  api.put('/projects/:id', handleProjectUpdate);
 
-  app.post('/api/projects/:id/extract-entities', async (c) => {
+  api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       text?: string;
@@ -630,22 +680,25 @@ export async function createServer(
       createMaterialPresets?: boolean;
       model?: string;
     };
-    const result = await extractProjectEntities(
-      store,
-      createWorkflowProviderAdapter(providers),
-      projectId,
-      {
-        text: body.text,
-        canvasId: body.canvasId,
-        createCharacterNodes: body.createCharacterNodes,
-        createMaterialPresets: body.createMaterialPresets,
-        model: body.model,
-      },
-    );
-    return c.json(result);
+    return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
+      return extractProjectEntities(
+        store,
+        createWorkflowProviderAdapter(providers),
+        projectId,
+        {
+          signal,
+          onPersist: () => progress(85, '正在保存实体', false),
+          text: body.text,
+          canvasId: body.canvasId,
+          createCharacterNodes: body.createCharacterNodes,
+          createMaterialPresets: body.createMaterialPresets,
+          model: body.model,
+        },
+      );
+    });
   });
 
-  app.delete('/api/projects/:id', async (c) => {
+  api.delete('/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const deleteFiles = c.req.query('deleteFiles') === 'true';
     watcher.unwatchProject(projectId);
@@ -658,41 +711,48 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  app.get('/api/projects/:id/export', async (c) => {
-    const projectId = c.req.param('id');
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const { buffer, filename } = await exportProjectZip(store, projectId);
-      tracker.trackExportFinished({
-        exportKind: 'project_zip',
-        durationMs: Date.now() - startedAt,
-        outcome: 'success',
-        ctx,
-      });
-      return new Response(new Uint8Array(buffer), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-          'Content-Length': String(buffer.length),
-        },
-      });
-    } catch (error) {
-      tracker.trackExportFinished({
-        exportKind: 'project_zip',
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
+  api.on(['POST', 'GET'], '/projects/:id/export', async (c) => {
+    if (c.req.method !== 'POST' && c.req.query('wait') !== '1') {
+      return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
     }
+    const projectId = c.req.param('id');
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    // Use only the public mount, never the upstream service URL or its path.
+    const prefix = basePath(c) === '/api/opentv' ? '/api/opentv' : '/api';
+    return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
+      const startedAt = Date.now();
+      try {
+        let result;
+        if (jobId) {
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
+          result = await jobs.archive(jobId, projectId, prefix, filename, stream, signal);
+        } else {
+          const { buffer, filename } = await exportProjectZip(store, projectId);
+          result = new Response(new Uint8Array(buffer), {
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+              'Content-Length': String(buffer.length),
+            },
+          });
+        }
+        tracker.trackExportFinished({
+          exportKind: 'project_zip', durationMs: Date.now() - startedAt, outcome: 'success', ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackExportFinished({
+          exportKind: 'project_zip', durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure', error, ctx,
+        });
+        throw error;
+      }
+    });
   });
 
   // ==================== CANVASES ====================
 
-  app.get('/api/projects/:id/canvases', async (c) => {
+  api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
     const refs = await store.listCanvases(projectId);
     const canvases: CanvasDocument[] = [];
@@ -706,7 +766,7 @@ export async function createServer(
     return c.json({ canvases });
   });
 
-  app.post('/api/projects/:id/canvases', async (c) => {
+  api.post('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
@@ -737,7 +797,7 @@ export async function createServer(
     return c.json({ canvas }, 201);
   });
 
-  app.get('/api/projects/:id/canvases/:cid', async (c) => {
+  api.get('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const rawCanvas = await store.getCanvas(projectId, canvasId);
@@ -745,7 +805,7 @@ export async function createServer(
     return c.json({ canvas });
   });
 
-  app.put('/api/projects/:id/canvases/:cid', async (c) => {
+  api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
@@ -786,7 +846,7 @@ export async function createServer(
     return c.json({ canvas });
   });
 
-  app.post('/api/projects/:id/canvases/:cid/duplicate', async (c) => {
+  api.post('/projects/:id/canvases/:cid/duplicate', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as { name?: string };
@@ -800,7 +860,7 @@ export async function createServer(
     return c.json({ canvas }, 201);
   });
 
-  app.delete('/api/projects/:id/canvases/:cid', async (c) => {
+  api.delete('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const result = await store.deleteCanvas(projectId, canvasId);
@@ -815,50 +875,53 @@ export async function createServer(
 
   // ==================== ASSETS ====================
 
-  app.get('/api/assets', async (c) => {
+  api.get('/assets', async (c) => {
     const kind = (c.req.query('kind') as AssetKind | undefined) || undefined;
     const category =
       (c.req.query('category') as AssetCategory | undefined) || undefined;
     const assets = await store.listAssets(undefined, { kind, category });
-    return c.json({ assets });
+    return assetResponse(c, { assets });
   });
 
-  app.get('/api/projects/:id/assets', async (c) => {
+  api.get('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const kind = (c.req.query('kind') as AssetKind | undefined) || undefined;
     const category =
       (c.req.query('category') as AssetCategory | undefined) || undefined;
     const assets = await store.listAssets(projectId, { kind, category });
-    return c.json({ assets });
+    return assetResponse(c, { assets });
   });
 
-  app.post('/api/projects/:id/assets/copy', async (c) => {
+  api.post('/projects/:id/assets/copy', async (c) => {
     const projectId = c.req.param('id');
     const { sourceProjectId, relativePath } = await c.req.json<{ sourceProjectId: string; relativePath: string }>();
     if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
       return c.json({ error: 'A source project and a relative asset path are required' }, 400);
     }
+    if (!allowed(c, sourceProjectId)) return c.notFound();
     const source = (await store.listProjectAssets(sourceProjectId))
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);
     const file = await store.resolveAssetAbsolutePath(sourceProjectId, relativePath);
-    const asset = await store.importAssetFile(projectId, file, {
-      filename: source.name,
-      kind: source.kind,
-      category: source.category,
-      role: source.role,
-      mimeType: source.mimeType,
-      width: source.width,
-      height: source.height,
-      durationSec: source.durationSec,
-      model: source.model,
-      prompt: source.prompt,
-    });
-    emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
-    return c.json({ asset }, 201);
+    return jobs.run(c, { kind: 'asset-copy', projectId, message: '正在复制素材' }, async () => {
+      const asset = await store.importAssetFile(projectId, file, {
+        filename: source.name,
+        kind: source.kind,
+        category: source.category,
+        role: source.role,
+        mimeType: source.mimeType,
+        width: source.width,
+        height: source.height,
+        durationSec: source.durationSec,
+        model: source.model,
+        prompt: source.prompt,
+      });
+      emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
+      return { asset };
+    }, 201);
   });
 
-  app.post('/api/projects/:id/assets', async (c) => {
+  api.post('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const contentType = c.req.header('content-type') || '';
 
@@ -948,29 +1011,31 @@ export async function createServer(
       buffer = Buffer.from(await c.req.arrayBuffer());
     }
 
-    const asset = await store.saveAssetBuffer(projectId, {
-      buffer,
-      filename,
-      kind: kind ?? inferAssetKindFromFilename(filename),
-      category,
-      role,
-      mimeType,
-      canvasId,
-      nodeId,
-      source: 'uploaded',
-    });
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
+      const asset = await store.saveAssetBuffer(projectId, {
+        buffer,
+        filename,
+        kind: kind ?? inferAssetKindFromFilename(filename),
+        category,
+        role,
+        mimeType,
+        canvasId,
+        nodeId,
+        source: 'uploaded',
+      });
 
-    emitEvent({
-      type: 'assets:updated',
-      projectId,
-      canvasId,
-      payload: { asset },
-    });
+      emitEvent({
+        type: 'assets:updated',
+        projectId,
+        canvasId,
+        payload: { asset },
+      });
 
-    return c.json({ asset }, 201);
+      return { asset };
+    }, 201);
   });
 
-  app.delete('/api/projects/:id/assets', async (c) => {
+  api.delete('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
     if (!relPath) {
@@ -985,7 +1050,7 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  app.get('/api/projects/:id/assets/file', async (c) => {
+  api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
     if (!relPath) {
@@ -1068,7 +1133,7 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
-  app.post('/api/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
+  api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
@@ -1081,56 +1146,53 @@ export async function createServer(
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
     const { idempotencyKey: _ignoredKey, ...overrides } = rawBody;
-    const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
+      const startedAt = Date.now();
 
-    try {
-      const result = await executor.runNode(projectId, canvasId, nodeId, {
-        idempotencyKey,
-        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-      });
-      const outcome =
-        result.job.status === 'cancelled'
-          ? 'cancelled'
-          : result.job.status === 'error'
-            ? 'failure'
-            : 'success';
-      tracker.trackGenerationFinished({
-        nodeType: result.node.type,
-        model: result.node.data.model,
-        durationMs: Date.now() - startedAt,
-        estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
-        outcome,
-        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
-        ctx,
-      });
-      return c.json({
-        job: result.job,
-        node: result.node,
-        canvas: result.canvas,
-      });
-    } catch (error) {
-      if (error instanceof NodeValidationError) {
-        return c.json(
-          {
+      try {
+        const result = await executor.runNode(projectId, canvasId, nodeId, {
+          jobId,
+          idempotencyKey,
+          overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        });
+        const outcome =
+          result.job.status === 'cancelled'
+            ? 'cancelled'
+            : result.job.status === 'error'
+              ? 'failure'
+              : 'success';
+        tracker.trackGenerationFinished({
+          nodeType: result.node.type,
+          model: result.node.data.model,
+          durationMs: Date.now() - startedAt,
+          estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
+          outcome,
+          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        if (error instanceof NodeValidationError) {
+          if (jobId) throw error;
+          return Response.json({
             error: error.message,
             code: 'node_validation_error',
             ...(error.code ? { reason: error.code } : {}),
-          },
-          400,
-        );
+          }, { status: 400 });
+        }
+        tracker.trackGenerationFinished({
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
       }
-      tracker.trackGenerationFinished({
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    });
   });
 
-  app.post('/api/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
+  api.post('/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
@@ -1147,7 +1209,7 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/canvases/:cid/run', async (c) => {
+  api.post('/projects/:id/canvases/:cid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -1158,52 +1220,53 @@ export async function createServer(
     };
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
-    const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const result = await executor.runWorkflow(projectId, canvasId, {
-        idempotencyKey,
-        nodeIds: body.nodeIds,
-        concurrency: body.concurrency,
-        stopOnError: body.stopOnError,
-      });
-      const outcome =
-        result.job.status === 'cancelled'
-          ? 'cancelled'
-          : result.job.status === 'error'
-            ? 'failure'
-            : 'success';
-      tracker.trackWorkflowRunFinished({
-        totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
-        durationMs: Date.now() - startedAt,
-        outcome,
-        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
-        ctx,
-      });
-      return c.json({ job: result.job, canvas: result.canvas });
-    } catch (error) {
-      if (error instanceof NodeValidationError) {
-        return c.json(
-          {
+    return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
+      const startedAt = Date.now();
+      try {
+        const result = await executor.runWorkflow(projectId, canvasId, {
+          jobId,
+          idempotencyKey,
+          nodeIds: body.nodeIds,
+          concurrency: body.concurrency,
+          stopOnError: body.stopOnError,
+        });
+        const outcome =
+          result.job.status === 'cancelled'
+            ? 'cancelled'
+            : result.job.status === 'error'
+              ? 'failure'
+              : 'success';
+        tracker.trackWorkflowRunFinished({
+          totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
+          durationMs: Date.now() - startedAt,
+          outcome,
+          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        if (error instanceof NodeValidationError) {
+          if (jobId) throw error;
+          return Response.json({
             error: error.message,
             code: 'node_validation_error',
             ...(error.code ? { reason: error.code } : {}),
-          },
-          400,
-        );
+          }, { status: 400 });
+        }
+        tracker.trackWorkflowRunFinished({
+          totalNodes: body.nodeIds?.length ?? 0,
+          durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          error,
+          ctx,
+        });
+        throw error;
       }
-      tracker.trackWorkflowRunFinished({
-        totalNodes: body.nodeIds?.length ?? 0,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    });
   });
 
-  app.post('/api/projects/:id/canvases/:cid/stitch', async (c) => {
+  api.post('/projects/:id/canvases/:cid/stitch', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -1218,327 +1281,319 @@ export async function createServer(
       burnSubtitles?: boolean;
     };
 
-    const project = await store.getProject(projectId);
-    let canvas = await store.getCanvas(projectId, canvasId);
+    const stitchCtx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+      const project = await store.getProject(projectId);
+      let canvas = await store.getCanvas(projectId, canvasId);
 
-    const clipRelPaths: string[] = body.clipPaths?.length
-      ? body.clipPaths
-      : [...canvas.nodes]
-          .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
-          .sort((a, b) =>
-            Math.abs(a.position.y - b.position.y) > 20
-              ? a.position.y - b.position.y
-              : a.position.x - b.position.x,
-          )
-          .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
-
-    if (clipRelPaths.length === 0) {
-      // Fall back to generated image frames if no video clips exist yet
-      for (const n of [...canvas.nodes].sort((a, b) =>
-        Math.abs(a.position.y - b.position.y) > 20
-          ? a.position.y - b.position.y
-          : a.position.x - b.position.x,
-      )) {
-        if (n.type === 'image' && n.data.outputAssets?.length) {
-          clipRelPaths.push(n.data.outputAssets[0].relativePath);
-        }
-      }
-    }
-
-    if (clipRelPaths.length === 0) {
-      return c.json(
-        { error: '没有可合并的视频或画面片段，请先生成镜头。' },
-        400,
-      );
-    }
-
-    const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-      body.audioPaths?.length
-        ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+      const clipRelPaths: string[] = body.clipPaths?.length
+        ? body.clipPaths
         : [...canvas.nodes]
-            .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+            .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
             .sort((a, b) =>
               Math.abs(a.position.y - b.position.y) > 20
                 ? a.position.y - b.position.y
                 : a.position.x - b.position.x,
             )
-            .flatMap((n) =>
-              n.data.outputAssets!.map((a) => ({
-                path: a.relativePath,
-                role:
-                  n.data.audioTrackKind ??
-                  (a.role === 'bgm'
-                    ? ('bgm' as const)
-                    : a.role === 'sfx'
-                      ? ('sfx' as const)
-                      : ('voiceover' as const)),
-              })),
-            );
+            .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-    const absClips: Array<{ path: string }> = [];
-    for (const rel of clipRelPaths) {
-      const abs = path.isAbsolute(rel)
-        ? rel
-        : await store.resolveAssetAbsolutePath(projectId, rel);
-      absClips.push({ path: abs });
-    }
-
-    const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
-    for (const entry of audioRelPaths) {
-      const abs = path.isAbsolute(entry.path)
-        ? entry.path
-        : await store.resolveAssetAbsolutePath(projectId, entry.path);
-      rawAudios.push({
-        path: abs,
-        role: entry.role,
-        volume: entry.role === 'bgm' ? 0.25 : 1.0,
-      });
-    }
-    const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
-      absClips,
-      rawAudios,
-    );
-
-    const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
-    const outName = body.outputName?.trim()
-      ? body.outputName.trim().endsWith('.mp4')
-        ? body.outputName.trim()
-        : `${body.outputName.trim()}.mp4`
-      : `final-${Date.now()}.mp4`;
-    const relativePath = `assets/videos/${outName}`;
-    const absOutputPath = path.join(project.rootDir, relativePath);
-
-    let resolvedSrt = body.subtitlesSrt;
-    if (!resolvedSrt && body.subtitles?.length) {
-      resolvedSrt = buildSrtFromCues(body.subtitles);
-    }
-    if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
-      const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-      if (shots.length > 0) {
-        resolvedSrt = buildSrtFromShots(shots);
-      }
-    }
-
-    const jobId = `stitch-${randomUUID().slice(0, 8)}`;
-    const startedAt = new Date().toISOString();
-
-    emitEvent({
-      type: 'job:progress',
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      jobId,
-      payload: {
-        job: {
-          id: jobId,
-          projectId,
-          canvasId,
-          nodeId: body.nodeId,
-          kind: 'stitch',
-          status: 'running',
-          progress: 30,
-          message: 'FFmpeg 正在合成最终成片...',
-          startedAt,
-        },
-      },
-    });
-
-    const stitchStartedMs = Date.now();
-    const stitchCtx = extractRequestTrackingContext(c.req.raw);
-
-    let stitched;
-    try {
-      stitched = await ffmpegMedia.stitchClips({
-        clips: absClips,
-        audioTracks: absAudios,
-        outputPath: absOutputPath,
-        width: dims.width,
-        height: dims.height,
-        fps: 24,
-        subtitlesSrt: resolvedSrt,
-        subtitles: body.subtitles,
-      });
-    } catch (error) {
-      tracker.trackExportFinished({
-        exportKind: 'video_stitch',
-        durationMs: Date.now() - stitchStartedMs,
-        outcome: 'failure',
-        clipCount: absClips.length,
-        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-        error,
-        ctx: stitchCtx,
-      });
-      throw error;
-    }
-
-    if (stitched.srtPath) {
-      const srtRel = path
-        .relative(project.rootDir, stitched.srtPath)
-        .split(path.sep)
-        .join('/');
-      await store
-        .registerExistingAsset(projectId, srtRel, {
-          kind: 'script',
-          category: 'script',
-          name: path.basename(stitched.srtPath),
-          canvasId,
-          nodeId: body.nodeId,
-          source: 'generated',
-        })
-        .catch(() => undefined);
-    }
-
-    const asset = await store.registerExistingAsset(projectId, relativePath, {
-      kind: 'video',
-      category: 'final',
-      role: 'final',
-      name: outName,
-      width: stitched.width,
-      height: stitched.height,
-      durationSec: stitched.durationSec,
-      canvasId,
-      nodeId: body.nodeId,
-      source: 'generated',
-    });
-
-    if (body.nodeId) {
-      const assetRef: AssetRef = {
-        id: asset.id,
-        relativePath: asset.relativePath,
-        kind: 'video',
-        category: 'final',
-        role: 'final',
-        mimeType: 'video/mp4',
-        name: asset.name,
-        width: asset.width,
-        height: asset.height,
-        durationSec: asset.durationSec,
-        sizeBytes: asset.sizeBytes,
-        createdAt: asset.createdAt,
-      };
-      const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
-        data: {
-          status: 'completed',
-          outputAssets: [assetRef],
-          stale: false,
-          staleReason: undefined,
-          staleSince: undefined,
-        },
-      });
-      canvas = updated.canvas;
-      emitEvent({
-        type: 'node:updated',
-        projectId,
-        canvasId,
-        nodeId: body.nodeId,
-        payload: { node: updated.node },
-      });
-      const editorNodeId = body.nodeId;
-      const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
-      const stalePreview = markDownstreamStale(
-        canvas.nodes,
-        canvas.edges,
-        [editorNodeId],
-        staleReason,
-      );
-      if (stalePreview.staleIds.length > 0) {
-        const mutated = await store.mutateCanvas(projectId, canvasId, (latest) => {
-          const marked = markDownstreamStale(
-            latest.nodes,
-            latest.edges,
-            [editorNodeId],
-            staleReason,
-          );
-          return {
-            patch: marked.staleIds.length > 0 ? { nodes: marked.nodes } : {},
-            meta: marked.staleIds,
-          };
-        });
-        canvas = mutated.canvas;
-        for (const sid of mutated.meta) {
-          const sn = canvas.nodes.find((n) => n.id === sid);
-          if (sn) {
-            emitEvent({
-              type: 'node:updated',
-              projectId,
-              canvasId,
-              nodeId: sid,
-              payload: { node: sn },
-            });
+      if (clipRelPaths.length === 0) {
+        // Fall back to generated image frames if no video clips exist yet
+        for (const n of [...canvas.nodes].sort((a, b) =>
+          Math.abs(a.position.y - b.position.y) > 20
+            ? a.position.y - b.position.y
+            : a.position.x - b.position.x,
+        )) {
+          if (n.type === 'image' && n.data.outputAssets?.length) {
+            clipRelPaths.push(n.data.outputAssets[0].relativePath);
           }
         }
       }
+
+      if (clipRelPaths.length === 0) {
+        const error = '没有可合并的视频或画面片段，请先生成镜头。';
+        if (submittedId) throw new Error(error);
+        return Response.json({ error }, { status: 400 });
+      }
+
+      const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
+        body.audioPaths?.length
+          ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+          : [...canvas.nodes]
+              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .sort((a, b) =>
+                Math.abs(a.position.y - b.position.y) > 20
+                  ? a.position.y - b.position.y
+                  : a.position.x - b.position.x,
+              )
+              .flatMap((n) =>
+                n.data.outputAssets!.map((a) => ({
+                  path: a.relativePath,
+                  role:
+                    n.data.audioTrackKind ??
+                    (a.role === 'bgm'
+                      ? ('bgm' as const)
+                      : a.role === 'sfx'
+                        ? ('sfx' as const)
+                        : ('voiceover' as const)),
+                })),
+              );
+
+      const absClips: Array<{ path: string }> = [];
+      for (const rel of clipRelPaths) {
+        const abs = path.isAbsolute(rel)
+          ? rel
+          : await store.resolveAssetAbsolutePath(projectId, rel);
+        absClips.push({ path: abs });
+      }
+
+      const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+      for (const entry of audioRelPaths) {
+        const abs = path.isAbsolute(entry.path)
+          ? entry.path
+          : await store.resolveAssetAbsolutePath(projectId, entry.path);
+        rawAudios.push({
+          path: abs,
+          role: entry.role,
+          volume: entry.role === 'bgm' ? 0.25 : 1.0,
+        });
+      }
+      signal?.throwIfAborted();
+      const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
+        absClips,
+        rawAudios,
+        signal,
+      );
+
+      const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
+      const outName = body.outputName?.trim()
+        ? body.outputName.trim().endsWith('.mp4')
+          ? body.outputName.trim()
+          : `${body.outputName.trim()}.mp4`
+        : `final-${Date.now()}.mp4`;
+      const relativePath = `assets/videos/${outName}`;
+      const absOutputPath = path.join(project.rootDir, relativePath);
+
+      let resolvedSrt = body.subtitlesSrt;
+      if (!resolvedSrt && body.subtitles?.length) {
+        resolvedSrt = buildSrtFromCues(body.subtitles);
+      }
+      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
+        const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        if (shots.length > 0) {
+          resolvedSrt = buildSrtFromShots(shots);
+        }
+      }
+
+      const jobId = submittedId ?? `stitch-${randomUUID()}`;
+      const startedAt = new Date().toISOString();
+      const stitchJob = {
+        id: jobId, projectId, canvasId, nodeId: body.nodeId, kind: 'stitch' as const,
+        cancellable: false, startedAt,
+      };
+      if (!submittedId) {
+        const job = { ...stitchJob, status: 'running', progress: 30, message: 'FFmpeg 正在合成最终成片...' };
+        emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
+      }
+
+      const stitchStartedMs = Date.now();
+
+      let stitched;
+      try {
+        stitched = await ffmpegMedia.stitchClips({
+          signal,
+          onProgress: percent => progress(percent, 'FFmpeg 正在合成最终成片...', percent < 95),
+          clips: absClips,
+          audioTracks: absAudios,
+          outputPath: absOutputPath,
+          width: dims.width,
+          height: dims.height,
+          fps: 24,
+          subtitlesSrt: resolvedSrt,
+          subtitles: body.subtitles,
+        });
+      } catch (error) {
+        tracker.trackExportFinished({
+          exportKind: 'video_stitch',
+          durationMs: Date.now() - stitchStartedMs,
+          outcome: signal.aborted ? 'cancelled' : 'failure',
+          clipCount: absClips.length,
+          hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+          error,
+          ctx: stitchCtx,
+        });
+        throw error;
+      }
+
+      if (stitched.srtPath) {
+        const srtRel = path
+          .relative(project.rootDir, stitched.srtPath)
+          .split(path.sep)
+          .join('/');
+        await store
+          .registerExistingAsset(projectId, srtRel, {
+            kind: 'script',
+            category: 'script',
+            name: path.basename(stitched.srtPath),
+            canvasId,
+            nodeId: body.nodeId,
+            source: 'generated',
+          })
+          .catch(() => undefined);
+      }
+
+      const asset = await store.registerExistingAsset(projectId, relativePath, {
+        kind: 'video',
+        category: 'final',
+        role: 'final',
+        name: outName,
+        width: stitched.width,
+        height: stitched.height,
+        durationSec: stitched.durationSec,
+        canvasId,
+        nodeId: body.nodeId,
+        source: 'generated',
+      });
+
+      if (body.nodeId) {
+        const assetRef: AssetRef = {
+          id: asset.id,
+          relativePath: asset.relativePath,
+          kind: 'video',
+          category: 'final',
+          role: 'final',
+          mimeType: 'video/mp4',
+          name: asset.name,
+          width: asset.width,
+          height: asset.height,
+          durationSec: asset.durationSec,
+          sizeBytes: asset.sizeBytes,
+          createdAt: asset.createdAt,
+        };
+        const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
+          data: {
+            status: 'completed',
+            outputAssets: [assetRef],
+            stale: false,
+            staleReason: undefined,
+            staleSince: undefined,
+          },
+        });
+        canvas = updated.canvas;
+        emitEvent({
+          type: 'node:updated',
+          projectId,
+          canvasId,
+          nodeId: body.nodeId,
+          payload: { node: updated.node },
+        });
+        const editorNodeId = body.nodeId;
+        const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
+        const stalePreview = markDownstreamStale(
+          canvas.nodes,
+          canvas.edges,
+          [editorNodeId],
+          staleReason,
+        );
+        if (stalePreview.staleIds.length > 0) {
+          const mutated = await store.mutateCanvas(projectId, canvasId, (latest) => {
+            const marked = markDownstreamStale(
+              latest.nodes,
+              latest.edges,
+              [editorNodeId],
+              staleReason,
+            );
+            return {
+              patch: marked.staleIds.length > 0 ? { nodes: marked.nodes } : {},
+              meta: marked.staleIds,
+            };
+          });
+          canvas = mutated.canvas;
+          for (const sid of mutated.meta) {
+            const sn = canvas.nodes.find((n) => n.id === sid);
+            if (sn) {
+              emitEvent({
+                type: 'node:updated',
+                projectId,
+                canvasId,
+                nodeId: sid,
+                payload: { node: sn },
+              });
+            }
+          }
+        }
+        emitEvent({
+          type: 'canvas:updated',
+          projectId,
+          canvasId,
+          payload: { canvas },
+        });
+      }
+
       emitEvent({
-        type: 'canvas:updated',
+        type: 'assets:updated',
         projectId,
         canvasId,
-        payload: { canvas },
+        payload: { asset },
       });
-    }
 
-    emitEvent({
-      type: 'assets:updated',
-      projectId,
-      canvasId,
-      payload: { asset },
+      const completedJob = {
+        ...stitchJob, status: 'completed' as const, progress: 100, message: '成片导出完成',
+        finishedAt: new Date().toISOString(),
+      };
+      if (!submittedId) {
+        emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job: completedJob } });
+      }
+
+      tracker.trackExportFinished({
+        exportKind: 'video_stitch',
+        durationMs: Date.now() - stitchStartedMs,
+        outcome: 'success',
+        clipCount: absClips.length,
+        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+        ctx: stitchCtx,
+      });
+
+      return { job: completedJob, asset, canvas };
     });
-
-    const completedJob = {
-      id: jobId,
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      kind: 'stitch' as const,
-      status: 'completed' as const,
-      progress: 100,
-      message: '成片导出完成',
-      startedAt,
-      finishedAt: new Date().toISOString(),
-    };
-
-    emitEvent({
-      type: 'job:progress',
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      jobId,
-      payload: { job: completedJob },
-    });
-
-    tracker.trackExportFinished({
-      exportKind: 'video_stitch',
-      durationMs: Date.now() - stitchStartedMs,
-      outcome: 'success',
-      clipCount: absClips.length,
-      hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-      ctx: stitchCtx,
-    });
-
-    return c.json({ job: completedJob, asset, canvas });
   });
 
-  app.get('/api/jobs', (c) => {
-    const projectId = c.req.query('projectId') || undefined;
-    return c.json({ jobs: executor.listJobs(projectId) });
+  api.get('/jobs', (c) => {
+    const projectId = c.req.query('projectId');
+    if (!projectId || !allowed(c, projectId)) return c.notFound();
+    const visible = executor.listJobs(projectId).filter(job => job.kind !== 'import' && job.kind !== 'template-project');
+    return c.json({ jobs: visible }, 200, { 'Cache-Control': 'no-store' });
   });
 
-  app.get('/api/jobs/:jid', (c) => {
-    const job = executor.getJob(c.req.param('jid'));
-    if (!job) {
-      return c.json({ error: 'Job not found' }, 404);
-    }
-    return c.json({ job });
+  const scopedJob = (c: Context, id: string) => {
+    const job = executor.getJob(id);
+    if (!job || job.projectId !== c.req.query('projectId')) return;
+    // Imports use a random, unlisted scope returned only to the submitting client.
+    if (job.kind === 'import' || job.kind === 'template-project' || allowed(c, job.projectId)) return job;
+  };
+
+  api.get('/jobs/:jid', (c) => {
+    const job = scopedJob(c, c.req.param('jid'));
+    if (!job) return c.notFound();
+    c.header('Cache-Control', 'no-store');
+    return assetResponse(c, { job, result: jobs.result(job) });
   });
 
-  app.post('/api/jobs/:jid/cancel', (c) => {
-    const jid = c.req.param('jid');
-    const ok = executor.cancelJob(jid);
-    return c.json({ ok, job: executor.getJob(jid) });
+  api.get('/jobs/:jid/download', (c) => {
+    const job = scopedJob(c, c.req.param('jid'));
+    return job ? jobs.download(job, c.req.header('range')) : c.notFound();
+  });
+
+  api.post('/jobs/:jid/cancel', (c) => {
+    const job = scopedJob(c, c.req.param('jid'));
+    if (!job) return c.notFound();
+    const ok = executor.cancelJob(job.id);
+    return c.json({ ok, job: executor.getJob(job.id) });
   });
 
   // ==================== TEMPLATES & USAGE ANALYTICS ====================
 
-  app.get('/api/templates', async (c) => {
+  api.get('/templates', async (c) => {
     const category =
       (c.req.query('category') as WorkflowTemplate['category'] | undefined) ||
       undefined;
@@ -1548,17 +1603,17 @@ export async function createServer(
     return c.json({ templates });
   });
 
-  app.get('/api/templates/status', async (c) => {
+  api.get('/templates/status', async (c) => {
     const status = await templateStore.getCatalogStatus();
     return c.json(status);
   });
 
-  app.post('/api/templates/refresh', async (c) => {
+  api.post('/templates/refresh', async (c) => {
     const status = await templateStore.refreshCatalog();
     return c.json(status);
   });
 
-  app.post('/api/templates', async (c) => {
+  api.post('/templates', async (c) => {
     const body = (await c.req.json()) as {
       id?: string;
       name: string;
@@ -1573,83 +1628,94 @@ export async function createServer(
     return c.json({ template }, 201);
   });
 
-  app.delete('/api/templates/:id', async (c) => {
+  api.delete('/templates/:id', async (c) => {
     const ok = await templateStore.deleteTemplate(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/projects/from-template', async (c) => {
+  api.post('/projects/from-template', async (c) => {
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
       locale?: string;
     };
-    const result = await templateStore.instantiateProject(
-      store,
-      body.templateId,
-      { name: body.name, locale: body.locale, providers },
-    );
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
-    emitEvent({
-      type: 'project:updated',
-      projectId: result.project.id,
-      payload: { project: result.project },
-    });
-    tracker.trackWorkCreated({
-      source: 'template',
-      kind: result.project.kind,
-      templateId: body.templateId,
-      aspectRatio: result.project.aspectRatio,
-      ctx: extractRequestTrackingContext(c.req.raw),
-    });
-    return c.json(result, 201);
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'template-project', message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+      const result = await templateStore.instantiateProject(
+        store,
+        body.templateId,
+        {
+          name: body.name, locale: body.locale, providers, signal,
+          onPersist: () => progress(70, '正在保存模板', false),
+        },
+      );
+      if (options.enableWatcher !== false) {
+        watcher.watchProject(result.project);
+      }
+      emitEvent({
+        type: 'project:updated',
+        projectId: result.project.id,
+        payload: { project: result.project },
+      });
+      tracker.trackWorkCreated({
+        source: 'template',
+        kind: result.project.kind,
+        templateId: body.templateId,
+        aspectRatio: result.project.aspectRatio,
+        ctx,
+      });
+      return result;
+    }, 201);
   });
 
-  app.post('/api/projects/:id/canvases/from-template', async (c) => {
+  api.post('/projects/:id/canvases/from-template', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
       locale?: string;
     };
-    const result = await templateStore.instantiateCanvas(
-      store,
-      projectId,
-      body.templateId,
-      { name: body.name, locale: body.locale, providers },
-    );
-    const project = await store.getProject(projectId);
-    emitEvent({
-      type: 'project:updated',
-      projectId,
-      payload: { project },
-    });
-    emitEvent({
-      type: 'canvas:updated',
-      projectId,
-      canvasId: result.canvas.id,
-      payload: { canvas: result.canvas },
-    });
-    return c.json(result, 201);
+    return jobs.run(c, { kind: 'template-canvas', projectId, message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+      const result = await templateStore.instantiateCanvas(
+        store,
+        projectId,
+        body.templateId,
+        {
+          name: body.name, locale: body.locale, providers, signal,
+          onPersist: () => progress(70, '正在保存模板', false),
+        },
+      );
+      const project = await store.getProject(projectId);
+      emitEvent({
+        type: 'project:updated',
+        projectId,
+        payload: { project },
+      });
+      emitEvent({
+        type: 'canvas:updated',
+        projectId,
+        canvasId: result.canvas.id,
+        payload: { canvas: result.canvas },
+      });
+      return result;
+    }, 201);
   });
 
-  app.get('/api/analytics/usage', async (c) => {
+  api.get('/analytics/usage', async (c) => {
     const summary = await computeUsageAnalytics(store);
     return c.json({ summary });
   });
 
   // ==================== MATERIALS ====================
 
-  app.get('/api/materials', async (c) => {
+  api.get('/materials', async (c) => {
     const category =
       (c.req.query('category') as MaterialCategory | undefined) || undefined;
     const materials = await store.listMaterials(category);
     return c.json({ materials });
   });
 
-  app.post('/api/materials', async (c) => {
+  api.post('/materials', async (c) => {
     const body = (await c.req.json()) as Omit<
       import('../shared/types.ts').MaterialPreset,
       'id' | 'source'
@@ -1658,35 +1724,35 @@ export async function createServer(
     return c.json({ material }, 201);
   });
 
-  app.delete('/api/materials/:id', async (c) => {
+  api.delete('/materials/:id', async (c) => {
     await store.deleteUserMaterial(c.req.param('id'));
     return c.json({ ok: true });
   });
 
   // ==================== PROVIDERS, MODELS & ACCOUNT ====================
 
-  app.get('/api/providers', async (c) => {
+  api.get('/providers', async (c) => {
     const list = await providers.listProviders();
     return c.json({ providers: list });
   });
 
-  app.post('/api/providers', async (c) => {
+  api.post('/providers', async (c) => {
     const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });
 
-  app.delete('/api/providers/:id', async (c) => {
+  api.delete('/providers/:id', async (c) => {
     const ok = await providers.deleteProvider(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/providers/:id/test', async (c) => {
+  api.post('/providers/:id/test', async (c) => {
     const result = await providers.testProvider(c.req.param('id'));
     return c.json(result);
   });
 
-  app.get('/api/models', async (c) => {
+  api.get('/models', async (c) => {
     const modality =
       (c.req.query('modality') as ModelModality | undefined) || undefined;
     const providerId = c.req.query('providerId') || undefined;
@@ -1704,18 +1770,18 @@ export async function createServer(
     });
   });
 
-  app.get('/api/account/status', async (c) => {
+  api.get('/account/status', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
   });
 
-  app.get('/api/account/balance', async (c) => {
+  api.get('/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({ availableUsd: await getAccountBalanceUsd() });
   });
 
-  app.post('/api/account/login', async (c) => {
+  api.post('/account/login', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       hookId?: unknown;
       entryId?: unknown;
@@ -1744,23 +1810,23 @@ export async function createServer(
     return c.json({ account });
   });
 
-  app.post('/api/account/logout', async (c) => {
+  api.post('/account/logout', async (c) => {
     const account = await providers.logoutAccount();
     return c.json({ account });
   });
 
   // ==================== SCULTA 3D ENGINE ====================
 
-  app.get('/api/3d/sculta/status', async (c) => {
+  api.get('/3d/sculta/status', async (c) => {
     const status = await getScultaStatus();
     return c.json(status);
   });
 
-  app.get('/api/3d/sculta/presets', (c) => {
+  api.get('/3d/sculta/presets', (c) => {
     return c.json({ presets: SCULTA_PRESETS });
   });
 
-  app.post('/api/projects/:id/3d/sculta/build', async (c) => {
+  api.post('/projects/:id/3d/sculta/build', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       name?: string;
@@ -1774,19 +1840,22 @@ export async function createServer(
     if (!body?.code?.trim()) {
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
-    const result = await buildScultaAsset(store, projectId, {
-      name: body.name,
-      code: body.code,
-      unit: body.unit,
-      views: body.views,
-      strict: body.strict,
-      drawBlueprint: body.drawBlueprint,
-      canvasId: body.canvasId,
-    });
-    return c.json(result, 201);
+    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
+      return buildScultaAsset(store, projectId, {
+        signal,
+        onPersist: () => progress(90, '正在保存素材', false),
+        name: body.name,
+        code: body.code,
+        unit: body.unit,
+        views: body.views,
+        strict: body.strict,
+        drawBlueprint: body.drawBlueprint,
+        canvasId: body.canvasId,
+      });
+    }, 201);
   });
 
-  app.post('/api/projects/:id/3d/sculta/render', async (c) => {
+  api.post('/projects/:id/3d/sculta/render', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       glbRelativePath: string;
@@ -1797,24 +1866,27 @@ export async function createServer(
     if (!body?.glbRelativePath?.trim()) {
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
-    const result = await renderScultaGlbView(store, projectId, {
-      glbRelativePath: body.glbRelativePath,
-      views: body.views,
-      outputName: body.outputName,
-      canvasId: body.canvasId,
+    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
+      return renderScultaGlbView(store, projectId, {
+        signal,
+        onPersist: () => progress(90, '正在保存素材', false),
+        glbRelativePath: body.glbRelativePath,
+        views: body.views,
+        outputName: body.outputName,
+        canvasId: body.canvasId,
+      });
     });
-    return c.json(result);
   });
 
   // ==================== LOCAL MINIMAX H3 ====================
 
-  app.get('/api/local-h3/status', async (c) => {
+  api.get('/local-h3/status', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh });
     return c.json(report);
   });
 
-  app.post('/api/local-h3/connect', async (c) => {
+  api.post('/local-h3/connect', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
@@ -1851,7 +1923,7 @@ export async function createServer(
     return c.json({ provider, report });
   });
 
-  app.post('/api/local-h3/start', async (c) => {
+  api.post('/local-h3/start', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       mirror?: 'default' | 'cn';
       engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
@@ -1861,19 +1933,19 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.get('/api/local-h3/logs', async (c) => {
+  api.get('/local-h3/logs', async (c) => {
     const status = await getLocalH3LaunchStatus();
     return c.json(status);
   });
 
   // ==================== USER SETTINGS & DIAGNOSTICS ====================
 
-  app.get('/api/settings', async (c) => {
+  api.get('/settings', async (c) => {
     const settings = await providers.getUserSettings();
     return c.json({ settings });
   });
 
-  app.patch('/api/settings', async (c) => {
+  api.patch('/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
     if (body.defaultModels && typeof body.defaultModels === 'object') {
       const prevDefaults = (await providers.getUserSettings()).defaultModels ?? {};
@@ -1922,7 +1994,7 @@ export async function createServer(
     return c.json({ settings });
   });
 
-  app.get('/api/diagnostics/export', async (c) => {
+  api.get('/diagnostics/export', async (c) => {
     const [media, agents] = await Promise.all([
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
@@ -1939,7 +2011,7 @@ export async function createServer(
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 
-  app.get('/api/agents', async (c) => {
+  api.get('/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
     return c.json({ agents: await Promise.all(agents.map(async agent => {
@@ -1948,7 +2020,7 @@ export async function createServer(
     })) });
   });
 
-  app.post('/api/agents/custom', async (c) => {
+  api.post('/agents/custom', async (c) => {
     const body = (await c.req.json()) as LocalAgentInfo & {
       argsTemplate?: string[];
     };
@@ -1965,22 +2037,22 @@ export async function createServer(
     return c.json({ agent: saved, agents });
   });
 
-  app.delete('/api/agents/custom/:id', async (c) => {
+  api.delete('/agents/custom/:id', async (c) => {
     const ok = await deleteCustomAgent(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/agents/:id/inspect', async (c) => {
+  api.post('/agents/:id/inspect', async (c) => {
     const agent = await inspectLocalAgent(c.req.param('id'));
     return c.json({ agent });
   });
 
-  app.get('/api/agent/tasks', async (c) => {
+  api.get('/agent/tasks', async (c) => {
     const tasks = await agentRuntime.listAllTaskSummaries();
     return c.json({ tasks });
   });
 
-  app.get('/api/projects/:id/files/content', async (c) => {
+  api.get('/projects/:id/files/content', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
     if (!relPath) {
@@ -1998,12 +2070,12 @@ export async function createServer(
     }
   });
 
-  app.get('/api/projects/:id/agent/sessions', async (c) => {
+  api.get('/projects/:id/agent/sessions', async (c) => {
     const sessions = await agentRuntime.listSessions(c.req.param('id'));
     return c.json({ sessions });
   });
 
-  app.post('/api/projects/:id/agent/sessions', async (c) => {
+  api.post('/projects/:id/agent/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       title?: string;
@@ -2018,7 +2090,7 @@ export async function createServer(
     return c.json({ session }, 201);
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid', async (c) => {
     const session = await agentRuntime.getSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2029,7 +2101,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.patch('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.patch('/projects/:id/agent/sessions/:sid', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       title?: string;
       pinned?: boolean;
@@ -2050,7 +2122,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.delete('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.delete('/projects/:id/agent/sessions/:sid', async (c) => {
     const ok = await agentRuntime.deleteSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2058,7 +2130,7 @@ export async function createServer(
     return c.json({ ok });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/turn', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/turn', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const body = (await c.req.json()) as {
@@ -2084,7 +2156,7 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/stop', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/stop', async (c) => {
     const session = await agentRuntime.stopSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2093,7 +2165,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/approve', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/approve', async (c) => {
     const body = (await c.req.json()) as {
       approvalId: string;
       decision: 'approve' | 'deny';
@@ -2108,7 +2180,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/queue', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/queue', async (c) => {
     const body = (await c.req.json()) as {
       content: string;
       agentId?: string;
@@ -2129,7 +2201,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.patch('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+  api.patch('/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
     const body = (await c.req.json()) as { content: string };
     const session = await agentRuntime.updateQueuedMessage(
       c.req.param('id'),
@@ -2141,7 +2213,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.delete('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+  api.delete('/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
     const session = await agentRuntime.deleteQueuedMessage(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2151,7 +2223,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/queue/:qid/send', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/queue/:qid/send', async (c) => {
     const result = await agentRuntime.sendQueuedMessageNow(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2160,16 +2232,18 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/compact', async (c) => {
-    const session = await agentRuntime.compactSession(
-      c.req.param('id'),
-      c.req.param('sid'),
-    );
-    if (!session) return c.json({ error: 'Session not found' }, 404);
-    return c.json({ session });
+  api.post('/projects/:id/agent/sessions/:sid/compact', async (c) => {
+    const projectId = c.req.param('id');
+    const sessionId = c.req.param('sid');
+    if (!(await agentRuntime.getSession(projectId, sessionId))) return c.json({ error: 'Session not found' }, 404);
+    return jobs.run(c, { kind: 'agent-compact', projectId }, async () => {
+      const session = await agentRuntime.compactSession(projectId, sessionId);
+      if (!session) throw new Error('Session not found');
+      return { session };
+    });
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid/export', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid/export', async (c) => {
     const md = await agentRuntime.exportSessionMarkdown(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2184,7 +2258,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/feedback', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/feedback', async (c) => {
     const body = (await c.req.json()) as {
       messageId: string;
       rating: AgentTurnFeedback['rating'];
@@ -2205,7 +2279,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid/events', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid/events', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const initial = await agentRuntime.getSession(projectId, sessionId);
@@ -2252,7 +2326,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/messages', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const body = (await c.req.json()) as {
@@ -2270,46 +2344,48 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const session = await agentRuntime.sendMessage(projectId, sessionId, {
-        content: body.content,
-        agentId: body.agentId,
-        modelId: body.modelId,
-        reasoning: body.reasoning,
-        mode: body.mode,
-        permissionMode: body.permissionMode,
-        followUpMode: body.followUpMode,
-        mentions: body.mentions,
-        attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
-        selectedNodeIds: body.selectedNodeIds,
-        choiceCardResponse: body.choiceCardResponse,
-        canvasId: body.canvasId,
-        mcpUrl: `${origin}/mcp`,
-      });
-      tracker.trackTurnFinished({
-        agentId: body.agentId,
-        mode: body.mode,
-        durationMs: Date.now() - startedAt,
-        outcome: 'success',
-        ctx,
-      });
-      return c.json({ session });
-    } catch (error) {
-      tracker.trackTurnFinished({
-        agentId: body.agentId,
-        mode: body.mode,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    return jobs.run(c, { kind: 'agent-message', projectId }, async () => {
+      const startedAt = Date.now();
+      const ctx = extractRequestTrackingContext(c.req.raw);
+      try {
+        const session = await agentRuntime.sendMessage(projectId, sessionId, {
+          content: body.content,
+          agentId: body.agentId,
+          modelId: body.modelId,
+          reasoning: body.reasoning,
+          mode: body.mode,
+          permissionMode: body.permissionMode,
+          followUpMode: body.followUpMode,
+          mentions: body.mentions,
+          attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
+          selectedNodeIds: body.selectedNodeIds,
+          choiceCardResponse: body.choiceCardResponse,
+          canvasId: body.canvasId,
+          mcpUrl: `${origin}/mcp`,
+        });
+        tracker.trackTurnFinished({
+          agentId: body.agentId,
+          mode: body.mode,
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        return { session };
+      } catch (error) {
+        tracker.trackTurnFinished({
+          agentId: body.agentId,
+          mode: body.mode,
+          durationMs: Date.now() - startedAt,
+          outcome: 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
+    });
   });
 
-  app.get('/api/mcp/config', async (c) => {
+  api.get('/mcp/config', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const baseConfig = getClientConfigs(origin, REPO_ROOT);
     const statusReport = await inspectMcpHostStatuses({
@@ -2332,7 +2408,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/mcp/check', async (c) => {
+  api.post('/mcp/check', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2376,7 +2452,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/mcp/setup', async (c) => {
+  api.post('/mcp/setup', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2417,7 +2493,7 @@ export async function createServer(
     return c.json({ setup: result, verification });
   });
 
-  app.post('/api/mcp/uninstall', async (c) => {
+  api.post('/mcp/uninstall', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2438,7 +2514,7 @@ export async function createServer(
     return c.json({ ok: true, uninstall });
   });
 
-  app.post('/api/mcp/sync', async (c) => {
+  api.post('/mcp/sync', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2450,6 +2526,9 @@ export async function createServer(
     return c.json({ ok: true, sync });
   });
 
+  app.route(standaloneApiPrefix, api);
+  app.route(hostedApiPrefix, api);
+
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
       store,
@@ -2460,6 +2539,8 @@ export async function createServer(
       tracker,
     });
   });
+
+  registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
 
@@ -2601,6 +2682,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     watcher.closeAll();
+    await jobs.close();
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

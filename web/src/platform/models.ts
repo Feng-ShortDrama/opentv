@@ -1,0 +1,112 @@
+import type { ModelCatalog } from '@opendesignai/contracts';
+import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
+
+type ModelRef = Pick<ModelDescriptor, 'id' | 'providerId'>;
+type Defaults = UserSettingsConfig['defaultModels'];
+
+// The local id may itself contain a prefix (opendesign:, fal:, …). Keep it
+// intact for the OpenTV API. Only the catalog and picker use the composite id.
+export function modelKey(model: ModelRef): string {
+  return `${model.providerId}:${model.id}`;
+}
+
+// Settings v1 stores a single wire id per modality. Remember its provider
+// separately and ignore the pin if another client changes the wire id.
+const pins = new Map<ModelModality, ModelRef>();
+const storageKey = (kind: ModelModality) => `od.opentv.v1.defaultModel.${kind}`;
+
+export function rememberProvider(model: ModelDescriptor) {
+  const pin = { id: model.id, providerId: model.providerId };
+  pins.set(model.modality, pin);
+  try {
+    localStorage.setItem(storageKey(model.modality), JSON.stringify(pin));
+  } catch {
+    // Storage may be disabled. The current window still retains its choice.
+  }
+}
+
+export function pinnedKey(kind: ModelModality, id?: string): string | undefined {
+  if (!id) return;
+  let pin: ModelRef | null | undefined;
+  try {
+    pin = JSON.parse(localStorage.getItem(storageKey(kind)) ?? 'null');
+  } catch {
+    pin = pins.get(kind);
+  }
+  if (pin?.id === id && typeof pin.providerId === 'string' && pin.providerId) return modelKey(pin);
+}
+
+export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): ModelCatalog['defaults'] {
+  const defaults: Record<string, string> = {};
+  for (const kind of ['text', 'image', 'video', 'audio'] as const) {
+    const id = preferred?.[kind];
+    const key = pinnedKey(kind, id);
+    const candidates = models.filter((m) => m.modality === kind);
+    const matches = candidates.filter((m) => key ? modelKey(m) === key : m.id === id);
+    if (matches.length > 1 || (key && !matches.length)) continue;
+    const selected = matches[0] ?? candidates.find((m) => m.isDefault) ?? (!id ? candidates[0] : undefined);
+    if (selected) defaults[kind] = modelKey(selected);
+  }
+  return defaults;
+}
+
+export function selectTextModels(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn?: boolean,
+  preferred?: string,
+  selected?: string,
+  choice?: string,
+  options: { hostDefaults?: Record<string, string>; native?: boolean } = {},
+) {
+  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
+  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? text.find((m) => m.providerKind === 'opendesign-account');
+  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const pin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
+  const session = textModels.find((m) => m.id === selected);
+  const saved = textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred);
+  // A missing explicit provider must not silently switch a native request to
+  // another account. Unpinned presets retain the normal Link/Atlas fallback.
+  if (options.native !== false && !session && !choice && pin && !saved) {
+    return agentSelection(textModels, pin, preferred ?? '');
+  }
+  const model = session ?? saved ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+    ?? account ?? textModels[0];
+  return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
+}
+
+// The agent endpoint accepts only a wire id. Never dispatch an ambiguous
+// choice or replace a missing provider with another one after a refresh.
+export function agentSelection(models: ModelDescriptor[], choice: string | undefined, fallback: string) {
+  const textModels = models.filter((m) => m.modality === 'text');
+  const selected = choice
+    ? textModels.find((m) => modelKey(m) === choice)
+    : textModels.find((m) => m.id === fallback);
+  const selectedModelId = selected?.id ?? fallback;
+  const ambiguous = textModels.filter((m) => m.id === selectedModelId).length > 1;
+  return {
+    textModels,
+    selectedModelId,
+    selectedKey: choice ?? (selected ? modelKey(selected) : selectedModelId),
+    unavailable: selected?.available === false || ambiguous || Boolean(choice && !selected),
+  };
+}
+
+export function textModelOptions(models: ModelDescriptor[], surface: 'home' | 'agent') {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const m of models) {
+    if (ids.has(m.id)) duplicates.add(m.id);
+    if (names.has(m.displayName)) duplicates.add(m.displayName);
+    ids.add(m.id);
+    names.add(m.displayName);
+  }
+  return models.map((m) => {
+    const detail = surface === 'home' ? m.priceLabel : m.providerKind === 'opendesign-account' ? 'OpenDesign' : '';
+    const provider = duplicates.has(m.id) || duplicates.has(m.displayName) ? ` (${m.providerId})` : '';
+    return { value: modelKey(m), label: m.displayName + provider + (detail ? ` (${detail})` : '') };
+  });
+}

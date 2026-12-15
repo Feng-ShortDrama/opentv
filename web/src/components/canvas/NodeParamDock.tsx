@@ -1,3 +1,5 @@
+import { use } from 'react';
+import { PortalContainer } from '../../productRoot';
 import { compatibleMediaFallback } from '@shared/compatible-provider';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
@@ -64,6 +66,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
+import { modelKey } from '../../platform/models';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
@@ -253,7 +256,7 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
     >
       {children}
     </div>,
-    document.body,
+    use(PortalContainer) ?? document.body,
   );
 };
 
@@ -403,8 +406,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         : selectedModelId
       : node.data.model;
   const currentModel = useMemo(
-    () => models.find((m) => m.id === modelId),
-    [models, modelId],
+    () => models.find((m) => m.id === modelId &&
+      (modelId !== node.data.model || !node.data.providerId || m.providerId === node.data.providerId)),
+    [models, modelId, node.data.model, node.data.providerId],
   );
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
@@ -543,7 +547,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     isZh,
   ]);
 
-  const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -637,6 +641,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         patch.model = 'google/gemini-2.5-flash-tts';
         patch.audioTrackKind = 'voiceover';
       }
+    }
+    if (patch.model) {
+      patch.providerId = models.find((m) => m.id === patch.model)?.providerId;
     }
     updateNode(node.id, patch);
     setOpenPop(null);
@@ -1856,10 +1863,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       filteredModels.map((m: ModelDescriptor) => {
                         const available = isModelAvailable(m);
                         const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                        const active = available && m.id === modelId;
+                        const active = available && m === currentModel;
                         return (
                           <Button
-                            key={m.id}
+                            key={modelKey(m)}
                             type="button"
                             variant="plain"
                             disabled={!available}

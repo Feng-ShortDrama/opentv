@@ -54,6 +54,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const standalone = useAppStore(s => s.standalone);
+  const canLogin = useAppStore(s => s.canLogin);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -78,6 +80,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     setSigningIn(true);
     try {
       await loginOpenDesign();
+      if (!standalone) return;
       const latest = useAppStore.getState().accountStatus;
       if (latest?.error || !latest?.connectorInstalled) {
         pushToast(
@@ -319,6 +322,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       type="button"
                       variant="primary"
                       size="lg"
+                      disabled={!canLogin}
+                      title={canLogin ? undefined : isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
                       loading={signingIn}
                       icon={signingIn ? undefined : <LogIn size={14} aria-hidden="true" />}
                       onClick={() => void handleOpenDesignSignIn()}

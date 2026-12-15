@@ -31,7 +31,7 @@ import { summarizeAgentSession } from '@shared/agent-utils';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -100,7 +100,8 @@ export const AgentPanel: React.FC = () => {
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const currentModelId = activeSession?.modelId ?? defaultModelId;
+  const selection = useAgentTextModels(currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId);
+  const currentModelId = selection.selectedModelId || (activeSession?.modelId ?? defaultModelId);
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? 'auto';
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? 'auto';
@@ -262,7 +263,7 @@ export const AgentPanel: React.FC = () => {
     if (activeSession) return activeSession;
     return createSession(activeProjectId, {
       agentId: defaultAgentId,
-      modelId: defaultModelId,
+      modelId: currentModelId,
       reasoning: defaultReasoning,
       mode: 'auto',
     });
@@ -298,7 +299,7 @@ export const AgentPanel: React.FC = () => {
     },
   ) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || !activeProjectId) return;
+    if (!trimmed || !activeProjectId || !selection.canUseModel()) return;
     const sess = await ensureSession();
     if (!sess) return;
 

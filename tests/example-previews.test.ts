@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { Hono } from 'hono';
+import { registerExamplePreviews } from '../server/example-previews.ts';
+
+const prefix = '/api/opentv/examples';
+const ids = ['short-drama-neon-rain', 'comic-drama-cyber-changan'];
+
+test('mounted previews use only the four bundled files and support byte ranges', async () => {
+  const app = new Hono();
+  registerExamplePreviews(app);
+  for (const id of ids) {
+    const base = `${prefix}/${id}`;
+    const poster = await app.request(base + '/poster.png');
+    assert.equal(poster.status, 200);
+    assert.equal(poster.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await poster.arrayBuffer()), await readFile(path.join('examples', id, 'thumb-2.png')));
+
+    const url = base + '/preview.mp4';
+    const head = await app.request(url, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-type'), 'video/mp4');
+    assert.equal(head.headers.get('accept-ranges'), 'bytes');
+    const size = Number(head.headers.get('content-length'));
+    assert.ok(size > 1_000_000);
+    for (const [range, start, end] of [
+      ['0-15', 0, 15], ['-8', size - 8, size - 1], [`${size - 4}-`, size - 4, size - 1],
+    ] as const) {
+      const response = await app.request(url, { headers: { Range: 'bytes=' + range } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('content-range'), `bytes ${start}-${end}/${size}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.length, end - start + 1);
+      if (!start) assert.equal(bytes.toString('ascii', 4, 8), 'ftyp');
+    }
+    const pastEnd = await app.request(url, { headers: { Range: `bytes=${size}-` } });
+    assert.equal(pastEnd.status, 416);
+    assert.equal(pastEnd.headers.get('content-range'), `bytes */${size}`);
+    assert.equal((await app.request(url, { method: 'POST' })).status, 404);
+    assert.equal((await app.request(base + '/project.json')).status, 404);
+  }
+  for (const name of ['unknown', '..%2Fother', '%2e%2e%5Cother']) {
+    assert.equal((await app.request(`${prefix}/${name}/preview.mp4`)).status, 404);
+  }
+});
+
+test('a bundled preview cannot escape its directory through a link', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-preview-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'examples');
+  await mkdir(root);
+  await writeFile(path.join(dir, 'thumb-2.png'), 'outside');
+  await symlink(dir, path.join(root, ids[0]), 'junction');
+  const app = new Hono();
+  registerExamplePreviews(app, root);
+  assert.equal((await app.request(`${prefix}/${ids[0]}/poster.png`)).status, 404);
+});

@@ -4,7 +4,8 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AssetItem, AssetRef } from '@shared/types';
 import { api } from '../../api/client';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { planLabel, useAppStore, useI18n } from '../../store/useAppStore';
+import { ProjectDownload } from '../ProjectDownload';
 import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -29,7 +30,7 @@ export function ExportModal() {
   const project = useAppStore(s => s.getActiveProject());
   const canvas = useAppStore(s => s.getActiveCanvas());
   const projectAssets = useAppStore(s => s.projectAssets);
-  const accountStatus = useAppStore(s => s.accountStatus);
+  const plan = useAppStore(planLabel);
   const stitchCanvas = useAppStore(s => s.stitchCanvas);
   const sync = useAppStore(s => s.syncState);
   const close = useAppStore(s => s.closeModal);
@@ -47,7 +48,7 @@ export function ExportModal() {
     }
   });
   const showFirstExportUpgrade =
-    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(accountStatus?.plan);
+    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(plan);
   const dismissFirstExportUpgrade = () => {
     setUpgradeDismissed(true);
     try {
@@ -244,7 +245,7 @@ export function ExportModal() {
               <summary>{zh ? '项目包与历史文件' : 'Project archive and previous files'}</summary>
               <div className="otv-form-row">
                 <span>{zh ? '项目包包含全部素材和 Agent 会话记录' : 'Archive includes all media and agent conversations'}</span>
-                <a href={api.getExportProjectUrl(project.id)} download={`${project.name}.opentv.zip`}>{zh ? '下载 ZIP' : 'Download ZIP'}</a>
+                <ProjectDownload projectId={project.id} />
               </div>
               {[finished, originals].map((group, i) => group.length > 0 && (
                 <div key={i}>
