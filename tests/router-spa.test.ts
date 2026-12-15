@@ -383,13 +383,14 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.keyboard.type('QA CHANGED');
       await page.waitForSelector(retry);
       await expectPrompt(switchTab);
+      await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
       await expectPrompt(() => page.evaluate(() => location.reload()));
       await expectPrompt(() => page.close({ runBeforeUnload: true }));
       page.on('dialog', dialog => {
         prompts.push(dialog.type());
         void dialog.dismiss();
       });
-      assert.deepEqual(prompts, ['confirm', 'beforeunload', 'beforeunload']);
+      assert.deepEqual(prompts, ['confirm', 'confirm', 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
       offline = false;
       await page.click(retry);
@@ -400,7 +401,15 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await switchTab();
       await page.waitForSelector(input);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
-      assert.equal(prompts.length, 3);
+      // A healthy navigation must flush immediately, even before debounce.
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('final');
+      await switchTab();
+      await page.waitForSelector(input, { hidden: true });
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'final');
+      assert.equal(prompts.length, 4);
     } finally {
       await browser.close();
       await handle.close();

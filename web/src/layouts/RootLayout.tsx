@@ -10,7 +10,7 @@ import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
-import { useAppStore, type HomeTab } from '../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -141,7 +141,7 @@ export function RootLayout() {
       }
     });
 
-    const onHostMessage = (event: MessageEvent) => {
+    const onHostMessage = async (event: MessageEvent) => {
       const data = event.data as {
         type?: string;
         theme?: string;
@@ -160,6 +160,7 @@ export function RootLayout() {
         if (nextView === 'canvas') {
           void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
+          if (!await confirmCanvasLeave()) return;
           const state = useAppStore.getState();
           void createProject({
             name:

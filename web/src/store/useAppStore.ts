@@ -402,6 +402,27 @@ export function confirmCanvasLeave() {
   )).finally(() => { leaving = undefined; });
 }
 
+// A delayed event, job response or background GET must not roll the editor
+// back to a snapshot that predates a pending or just-acknowledged edit.
+function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDocument) {
+  const key = canvasKey(projectId, canvasId);
+  if (hasUnsavedChanges(key)) return;
+  const current = useAppStore.getState().canvases[key];
+  if (current && canvas.updatedAt < current.updatedAt) return;
+  useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+}
+
+function refreshRemoteCanvas(projectId: string, canvasId: string) {
+  const key = canvasKey(projectId, canvasId);
+  if (hasUnsavedChanges(key)) return;
+  const original = useAppStore.getState().canvases[key];
+  void api.getCanvas(projectId, canvasId).then(canvas => {
+    if (useAppStore.getState().canvases[key] === original) {
+      applyRemoteCanvas(projectId, canvasId, canvas);
+    }
+  }).catch(() => {});
+}
+
 let modelRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: (() => void) | undefined;
@@ -2186,12 +2207,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) {
         set((state) => ({
@@ -2257,12 +2273,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) {
         set((state) => ({
@@ -2303,12 +2314,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       void get().refreshProjectAssets(activeProjectId);
       get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
@@ -2343,12 +2349,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       } else if (res.node) {
         get().updateNode(nodeId, res.node.data, false);
       }
@@ -2378,12 +2379,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
       if (res.canvas && activeCanvasId) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       get().pushToast(
         get().locale === 'zh-CN'
@@ -3208,17 +3204,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
       if (targetCanvasId) {
-        void api
-          .getCanvas(projectId, targetCanvasId)
-          .then((c) => {
-            set((state) => ({
-              canvases: {
-                ...state.canvases,
-                [canvasKey(projectId, targetCanvasId)]: c,
-              },
-            }));
-          })
-          .catch(() => {});
+        refreshRemoteCanvas(projectId, targetCanvasId);
       }
       void get().refreshProjectAssets(projectId);
     } catch (err) {
@@ -3307,30 +3293,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'canvas:updated' && event.projectId && event.canvasId) {
-      const key = canvasKey(event.projectId, event.canvasId);
-      const original = state.canvases[key];
-      if (hasUnsavedChanges(key)) return;
-      const payloadCanvas = event.payload?.canvas as CanvasDocument | undefined;
-      if (payloadCanvas) {
-        if (original && payloadCanvas.updatedAt < original.updatedAt) return;
-        set((s) => ({
-          canvases: {
-            ...s.canvases,
-            [canvasKey(event.projectId!, event.canvasId!)]: payloadCanvas,
-          },
-          syncState: 'synced',
-        }));
+      const canvas = event.payload?.canvas as CanvasDocument | undefined;
+      if (canvas) {
+        applyRemoteCanvas(event.projectId, event.canvasId, canvas);
       } else if (state.activeProjectId === event.projectId && state.activeCanvasId === event.canvasId) {
-        void api
-          .getCanvas(event.projectId, event.canvasId)
-          .then((c) => {
-            if (hasUnsavedChanges(key) || get().canvases[key] !== original) return;
-            set((s) => ({
-              canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
-              syncState: 'synced',
-            }));
-          })
-          .catch(() => {});
+        refreshRemoteCanvas(event.projectId, event.canvasId);
       }
       return;
     }
@@ -3340,7 +3307,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (updatedNode) {
         const key = canvasKey(event.projectId, event.canvasId);
         const existing = state.canvases[key];
-        if (existing) {
+        if (existing && !hasUnsavedChanges(key)) {
           set((s) => ({
             canvases: {
               ...s.canvases,
@@ -3367,14 +3334,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
       if (job.status === 'completed' || job.status === 'error') {
         if (event.projectId && event.canvasId) {
-          void api
-            .getCanvas(event.projectId, event.canvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
-              }));
-            })
-            .catch(() => {});
+          refreshRemoteCanvas(event.projectId, event.canvasId);
         }
         if (event.projectId) {
           void state.refreshProjectAssets(event.projectId);
@@ -3430,17 +3390,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           (state.activeProjectId === event.projectId ? state.activeCanvasId : undefined) ??
           state.projects.find((p) => p.id === event.projectId)?.activeCanvasId;
         if (sessCanvasId) {
-          void api
-            .getCanvas(event.projectId, sessCanvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: {
-                  ...s.canvases,
-                  [canvasKey(event.projectId!, sessCanvasId)]: c,
-                },
-              }));
-            })
-            .catch(() => {});
+          refreshRemoteCanvas(event.projectId, sessCanvasId);
         }
         void state.refreshProjectAssets(event.projectId);
       }
@@ -3485,17 +3435,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
           state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
         if (sessCanvasId) {
-          void api
-            .getCanvas(incoming.projectId, sessCanvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: {
-                  ...s.canvases,
-                  [canvasKey(incoming.projectId, sessCanvasId)]: c,
-                },
-              }));
-            })
-            .catch(() => {});
+          refreshRemoteCanvas(incoming.projectId, sessCanvasId);
         }
         void state.refreshProjectAssets(incoming.projectId);
       }
