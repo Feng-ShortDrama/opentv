@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: harness-advice-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   harness-advice:
     runs-on: ubuntu-24.04
@@ -40,7 +44,19 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! node_modules/.bin/od-harness verify --ci --base "$BASE" --format json; then
+          set -o pipefail
+          report="$RUNNER_TEMP/harness-advice.json"
+          if ! node_modules/.bin/od-harness verify --ci --base "$BASE" --format json | tee "$report"; then
             echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
+            jq -er '
+              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
+              .diagnostics | select(length > 0)
+              | map({rule: (.rule // .kind // "unknown"), file: (.file | select(length > 0) // "(repository)")})
+              | (group_by(.rule, .file) | sort_by(-length)) as $groups
+              | "### Harness advice (\(length) findings)\n",
+                "| Rule | File | Count |", "| --- | --- | ---: |",
+                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
+                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
+            ' "$report" >> "$GITHUB_STEP_SUMMARY" || echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY"
           fi
           exit 0
