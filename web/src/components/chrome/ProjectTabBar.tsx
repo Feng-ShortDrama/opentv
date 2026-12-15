@@ -126,19 +126,7 @@ export function ProjectTabBar() {
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
         >
           {homeTab ? (
-            <>
-              <span className="otv-wordmark">OpenTV</span>
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="md"
-                disabled={busy}
-                onClick={() => void handleQuickNew()}
-                aria-label={t.app.newProject}
-                icon={<Plus size={18} aria-hidden="true" />}
-                data-testid="new-canvas-card"
-              />
-            </>
+            <span className="otv-wordmark">OpenTV</span>
           ) : (
             <IconButton
               type="button"

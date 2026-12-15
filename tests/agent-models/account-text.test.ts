@@ -16,7 +16,7 @@ import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
-import { clearOpenDesignCaches } from '../../server/providers/opendesign.ts';
+import { clearOpenDesignCaches, getAccountBalanceUsd } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
 import { WorkflowExecutor } from '../../server/workflows/executor.ts';
 
@@ -134,6 +134,28 @@ async function fixture(t: TestContext) {
   const runtime = new AgentRuntime({ projectStore: store, providers });
   return { home, apiUrl, state, providers, runtime, signIn, configureAtlas, project, canvas, store };
 }
+
+test('sidebar uses available cloud credits and treats unavailable billing separately from zero', async t => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { home, signIn } = await fixture(t);
+  const bin = path.join(home, 'vela');
+  await writeFile(bin, `#!/bin/sh
+[ "$*" = "billing summary --format json" ] || exit 1
+[ "$AMR_HOME" = "$HOME/.amr" ] || exit 1
+printf '%s' "$TEST_SUMMARY"
+`, { mode: 0o700 });
+  process.env.OPENTV_VELA_BIN = bin;
+  process.env.TEST_SUMMARY = JSON.stringify({ totalAvailableCreditsUsd: '12.3456', totalConsumedUsd: '987' });
+  assert.equal(await getAccountBalanceUsd(), null);
+  await signIn();
+  assert.equal(await getAccountBalanceUsd(), 12.3456);
+  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":"0"}';
+  assert.equal(await getAccountBalanceUsd(), 0);
+  for (const invalid of ['{}', 'not JSON', '{"totalAvailableCreditsUsd":""}', '{"totalAvailableCreditsUsd":null}']) {
+    process.env.TEST_SUMMARY = invalid;
+    assert.equal(await getAccountBalanceUsd(), null);
+  }
+});
 
 test('native turns stream Link text and execute fragmented tool calls after sign-in', async t => {
   const { state, runtime, providers, project, signIn } = await fixture(t);
@@ -514,14 +536,8 @@ test('model picker keeps search visible and restores the selected model in a lon
   page.on('request', request => new URL(request.url()).origin === new URL(url).origin
     ? request.continue() : request.abort());
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  const create = '.otv-row1-start [data-testid="new-canvas-card"]';
-  await page.waitForSelector(create + ':enabled');
-  await page.hover(create);
-  await page.waitForSelector('[role="tooltip"]:popover-open');
-  assert.match(await page.$eval('[role="tooltip"]', el => el.textContent!), /^(新建项目|New Project)$/);
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('[role="tooltip"]', { hidden: true });
-
+  await page.waitForSelector('[data-testid="home-composer-input"]');
+  assert.equal(await page.$('.otv-row1-start button'), null);
   await page.hover('[data-testid="home-composer-launch"]:disabled');
   await page.waitForSelector('[role="tooltip"]:popover-open');
   assert.match(await page.$eval('[role="tooltip"]', el => el.textContent!), /立即创作|Start Creating/);
@@ -580,7 +596,9 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector(popup, { hidden: true });
   assert.ok(await page.$('[data-testid="home-model"][data-value="opendesign:example-59"]'));
 
-  await page.click(create);
+  await page.click('[data-testid="nav-projects"]');
+  await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');
+  await page.click('[data-testid="projects-new-btn"]');
   await page.waitForSelector('.react-flow__viewport');
   await page.waitForSelector('.otv-agent-header .lucide-cpu');
   await page.click('.otv-agent-header .lucide-cpu');

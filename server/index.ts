@@ -104,7 +104,7 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { getCachedAccountUserId } from './providers/opendesign.ts';
+import { getAccountBalanceUsd, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -1739,6 +1739,11 @@ export async function createServer(
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
+  });
+
+  app.get('/api/account/balance', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ availableUsd: await getAccountBalanceUsd() });
   });
 
   app.post('/api/account/login', async (c) => {
