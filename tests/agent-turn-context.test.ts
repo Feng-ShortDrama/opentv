@@ -156,6 +156,23 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     });
   }
 
+  await t.test('known decisions in a legacy session survive multiple new sends', async () => {
+    const session = await agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId: 'test' });
+    const createdAt = session.createdAt;
+    session.messages = [
+      { id: 'unknown', role: 'user', content: '确认 角色：陌生人', createdAt },
+      { id: 'last', role: 'user', content: '视频只用 AtlasCloud。', createdAt },
+      { id: 'answer', role: 'assistant', content: 'ok', createdAt },
+    ];
+    await writeFile(path.join(project.rootDir, 'sessions', session.id + '.json'), JSON.stringify(session));
+    for (const content of ['继续', '下一镜']) {
+      await agentRuntime.sendMessage(project.id, session.id, { content });
+      const text = messages.at(-1)!.content!;
+      assert.match(text, /videoProvider.*atlascloud.*last/);
+      assert.doesNotMatch(text, /陌生人/);
+    }
+  });
+
   await t.test('a fresh CLI does not inherit another host or canvas history', async () => {
     const session = await agentRuntime.createSession(project.id, { modelId: 'test' });
     await agentRuntime.sendMessage(project.id, session.id, { content: 'Private native turn' });

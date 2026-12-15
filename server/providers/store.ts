@@ -44,6 +44,7 @@ import { MissingProviderCredentialsError } from './errors.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
+  detectLocalVideoEngine,
   generateLocalImage,
   generateLocalVideo,
   listLocalVideoModels,
@@ -406,6 +407,18 @@ async function saveOutputIfRequested(
 function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
   const agentId = defaultAgentId(agent?.agentId);
   return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
+}
+
+// Known incompatibilities are preflight failures. Marking a request as dispatched
+// before these checks would leave the node waiting for a job that never existed.
+function checkProviderSupport(provider: ProviderConfig, modality: ModelModality) {
+  const unsupported = provider.kind === 'local-video'
+    ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
+    : provider.kind === 'openai-compatible' && modality === 'video';
+  if (unsupported) throw new Error(`Provider "${provider.id}" does not support ${modality} generation.`);
+  if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
+    throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
+  }
 }
 
 export class ProviderService {
@@ -863,9 +876,18 @@ export class ProviderService {
     requireProvider = false,
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
+    const rawId = modelIdOrAlias?.trim() || '';
+    const resolvedId = rawId ? resolveModelAlias(rawId) : DEFAULT_MODEL_BY_MODALITY[fallbackModality];
+
+    // local/ is an explicit route even without a separate GUI provider choice.
+    const localOnly = resolvedId.startsWith('local/');
     // A confirmed billing choice is stronger than a stale provider hint on an old node.
     // Constrain discovery as well as dispatch, including explicit model prefix routes.
-    const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId));
+    const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
+      && (!localOnly || p.kind === 'local-video'));
+    if (localOnly && !enabled.length) {
+      throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
+    }
     if (requireProvider && !enabled.length) {
       throw new MissingProviderCredentialsError(`Required provider "${explicitProviderId}" is unavailable. No fallback is authorized.`);
     }
@@ -886,9 +908,6 @@ export class ProviderService {
       return undefined;
     };
 
-    const rawId = modelIdOrAlias?.trim() || '';
-    const resolvedId = rawId ? resolveModelAlias(rawId) : DEFAULT_MODEL_BY_MODALITY[fallbackModality];
-
     // Old canvases can pin both an AtlasCloud preset and its unconfigured provider.
     // Resolve account text lazily so BYOK turns never wait on Link or media discovery.
     const text = fallbackModality === 'text';
@@ -899,15 +918,16 @@ export class ProviderService {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
     if (requireProvider && pinned) {
+      checkProviderSupport(pinned, fallbackModality);
       const prefixKind = resolvedId.startsWith('opendesign:') ? 'opendesign-account'
         : resolvedId.startsWith('fal:') ? 'fal'
         : resolvedId.startsWith('wavespeed:') ? 'wavespeed'
-        : resolvedId.startsWith('local/') ? 'local-video' : undefined;
+        : undefined;
       if (needsKey(pinned) || (prefixKind && prefixKind !== pinned.kind)) {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
       }
     }
-    if (pinned && needsKey(pinned)) explicitProviderId = undefined;
+    if ((pinned && needsKey(pinned)) || (localOnly && !pinned)) explicitProviderId = undefined;
     const candidates = enabled.filter((p) =>
       (!explicitProviderId || p.id === explicitProviderId) &&
       !needsKey(p) &&
@@ -931,6 +951,15 @@ export class ProviderService {
         const provider = pickProvider(exact.providerId, exact.providerKind);
         if (provider && !needsKey(provider)) return { model: exact, provider };
       }
+    }
+
+    if (requireProvider && pinned?.kind === 'local-video') {
+      if (!rawId) {
+        const preferred = fallbackModality === 'video' ? pinned.defaultVideoModel : pinned.defaultImageModel;
+        const model = allModels.find(m => m.id === preferred && isModelAvailable(m)) ?? allModels.find(isModelAvailable);
+        if (model) return { model, provider: pinned };
+      }
+      throw new Error(`Model "${resolvedId}" is not available for ${fallbackModality} on "${pinned.id}". Select a local model.`);
     }
 
     // Explicit provider prefix routing (e.g. `fal:...`, `wavespeed:...`, `opendesign:...`).
@@ -1033,7 +1062,7 @@ export class ProviderService {
       }
     }
 
-    if (resolvedId.startsWith('local/')) {
+    if (localOnly) {
       const provider = pickProvider('local-minimax-h3', 'local-video');
       if (provider) {
         return {
@@ -1216,6 +1245,7 @@ export class ProviderService {
       }
     }
     const { model, provider } = resolved;
+    checkProviderSupport(provider, 'text');
     await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
@@ -1281,6 +1311,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(
       req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
     );
+    checkProviderSupport(provider, 'image');
     await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
@@ -1423,6 +1454,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(
       req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
     );
+    checkProviderSupport(provider, 'video');
     await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
@@ -1564,6 +1596,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(
       req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
     );
+    checkProviderSupport(provider, 'audio');
     await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {

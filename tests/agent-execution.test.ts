@@ -200,3 +200,53 @@ test('limited permissions do not let a director create a graph outside the selec
   assert.equal(result.canvas.nodes.length, 4);
   assert.equal(result.node.data.scriptShots?.length, 1);
 });
+
+test('disabled local models never fall through to a cloud catalog or generation', async t => {
+  const { root } = await setup(t);
+  const config = path.join(root, 'config.json');
+  await writeFile(config, JSON.stringify({ providers: [
+    { id: 'local-minimax-h3', kind: 'local-video', enabled: false },
+    { id: 'opendesign-account', kind: 'opendesign-account', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'local-test' },
+  ] }));
+  const service = new ProviderService(config);
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
+  await assert.rejects(service.resolveModel('local/minimax-h3-fl2va', 'video'), /local/i);
+  await assert.rejects(service.resolveModel('local/minimax-h3-image', 'image', 'atlascloud'), /local/i);
+  assert.equal(requests, 0);
+});
+
+test('unsupported local and compatible routes fail before dispatch without locking the node for later requests', async t => {
+  const { root, ids, store, executor, providers, calls } = await setup(t);
+  const config = path.join(root, 'config.json');
+  await writeFile(config, JSON.stringify({ providers: [
+    { id: 'local-minimax-h3', kind: 'local-video', enabled: true, notes: 'engine=h3c' },
+    { id: 'compatible', kind: 'openai-compatible', enabled: true, baseUrl: 'http://localhost:1' },
+  ] }));
+  const service = new ProviderService(config);
+  const restricted = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
+  const local = 'local-minimax-h3';
+  providers.generateAudio = providers.generateVideo = async () => {
+    calls.push('test');
+    return { outputs: [], model: 'mock' };
+  };
+  for (const [type, model, requiredProviderId] of [
+    ['audio', 'voice', local], ['image', 'local/minimax-h3-image', local],
+    ['video', 'clip', 'compatible'], ['video', 'alibaba/happywan/image-to-video', local],
+  ] as const) {
+    const id = 'test-' + type + '-' + requiredProviderId;
+    await store.addNode(...ids, { id, type, data: { prompt: 'test', model } });
+    await assert.rejects(restricted.runNode(...ids, id, { requiredProviderId }), /does not support|not available|incompatible/i);
+    // The next attempt must reach an available adapter, even with the same node ID.
+    const result = await executor.runNode(...ids, id, { guarded: true });
+    assert.equal(result.job.status, 'completed');
+  }
+  assert.equal(calls.length, 4);
+  assert.equal(requests, 0);
+  const route = await service.resolveModel('local/h3', 'video', local, undefined, true);
+  assert.equal(route.provider.id, local);
+  assert.equal(route.model.id, 'local/minimax-h3-fl2va');
+});

@@ -109,10 +109,11 @@ test('MCP checks scope, mode, selected target, paid route and replay independent
   ] as const) assert.equal((await mcp(guard, name, args)).isError, true);
   assert.equal(server.executor.listJobs().length, 0);
   const nodeRun = t.mock.method(server.executor, 'runNode');
-  const result = await mcp(turn, 'run_node', { nodeId: 'two', idempotencyKey: 'host-1' });
+  const result = await mcp(turn, 'run_node', { nodeId: 'two', idempotencyKey: 'host-1', requiredProviderId: 'fal' });
   assert.ok(!result.isError, JSON.stringify(result.structuredContent));
   const options = nodeRun.mock.calls[0].arguments[3];
   assert.equal(options?.requiredProviderIds?.video, 'atlascloud');
+  assert.equal(options?.requiredProviderId, undefined);
   assert.equal(options?.expectedRevision, canvas.revision);
   assert.deepEqual(options?.authorizedNodeIds, ['two']);
   assert.equal(options?.idempotencyKey, turn.taskId + ':two');
@@ -121,6 +122,16 @@ test('MCP checks scope, mode, selected target, paid route and replay independent
   await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
   const stale = await mcp(turn, 'update_node', { nodeId: 'two', prompt: 'overwrite' });
   assert.equal(stale.structuredContent?.code, 'CANVAS_REVISION_CONFLICT');
+});
+
+test('standalone MCP forwards the required source for individual and batch execution', async t => {
+  const { server, mcp } = await fixture(t);
+  const one = t.mock.method(server.executor, 'runNode');
+  const batch = t.mock.method(server.executor, 'runWorkflow');
+  assert.ok(!(await mcp(undefined, 'run_node', { nodeId: 'one', requiredProviderId: 'fal' })).isError);
+  assert.equal(one.mock.calls[0].arguments[3]?.requiredProviderId, 'fal');
+  assert.ok(!(await mcp(undefined, 'run_workflow', { nodeIds: ['two'], requiredProviderId: 'atlascloud' })).isError);
+  assert.equal(batch.mock.calls[0].arguments[2]?.requiredProviderId, 'atlascloud');
 });
 
 test('a new project can run all its newly created nodes by ID and an explicit full run stays available', async t => {

@@ -1043,6 +1043,10 @@ export class AgentRuntime {
       projectId, session.canvasId, input.content, input.mentions, input.attachments, canvas,
     );
     const chosenModel = input.explicitSettings?.modelId;
+    const switchedModel = native ? undefined : await readSwitchedAgentModel(agentId);
+    if (chosenModel && chosenModel !== 'default' && switchedModel && switchedModel !== chosenModel) {
+      throw new AgentSettingsConflict('本机 Agent 已切换到其他模型，请核对模型选择后再发送。');
+    }
     if (native && chosenModel && chosenModel !== 'default' && resolved.textModelOverride
       && chosenModel !== resolved.textModelOverride) {
       throw new AgentSettingsConflict('本轮 @ 引用和菜单指定的文本模型不同，请统一后发送。');
@@ -1088,7 +1092,7 @@ export class AgentRuntime {
         url.searchParams.set('turn', key);
         this.activeTurns.set(key, guard);
         try {
-          await this.runLocalCliTurn(session, assistantMsg, resolved, turn, url.href, input.signal);
+          await this.runLocalCliTurn(session, assistantMsg, resolved, turn, url.href, switchedModel, input.signal);
         } finally {
           this.activeTurns.delete(key);
         }
@@ -1809,6 +1813,7 @@ export class AgentRuntime {
     resolved: ResolvedMentions,
     turn: string,
     mcpUrl: string,
+    switchedModel: string | undefined,
     signal?: AbortSignal,
   ): Promise<void> {
     const { project } = resolved;
@@ -1830,7 +1835,6 @@ export class AgentRuntime {
         : session.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
     ].join('\n');
 
-    const switchedModel = await readSwitchedAgentModel(session.agentId);
     const models = agentInfo?.models;
     if (switchedModel) {
       session.modelId = assistantMsg.modelId = switchedModel;
@@ -1927,6 +1931,9 @@ export class AgentRuntime {
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 
+      // A single MCP generation can already outlast the old 10-minute turn
+      // limit. Give it the full tool window and reset on host progress.
+      const idleSeconds = DEFAULT_MCP_TOOL_TIMEOUT_SEC + 60;
       const timeout = setTimeout(() => {
         try {
           child.kill('SIGTERM');
@@ -1935,9 +1942,9 @@ export class AgentRuntime {
         }
         if (!settled) {
           settled = true;
-          reject(new Error(`Local agent "${session.agentId}" timed out after 10 minutes`));
+          reject(new Error(`Local agent "${session.agentId}" reported no progress for ${idleSeconds}s. Check job status before retrying.`));
         }
-      }, 10 * 60_000);
+      }, idleSeconds * 1000);
       timeout.unref();
 
       const processLine = (line: string) => {
@@ -2041,6 +2048,7 @@ export class AgentRuntime {
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (chunk: string) => {
+        if (!settled) timeout.refresh();
         buffer += chunk;
         // One-shot stdout is the final answer, including JSON, indentation and newlines.
         if (session.agentId === 'hermes') return;
