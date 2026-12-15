@@ -960,7 +960,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         {/* Top Bar: Sculta Preset + Build 3D + Lighting Cycle + Full Sculta Studio */}
         <div className="otv-stage3d-row nodrag nopan nowheel">
           <SelectDropdown
-            size="sm"
+            size="xs"
             style={{ flex: '1 1 0', minWidth: 0 }}
             value={selectedPresetId}
             ariaLabel={isZh ? '选择 Sculta 3D 场景白模预设' : 'Select Sculta 3D preset'}
@@ -974,7 +974,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <Button
             type="button"
             variant="primary"
-            size="sm"
+            size="xs"
             disabled={building || !project}
             icon={
               building ? (
@@ -992,7 +992,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             icon={<Sun size={12} aria-hidden="true" />}
             onClick={handleCycleLighting}
             title={
@@ -1007,7 +1007,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <IconButton
             type="button"
             variant="secondary"
-            size="sm"
+            size="xs"
             onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
             title={isZh ? '打开 Sculta 3D 代码工作室编辑模型' : 'Open Sculta 3D Code Studio'}
             aria-label={isZh ? '打开 Sculta 3D 工作室' : 'Open Sculta Studio'}
@@ -1469,7 +1469,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <div className="otv-stage3d-section nodrag nopan nowheel">
             <div className="otv-stage3d-row" style={{ justifyContent: 'space-between', gap: 'var(--od-space-6)' }}>
               <SelectDropdown
-                size="sm"
+                size="xs"
                 style={{ flex: 1, minWidth: 0 }}
                 value={startCamera?.id ?? ''}
                 ariaLabel={isZh ? '选择运镜起点机位 A' : 'Start camera A'}
@@ -1478,7 +1478,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               />
               <span style={{ color: 'var(--otv-text-3)', fontSize: 'var(--od-text-xs)' }}>→</span>
               <SelectDropdown
-                size="sm"
+                size="xs"
                 style={{ flex: 1, minWidth: 0 }}
                 value={endCamera?.id ?? ''}
                 ariaLabel={isZh ? '选择运镜终点机位 B' : 'End camera B'}

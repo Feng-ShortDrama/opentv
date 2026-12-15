@@ -105,7 +105,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
-        size="md"
+        size="xs"
         title={isZh ? '选择模式 (V)' : 'Select Mode (V)'}
         aria-label={isZh ? '选择模式' : 'Select Mode'}
         icon={<MousePointer2 size={14} aria-hidden="true" />}
@@ -114,7 +114,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant={canvasToolMode === 'pan' ? 'primary' : 'ghost'}
-        size="md"
+        size="xs"
         title={isZh ? '抓手平移 (H / Space)' : 'Pan Mode (H / Space)'}
         aria-label={isZh ? '抓手平移' : 'Pan Mode'}
         icon={<Hand size={14} aria-hidden="true" />}
@@ -137,7 +137,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             <IconButton
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               title={
                 isZh
                   ? '画布交互模式（触控板 / 鼠标）'
@@ -210,7 +210,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               title={viewMode === 'storyboard' ? (isZh ? '故事板视图' : 'Storyboard View') : isZh ? '节点画布视图' : 'Node Canvas View'}
               aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
             >
@@ -222,7 +222,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               <span className="otv-bar-view-label">
                 {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
               </span>
-              <ChevronDown size={12} aria-hidden="true" />
+              <ChevronDown size={12} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -271,7 +271,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="xs"
         title={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         aria-label={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         icon={<LayoutGrid size={14} aria-hidden="true" />}
@@ -281,7 +281,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="xs"
         title={isZh ? '适应画布视图' : 'Fit View'}
         aria-label={isZh ? '适应画布视图' : 'Fit View'}
         icon={<Maximize2 size={14} aria-hidden="true" />}
@@ -291,7 +291,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant={minimapVisible ? 'primary' : 'ghost'}
-        size="md"
+        size="xs"
         title={isZh ? '小地图导航' : 'Toggle MiniMap'}
         aria-label={isZh ? '小地图导航' : 'Toggle MiniMap'}
         icon={<MapIcon size={14} aria-hidden="true" />}
@@ -311,9 +311,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="md">
+            <Button type="button" variant="ghost" size="xs">
               <span>{zoomPercent}%</span>
-              <ChevronDown size={11} aria-hidden="true" />
+              <ChevronDown size={11} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -390,7 +390,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             <Button
               type="button"
               variant="secondary"
-              size="md"
+              size="xs"
               className="otv-badge-stale"
               icon={<RefreshCw size={12} aria-hidden="true" />}
               onClick={() => void runStaleNodes()}
@@ -402,7 +402,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           <Button
             type="button"
             variant="primary"
-            size="md"
+            size="xs"
             disabled={isWorkflowRunning}
             icon={
               isWorkflowRunning ? (

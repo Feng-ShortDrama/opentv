@@ -325,7 +325,7 @@ export function SettingsCenter() {
                   <Button
                     type="button"
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     loading={accountBusy}
                     icon={accountBusy ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                     onClick={async () => {
@@ -340,7 +340,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       disabled={accountBusy}
                       icon={<LogOut size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
@@ -351,7 +351,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="primary"
-                      size="lg"
+                      size="sm"
                       loading={accountBusy}
                       data-testid="opendesign-login"
                       icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
@@ -380,7 +380,7 @@ export function SettingsCenter() {
                   area="settings_account"
                   element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   testId="settings-opendesign-go-link"
                   icon={<ArrowUpRight size={13} aria-hidden="true" />}
                 >
@@ -408,7 +408,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('providers')}
                 >
                   <span>{isZh ? '前往配置' : 'Open providers'}</span>
@@ -451,7 +451,7 @@ export function SettingsCenter() {
                   <Button
                     type="button"
                     variant="primary"
-                    size="lg"
+                    size="sm"
                     onClick={() => openModal('pricing', undefined, 'settings_usage_pricing')}
                   >
                     <span>{isZh ? '查看会员方案' : 'View plans'}</span>
@@ -462,7 +462,7 @@ export function SettingsCenter() {
                     area="settings_usage"
                     element="manage_subscription"
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     testId="settings-subscription-plans-link"
                     icon={<ArrowUpRight size={13} aria-hidden="true" />}
                   >
@@ -483,7 +483,7 @@ export function SettingsCenter() {
                       area="settings_usage"
                       element="open_recharge"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       testId="settings-subscription-recharge-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
@@ -560,7 +560,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('local')}
                 >
                   <span>{isZh ? '管理 Agent' : 'Manage Agents'}</span>
@@ -576,7 +576,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
                   value={
@@ -620,7 +620,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('providers')}
                 >
                   <span>{isZh ? '浏览全部模型' : 'Browse providers'}</span>
@@ -645,7 +645,7 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-desc">{isZh ? row.descZh : row.descEn}</div>
                     </div>
                     <SelectDropdown
-                      size="lg"
+                      size="sm"
                       placement="bottom-end"
                       style={{ minWidth: 200, maxWidth: 260 }}
                       value={currentVal}
@@ -727,7 +727,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={copiedId === 'endpoint' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
                 >
@@ -744,7 +744,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={copiedId === 'stdio' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
                 >
@@ -766,7 +766,7 @@ export function SettingsCenter() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       icon={copiedId === selectedClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                       onClick={() => copyText(selectedClient.configText, selectedClient.id)}
                     >
@@ -849,7 +849,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={locale}
@@ -874,7 +874,7 @@ export function SettingsCenter() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSettingsSection('local')}
                 >
                   <span>{isZh ? '配置连接' : 'Set up connection'}</span>
@@ -897,7 +897,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={userSettings.followUpBehavior ?? 'steer'}
@@ -957,7 +957,7 @@ export function SettingsCenter() {
                   </div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={defaultAspectRatio}
@@ -979,7 +979,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '默认分辨率' : 'Default resolution'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={defaultResolution}
@@ -998,7 +998,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '画布交互设备' : 'Canvas input device'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={canvasInputMode}
@@ -1017,7 +1017,7 @@ export function SettingsCenter() {
                   <div className="otv-sc-row-label">{isZh ? '画布滚动条' : 'Canvas scrollbars'}</div>
                 </div>
                 <SelectDropdown
-                  size="lg"
+                  size="sm"
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={canvasScrollbarMode}
@@ -1228,7 +1228,7 @@ export function SettingsCenter() {
                   href={api.getDiagnosticsExportUrl()}
                   download="opentv-diagnostics.zip"
                   data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.lg)}
+                  className={buttonClasses('secondary', buttonSizes.sm)}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
@@ -1260,7 +1260,7 @@ export function SettingsCenter() {
                     <div className="otv-sc-card-pad" style={{ paddingTop: 0 }}>
                       <Alert
                         variant="warning"
-                        className="w-full"
+                        className="w-full rounded-xl"
                         description={
                           isZh
                             ? '请安装 FFmpeg 并重启应用以启用成片合成；当前仍可正常创建和编辑画布项目。'
@@ -1332,7 +1332,7 @@ export function SettingsCenter() {
                   href={api.getDiagnosticsExportUrl()}
                   download="opentv-diagnostics.zip"
                   data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.lg)}
+                  className={buttonClasses('secondary', buttonSizes.sm)}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
@@ -1408,7 +1408,7 @@ export function SettingsCenter() {
         <Button
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           style={{ alignSelf: 'flex-start' }}
           icon={<ArrowLeft size={14} aria-hidden="true" />}
           data-testid="settings-go-back"

@@ -106,7 +106,7 @@ export const AddNodeDrawer: React.FC = () => {
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="xs"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
           icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
