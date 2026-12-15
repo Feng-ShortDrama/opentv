@@ -1,5 +1,6 @@
+import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
-import { access, chmod, copyFile, mkdir, rm } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -41,3 +42,5 @@ const target = '.stage/connector/' + (process.platform === 'win32' ? 'vela.exe' 
 await mkdir('.stage/connector');
 await copyFile(vela, target);
 await chmod(target, 0o755);
+
+await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
