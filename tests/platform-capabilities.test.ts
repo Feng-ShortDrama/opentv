@@ -261,6 +261,7 @@ test('standalone account changes discard the previous cloud catalog even when th
   assert.equal(state.billing.plan, 'go');
   assert.deepEqual(state.models, [byok]);
   assert.equal(state.modelsLoaded, false);
+  assert.equal(state.modelsStatus, 'error');
   assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
 });
 

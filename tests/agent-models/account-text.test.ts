@@ -1415,6 +1415,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });
   page.setDefaultTimeout(12_000);
+  page.on('dialog', dialog => { void dialog.accept().catch(() => undefined); });
   await isolateAccountPicker(page, url);
   const capture = async (name: string) => {
     if (screenshots) {
@@ -1456,6 +1457,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
   assert.notEqual(videos[0].data.model, videos[1].data.model);
+  const keyframe = ab.canvas.nodes.find((n: { type: string }) => n.type === 'image');
+  assert.ok(keyframe);
   await open(ab.project.id, ab.canvas.id);
   const blocked = '[data-testid="blocked-nodes"] button';
   const banner = '[data-testid="dock-model-unavailable-banner"]';
@@ -1463,14 +1466,35 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.click(blocked);
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
-  const response = await run();
+  // OPEND-7183: confirmed unavailable node disables the dock run CTA and hides misleading pricing.
+  const blockedBtn = await page.$eval('[data-testid="dock-run-btn"]', el => ({
+    disabled: (el as HTMLButtonElement).disabled,
+    text: el.textContent?.trim() ?? '',
+  }));
+  assert.equal(blockedBtn.disabled, true);
+  assert.doesNotMatch(blockedBtn.text, /\$/);
+  // Server-side guard still rejects direct /run calls with no_account_model_for_modality.
+  const response = await page.evaluate(async ({ projectId, canvasId, nodeId }) => {
+    const start = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (start.status !== 202) throw new Error(`Expected 202, got ${start.status}`);
+    const { jobId, job } = await start.json();
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(job.projectId)}`);
+      const snapshot = await res.json();
+      if (['completed', 'error', 'cancelled'].includes(snapshot.job.status)) return snapshot;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Timed out waiting for node job');
+  }, { projectId: ab.project.id, canvasId: ab.canvas.id, nodeId: keyframe.id });
   assert.equal(response.job.status, 'error');
   const error = response.result;
   assert.equal(error.status, 400);
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
   assert.equal(error.billing, undefined);
-  await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
   await capture('7080-keyframe');
   await page.focus(banner + ' button:first-child');
   await page.keyboard.press('Enter');

@@ -38,6 +38,7 @@ import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
+  findDownstreamNodeIds,
   getDefaultNodeDimensions,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
@@ -78,7 +79,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { useMissingAccountModel } from './useMissingAccountModel';
+import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -317,6 +318,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -409,6 +411,28 @@ const CanvasInner: React.FC = () => {
   );
 
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+
+  const workflowDisabledReasonFor = useCallback(
+    (targetIds?: string[]): string | undefined => {
+      const targets = targetIds?.length
+        ? canvasNodes.filter((n) => targetIds.includes(n.id))
+        : canvasNodes;
+      for (const target of targets) {
+        const availability = evaluateNodeAvailability(target);
+        if (!availability.ready) return availability.reason;
+      }
+      return undefined;
+    },
+    [canvasNodes, evaluateNodeAvailability],
+  );
+  const staleRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
+    [canvasNodes, workflowDisabledReasonFor],
+  );
+  const selectedRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(selectedNodeIds),
+    [selectedNodeIds, workflowDisabledReasonFor],
+  );
 
   const rfNodes: Node<CanvasNodeData>[] = useMemo(
     () =>
@@ -1520,10 +1544,7 @@ const CanvasInner: React.FC = () => {
     const maxPanUp = nodeTopY - topClearance;
     if (maxPanUp < 16) return;
     const panUp = Math.min(overlapBelow, maxPanUp);
-    void reactFlow.setViewport(
-      { x: vp.x, y: Math.round(vp.y - panUp), zoom: vp.zoom },
-      { duration: 200 },
-    );
+    void reactFlow.setViewport({ x: vp.x, y: Math.round(vp.y - panUp), zoom: vp.zoom });
   }, [singleSelectedNode, reactFlow, stageSize.h, stageSize.w]);
 
   // Position NodeParamDock cleanly below the selected node using its real measured height,
@@ -1722,6 +1743,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
+              runStaleDisabledReason: staleRunDisabledReason,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -1731,6 +1753,8 @@ const CanvasInner: React.FC = () => {
             const canvasNode = nodesById.get(node.id);
             setSpawnPicker(null);
             setQuickConnect(null);
+            const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
+            const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
             setContextMenu({
               kind: 'node',
               screenX: e.clientX - rect.left,
@@ -1738,6 +1762,8 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
+              runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
+              runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}
           onEdgeContextMenu={(e, edge) => {
@@ -1849,6 +1875,7 @@ const CanvasInner: React.FC = () => {
           <MultiSelectBar
             selectedCount={selectedNodeIds.length}
             isZh={isZh}
+            runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
             onRunSelected={() => void runWorkflow(selectedNodeIds)}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}

@@ -70,7 +70,7 @@ import {
   readRuntimeState,
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
-import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
@@ -1359,7 +1359,7 @@ esac
         '-y',
         '-f', 'lavfi',
         '-i', 'color=c=#203050:s=1280x720:d=1.2:r=24',
-        '-c:v', 'libx264',
+        ...await videoEncoderArgs(ffmpeg, 1280, 720, 24),
         '-pix_fmt', 'yuv420p',
         clipPath,
       ]);
@@ -2001,8 +2001,7 @@ esac
         'lavfi',
         '-i',
         'sine=frequency=440:duration=1.2',
-        '-c:v',
-        'libx264',
+        ...await videoEncoderArgs(ffmpeg, 320, 180, 24),
         '-pix_fmt',
         'yuv420p',
         '-c:a',

@@ -28,6 +28,7 @@ import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
 import type { CanvasInputMode } from '@/utils/canvasInput';
+import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 
 interface CanvasBottomBarProps {
   zoomPercent: number;
@@ -57,6 +58,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
+  const evaluateAvailability = useNodeAvailabilityEvaluator();
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -76,7 +78,24 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
-  const staleCount = canvas ? getStaleNodeIds(canvas.nodes).length : 0;
+  const staleIds = canvas ? getStaleNodeIds(canvas.nodes) : [];
+  const staleCount = staleIds.length;
+  const workflowDisabledReason = (() => {
+    for (const node of canvas?.nodes ?? []) {
+      const availability = evaluateAvailability(node);
+      if (!availability.ready) return availability.reason;
+    }
+    return undefined;
+  })();
+  const staleDisabledReason = (() => {
+    for (const id of staleIds) {
+      const node = canvas?.nodes.find((item) => item.id === id);
+      if (!node) continue;
+      const availability = evaluateAvailability(node);
+      if (!availability.ready) return availability.reason;
+    }
+    return undefined;
+  })();
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
@@ -415,8 +434,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               size="xs"
               className="otv-badge-stale"
               icon={<RefreshCw size={12} aria-hidden="true" />}
+              disabled={Boolean(staleDisabledReason)}
               onClick={() => void runStaleNodes()}
-              title={isZh ? '仅重新运行上游已变更的节点' : 'Refresh outdated downstream nodes'}
+              title={staleDisabledReason ?? (isZh ? '仅重新运行上游已变更的节点' : 'Refresh outdated downstream nodes')}
             >
               <span>{isZh ? `更新 (${staleCount})` : `Refresh (${staleCount})`}</span>
             </Button>
@@ -426,7 +446,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="secondary"
             size="xs"
             className="otv-bar-run-btn"
-            disabled={isWorkflowRunning}
+            disabled={isWorkflowRunning || Boolean(workflowDisabledReason)}
             icon={
               isWorkflowRunning ? (
                 <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
@@ -435,7 +455,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               )
             }
             onClick={() => void runWorkflow()}
-            title={isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow'}
+            title={workflowDisabledReason ?? (isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow')}
           >
             <span className="otv-bar-run-label">
               {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行全部' : 'Run All'}

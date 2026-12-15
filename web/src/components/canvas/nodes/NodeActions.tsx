@@ -7,10 +7,11 @@ interface NodeActionsProps {
   id: string;
   busy: boolean;
   hovered: boolean;
+  runDisabledReason?: string;
   onPreview?: () => void;
 }
 
-export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) {
+export function NodeActions({ id, busy, hovered, runDisabledReason, onPreview }: NodeActionsProps) {
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const run = useAppStore(s => s.runNode);
   const branch = useAppStore(s => s.branchNode);
@@ -50,7 +51,13 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
 
   const actions = [
     ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: Maximize2, click: onPreview }] : []),
-    { label: zh ? '运行此节点' : 'Run node', icon: Play, click: () => run(id), disabled: busy },
+    {
+      label: zh ? '运行此节点' : 'Run node',
+      title: runDisabledReason || (zh ? '运行此节点' : 'Run node'),
+      icon: Play,
+      click: () => run(id),
+      disabled: busy || Boolean(runDisabledReason),
+    },
     { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: GitBranch, click: () => branch(id) },
     { label: zh ? '复制节点' : 'Duplicate', icon: Copy, click: () => duplicate(id) },
     { label: zh ? '删除节点' : 'Delete', icon: Trash2, click: () => remove(id) },
@@ -68,9 +75,9 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
       onClick={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
     >
-      {actions.map(({ label, icon: Icon, click, disabled }) => (
+      {actions.map(({ label, title, icon: Icon, click, disabled }) => (
         <IconButton key={label} type="button" size="xs" variant="ghost"
-          title={label} aria-label={label} icon={<Icon size={15} aria-hidden="true" />}
+          title={title ?? label} aria-label={label} icon={<Icon size={15} aria-hidden="true" />}
           disabled={disabled} onClick={() => void click()} />
       ))}
     </NodeToolbar>

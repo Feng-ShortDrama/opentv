@@ -17,6 +17,7 @@ import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
+import { useNodeModelAvailability } from '../useMissingAccountModel';
 import { NodeActions } from './NodeActions';
 
 interface NodeFrameProps {
@@ -69,6 +70,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
   const isStale = data.status === 'completed' && data.stale === true;
+  const nodeSnapshot = useMemo(
+    () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
+    [id, nodeType, data],
+  );
+  const modelAvailability = useNodeModelAvailability(nodeSnapshot);
+  const runDisabledReason = !modelAvailability.ready ? modelAvailability.reason : undefined;
 
   const inputPorts = useMemo(
     () => getNodeInputPorts(nodeType, data.mode),
@@ -191,15 +198,19 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               type="button"
               variant="plain"
               className="otv-badge otv-badge-stale otv-node-stale-pill nodrag"
+              disabled={Boolean(runDisabledReason)}
               title={
-                data.staleReason
-                  ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
-                  : isZh
-                    ? '上游已变更，点击刷新此节点'
-                    : 'Upstream changed, click to refresh'
+                runDisabledReason
+                  ? runDisabledReason
+                  : data.staleReason
+                    ? `${data.staleReason}（${isZh ? '点击重新生成' : 'Click to refresh'}）`
+                    : isZh
+                      ? '上游已变更，点击刷新此节点'
+                      : 'Upstream changed, click to refresh'
               }
               onClick={(e) => {
                 e.stopPropagation();
+                if (runDisabledReason) return;
                 void runNode(id);
               }}
             >
@@ -212,7 +223,13 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {!isMultiSelect && (hovered || active) && (
-        <NodeActions id={id} hovered={hovered} busy={isRunning || isUploading} onPreview={onPreview} />
+        <NodeActions
+          id={id}
+          hovered={hovered}
+          busy={isRunning || isUploading}
+          runDisabledReason={runDisabledReason}
+          onPreview={onPreview}
+        />
       )}
 
       {inputPorts.map((port, idx) => {

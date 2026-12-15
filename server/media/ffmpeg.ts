@@ -985,44 +985,42 @@ export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
   inputExt = '.webm',
 ): Promise<Buffer | null> {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) return null;
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
+  let tmpDir: string | undefined;
   try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg) throw new Error('FFmpeg unavailable');
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
     const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
     const inPath = path.join(tmpDir, `input${safeExt}`);
     const outPath = path.join(tmpDir, 'output.mp4');
     await writeFile(inPath, inputBuffer);
+    // Keep FFmpeg-only installs working. Dimensions are a bitrate hint for
+    // OpenH264; the filter uses the actual frame after automatic rotation.
+    const source = await probeMedia(inPath).catch(() => null);
+    const width = Math.max(1280, source?.width || 0);
+    const height = source?.width && source.height ? Math.ceil(width * source.height / source.width) : 720;
+    const encoder = await videoEncoderArgs(ffmpeg, width, height, 24);
     await execFileAsync(
       ffmpeg,
       [
-        '-y',
-        '-i',
-        inPath,
+        '-y', '-abort_on', 'empty_output', '-i', inPath,
         '-vf',
         "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
-        '-c:v',
-        'libx264',
-        '-profile:v',
-        'high',
-        '-crf',
-        '20',
-        '-preset',
-        'fast',
-        '-movflags',
-        '+faststart',
-        '-an',
-        outPath,
+        ...encoder,
+        '-movflags', '+faststart', '-an', outPath,
       ],
       { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
     );
-    const info = await stat(outPath);
-    if (!info.isFile() || info.size <= 0) return null;
-    return await readFile(outPath);
-  } catch {
+    const output = await readFile(outPath);
+    if (!output.length) throw new Error('Empty MP4');
+    return output;
+  } catch (error) {
+    // Avoid logging FFmpeg stderr, which can include paths and media metadata.
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+    console.warn(`MP4 conversion failed (code ${code}). Keeping the original upload.`);
     return null;
   } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

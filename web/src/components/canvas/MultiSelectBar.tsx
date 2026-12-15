@@ -17,6 +17,7 @@ import type { AlignMode } from '@shared/canvas-graph';
 export interface MultiSelectBarProps {
   selectedCount: number;
   isZh: boolean;
+  runDisabledReason?: string;
   onAlign: (mode: AlignMode) => void;
   onRunSelected: () => void;
   onDuplicateSelected: () => void;
@@ -27,6 +28,7 @@ export interface MultiSelectBarProps {
 export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
   selectedCount,
   isZh,
+  runDisabledReason,
   onAlign,
   onRunSelected,
   onDuplicateSelected,
@@ -101,8 +103,9 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         variant="primary"
         size="xs"
         icon={<Play size={12} aria-hidden="true" />}
+        disabled={Boolean(runDisabledReason)}
         onClick={onRunSelected}
-        title={isZh ? '按顺序批量运行所选节点' : 'Run selected nodes in order'}
+        title={runDisabledReason ?? (isZh ? '按顺序批量运行所选节点' : 'Run selected nodes in order')}
       >
         <span>{isZh ? '批量运行' : 'Run Selected'}</span>
       </Button>
