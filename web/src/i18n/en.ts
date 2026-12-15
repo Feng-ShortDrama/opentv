@@ -47,8 +47,12 @@ export const en = {
     importLocalTitle: 'Import Local Files',
     importLocalDesc: 'Link a local folder, script, media assets, or import a .opentv.zip bundle',
     composerTitle: 'Launch your Short Drama / Motion Comic with one prompt',
+    composerAgentBadge: 'AI Agent',
+    composerAgentHint: 'Describe an idea or pick a starter — plans shots & builds your canvas',
     composerPlaceholder: 'Describe your short drama, motion comic, or video sequence (e.g. 9:16 neon rain detective drama with 3 shots + voiceover)...',
-    composerLaunch: 'Start Creating',
+    composerLaunch: 'Send to Agent',
+    composerScrollLeft: 'Scroll examples left',
+    composerScrollRight: 'Scroll examples right',
     recentProjects: 'Recent Projects',
     searchProjects: 'Search project name or folder...',
     allProjects: 'All Projects',
@@ -57,10 +61,26 @@ export const en = {
     linkFolder: 'Link Local Folder',
     importZip: 'Import Bundle (.opentv.zip)',
     quickPills: {
-      shortDrama: '9:16 Urban Short Drama',
-      comicDrama: 'Cyber Guofeng Motion Comic',
-      lowCostVideo: '1/10-Cost H3 / HappyWan Demo',
-      linkLocal: 'Link Local Asset Folder',
+      shortDrama: {
+        label: '9:16 Urban Mystery Drama',
+        prompt: 'Create a 9:16 neon rain urban mystery short drama with 3 shots, generate keyframes and video clips, add voiceover, and stitch the final cut.',
+      },
+      comicDrama: {
+        label: 'Cyber Guofeng Comic',
+        prompt: 'Build a Cyber Guofeng motion comic set in Chang\'an: design a hero character sheet first, then generate 3 illustrated panels, animate them into clips, and stitch the episode.',
+      },
+      lowCostVideo: {
+        label: '1/10-Cost Model Demo',
+        prompt: 'Generate two 5-second cinematic rain-night shots with 1/10-cost MiniMax H3 and HappyWan models, then stitch them into a side-by-side comparison reel.',
+      },
+      productPromo: {
+        label: '15s Product Promo',
+        prompt: 'Produce a 15-second vertical espresso machine promo with 3 shots (macro extraction, steam lighting, lifestyle tabletop), calm voiceover, and final edit.',
+      },
+      xianxiaOpening: {
+        label: 'Xianxia Opening Scene',
+        prompt: 'Plan Episode 1 opening of a Xianxia fantasy drama: cloud-sea pavilion sunrise, sword cultivator entrance, and spirit beast close-up, with script, character sheet, and 4 storyboard shots.',
+      },
     },
   },
   workspace: {
@@ -87,15 +107,15 @@ export const en = {
     runAll: 'Run Workflow',
   },
   usage: {
-    title: 'Usage & 1/10-Cost Analytics',
-    subtitle: 'Aggregated spend and generation counts across all local projects compared against Seedance 2.5 baseline.',
+    title: 'Credits & Cost',
+    subtitle: 'Track live spend across local projects and savings unlocked by 1/10-cost routing.',
     totalSpend: 'Total Spend',
     totalGenerations: 'Total Generations',
-    seedanceBaseline: 'Seedance 2.5 Baseline',
+    seedanceBaseline: 'Flagship Baseline',
     totalSavings: 'Total Savings',
     byProject: 'Spend by Project',
     byModality: 'By Modality',
-    byModel: 'Top Models Used',
+    byModel: 'Spend by Model',
     noData: 'No generation usage recorded yet. Run any node to see live cost metrics.',
   },
   assets: {
@@ -161,7 +181,7 @@ export const en = {
     languageLabel: 'Display Language',
   },
   modals: {
-    pricingTitle: 'Model Economics & Membership Plans',
+    pricingTitle: 'Membership & Plans',
     exportTitle: 'Export & Package Project',
     shortcutsTitle: 'Canvas Keyboard Shortcuts',
     helpTitle: 'OpenTV Guide',

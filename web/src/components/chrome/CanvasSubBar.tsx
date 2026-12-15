@@ -28,6 +28,9 @@ export function CanvasSubBar() {
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
+  const agentTasks = useAppStore((s) => s.agentTasks);
+  const openAgentTask = useAppStore((s) => s.openAgentTask);
+  const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
@@ -71,6 +74,8 @@ export function CanvasSubBar() {
 
   const canvases = project.canvases ?? [];
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+  const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
+  const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
@@ -274,14 +279,14 @@ export function CanvasSubBar() {
         <div ref={jobsMenuRef} style={{ position: 'relative' }}>
           <button
             type="button"
-            className={`otv-badge ${activeJobs.length > 0 ? 'otv-badge-accent' : ''}`}
+            className={`otv-badge ${totalRunningCount > 0 ? 'otv-badge-accent' : ''}`}
             style={{ cursor: 'pointer', height: 28, padding: '0 10px' }}
             onClick={() => setOpenMenu((m) => (m === 'jobs' ? null : 'jobs'))}
           >
             <Activity size={12} />
             <span>
-              {activeJobs.length > 0
-                ? `${activeJobs.length} ${t.workspace.runningJobs}`
+              {totalRunningCount > 0
+                ? `${totalRunningCount} ${t.workspace.runningJobs}`
                 : locale === 'zh-CN'
                   ? '任务队列'
                   : 'Jobs'}
@@ -295,19 +300,89 @@ export function CanvasSubBar() {
                 position: 'absolute',
                 top: 36,
                 right: 0,
-                width: 300,
-                maxHeight: 280,
+                width: 320,
+                maxHeight: 340,
                 overflowY: 'auto',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
               }}
             >
+              {agentTasks.length > 0 && (
+                <>
+                  <div style={{ fontWeight: 600, fontSize: 12, padding: '2px 4px' }}>
+                    {locale === 'zh-CN' ? 'Agent 任务' : 'Agent Tasks'}
+                  </div>
+                  {agentTasks.slice(0, 5).map((task) => (
+                    <div
+                      key={`${task.projectId}:${task.id}`}
+                      style={{
+                        padding: '7px 9px',
+                        borderRadius: 'var(--otv-radius-sm)',
+                        background: 'var(--otv-surface-2)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          border: 0,
+                          background: 'transparent',
+                          color: 'inherit',
+                          textAlign: 'left',
+                          padding: 0,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                        }}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          void openAgentTask(task.projectId, task.id);
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 12,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {task.title}
+                        </span>
+                        <span className="otv-muted" style={{ fontSize: 11 }}>
+                          {task.projectName ? `${task.projectName} · ` : ''}
+                          {task.agentId} · {task.state}
+                        </span>
+                      </button>
+                      {task.state === 'running' && (
+                        <button
+                          type="button"
+                          className="otv-icon-btn"
+                          style={{ width: 22, height: 22, flexShrink: 0 }}
+                          onClick={() => void stopAgentSession(task.projectId, task.id)}
+                          title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+
               <div style={{ fontWeight: 600, fontSize: 12, padding: '2px 4px' }}>
-                {locale === 'zh-CN' ? '近期任务队列' : 'Recent Jobs'}
+                {locale === 'zh-CN' ? '生成与渲染队列' : 'Render Jobs'}
               </div>
               {jobs.length === 0 ? (
-                <div className="otv-subtle" style={{ padding: '8px 4px', fontSize: 12 }}>
+                <div className="otv-subtle" style={{ padding: '6px 4px', fontSize: 12 }}>
                   {t.app.empty}
                 </div>
               ) : (

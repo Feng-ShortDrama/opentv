@@ -19,7 +19,7 @@
   /* Text hierarchy */
   --otv-text-1: #f5f5f5;
   --otv-text-2: #a3a3a3;
-  --otv-text-3: #6b6b6b;
+  --otv-text-3: #8a8a93;
   --otv-text-inverse: #0a0a0a;
   --otv-text-on-accent: #ffffff;
 
@@ -35,19 +35,46 @@
   --otv-accent: #4f7cff;
   --otv-accent-hover: #648dff;
   --otv-accent-soft: #1a2234;
+  --otv-accent-soft-hover: #222e47;
   --otv-accent-text: #93b4ff;
   --otv-cyan: #38bdf8;
   --otv-cyan-soft: #102430;
-  --otv-gold: #f0b429;
-  --otv-gold-soft: #292112;
+  --otv-gold: #e5c388;
+  --otv-gold-soft: #252016;
+  --otv-gold-soft-hover: #322a1c;
+
+  /* Luxury Membership (Obsidian & Champagne Gold) */
+  --otv-member-ink: #e8cda0;
+  --otv-member-ink-muted: #b59d76;
+  --otv-member-surface: linear-gradient(135deg, #1b1814 0%, #151412 58%, #1e1a13 100%);
+  --otv-member-surface-flat: #191713;
+  --otv-member-pill-bg: #272118;
+  --otv-member-pill-border: #3d3323;
+  --otv-member-border: #3a3021;
+  --otv-member-border-strong: #5c4b31;
+  --otv-member-cta-bg: linear-gradient(180deg, #f1d9af 0%, #d8b57d 100%);
+  --otv-member-cta-hover: linear-gradient(180deg, #f7e3c0 0%, #e2c18c 100%);
+  --otv-member-cta-text: #14110b;
+  --otv-pass-bg: linear-gradient(135deg, #1c1914 0%, #121110 56%, #231d14 100%);
+  --otv-pass-border: #3d3323;
+  --otv-pass-text: #f7f0e4;
+  --otv-pass-muted: #b5aa98;
+  --otv-pass-gold: #e8cda0;
+  --otv-pass-divider: #2f281f;
+  --otv-viz-1: #e5c388;
+  --otv-viz-2: #a1a1aa;
+  --otv-viz-3: #68707d;
+  --otv-viz-4: #3f3f46;
 
   /* Semantic Status */
   --otv-success: #22c55e;
   --otv-success-soft: #102418;
+  --otv-success-soft-hover: #163322;
   --otv-warning: #f59e0b;
   --otv-warning-soft: #2a200f;
   --otv-danger: #ef4444;
   --otv-danger-soft: #2a1416;
+  --otv-danger-soft-hover: #3b1a1d;
 
   /* Borders, Edges, Focus & Scrollbars */
   --otv-border: #2a2a2a;
@@ -61,10 +88,19 @@
 
   /* Gradients */
   --otv-grad-agent: linear-gradient(135deg, #38bdf8 0%, #4f7cff 100%);
-  --otv-grad-banner: linear-gradient(90deg, #27278a 0%, #3b2fa8 100%);
-  --otv-banner-text: #ffffff;
-  --otv-banner-cta-bg: #ffffff;
-  --otv-banner-cta-text: #111111;
+  --otv-grad-banner: linear-gradient(100deg, #1a1712 0%, #151412 58%, #1e1a13 100%);
+  --otv-banner-border: #382f21;
+  --otv-banner-text: #f5efe4;
+  --otv-banner-text-muted: #b8ad9a;
+  --otv-banner-accent: #e8cda0;
+  --otv-banner-cta-bg: #f3e4c8;
+  --otv-banner-cta-hover: #faefd9;
+  --otv-banner-cta-text: #14110b;
+  --otv-banner-close-bg: transparent;
+  --otv-banner-close-hover: #2a241b;
+  --otv-banner-badge-bg: #292318;
+  --otv-banner-badge-border: #463a27;
+  --otv-banner-badge-text: #e8cda0;
   --otv-grad-promo: linear-gradient(135deg, #1b1b22 0%, #161616 100%);
 
   /* Shadows */
@@ -121,7 +157,7 @@
   /* Text hierarchy */
   --otv-text-1: #111111;
   --otv-text-2: #52525b;
-  --otv-text-3: #8e8e98;
+  --otv-text-3: #6e6e78;
   --otv-text-inverse: #ffffff;
   --otv-text-on-accent: #ffffff;
 
@@ -137,19 +173,46 @@
   --otv-accent: #2563eb;
   --otv-accent-hover: #1d4ed8;
   --otv-accent-soft: #e8f0fe;
+  --otv-accent-soft-hover: #d8e5fd;
   --otv-accent-text: #1d4ed8;
   --otv-cyan: #0284c7;
   --otv-cyan-soft: #e0f2fe;
-  --otv-gold: #b45309;
-  --otv-gold-soft: #fef3c7;
+  --otv-gold: #8a6427;
+  --otv-gold-soft: #f5eedf;
+  --otv-gold-soft-hover: #ece1ca;
+
+  /* Luxury Membership (Obsidian & Champagne Gold) */
+  --otv-member-ink: #8a6427;
+  --otv-member-ink-muted: #9a7945;
+  --otv-member-surface: linear-gradient(135deg, #fcfaf5 0%, #ffffff 58%, #f6efe0 100%);
+  --otv-member-surface-flat: #faf6ee;
+  --otv-member-pill-bg: #f4ecdc;
+  --otv-member-pill-border: #e3d4b7;
+  --otv-member-border: #e4d7be;
+  --otv-member-border-strong: #c8b083;
+  --otv-member-cta-bg: #151412;
+  --otv-member-cta-hover: #282520;
+  --otv-member-cta-text: #f5e6c8;
+  --otv-pass-bg: linear-gradient(135deg, #1e1b16 0%, #131210 56%, #272117 100%);
+  --otv-pass-border: #3a3122;
+  --otv-pass-text: #f7f0e4;
+  --otv-pass-muted: #b8ad9b;
+  --otv-pass-gold: #e8cda0;
+  --otv-pass-divider: #302920;
+  --otv-viz-1: #18181b;
+  --otv-viz-2: #a87f3d;
+  --otv-viz-3: #8c96a6;
+  --otv-viz-4: #d4d4d8;
 
   /* Semantic Status */
   --otv-success: #16a34a;
   --otv-success-soft: #e6f7ec;
+  --otv-success-soft-hover: #d1f0dc;
   --otv-warning: #d97706;
   --otv-warning-soft: #fef3e2;
   --otv-danger: #dc2626;
   --otv-danger-soft: #fde8e8;
+  --otv-danger-soft-hover: #fbd5d5;
 
   /* Borders, Edges, Focus & Scrollbars */
   --otv-border: #e4e4e7;
@@ -163,10 +226,19 @@
 
   /* Gradients */
   --otv-grad-agent: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
-  --otv-grad-banner: linear-gradient(90deg, #27278a 0%, #3b2fa8 100%);
-  --otv-banner-text: #ffffff;
-  --otv-banner-cta-bg: #ffffff;
-  --otv-banner-cta-text: #111111;
+  --otv-grad-banner: linear-gradient(100deg, #faf6ee 0%, #ffffff 58%, #f6efe0 100%);
+  --otv-banner-border: #e5d8bf;
+  --otv-banner-text: #151412;
+  --otv-banner-text-muted: #665c4d;
+  --otv-banner-accent: #8a6427;
+  --otv-banner-cta-bg: #151412;
+  --otv-banner-cta-hover: #292620;
+  --otv-banner-cta-text: #f5e6c8;
+  --otv-banner-close-bg: transparent;
+  --otv-banner-close-hover: #ede4d3;
+  --otv-banner-badge-bg: #f2e8d4;
+  --otv-banner-badge-border: #dfd0b2;
+  --otv-banner-badge-text: #845e22;
   --otv-grad-promo: linear-gradient(135deg, #f5f5f7 0%, #ffffff 100%);
 
   /* Shadows */

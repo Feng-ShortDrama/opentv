@@ -311,6 +311,7 @@
 
 .otv-sc-btn--primary:hover:not(:disabled) {
   background: var(--otv-cta-hover);
+  color: var(--otv-cta-text);
 }
 
 .otv-sc-btn--ghost {
@@ -331,7 +332,8 @@
 }
 
 .otv-sc-btn--danger:hover:not(:disabled) {
-  opacity: 0.9;
+  background: var(--otv-danger-soft-hover);
+  color: var(--otv-danger);
 }
 
 .otv-sc-btn--icon {
@@ -805,6 +807,11 @@
   background: var(--otv-success-soft);
   color: var(--otv-success);
   font-weight: 600;
+}
+
+.otv-sc-default-btn[data-default='true']:hover {
+  background: var(--otv-success-soft-hover);
+  color: var(--otv-success);
 }
 
 /* ==================== FORM GRID (PROVIDER / AGENT CONFIG) ==================== */

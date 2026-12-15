@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
+  ChevronsUpDown,
   Coins,
   FolderKanban,
   Gem,
@@ -27,6 +28,7 @@ import { UsageView } from './UsageView';
 
 export function HomeShell() {
   const t = useI18n();
+  const locale = useAppStore((s) => s.locale);
   const homeTab = useAppStore((s) => s.homeTab);
   const setHomeTab = useAppStore((s) => s.setHomeTab);
   const theme = useAppStore((s) => s.theme);
@@ -61,7 +63,7 @@ export function HomeShell() {
   return (
     <div className="otv-home-shell" data-testid="home-shell">
       <aside className="otv-home-sidebar">
-        <div className="otv-nav-group">
+        <div className="otv-sidebar-scroll">
           {mainNav.map((item) => {
             const Icon = item.icon;
             return (
@@ -98,7 +100,7 @@ export function HomeShell() {
           })}
         </div>
 
-        <div ref={userMenuRef} className="otv-nav-group" style={{ position: 'relative' }}>
+        <div className="otv-sidebar-footer">
           <button
             type="button"
             className={`otv-nav-item ${homeTab === 'usage' ? 'active' : ''}`}
@@ -106,102 +108,133 @@ export function HomeShell() {
             onClick={() => setHomeTab('usage')}
             data-testid="nav-usage"
           >
-            <Coins size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} />
+            <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </button>
 
           <button
             type="button"
-            className="otv-nav-item"
+            className="otv-nav-item otv-nav-item--member"
             onClick={() => openModal('pricing')}
           >
-            <Gem size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} />
-            <span>{t.app.memberCenter}</span>
+            <span className="otv-nav-item--member-left">
+              <Gem size={15} strokeWidth={1.7} />
+              <span>{t.app.memberCenter}</span>
+            </span>
+            <span className="otv-member-micro-pill">
+              {accountStatus?.signedIn ? 'PRO' : '1/10'}
+            </span>
           </button>
 
           <div className="otv-divider" style={{ margin: '6px 0' }} />
 
-          <button
-            type="button"
-            className="otv-nav-item"
-            style={{ height: 42 }}
-            onClick={() => setShowUserMenu((v) => !v)}
-            data-testid="sidebar-user-btn"
-          >
-            <span className="otv-avatar">{avatarInitial}</span>
-            <div style={{ minWidth: 0, textAlign: 'left' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {accountStatus?.signedIn
-                  ? accountStatus.displayName || accountStatus.email
-                  : t.app.byokMode}
-              </div>
-              <div className="otv-subtle" style={{ fontSize: 11 }}>
-                {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
-              </div>
-            </div>
-          </button>
-
-          {showUserMenu && (
-            <div
-              className="otv-popover"
-              style={{
-                position: 'absolute',
-                bottom: 48,
-                left: 0,
-                width: 220,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
+          <div ref={userMenuRef} className="otv-user-menu-anchor">
+            <button
+              type="button"
+              className="otv-nav-item otv-user-trigger"
+              onClick={() => setShowUserMenu((v) => !v)}
+              aria-expanded={showUserMenu}
+              data-testid="sidebar-user-btn"
             >
-              <button
-                type="button"
-                className="otv-nav-item"
-                onClick={() => {
-                  toggleTheme();
-                }}
-              >
-                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-                <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
-              </button>
-              <button
-                type="button"
-                className="otv-nav-item"
-                onClick={() => {
-                  setShowUserMenu(false);
-                  openModal('settings', 'models');
-                }}
-              >
-                <Settings size={14} />
-                <span>{t.app.settings}</span>
-              </button>
-              {accountStatus?.signedIn ? (
+              <span className={`otv-avatar ${accountStatus?.signedIn ? 'otv-avatar--member' : ''}`}>
+                {avatarInitial}
+              </span>
+              <div style={{ minWidth: 0, flex: '1 1 auto', textAlign: 'left' }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--otv-text-1)' }}>
+                  {accountStatus?.signedIn
+                    ? accountStatus.displayName || accountStatus.email
+                    : locale === 'zh-CN'
+                      ? '本地创作版'
+                      : 'Local Studio'}
+                </div>
+                <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '自配密钥模式' : 'Local Keys'}
+                </div>
+              </div>
+              <ChevronsUpDown size={13} className="otv-subtle" style={{ flexShrink: 0 }} />
+            </button>
+
+            {showUserMenu && (
+              <div className="otv-popover otv-user-menu-popover" data-testid="sidebar-user-menu">
+                <div className="otv-user-menu-header">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {accountStatus?.signedIn
+                        ? accountStatus.displayName || accountStatus.email
+                        : locale === 'zh-CN'
+                          ? '本地创作版'
+                          : 'Local Studio'}
+                    </div>
+                    <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '开源免费 · 自配密钥' : 'Free · Own Keys'}
+                    </div>
+                  </div>
+                  <span className="otv-member-micro-pill">
+                    {accountStatus?.signedIn ? 'Cloud' : 'Free'}
+                  </span>
+                </div>
+                <div className="otv-divider" style={{ margin: '2px 0 4px' }} />
+                <button
+                  type="button"
+                  className="otv-nav-item"
+                  onClick={() => {
+                    toggleTheme();
+                  }}
+                >
+                  {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+                  <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
+                </button>
                 <button
                   type="button"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
-                    void logoutOpenDesign();
+                    openModal('pricing');
                   }}
                 >
-                  <LogOut size={14} />
-                  <span>{t.app.signOut}</span>
+                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} />
+                  <span>{t.app.memberCenter}</span>
                 </button>
-              ) : (
                 <button
                   type="button"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
-                    void loginOpenDesign();
+                    openModal('settings', 'models');
                   }}
                 >
-                  <LogIn size={14} />
-                  <span>{t.app.signIn}</span>
+                  <Settings size={14} />
+                  <span>{t.app.settings}</span>
                 </button>
-              )}
-            </div>
-          )}
+                <div className="otv-divider" style={{ margin: '4px 0' }} />
+                {accountStatus?.signedIn ? (
+                  <button
+                    type="button"
+                    className="otv-nav-item"
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      void logoutOpenDesign();
+                    }}
+                  >
+                    <LogOut size={14} />
+                    <span>{t.app.signOut}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="otv-nav-item"
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      void loginOpenDesign();
+                    }}
+                  >
+                    <LogIn size={14} />
+                    <span>{t.app.signIn}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 

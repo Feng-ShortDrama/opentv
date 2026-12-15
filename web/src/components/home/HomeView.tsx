@@ -1,17 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
+  ArrowUpLeft,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   Clapperboard,
   Clock,
   FolderOpen,
+  Gem,
+  Loader2,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { AgentModelPicker } from '../agent/AgentModelPicker';
+import { useReadTaskResults } from '../agent/useReadTaskResults';
+import '../agent/agent-panel.css';
 
 export function HomeView() {
   const t = useI18n();
@@ -19,7 +28,9 @@ export function HomeView() {
   const projects = useAppStore((s) => s.projects);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const models = useAppStore((s) => s.models);
-  const localAgents = useAppStore((s) => s.localAgents);
+  const userSettings = useAppStore((s) => s.userSettings);
+  const agentTasks = useAppStore((s) => s.agentTasks);
+  const openAgentTask = useAppStore((s) => s.openAgentTask);
   const announcementDismissed = useAppStore((s) => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const createProject = useAppStore((s) => s.createProject);
@@ -32,20 +43,83 @@ export function HomeView() {
 
   const textModels = models.filter((m) => m.modality === 'text');
   const [prompt, setPrompt] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
+  const [selectedKind, setSelectedKind] = useState<'short-drama' | 'comic-drama' | 'video'>('short-drama');
+  const [selectedAgentId, setSelectedAgentId] = useState(() => {
+    const id = userSettings.defaultAgent?.agentId;
+    return !id || id === 'builtin' || id === 'native' ? 'opentv-native' : id;
+  });
   const [selectedModelId, setSelectedModelId] = useState(
-    textModels[0]?.id ?? 'deepseek-ai/deepseek-v4.1-flash',
+    () => userSettings.defaultAgent?.modelId || textModels[0]?.id || 'deepseek-ai/deepseek-v4.1-flash',
+  );
+  const [selectedReasoning, setSelectedReasoning] = useState<string | undefined>(
+    () => userSettings.defaultAgent?.reasoning,
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [creating, setCreating] = useState(false);
+  const { isUnread } = useReadTaskResults();
 
   useEffect(() => {
-    if (textModels.length > 0 && !textModels.some((m) => m.id === selectedModelId)) {
+    if (
+      selectedAgentId === 'opentv-native' &&
+      textModels.length > 0 &&
+      !textModels.some((m) => m.id === selectedModelId)
+    ) {
       setSelectedModelId(textModels[0].id);
     }
-  }, [textModels, selectedModelId]);
+  }, [selectedAgentId, textModels, selectedModelId]);
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const pillTrackRef = useRef<HTMLDivElement | null>(null);
+  const [railScroll, setRailScroll] = useState({
+    hasOverflow: false,
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
+
+  const updateRailScroll = useCallback(() => {
+    const el = pillTrackRef.current;
+    if (!el) return;
+    const hasOverflow = el.scrollWidth - el.clientWidth > 2;
+    const canScrollLeft = el.scrollLeft > 2;
+    const canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setRailScroll((prev) =>
+      prev.hasOverflow === hasOverflow &&
+      prev.canScrollLeft === canScrollLeft &&
+      prev.canScrollRight === canScrollRight
+        ? prev
+        : { hasOverflow, canScrollLeft, canScrollRight },
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [prompt]);
+
+  useEffect(() => {
+    const el = pillTrackRef.current;
+    if (!el) return;
+    updateRailScroll();
+    const ro = new ResizeObserver(() => updateRailScroll());
+    ro.observe(el);
+    const onScroll = () => updateRailScroll();
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth - el.clientWidth > 2 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [locale, updateRailScroll]);
 
   const handleNewCanvas = async () => {
     setCreating(true);
@@ -61,7 +135,21 @@ export function HomeView() {
     }
   };
 
-  const handleComposerLaunch = async (overridePrompt?: string, kind: 'short-drama' | 'comic-drama' | 'video' = 'short-drama') => {
+  const handleFillQuery = (text: string, kind: 'short-drama' | 'comic-drama' | 'video') => {
+    setPrompt(text);
+    setSelectedKind(kind);
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(text.length, text.length);
+    });
+  };
+
+  const handleComposerLaunch = async (
+    overridePrompt?: string,
+    kind: 'short-drama' | 'comic-drama' | 'video' = selectedKind,
+  ) => {
     const finalPrompt = (overridePrompt ?? prompt).trim();
     if (!finalPrompt) return;
     setCreating(true);
@@ -76,8 +164,10 @@ export function HomeView() {
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId,
+        reasoning: selectedReasoning,
       });
       setPrompt('');
+      setSelectedKind('short-drama');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to launch project', 'error');
     } finally {
@@ -102,42 +192,40 @@ export function HomeView() {
   });
 
   const quickPills: Array<{
+    id: string;
     label: string;
-    onClick: () => void;
+    prompt: string;
+    kind: 'short-drama' | 'comic-drama' | 'video';
   }> = [
     {
-      label: t.home.quickPills.shortDrama,
-      onClick: () =>
-        void handleComposerLaunch(
-          locale === 'zh-CN'
-            ? '创作一部 9:16 赛博雨夜都市悬疑短剧《霓虹雨夜》，拆解 3 个分镜，用 Nano Banana 3 生成首帧，MiniMax H3 生视频，Gemini TTS 配音并合成成片。'
-            : 'Create a 9:16 neon rain detective short drama with 3 shots using Nano Banana 3 keyframes, MiniMax H3 video, Gemini TTS, and FFmpeg stitch.',
-          'short-drama',
-        ),
+      id: 'shortDrama',
+      label: t.home.quickPills.shortDrama.label,
+      prompt: t.home.quickPills.shortDrama.prompt,
+      kind: 'short-drama',
     },
     {
-      label: t.home.quickPills.comicDrama,
-      onClick: () =>
-        void handleComposerLaunch(
-          locale === 'zh-CN'
-            ? '制作一部国风赛博漫剧《赛博长安》，玄墨金纹唐装剑客在朱雀大街全息灯笼下对峙，生成角色定妆、3张漫剧分镜与动态视频并合成。'
-            : 'Build a Cyber Guofeng motion comic in ChangAn with consistent hero sheet, 3 illustrated panels, dynamic video clips, voiceover, and FFmpeg final cut.',
-          'comic-drama',
-        ),
+      id: 'comicDrama',
+      label: t.home.quickPills.comicDrama.label,
+      prompt: t.home.quickPills.comicDrama.prompt,
+      kind: 'comic-drama',
     },
     {
-      label: t.home.quickPills.lowCostVideo,
-      onClick: () =>
-        void handleComposerLaunch(
-          locale === 'zh-CN'
-            ? '使用 1/10 成本视频模型 @model:minimax/h3-developer/image-to-video 和 @model:alibaba/happywan/image-to-video 搭建双片段对比测试工作流。'
-            : 'Create a 1/10-cost comparison workflow using MiniMax H3 Developer ($0.015/s) and HappyWan ($0.045/s) with FFmpeg merge.',
-          'video',
-        ),
+      id: 'lowCostVideo',
+      label: t.home.quickPills.lowCostVideo.label,
+      prompt: t.home.quickPills.lowCostVideo.prompt,
+      kind: 'video',
     },
     {
-      label: t.home.quickPills.linkLocal,
-      onClick: () => openModal('link-folder'),
+      id: 'productPromo',
+      label: t.home.quickPills.productPromo.label,
+      prompt: t.home.quickPills.productPromo.prompt,
+      kind: 'video',
+    },
+    {
+      id: 'xianxiaOpening',
+      label: t.home.quickPills.xianxiaOpening.label,
+      prompt: t.home.quickPills.xianxiaOpening.prompt,
+      kind: 'short-drama',
     },
   ];
 
@@ -146,7 +234,10 @@ export function HomeView() {
       {!announcementDismissed && (
         <div className="otv-announcement">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 220px' }}>
-            <span className="otv-badge otv-badge-cyan">1/10 COST</span>
+            <span className="otv-badge otv-announcement-badge">
+              <Gem size={11} />
+              <span>1/10 COST</span>
+            </span>
             <span style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>{t.home.announcement}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
@@ -160,8 +251,7 @@ export function HomeView() {
             </button>
             <button
               type="button"
-              className="otv-icon-btn"
-              style={{ color: 'var(--otv-banner-text)', width: 26, height: 26 }}
+              className="otv-announcement-close"
               onClick={dismissAnnouncement}
               aria-label="Dismiss banner"
             >
@@ -225,24 +315,38 @@ export function HomeView() {
       {/* Central LibTV-style Capsule Agent Creation Composer */}
       <section className="otv-composer-card">
         <div className="otv-composer-inner">
+          <div className="otv-composer-agent-bar">
+            <span className="otv-composer-agent-badge" data-testid="home-composer-agent-badge">
+              <span className="otv-composer-agent-dot" aria-hidden="true" />
+              <Bot size={12} strokeWidth={2} />
+              <span>{t.home.composerAgentBadge}</span>
+            </span>
+            <span className="otv-composer-agent-hint">{t.home.composerAgentHint}</span>
+          </div>
+
           <div className="otv-composer-pill-bar">
             <button
               type="button"
-              className="otv-icon-btn"
-              style={{ width: 28, height: 28, borderRadius: 'var(--otv-radius-pill)' }}
+              className="otv-icon-btn otv-composer-attach-btn"
               title={t.home.linkFolder}
+              aria-label={t.home.linkFolder}
               onClick={() => openModal('link-folder')}
             >
               <Plus size={16} strokeWidth={1.8} />
             </button>
 
             <textarea
+              ref={composerInputRef}
               rows={1}
               placeholder={t.home.composerPlaceholder}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey || !e.shiftKey) && e.key === 'Enter') {
+                if (
+                  !e.nativeEvent.isComposing &&
+                  (e.metaKey || e.ctrlKey || !e.shiftKey) &&
+                  e.key === 'Enter'
+                ) {
                   if (prompt.trim()) {
                     e.preventDefault();
                     void handleComposerLaunch();
@@ -265,51 +369,129 @@ export function HomeView() {
             </button>
           </div>
 
-          <div className="otv-composer-pills">
-            {quickPills.map((pill) => (
-              <button key={pill.label} type="button" className="otv-pill" onClick={pill.onClick}>
-                <span>{pill.label}</span>
+          <div className="otv-composer-rail">
+            {railScroll.hasOverflow && (
+              <button
+                type="button"
+                className="otv-composer-rail-arrow"
+                disabled={!railScroll.canScrollLeft}
+                onClick={() => pillTrackRef.current?.scrollBy({ left: -240, behavior: 'smooth' })}
+                title={t.home.composerScrollLeft}
+                aria-label={t.home.composerScrollLeft}
+                data-testid="home-query-rail-left"
+              >
+                <ChevronLeft size={14} />
               </button>
-            ))}
+            )}
+
+            <div
+              ref={pillTrackRef}
+              className={`otv-composer-rail-track ${railScroll.hasOverflow ? 'is-overflowing' : ''}`}
+              data-fade-left={railScroll.canScrollLeft ? 'true' : undefined}
+              data-fade-right={railScroll.canScrollRight ? 'true' : undefined}
+            >
+              {quickPills.map((pill) => {
+                const isActive = prompt.trim() === pill.prompt.trim();
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    className={`otv-pill otv-composer-query-pill ${isActive ? 'active' : ''}`}
+                    title={pill.prompt}
+                    onClick={() => handleFillQuery(pill.prompt, pill.kind)}
+                    data-testid={`home-query-pill-${pill.id}`}
+                  >
+                    <span>{pill.label}</span>
+                    <ArrowUpLeft size={12} className="otv-composer-query-pill-icon" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {railScroll.hasOverflow && (
+              <button
+                type="button"
+                className="otv-composer-rail-arrow"
+                disabled={!railScroll.canScrollRight}
+                onClick={() => pillTrackRef.current?.scrollBy({ left: 240, behavior: 'smooth' })}
+                title={t.home.composerScrollRight}
+                aria-label={t.home.composerScrollRight}
+                data-testid="home-query-rail-right"
+              >
+                <ChevronRight size={14} />
+              </button>
+            )}
           </div>
 
           <div className="otv-composer-meta-row">
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
-              <Bot size={14} className="otv-subtle" style={{ flexShrink: 0 }} />
-              <select
-                className="otv-select otv-composer-select-agent"
-                value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value)}
-                aria-label="Select Agent"
-              >
-                <option value="opentv-native">
-                  {locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent'}
-                </option>
-                {localAgents
-                  .filter((a) => a.installed)
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} ({a.version ?? 'CLI'})
-                    </option>
-                  ))}
-              </select>
-            </div>
-
-            <select
-              className="otv-select otv-composer-select-model"
-              value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label="Select Model"
-            >
-              {textModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName} {m.priceLabel ? `(${m.priceLabel})` : ''}
-                </option>
-              ))}
-            </select>
+            <AgentModelPicker
+              agentId={selectedAgentId}
+              modelId={selectedModelId}
+              reasoning={selectedReasoning}
+              align="start"
+              isZh={locale === 'zh-CN'}
+              onSelect={(next) => {
+                setSelectedAgentId(next.agentId);
+                setSelectedModelId(next.modelId);
+                setSelectedReasoning(next.reasoning);
+              }}
+            />
           </div>
         </div>
       </section>
+
+      {agentTasks.length > 0 && (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="otv-form-row">
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={14} className="otv-subtle" />
+              <h2 style={{ margin: 0, fontSize: 13.5, fontWeight: 600 }}>
+                {locale === 'zh-CN' ? '最近 Agent 任务' : 'Recent Agent Tasks'}
+              </h2>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+            {agentTasks.slice(0, 6).map((task) => {
+              const unread = isUnread(task);
+              return (
+                <button
+                  key={`${task.projectId}:${task.id}`}
+                  type="button"
+                  className="otv-card otv-card-pad"
+                  style={{
+                    minWidth: 210,
+                    maxWidth: 250,
+                    flexShrink: 0,
+                    padding: '10px 12px',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                  onClick={() => void openAgentTask(task.projectId, task.id)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                    {task.state === 'running' ? (
+                      <Loader2 size={12} className="otv-spin" />
+                    ) : unread ? (
+                      <span className="otv-unread-dot" />
+                    ) : (
+                      <span className={`otv-state-dot is-${task.state}`} />
+                    )}
+                    <span className="otv-truncate" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {task.title}
+                    </span>
+                  </div>
+                  <div className="otv-subtle otv-truncate" style={{ fontSize: 11 }}>
+                    {task.projectName ? `${task.projectName} · ` : ''}{task.agentId} · {task.messageCount}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Recent Projects Grid (Frameless LibTV Cards) */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -393,7 +575,6 @@ export function HomeView() {
                       right: 6,
                       width: 26,
                       height: 26,
-                      background: 'var(--otv-surface-1)',
                     }}
                     onClick={(e) => {
                       e.stopPropagation();

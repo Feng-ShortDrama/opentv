@@ -1,3 +1,22 @@
+import type {
+  AgentApproval,
+  AgentChoiceCard,
+  AgentChoiceCardResponse,
+  AgentDiscoveryKind,
+  AgentErrorCode,
+  AgentFileOperation,
+  AgentMessagePhase,
+  AgentModelOption,
+  AgentPermissionMode,
+  AgentSessionState,
+  AgentToolEvent,
+  AgentTurnActivity,
+  AgentTurnFeedback,
+  AgentUsage,
+} from './agent-types.ts';
+
+export * from './agent-types.ts';
+
 export type NodeType =
   | 'text'
   | 'script'
@@ -339,18 +358,30 @@ export interface LocalAgentInfo {
   version?: string;
   auth?: 'ready' | 'missing' | 'unknown';
   models: string[];
+  modelItems?: AgentModelOption[];
   supportsMcp: boolean;
   isCustom?: boolean;
   argsTemplate?: string[];
   description?: string;
   website?: string;
   loginHint?: string;
+  checkedAt?: string;
+  connectedAt?: string;
+  discoveryError?: string;
+  discovery?: AgentDiscoveryKind;
+  modelFlag?: string;
+  effortFlag?: string;
+  acpArgs?: string[];
+  acpFallbacks?: string[][];
+  acpBin?: string;
+  icon?: string;
 }
 
 export interface UserSettingsConfig {
   defaultAgent?: {
     agentId: string;
     modelId?: string;
+    reasoning?: string;
   };
   defaultModels?: {
     text?: string;
@@ -359,6 +390,7 @@ export interface UserSettingsConfig {
     audio?: string;
   };
   followUpBehavior?: 'steer' | 'queue';
+  permissionMode?: AgentPermissionMode;
   autoGenerateMultimodal?: boolean;
   telemetryEnabled?: boolean;
   defaultAspectRatio?: AspectRatio;
@@ -377,7 +409,7 @@ export interface AgentToolCall {
 
 export interface AgentMessage {
   id: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
@@ -386,18 +418,61 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   streaming?: boolean;
+  status?: 'streaming' | 'completed';
+  phase?: AgentMessagePhase;
+  durationMs?: number;
+  toolEvent?: AgentToolEvent;
+  choiceCard?: AgentChoiceCard;
+  choiceCardStreaming?: boolean;
+  choiceCardResponse?: AgentChoiceCardResponse;
+  selectedNodeIds?: string[];
 }
 
 export type AgentExecutionMode = 'auto' | 'plan' | 'canvas-only';
+
+export interface AgentQueuedMessage {
+  id: string;
+  requestId: string;
+  content: string;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  mentions?: MentionItem[];
+  attachments?: AssetRef[];
+  selectedNodeIds?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface AgentSession {
   id: string;
   projectId: string;
   canvasId?: string;
   title: string;
+  titleCustomized?: boolean;
+  pinned?: boolean;
   agentId: string;
   modelId: string;
+  reasoning?: string;
   mode: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  state?: AgentSessionState;
+  threadId?: string;
+  engineSwitchHistory?: string;
+  compactedSummary?: string;
+  compactedAt?: number;
+  turnActivity?: AgentTurnActivity;
+  queuedMessages?: AgentQueuedMessage[];
+  approvals?: AgentApproval[];
+  turnChangedFiles?: Record<string, AgentFileOperation[]>;
+  turnFeedback?: Record<string, AgentTurnFeedback>;
+  lastTurnDurationMs?: number;
+  lastTurnUsage?: AgentUsage;
+  lastTurnId?: string;
+  error?: string;
+  errorCode?: AgentErrorCode;
   messages: AgentMessage[];
   createdAt: string;
   updatedAt: string;
@@ -419,7 +494,7 @@ export interface WorkflowJob {
 }
 
 export interface MentionItem {
-  kind: 'model' | 'node' | 'asset' | 'file';
+  kind: 'model' | 'node' | 'asset' | 'file' | 'entity';
   id: string;
   label: string;
   sublabel?: string;
@@ -466,7 +541,8 @@ export type AppEventType =
   | 'agent:delta'
   | 'agent:tool'
   | 'agent:done'
-  | 'agent:error';
+  | 'agent:error'
+  | 'agent:session';
 
 export interface AppEvent {
   type: AppEventType;

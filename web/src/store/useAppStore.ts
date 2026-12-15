@@ -1,10 +1,16 @@
 import { create } from 'zustand';
+import { summarizeAgentSession } from '@shared/agent-utils';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
   AccountStatus,
+  AgentChoiceCardResponse,
   AgentExecutionMode,
+  AgentFollowUpMode,
+  AgentPermissionMode,
   AgentSession,
+  AgentTaskSummary,
   AgentToolCall,
+  AgentTurnFeedback,
   AppEvent,
   AspectRatio,
   AssetItem,
@@ -270,6 +276,9 @@ export interface AppState {
   localAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
+  agentTasks: AgentTaskSummary[];
+  focusNodeId: string | null;
+  filePreview: { projectId: string; path: string; line?: number } | null;
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
   templates: WorkflowTemplate[];
@@ -318,6 +327,7 @@ export interface AppState {
     launchAgent?: boolean;
     agentId?: string;
     modelId?: string;
+    reasoning?: string;
   }) => Promise<ProjectMetadata>;
   updateProject: (
     projectId: string,
@@ -411,18 +421,99 @@ export interface AppState {
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
   setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
-  setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
+  setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
+  inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
   setSettingsSection: (section: SettingsSection) => void;
   closeSettings: () => void;
 
+  loadAgentTasks: () => Promise<void>;
   loadSessions: (projectId: string) => Promise<void>;
   createSession: (
     projectId: string,
-    opts?: { title?: string; agentId?: string; modelId?: string; mode?: AgentExecutionMode },
+    opts?: {
+      title?: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
   ) => Promise<AgentSession>;
   setActiveSession: (projectId: string, sessionId: string) => void;
+  updateAgentSession: (
+    projectId: string,
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
+  ) => Promise<AgentSession | null>;
+  deleteAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  startAgentTurn: (
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
+    },
+  ) => Promise<void>;
+  stopAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  approveAgentAction: (
+    projectId: string,
+    sessionId: string,
+    approvalId: string,
+    decision: 'approve' | 'deny',
+  ) => Promise<void>;
+  enqueueAgentMessage: (
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+    },
+  ) => Promise<void>;
+  updateQueuedAgentMessage: (
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+    content: string,
+  ) => Promise<void>;
+  deleteQueuedAgentMessage: (projectId: string, sessionId: string, queueId: string) => Promise<void>;
+  sendQueuedAgentMessageNow: (projectId: string, sessionId: string, queueId: string) => Promise<void>;
+  compactAgentSession: (projectId: string, sessionId: string) => Promise<void>;
+  rateAgentTurn: (
+    projectId: string,
+    sessionId: string,
+    messageId: string,
+    feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
+  ) => Promise<void>;
+  openAgentTask: (projectId: string, sessionId: string) => Promise<void>;
+  requestFocusNode: (nodeId: string | null) => void;
+  openFilePreview: (projectId: string, filePath: string, line?: number) => void;
+  closeFilePreview: () => void;
   sendAgentMessage: (
     projectId: string,
     sessionId: string,
@@ -430,10 +521,14 @@ export interface AppState {
       content: string;
       agentId?: string;
       modelId?: string;
+      reasoning?: string;
       mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
       mentions?: MentionItem[];
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
     },
   ) => Promise<void>;
 
@@ -467,7 +562,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsSection: 'general',
   homeTab: 'home',
   userSettings: {
-    defaultAgent: { agentId: 'builtin' },
+    defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
       text: DEFAULT_MODEL_BY_MODALITY.text,
       image: DEFAULT_MODEL_BY_MODALITY.image,
@@ -500,6 +595,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   localAgents: [],
   sessions: {},
   activeSessionId: {},
+  agentTasks: [],
+  focusNodeId: null,
+  filePreview: null,
   jobs: [],
   mcpConfig: null,
   templates: [],
@@ -558,6 +656,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         }).catch(() => undefined),
         api.listLocalAgents().then((localAgents) => {
           set({ localAgents });
+        }).catch(() => undefined),
+        api.listAgentTasks().then((agentTasks) => {
+          set({ agentTasks });
         }).catch(() => undefined),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
@@ -625,7 +726,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  goHome: () => set({ route: 'home', homeTab: 'home', activeProjectId: null }),
+  goHome: () => set({ route: 'home', homeTab: 'home', activeProjectId: null, viewMode: 'canvas' }),
 
   refreshProjects: async () => {
     try {
@@ -674,6 +775,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             : [...state.openProjectIds, projectId],
           activeProjectId: projectId,
           activeCanvasId: targetCanvasId,
+          viewMode: 'canvas',
           canvases: canvasMap,
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -703,6 +805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           openProjectIds: nextOpen,
           activeProjectId: null,
           activeCanvasId: null,
+          viewMode: 'canvas',
           route: 'home',
         };
       }
@@ -711,6 +814,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         openProjectIds: nextOpen,
         activeProjectId: nextActive,
         activeCanvasId: nextProj?.activeCanvasId ?? nextProj?.canvases?.[0]?.id ?? null,
+        viewMode: 'canvas',
       };
     });
   },
@@ -733,6 +837,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -757,11 +862,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         (await get().createSession(project.id, {
           agentId: input.agentId,
           modelId: input.modelId,
+          reasoning: input.reasoning,
         }));
-      void get().sendAgentMessage(project.id, session.id, {
+      void get().startAgentTurn(project.id, session.id, {
         content: input.initialPrompt.trim(),
         agentId: input.agentId,
         modelId: input.modelId,
+        reasoning: input.reasoning,
         mode: 'auto',
       });
     }
@@ -791,6 +898,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         openProjectIds: state.openProjectIds.filter((id) => id !== projectId),
         activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
         route: state.activeProjectId === projectId ? 'home' : state.route,
+        viewMode: state.activeProjectId === projectId ? 'canvas' : state.viewMode,
       }));
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to delete project', 'error');
@@ -807,6 +915,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -833,6 +942,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           activeProjectId: projectId,
           activeCanvasId: canvasId,
+          viewMode: 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -855,6 +965,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
         activeCanvasId: canvas.id,
+        viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         selectedNodeId: null,
         selectedNodeIds: [],
@@ -1523,6 +1634,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
+      viewMode: 'canvas',
       canvases: canvas
         ? { ...state.canvases, [canvasKey(project.id, canvas.id)]: canvas }
         : state.canvases,
@@ -1550,6 +1662,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
         activeCanvasId: canvas.id,
+        viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
         selectedNodeId: null,
         selectedNodeIds: [],
@@ -1769,10 +1882,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setDefaultAgent: async (agentId, modelId) => {
+  setDefaultAgent: async (agentId, modelId, reasoning) => {
     await get().updateUserSettings({
-      defaultAgent: { agentId, ...(modelId ? { modelId } : {}) },
+      defaultAgent: {
+        agentId: agentId || 'opentv-native',
+        ...(modelId ? { modelId } : {}),
+        ...(reasoning ? { reasoning } : {}),
+      },
     });
+  },
+
+  inspectLocalAgent: async (agentId) => {
+    try {
+      const inspected = await api.inspectAgent(agentId);
+      set((state) => ({
+        localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
+      }));
+      return inspected;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '检查 Agent 失败', 'error');
+      return null;
+    }
+  },
+
+  loadAgentTasks: async () => {
+    try {
+      const agentTasks = await api.listAgentTasks();
+      set({ agentTasks });
+    } catch {
+      // ignore
+    }
   },
 
   addCustomAgentModel: async (agentId, modelId) => {
@@ -1842,12 +1981,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...opts,
       canvasId: get().activeCanvasId ?? undefined,
     });
+    const projectName = get().projects.find((p) => p.id === projectId)?.name;
+    const summary = summarizeAgentSession(session, projectName);
     set((state) => ({
       sessions: {
         ...state.sessions,
         [projectId]: [session, ...(state.sessions[projectId] ?? [])],
       },
       activeSessionId: { ...state.activeSessionId, [projectId]: session.id },
+      agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
     }));
     return session;
   },
@@ -1857,6 +1999,212 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: { ...state.activeSessionId, [projectId]: sessionId },
     }));
   },
+
+  updateAgentSession: async (projectId, sessionId, patch) => {
+    try {
+      const session = await api.updateAgentSession(projectId, sessionId, patch);
+      const projectName = get().projects.find((p) => p.id === projectId)?.name;
+      const summary = summarizeAgentSession(session, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+        agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)].sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        }),
+      }));
+      return session;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '更新会话失败', 'error');
+      return null;
+    }
+  },
+
+  deleteAgentSession: async (projectId, sessionId) => {
+    try {
+      await api.deleteAgentSession(projectId, sessionId);
+      set((state) => {
+        const remaining = (state.sessions[projectId] ?? []).filter((s) => s.id !== sessionId);
+        const curActive = state.activeSessionId[projectId];
+        return {
+          sessions: { ...state.sessions, [projectId]: remaining },
+          activeSessionId: {
+            ...state.activeSessionId,
+            [projectId]: curActive === sessionId ? remaining[0]?.id ?? '' : curActive,
+          },
+          agentTasks: state.agentTasks.filter((t) => t.id !== sessionId),
+        };
+      });
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '删除会话失败', 'error');
+    }
+  },
+
+  startAgentTurn: async (projectId, sessionId, payload) => {
+    const targetCanvasId =
+      (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
+      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
+      get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
+      undefined;
+    try {
+      const res = await api.startAgentTurn(projectId, sessionId, {
+        ...payload,
+        canvasId: targetCanvasId,
+      });
+      if (res.session) {
+        const projectName = get().projects.find((p) => p.id === projectId)?.name;
+        const summary = summarizeAgentSession(res.session, projectName);
+        set((state) => ({
+          sessions: {
+            ...state.sessions,
+            [projectId]: (state.sessions[projectId] ?? []).some((s) => s.id === sessionId)
+              ? (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? res.session : s))
+              : [res.session, ...(state.sessions[projectId] ?? [])],
+          },
+          agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)],
+        }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '发送消息失败';
+      get().pushToast(msg, 'error');
+    }
+  },
+
+  stopAgentSession: async (projectId, sessionId) => {
+    try {
+      const session = await api.stopAgentSession(projectId, sessionId);
+      const projectName = get().projects.find((p) => p.id === projectId)?.name;
+      const summary = summarizeAgentSession(session, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+        agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '停止任务失败', 'error');
+    }
+  },
+
+  approveAgentAction: async (projectId, sessionId, approvalId, decision) => {
+    try {
+      const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '确认操作失败', 'error');
+    }
+  },
+
+  enqueueAgentMessage: async (projectId, sessionId, payload) => {
+    try {
+      const session = await api.enqueueAgentMessage(projectId, sessionId, payload);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '加入队列失败', 'error');
+    }
+  },
+
+  updateQueuedAgentMessage: async (projectId, sessionId, queueId, content) => {
+    try {
+      const session = await api.updateQueuedAgentMessage(projectId, sessionId, queueId, content);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '更新排队消息失败', 'error');
+    }
+  },
+
+  deleteQueuedAgentMessage: async (projectId, sessionId, queueId) => {
+    try {
+      const session = await api.deleteQueuedAgentMessage(projectId, sessionId, queueId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '移除排队消息失败', 'error');
+    }
+  },
+
+  sendQueuedAgentMessageNow: async (projectId, sessionId, queueId) => {
+    try {
+      const res = await api.sendQueuedAgentMessageNow(projectId, sessionId, queueId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? res.session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '立即发送失败', 'error');
+    }
+  },
+
+  compactAgentSession: async (projectId, sessionId) => {
+    try {
+      const session = await api.compactAgentSession(projectId, sessionId);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+      get().pushToast('已压缩会话上下文', 'success');
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '压缩上下文失败', 'error');
+    }
+  },
+
+  rateAgentTurn: async (projectId, sessionId, messageId, feedback) => {
+    try {
+      const session = await api.rateAgentTurn(projectId, sessionId, messageId, feedback);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+        },
+      }));
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : '提交反馈失败', 'error');
+    }
+  },
+
+  openAgentTask: async (projectId, sessionId) => {
+    if (get().activeProjectId !== projectId || get().route !== 'workspace') {
+      await get().openProject(projectId);
+    }
+    await get().loadSessions(projectId);
+    set((state) => ({
+      route: 'workspace',
+      activeSessionId: { ...state.activeSessionId, [projectId]: sessionId },
+      agentDock: state.agentDock === 'closed' ? 'sidebar' : state.agentDock,
+    }));
+  },
+
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
+
+  openFilePreview: (projectId, filePath, line) => set({ filePreview: { projectId, path: filePath, line } }),
+
+  closeFilePreview: () => set({ filePreview: null }),
 
   sendAgentMessage: async (projectId, sessionId, payload) => {
     const now = new Date().toISOString();
@@ -2134,6 +2482,61 @@ export const useAppStore = create<AppState>((set, get) => ({
             .catch(() => {});
         }
         void state.refreshProjectAssets(event.projectId);
+      }
+    }
+
+    if (event.type === 'agent:session' && event.projectId) {
+      const deletedId = event.payload?.deleted ? (event.payload?.sessionId as string | undefined) : undefined;
+      if (deletedId) {
+        set((s) => ({
+          sessions: {
+            ...s.sessions,
+            [event.projectId!]: (s.sessions[event.projectId!] ?? []).filter((sess) => sess.id !== deletedId),
+          },
+          agentTasks: s.agentTasks.filter((t) => t.id !== deletedId),
+        }));
+        return;
+      }
+
+      const incoming = event.payload?.session as AgentSession | undefined;
+      if (!incoming) return;
+      const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
+      const summary = summarizeAgentSession(incoming, projectName);
+
+      set((s) => {
+        const prevList = s.sessions[incoming.projectId] ?? [];
+        const exists = prevList.some((sess) => sess.id === incoming.id);
+        const nextList = exists
+          ? prevList.map((sess) => (sess.id === incoming.id ? incoming : sess))
+          : [incoming, ...prevList];
+        return {
+          sessions: { ...s.sessions, [incoming.projectId]: nextList },
+          agentTasks: [summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)].sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+          }),
+        };
+      });
+
+      if (incoming.state === 'idle' || incoming.state === 'waiting') {
+        const sessCanvasId =
+          incoming.canvasId ??
+          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
+        if (sessCanvasId) {
+          void api
+            .getCanvas(incoming.projectId, sessCanvasId)
+            .then((c) => {
+              set((s) => ({
+                canvases: {
+                  ...s.canvases,
+                  [canvasKey(incoming.projectId, sessCanvasId)]: c,
+                },
+              }));
+            })
+            .catch(() => {});
+        }
+        void state.refreshProjectAssets(incoming.projectId);
       }
     }
   },

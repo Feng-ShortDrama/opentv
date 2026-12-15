@@ -94,8 +94,8 @@ async function fileToDataUri(filePath, mime) {
 function buildOgHtml({ locale, canvasPreviewUri, neonThumbUri, changanThumbUri }) {
   const isZh = locale === 'zh';
   const badgeText = isZh
-    ? '开源版 Higgsfield &amp; LibTV · opendesign.tv'
-    : 'Open-Source Higgsfield &amp; LibTV · opendesign.tv';
+    ? 'Higgsfield &amp; LibTV 开源替代 · opendesign.tv'
+    : 'Open-Source Higgsfield &amp; LibTV Alternative · opendesign.tv';
   const headline = isZh
     ? '让推理 Agent 导演每一帧<br><span class="accent">1/10 成本</span>做出生产级短剧与漫剧'
     : 'Code-to-Everything AI Video Studio<br><span class="accent">1/10-Cost</span> Short Dramas &amp; Motion Comics';

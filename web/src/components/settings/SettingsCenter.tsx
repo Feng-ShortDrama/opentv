@@ -359,11 +359,7 @@ export function SettingsCenter() {
               </div>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-card-pad">
-                <UsageView />
-              </div>
-            </div>
+            <UsageView embedded />
           </div>
         </div>
       );
@@ -445,13 +441,19 @@ export function SettingsCenter() {
                 </div>
                 <select
                   className="otv-sc-select"
-                  value={userSettings.defaultAgent?.agentId ?? 'builtin'}
+                  value={
+                    !userSettings.defaultAgent?.agentId ||
+                    userSettings.defaultAgent.agentId === 'builtin' ||
+                    userSettings.defaultAgent.agentId === 'native'
+                      ? 'opentv-native'
+                      : userSettings.defaultAgent.agentId
+                  }
                   onChange={async (e) => {
                     await setDefaultAgent(e.target.value);
                     pushToast(isZh ? '已更新默认 Agent' : 'Default Agent updated', 'success');
                   }}
                 >
-                  <option value="builtin">
+                  <option value="opentv-native">
                     {isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director'}
                   </option>
                   {localAgents.map((a) => (
@@ -1114,8 +1116,8 @@ export function SettingsCenter() {
               <h2 className="otv-sc-page-title" style={{ marginTop: 4 }}>OpenTV Studio</h2>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? '开源本地无限画布 AI 影视创作工作室 — Claude Code for LibTV'
-                  : 'Open-source local infinite-canvas AI film & drama studio — Claude Code for LibTV'}
+                  ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
+                  : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               <span className="otv-sc-pill">v{health?.version ?? '0.1.0'}</span>
             </div>

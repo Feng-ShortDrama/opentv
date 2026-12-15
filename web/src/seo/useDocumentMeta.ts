@@ -70,7 +70,7 @@ export function useDocumentMeta(): void {
         : 'Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in OpenTV.';
     } else {
       const tabTitlesZh: Record<string, string> = {
-        home: 'OpenTV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Higgsfield & LibTV',
+        home: 'OpenTV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV',
         projects: '全部本地项目 · OpenTV 无限画布视频工作站',
         assets: '生成历史与素材库 · OpenTV 无限画布视频工作站',
         plugins: '22 工具 MCP 与本地 Agent 接入 · OpenTV',
@@ -80,7 +80,7 @@ export function useDocumentMeta(): void {
         challenge: '创作者挑战赛与榜单 · OpenTV',
       };
       const tabTitlesEn: Record<string, string> = {
-        home: 'OpenTV — Open-Source Higgsfield & LibTV · Code-to-Everything AI Video Studio',
+        home: 'OpenTV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
         projects: 'All Local Projects · OpenTV AI Video Studio',
         assets: 'Assets & Generation History · OpenTV AI Video Studio',
         plugins: '22-Tool MCP & Local Agent Extensions · OpenTV',
@@ -91,13 +91,13 @@ export function useDocumentMeta(): void {
       };
       title = isZh ? tabTitlesZh[homeTab] ?? tabTitlesZh.home : tabTitlesEn[homeTab] ?? tabTitlesEn.home;
       description = isZh
-        ? 'OpenTV（opendesign.tv）是开源版 Higgsfield 与 LibTV 无限画布视频工作室。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
-        : 'OpenTV (opendesign.tv) is the open-source Higgsfield & LibTV infinite-canvas studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
+        ? 'OpenTV（opendesign.tv）是 Higgsfield 与 LibTV 的开源替代方案与无限画布 AI 视频工作站。结合 GPT 6.3 Astra、Codex、Antigravity 与 MiniMax H3、HappyWan、MAGI-2 等 1/10 成本多模态模型，一站式打造 AI 短剧与漫剧。'
+        : 'OpenTV (opendesign.tv) is an open-source alternative to Higgsfield & LibTV — an infinite-canvas AI video studio pairing GPT 6.3 Astra, Codex & Antigravity with 1/10-cost video models (MiniMax H3, HappyWan, MAGI-2) for short dramas & motion comics.';
     }
 
     const keywords = isZh
-      ? 'OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, 开源LibTV, 开源Higgsfield, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code'
-      : 'OpenTV, opendesign.tv, AI video studio, AI short drama, motion comic, infinite canvas, open-source LibTV, open-source Higgsfield, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity';
+      ? 'OpenTV, opendesign.tv, AI视频创作, AI短剧, AI漫剧, 无限画布, Higgsfield替代, LibTV替代, Higgsfield alternative, LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity, Claude Code'
+      : 'OpenTV, opendesign.tv, AI video studio, AI short drama, motion comic, infinite canvas, open-source Higgsfield alternative, open-source LibTV alternative, OpenDesign, GPT 6.3 Astra, MiniMax H3, HappyWan, MAGI-2, Nano Banana 3, MCP, Codex, Antigravity';
 
     const origin =
       typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.hostname.startsWith('127.') && window.location.hostname !== 'localhost'

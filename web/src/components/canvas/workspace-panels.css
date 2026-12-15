@@ -171,6 +171,11 @@
   color: var(--otv-accent-text);
 }
 
+.otv-chip.active:hover {
+  background: var(--otv-accent-soft-hover);
+  color: var(--otv-accent-text);
+}
+
 .otv-list-row {
   display: flex;
   align-items: center;
@@ -190,6 +195,10 @@
 
 .otv-list-row.active {
   background: var(--otv-accent-soft);
+}
+
+.otv-list-row.active:hover {
+  background: var(--otv-accent-soft-hover);
 }
 
 .otv-list-row-actions {

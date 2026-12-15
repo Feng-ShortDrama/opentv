@@ -192,6 +192,11 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
     });
 
     assert.ok(zhMeta.title.includes('OpenTV'), `Unexpected zh title: ${zhMeta.title}`);
+    assert.ok(
+      zhMeta.title.includes('Open-Source Alternative to Higgsfield & LibTV'),
+      `Unexpected zh title: ${zhMeta.title}`,
+    );
+    assert.ok(!zhMeta.description.includes('开源版'), `zh description should say 开源替代, got: ${zhMeta.description}`);
     assert.equal(zhMeta.lang, 'zh-CN');
     assert.ok(zhMeta.description.length >= 40);
     assert.ok(zhMeta.ogImage.endsWith('/og-image.png'), `Unexpected og:image: ${zhMeta.ogImage}`);
@@ -235,7 +240,10 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
       };
     });
     assert.equal(enMeta.lang, 'en');
-    assert.ok(enMeta.title.includes('Open-Source Higgsfield & LibTV'), `Unexpected en title: ${enMeta.title}`);
+    assert.ok(
+      enMeta.title.includes('Open-Source Alternative to Higgsfield & LibTV'),
+      `Unexpected en title: ${enMeta.title}`,
+    );
     assert.equal(enMeta.ogLocale, 'en_US');
     assert.ok(enMeta.ogImage.endsWith('/og-image-en.png'), `Unexpected en og:image: ${enMeta.ogImage}`);
 

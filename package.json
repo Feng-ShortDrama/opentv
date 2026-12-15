@@ -1,7 +1,7 @@
 {
   "name": "opentv",
   "version": "0.1.0",
-  "description": "Open-source LibTV & Higgsfield alternative — the industrial AI Film, Short Drama & Motion Comic production pipeline for 20+ AI agents",
+  "description": "Open-source alternative to Higgsfield & LibTV — cut AI film, short drama & motion comic production cost 10x to ship 1M-view viral hits and $100K dramas",
   "license": "Apache-2.0",
   "keywords": [
     "ai-film",

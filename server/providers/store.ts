@@ -469,8 +469,13 @@ export class ProviderService {
   async getUserSettings(): Promise<UserSettingsConfig> {
     const cfg = await this.readConfigFile();
     const s = cfg.settings ?? {};
+    const rawDefault = s.defaultAgent ?? { agentId: 'opentv-native' };
+    const normalizedDefaultId =
+      rawDefault.agentId === 'builtin' || rawDefault.agentId === 'native'
+        ? 'opentv-native'
+        : rawDefault.agentId;
     return {
-      defaultAgent: s.defaultAgent ?? { agentId: 'builtin' },
+      defaultAgent: { ...rawDefault, agentId: normalizedDefaultId || 'opentv-native' },
       defaultModels: {
         text: s.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
         image: s.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
@@ -493,8 +498,14 @@ export class ProviderService {
       const merged: UserSettingsConfig = {
         defaultAgent:
           patch.defaultAgent !== undefined
-            ? patch.defaultAgent
-            : (prev.defaultAgent ?? { agentId: 'builtin' }),
+            ? {
+                ...patch.defaultAgent,
+                agentId:
+                  patch.defaultAgent.agentId === 'builtin' || patch.defaultAgent.agentId === 'native'
+                    ? 'opentv-native'
+                    : patch.defaultAgent.agentId,
+              }
+            : (prev.defaultAgent ?? { agentId: 'opentv-native' }),
         defaultModels: {
           text: patch.defaultModels?.text ?? prev.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
           image: patch.defaultModels?.image ?? prev.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,

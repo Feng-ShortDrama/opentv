@@ -81,12 +81,7 @@ export function ProjectTabBar() {
         <button
           type="button"
           className={`otv-icon-btn ${route === 'home' ? 'active' : ''}`}
-          style={{
-            width: 30,
-            height: 28,
-            background: route === 'home' ? 'var(--otv-surface-2)' : 'transparent',
-            color: route === 'home' ? 'var(--otv-text-1)' : 'var(--otv-text-2)',
-          }}
+          style={{ width: 30, height: 28 }}
           onClick={goHome}
           title={t.app.home}
           aria-label={t.app.home}
