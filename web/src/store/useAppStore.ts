@@ -768,6 +768,7 @@ export function useAppStore<T>(selector: (state: AppState) => T): T {
 }
 
 useAppStore.getState = () => currentStore().getState();
+useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
 
 export function initializeStore(preferences: Preferences, host?: ProductHost) {
   const lifetime = new AbortController();
