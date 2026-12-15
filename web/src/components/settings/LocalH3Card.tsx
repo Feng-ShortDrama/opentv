@@ -114,6 +114,7 @@ export function LocalH3Card() {
   const h3cService = report?.services.find((s) => s.engine === 'h3c');
   const isRunning = Boolean(report?.activeEndpoint || runningService);
   const isLaunching = Boolean(starting || launchState?.running);
+  const isReadyRunning = isRunning && !isLaunching;
   const isEngineReadyMissingWeights = Boolean(
     !isRunning && !isLaunching && h3cService?.installed && !h3cService.running,
   );
@@ -236,25 +237,27 @@ export function LocalH3Card() {
             {report && (
               <span
                 className={`otv-badge ${
-                  isRunning
-                    ? 'otv-badge-success'
-                    : isLaunching || isEngineReadyMissingWeights
-                      ? 'otv-badge-warning'
-                      : launchFailed
-                        ? 'otv-badge-danger'
-                        : report.canRunLocally
-                          ? 'otv-badge-cyan'
-                          : 'otv-badge-gold'
+                  isLaunching
+                    ? 'otv-badge-warning'
+                    : isReadyRunning
+                      ? 'otv-badge-success'
+                      : isEngineReadyMissingWeights
+                        ? 'otv-badge-warning'
+                        : launchFailed
+                          ? 'otv-badge-danger'
+                          : report.canRunLocally
+                            ? 'otv-badge-cyan'
+                            : 'otv-badge-gold'
                 }`}
               >
-                {isRunning
+                {isLaunching
                   ? isZh
-                    ? `运行中 · ${activeEngine}`
-                    : `Running · ${activeEngine}`
-                  : isLaunching
+                    ? `安装 / 启动中${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
+                    : `Installing / Starting${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
+                  : isReadyRunning
                     ? isZh
-                      ? `安装 / 启动中${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
-                      : `Installing / Starting${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
+                      ? `运行中 · ${activeEngine}`
+                      : `Running · ${activeEngine}`
                     : launchFailed
                       ? isZh
                         ? `启动异常 (code ${launchState?.exitCode})`
@@ -276,7 +279,7 @@ export function LocalH3Card() {
                             : 'Cloud Recommended'}
               </span>
             )}
-            {localProvider && isRunning && (
+            {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
                 {isZh ? '已接入 OpenTV' : 'Connected'}
               </span>
@@ -310,7 +313,7 @@ export function LocalH3Card() {
             <span>{isZh ? '重新检测' : 'Re-scan'}</span>
           </Button>
 
-          {report && isRunning && (
+          {report && isReadyRunning && (
             <Button
               type="button"
               variant="primary"
@@ -336,7 +339,7 @@ export function LocalH3Card() {
             </Button>
           )}
 
-          {report && report.canRunLocally && !isRunning && (
+          {report && report.canRunLocally && !isReadyRunning && (
             <Button
               type="button"
               variant="primary"
