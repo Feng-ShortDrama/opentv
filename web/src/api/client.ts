@@ -375,6 +375,7 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
+        signal: AbortSignal.timeout(6000),
         body: JSON.stringify(canvas),
       },
     );

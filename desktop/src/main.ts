@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { checkDesktopUpdate, createShutdown } from './updates.ts';
+import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -57,35 +58,19 @@ const shutdown = createShutdown(
     : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
 );
 
-// Ask the renderer while the local HTTP sidecar is still serving writes.
-// Serialize native close, menu reload and application quit requests.
-let checkingLeave = false;
-async function afterCanvasSave(win: BrowserWindow, proceed: () => void) {
-  if (checkingLeave || shutdown.active) return;
-  checkingLeave = true;
-  try {
-    let allowed: boolean;
-    try {
-      allowed = await win.webContents.executeJavaScript(
-        'window.confirmCanvasLeave?.() ?? true',
-      );
-    } catch {
-      if (win.isDestroyed()) return;
-      const zh = app.getLocale().startsWith('zh');
-      const result = await dialog.showMessageBox(win, {
-        type: 'info',
-        message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
-        detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
-        buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      allowed = result.response === 1;
-    }
-    if (allowed && !win.isDestroyed()) proceed();
-  } finally {
-    checkingLeave = false;
-  }
+let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
+
+async function confirmDiscard(win: BrowserWindow) {
+  const zh = app.getLocale().startsWith('zh');
+  const result = await dialog.showMessageBox(win, {
+    type: 'info',
+    message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
+    detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
+    buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
 }
 
 function resolveDesktopIconPath(): string | undefined {
@@ -143,7 +128,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
     const win = mainWindow;
-    void afterCanvasSave(win, () => win.webContents.reload());
+    void afterCanvasSave('reload', () => win.webContents.reload());
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -312,16 +297,7 @@ async function openMainWindow(): Promise<void> {
     }
   });
 
-  let closing = false;
-  win.on('close', event => {
-    if (closing || shutdown.active) return;
-    event.preventDefault();
-    void afterCanvasSave(win, () => {
-      closing = true;
-      win.close();
-      closing = false;
-    });
-  });
+  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win));
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -362,10 +338,10 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (!mainWindow || shutdown.active) return shutdown.beforeQuit(event);
+  if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
-  void afterCanvasSave(win, () => {
+  void afterCanvasSave('quit', () => {
     win.hide();
     shutdown.beforeQuit(event);
   });
@@ -381,7 +357,7 @@ void app.whenReady().then(async () => {
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
     async promptRelease(version) {
-      if (shutdown.active || !mainWindow) return 'later';
+      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return 'later';
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
@@ -394,7 +370,7 @@ void app.whenReady().then(async () => {
       return response === 2 ? 'skip' : 'later';
     },
     async confirmRestart(version) {
-      if (shutdown.active || !mainWindow) return false;
+      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return false;
       const result = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `OpenTV ${version} 已下载，是否重启安装？` : `Restart to install OpenTV ${version}?`,
@@ -407,8 +383,8 @@ void app.whenReady().then(async () => {
     },
     async restartAndInstall(updater) {
       const win = mainWindow;
-      if (!win) return shutdown.restartAndInstall(updater);
-      await afterCanvasSave(win, () => {
+      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater);
+      await afterCanvasSave('quit', () => {
         win.hide();
         void shutdown.restartAndInstall(updater);
       });

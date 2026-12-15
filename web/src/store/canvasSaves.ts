@@ -76,7 +76,9 @@ export function createCanvasSaves() {
     if (!pending.size) return;
     // Browsers cannot await a PUT in beforeunload. Protect unacknowledged
     // edits with the native prompt while starting any debounced writes.
-    void flushAll();
+    // Electron already flushed before its native dialog. A second PUT here
+    // could save the very version the user just elected to discard.
+    if (typeof window === 'undefined' || !('__OPENTV_DESKTOP__' in window)) void flushAll();
     event.preventDefault();
     event.returnValue = true;
   }

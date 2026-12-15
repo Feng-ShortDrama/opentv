@@ -5,7 +5,7 @@ import { confirmCanvasLeave } from '../store/useAppStore';
 
 declare global {
   interface Window {
-    confirmCanvasLeave?: typeof confirmCanvasLeave;
+    flushCanvasSaves?: typeof canvasSaves.flushAll;
   }
 }
 
@@ -26,10 +26,10 @@ export function useCanvasLeaveGuard() {
   }, [blocker]);
 
   useEffect(() => {
-    window.confirmCanvasLeave = confirmCanvasLeave;
+    window.flushCanvasSaves = canvasSaves.flushAll;
     window.addEventListener('beforeunload', canvasSaves.beforeUnload);
     return () => {
-      delete window.confirmCanvasLeave;
+      delete window.flushCanvasSaves;
       window.removeEventListener('beforeunload', canvasSaves.beforeUnload);
     };
   }, []);
