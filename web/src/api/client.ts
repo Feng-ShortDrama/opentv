@@ -9,11 +9,15 @@ import type {
   CanvasEdge,
   CanvasNode,
   LocalAgentInfo,
+  LocalH3DoctorReport,
   MentionItem,
   ModelDescriptor,
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
+  ScultaBuildResult,
+  ScultaPreset,
+  ScultaStatus,
   StoryEntity,
   UsageAnalyticsSummary,
   UserSettingsConfig,
@@ -620,6 +624,112 @@ export const api = {
 
   async getMcpConfig(): Promise<McpConfigResponse> {
     return request<McpConfigResponse>('/api/mcp/config');
+  },
+
+  async getScultaStatus(): Promise<ScultaStatus> {
+    return request<ScultaStatus>('/api/3d/sculta/status');
+  },
+
+  async listScultaPresets(): Promise<ScultaPreset[]> {
+    const data = await request<unknown>('/api/3d/sculta/presets');
+    return unwrap<ScultaPreset[]>(data, 'presets');
+  },
+
+  async buildSculta3d(
+    projectId: string,
+    input: {
+      name?: string;
+      code: string;
+      unit?: 'm' | 'mm';
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      strict?: boolean;
+      drawBlueprint?: boolean;
+      canvasId?: string;
+    },
+  ): Promise<ScultaBuildResult> {
+    return request<ScultaBuildResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async renderScultaViews(
+    projectId: string,
+    input: {
+      glbRelativePath: string;
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      outputName?: string;
+      canvasId?: string;
+    },
+  ): Promise<{ previewAsset: AssetItem; durationMs: number }> {
+    return request<{ previewAsset: AssetItem; durationMs: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async getLocalH3Status(refresh = false): Promise<LocalH3DoctorReport> {
+    return request<LocalH3DoctorReport>(
+      `/api/local-h3/status${refresh ? '?refresh=true' : ''}`,
+    );
+  },
+
+  async connectLocalH3(input?: {
+    baseUrl?: string;
+    engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
+    h3cBin?: string;
+    h3cModelDir?: string;
+  }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
+    return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
+      '/api/local-h3/connect',
+      {
+        method: 'POST',
+        body: JSON.stringify(input ?? {}),
+      },
+    );
+  },
+
+  async startLocalH3(input?: {
+    mirror?: 'default' | 'cn';
+    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
+    port?: number;
+  }): Promise<{
+    started: boolean;
+    alreadyRunning?: boolean;
+    command: string;
+    logPath: string;
+    message: string;
+  }> {
+    return request<{
+      started: boolean;
+      alreadyRunning?: boolean;
+      command: string;
+      logPath: string;
+      message: string;
+    }>('/api/local-h3/start', {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
+  async getLocalH3Logs(): Promise<{
+    running: boolean;
+    pid?: number;
+    exitCode: number | null;
+    command?: string;
+    logPath: string;
+    startedAt?: string;
+    progressPercent?: number;
+    progressDetail?: string;
+    lines: string[];
+  }> {
+    return request('/api/local-h3/logs');
   },
 
   async checkMcpConnection(mode: 'both' | 'http' | 'stdio' = 'both'): Promise<McpCheckResponse> {

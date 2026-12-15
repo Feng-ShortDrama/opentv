@@ -40,6 +40,7 @@ import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInp
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
+import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
 import './settings-center.css';
 
@@ -81,6 +82,14 @@ const NAV_GROUPS: NavGroupDef[] = [
         keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
         testId: 'settings-nav-models',
         icon: Boxes,
+      },
+      {
+        id: 'local-h3',
+        labelZh: '本地视频 H3',
+        labelEn: 'Local MiniMax H3',
+        keywords: 'local h3 minimax video freevideo comfyui sglang h3c gpu 本地 视频 免费',
+        testId: 'settings-nav-local-h3',
+        icon: Cpu,
       },
       {
         id: 'defaults',
@@ -223,6 +232,25 @@ export function SettingsCenter() {
   const renderMainContent = () => {
     if (section === 'providers') {
       return <ModelProvidersSection />;
+    }
+    if (section === 'local-h3') {
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">
+                {isZh ? '本地视频 · MiniMax H3' : 'Local Video · MiniMax H3'}
+              </h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '零 API 费用在本机 GPU / Apple Silicon 上运行 MiniMax H3（FreeVideo / ComfyUI / SGLang / h3.c），支持硬件自动体检与一键脚本启动。'
+                  : 'Run MiniMax H3 locally at $0/s on NVIDIA GPU or Apple Silicon via FreeVideo, ComfyUI, SGLang, or h3.c with automatic hardware checks and one-click scripts.'}
+              </p>
+            </div>
+            <LocalH3Card />
+          </div>
+        </div>
+      );
     }
     if (section === 'local') {
       return <LocalAgentsSection />;

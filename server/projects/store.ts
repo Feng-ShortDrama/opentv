@@ -39,6 +39,7 @@ const ASSET_SUBDIRS = [
   'videos',
   'audio',
   'scripts',
+  '3d',
 ] as const;
 
 const MIME_MAP: Record<string, string> = {
@@ -66,6 +67,13 @@ const MIME_MAP: Record<string, string> = {
   '.srt': 'application/x-subrip; charset=utf-8',
   '.vtt': 'text/vtt; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.obj': 'text/plain; charset=utf-8',
+  '.stl': 'model/stl',
+  '.3mf': 'model/3mf',
+  '.sculta': 'text/plain; charset=utf-8',
+  '.forma': 'text/plain; charset=utf-8',
 };
 
 export function mimeTypeFromFilename(filename: string): string {
@@ -87,6 +95,9 @@ export function inferAssetKindFromFilename(filename: string): AssetKind {
   if (['.txt', '.md', '.srt', '.vtt', '.json'].includes(ext)) {
     return 'script';
   }
+  if (['.glb', '.gltf', '.obj', '.stl', '.3mf'].includes(ext)) {
+    return 'model3d';
+  }
   return 'other';
 }
 
@@ -95,6 +106,7 @@ export function defaultSubdirForAsset(
   category?: AssetCategory,
 ): (typeof ASSET_SUBDIRS)[number] {
   if (category === 'character') return 'characters';
+  if (kind === 'model3d' || category === 'model3d') return '3d';
   if (kind === 'image') return 'images';
   if (kind === 'video') return 'videos';
   if (kind === 'audio') return 'audio';
@@ -152,6 +164,8 @@ function defaultNodeLabel(nodeType: NodeType): string {
       return '剪辑器';
     case 'audio':
       return '音频节点';
+    case 'stage3d':
+      return '3D 虚拟片场';
   }
 }
 

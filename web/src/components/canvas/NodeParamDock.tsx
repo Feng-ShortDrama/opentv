@@ -669,6 +669,33 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       );
                     })}
                   </div>
+                  {modelTab === 'video' && !filteredModels.some((m) => m.providerId === 'local-minimax-h3') && (
+                    <div
+                      style={{
+                        marginTop: 'var(--od-space-8)',
+                        paddingTop: 'var(--od-space-8)',
+                        borderTop: '1px solid var(--otv-border-subtle)',
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
+                        onClick={() => {
+                          setOpenPop(null);
+                          useAppStore.getState().openSettings('local-h3');
+                        }}
+                      >
+                        <span>
+                          {isZh ? '本地免费 MiniMax H3 ($0/s)' : 'Local Free MiniMax H3 ($0/s)'}
+                        </span>
+                        <span style={{ opacity: 0.75 }}>
+                          {isZh ? '去启动 / 查看进度 →' : 'Setup / Status →'}
+                        </span>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

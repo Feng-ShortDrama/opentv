@@ -49,6 +49,12 @@ import {
   getMediaToolStatus,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import {
+  buildScultaAsset,
+  getScultaStatus,
+  renderScultaGlbView,
+  SCULTA_PRESETS,
+} from './media/sculta.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
@@ -61,6 +67,12 @@ import {
 } from './projects/store.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import {
+  DEFAULT_LOCAL_H3_URL,
+  getLocalH3LaunchStatus,
+  launchLocalH3StartScript,
+  runLocalH3Doctor,
+} from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -1499,6 +1511,123 @@ export async function createServer(
   app.post('/api/account/logout', async (c) => {
     const account = await providers.logoutAccount();
     return c.json({ account });
+  });
+
+  // ==================== SCULTA 3D ENGINE ====================
+
+  app.get('/api/3d/sculta/status', async (c) => {
+    const status = await getScultaStatus();
+    return c.json(status);
+  });
+
+  app.get('/api/3d/sculta/presets', (c) => {
+    return c.json({ presets: SCULTA_PRESETS });
+  });
+
+  app.post('/api/projects/:id/3d/sculta/build', async (c) => {
+    const projectId = c.req.param('id');
+    const body = (await c.req.json()) as {
+      name?: string;
+      code: string;
+      unit?: 'm' | 'mm';
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      strict?: boolean;
+      drawBlueprint?: boolean;
+      canvasId?: string;
+    };
+    if (!body?.code?.trim()) {
+      return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
+    }
+    const result = await buildScultaAsset(store, projectId, {
+      name: body.name,
+      code: body.code,
+      unit: body.unit,
+      views: body.views,
+      strict: body.strict,
+      drawBlueprint: body.drawBlueprint,
+      canvasId: body.canvasId,
+    });
+    return c.json(result, 201);
+  });
+
+  app.post('/api/projects/:id/3d/sculta/render', async (c) => {
+    const projectId = c.req.param('id');
+    const body = (await c.req.json()) as {
+      glbRelativePath: string;
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      outputName?: string;
+      canvasId?: string;
+    };
+    if (!body?.glbRelativePath?.trim()) {
+      return c.json({ error: 'glbRelativePath is required.' }, 400);
+    }
+    const result = await renderScultaGlbView(store, projectId, {
+      glbRelativePath: body.glbRelativePath,
+      views: body.views,
+      outputName: body.outputName,
+      canvasId: body.canvasId,
+    });
+    return c.json(result);
+  });
+
+  // ==================== LOCAL MINIMAX H3 ====================
+
+  app.get('/api/local-h3/status', async (c) => {
+    const refresh = c.req.query('refresh') === 'true';
+    const report = await runLocalH3Doctor(REPO_ROOT, { refresh });
+    return c.json(report);
+  });
+
+  app.post('/api/local-h3/connect', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      baseUrl?: string;
+      engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
+      h3cBin?: string;
+      h3cModelDir?: string;
+    };
+    const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
+    const engine =
+      body.engine ??
+      report.activeEngine ??
+      (report.recommendedEngine !== 'cloud-fallback'
+        ? report.recommendedEngine
+        : 'freevideo');
+    const baseUrl =
+      body.baseUrl?.trim() ||
+      report.activeEndpoint ||
+      (engine === 'h3c'
+        ? `h3c://${body.h3cBin || 'h3'}`
+        : DEFAULT_LOCAL_H3_URL);
+    const noteParts = [`engine=${engine}`];
+    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
+    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+
+    const provider = await providers.upsertProvider({
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (Free)',
+      enabled: true,
+      baseUrl,
+      defaultVideoModel: 'local/minimax-h3-fl2va',
+      defaultImageModel: 'local/minimax-h3-image',
+      notes: noteParts.join('; '),
+    });
+    return c.json({ provider, report });
+  });
+
+  app.post('/api/local-h3/start', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mirror?: 'default' | 'cn';
+      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
+      port?: number;
+    };
+    const result = await launchLocalH3StartScript(REPO_ROOT, body);
+    return c.json(result);
+  });
+
+  app.get('/api/local-h3/logs', async (c) => {
+    const status = await getLocalH3LaunchStatus();
+    return c.json(status);
   });
 
   // ==================== USER SETTINGS & DIAGNOSTICS ====================
