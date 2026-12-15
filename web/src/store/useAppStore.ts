@@ -78,6 +78,7 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import { classifyNodeError } from '../utils/monetization';
 import {
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
@@ -397,7 +398,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
 let loginAttempt = 0;
-let stopLoginPoll: (() => void) | undefined;
+let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -463,6 +464,8 @@ export interface AppState {
   syncState: 'synced' | 'syncing' | 'error';
   modal: ModalState;
   toasts: ToastItem[];
+  sessionExpired: boolean;
+  pendingCheckoutRefresh: boolean;
 
   defaultAspectRatio: AspectRatio;
   defaultResolution: '720p' | '1080p';
@@ -749,6 +752,9 @@ export interface AppState {
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
+  markCheckoutOutbound: () => void;
+  clearSessionExpired: () => void;
+  handleReturnFromCheckout: () => Promise<void>;
 
   handleAppEvent: (event: AppEvent) => void;
 }
@@ -797,7 +803,7 @@ export function setCapabilities(next: Capabilities) {
       ++accountVersion;
       const version = ++billingVersion;
       const accountStatus = toAccountStatus(account);
-      useAppStore.setState({ accountStatus, billing: { available: false } });
+      useAppStore.setState({ accountStatus, sessionExpired: false, billing: { available: false } });
       syncTrackingIdentity(accountStatus);
       void next.billing.getSummary({ refresh: true }).then((result) => {
         if (version === billingVersion && result.ok) useAppStore.setState({ billing: result.data });
@@ -897,6 +903,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   syncState: 'synced',
   modal: null,
   toasts: [],
+  sessionExpired: false,
+  pendingCheckoutRefresh: false,
 
   defaultAspectRatio: '9:16',
   defaultResolution: '720p',
@@ -2256,6 +2264,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       {
         status: 'running',
         errorMessage: undefined,
+        errorCode: undefined,
         stale: false,
         staleReason: undefined,
         staleSince: undefined,
@@ -2301,7 +2310,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().pushToast(msg, 'warning');
         return;
       }
-      get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
+      const errorCode = classifyNodeError(err);
+      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
+      if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
+        set({ sessionExpired: true });
+      }
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
@@ -2549,9 +2562,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       template_id: templateId,
     });
     const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
-    const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
+    const stampedProject = { ...project, sourceTemplateId: project.sourceTemplateId ?? templateId };
+    const targetCanvasId = canvas?.id ?? stampedProject.activeCanvasId ?? stampedProject.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
-      projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
+      projects: [stampedProject, ...state.projects.filter((p) => p.id !== stampedProject.id)],
       openProjectIds: state.openProjectIds.includes(project.id)
         ? state.openProjectIds
         : [...state.openProjectIds, project.id],
@@ -2729,9 +2743,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     const result = await accountSnapshot(capabilities, refresh);
     if (version !== accountVersion || !result.ok) return;
     const { accountStatus, billing } = result.data;
-    set({ accountStatus, billing: summary === billingVersion ? billing : get().billing });
+    set({ accountStatus, sessionExpired: accountStatus.signedIn ? false : get().sessionExpired, billing: summary === billingVersion ? billing : get().billing });
     syncTrackingIdentity(accountStatus);
     await get().refreshModels({ refresh });
+  },
+
+  markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
+  clearSessionExpired: () => set({ sessionExpired: false }),
+  handleReturnFromCheckout: async () => {
+    if (!get().pendingCheckoutRefresh) return;
+    set({ pendingCheckoutRefresh: false });
+    // An active browser login already refreshes on the same focus event.
+    if (!get().standalone) return get().refreshAccount(true);
+    if (stopLoginPoll?.isActive()) return;
+    const attempt = loginAttempt;
+    const prev = get().accountStatus;
+    try {
+      const next = await api.getAccountStatus(true);
+      if (attempt !== loginAttempt) return;
+      set((state) => ({
+        accountStatus: next,
+        sessionExpired: next.signedIn ? false : state.sessionExpired,
+      }));
+      syncTrackingIdentity(next);
+      await get().refreshModels({ refresh: true });
+      const changed =
+        Boolean(next.signedIn) !== Boolean(prev?.signedIn) ||
+        (next.plan ?? '') !== (prev?.plan ?? '');
+      if (changed && next.signedIn) {
+        get().pushToast(
+          get().locale === 'zh-CN'
+            ? '已同步最新 OpenDesign 套餐权益，可继续生成'
+            : 'Synced your updated OpenDesign plan. Ready to continue.',
+          'success',
+        );
+      }
+    } catch {
+      // ignore transient refresh failure
+    }
   },
 
   loginOpenDesign: async (opts) => {
@@ -2745,6 +2794,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_occurred_at: entryOccurredAt,
     });
     stopLoginPoll?.();
+    set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
     const version = ++accountVersion;
     const result = await capabilities.auth.login(get().standalone ? { hookId, entryId, entryOccurredAt } : undefined);
@@ -2758,7 +2808,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const snapshot = await snapshotFor(capabilities, account);
     if (attempt !== loginAttempt || version !== accountVersion) return started;
     const { accountStatus } = snapshot;
-    set(snapshot);
+    set({ ...snapshot, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
@@ -2771,7 +2821,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const status = snapshot.data.accountStatus;
         if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         if (!status?.signedIn) return Boolean(status?.error);
-        set(snapshot.data);
+        set({ ...snapshot.data, sessionExpired: false });
         syncTrackingIdentity(status);
         await get().refreshModels({ refresh: true });
         return true;
@@ -2785,6 +2835,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     stopLoginPoll?.();
     ++loginAttempt;
     const version = ++accountVersion;
+    set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     const result = await capabilities.auth.logout();
     if (version !== accountVersion) return;

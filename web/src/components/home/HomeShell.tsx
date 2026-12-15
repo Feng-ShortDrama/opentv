@@ -127,7 +127,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : t.app.byokMode;
+    : standalone ? t.app.byokMode : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
