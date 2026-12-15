@@ -3293,8 +3293,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           return {
             sessions: { ...state.sessions, [projectId]: merged },
             agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
-              ...merged.map((session) => summarizeAgentSession(session, projectName)),
-              ...state.agentTasks.filter((task) => task.projectId !== projectId),
+              ...list.map((session) => summarizeAgentSession(session, proj?.name ?? projectName)),
+              ...state.agentTasks.filter(
+                (task) => !(task.projectId === projectId && sessionBelongsToCanvas(task, targetCanvasId, legacyCanvasId)),
+              ),
             ]),
             activeSessionId: {
               ...state.activeSessionId,
@@ -3308,31 +3310,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    const before = get().sessions[projectId] ?? [];
     const projSeqKey = `project:${projectId}`;
-    const seq = bumpSessionLoadSeq(projSeqKey);
+    bumpSessionLoadSeq(projSeqKey);
     try {
       const list = await api.listAgentSessions(projectId);
       set((state) => {
-        const prevList = state.sessions[projectId] ?? [];
-        const mutatedDuringFetch = sessionLoadSeq.get(projSeqKey) !== seq;
-        let nextList: AgentSession[];
-        if (mutatedDuringFetch) {
-          const map = new Map<string, AgentSession>();
-          for (const s of list) map.set(s.id, s);
-          for (const existing of prevList) {
-            const incoming = map.get(existing.id);
-            if (
-              !incoming ||
-              new Date(existing.updatedAt).getTime() > new Date(incoming.updatedAt).getTime() ||
-              (existing.state === 'running' && incoming.state !== 'running')
-            ) {
-              map.set(existing.id, existing);
-            }
-          }
-          nextList = sortSessionsDesc(Array.from(map.values()));
-        } else {
-          nextList = sortSessionsDesc(list);
-        }
+        const nextList = mergeAgentSnapshot(before, state.sessions[projectId] ?? [], list);
 
         const proj = state.projects.find((p) => p.id === projectId);
         const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
@@ -3352,7 +3336,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return {
           sessions: { ...state.sessions, [projectId]: nextList },
           agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
-            ...nextList.map((session) => summarizeAgentSession(session, projectName)),
+            ...nextList.map((session) => summarizeAgentSession(session, proj?.name ?? projectName)),
             ...state.agentTasks.filter((task) => task.projectId !== projectId),
           ]),
           activeSessionId: nextActive,
@@ -4096,12 +4080,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
-        const sessCanvasId =
-          effectiveCanvasId ??
-          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
-        if (sessCanvasId) {
-          refreshRemoteCanvas(incoming.projectId, sessCanvasId);
+        if (effectiveCanvasId) {
+          refreshRemoteCanvas(incoming.projectId, effectiveCanvasId);
         }
         void state.refreshProjectAssets(incoming.projectId);
       }
