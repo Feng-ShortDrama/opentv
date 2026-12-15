@@ -20,12 +20,11 @@ function licenseText(dir, pkg) {
   }
 
   if (pkg.name === 'lightningcss-wasm' && pkg.version === '1.33.0' && pkg.license === 'MPL-2.0') {
-    // Upstream LICENSE at the gitHead published for this tarball.
-    const source = 'https://github.com/parcel-bundler/lightningcss/tree/1d680fa14e9a089c92dc0929f869d6757ae91c30';
-    return source + '\n\n' + read(join(import.meta.dirname, 'lightningcss-wasm.LICENSE'));
+    // https://github.com/parcel-bundler/lightningcss/blob/v1.33.0/LICENSE
+    return read(join(import.meta.dirname, 'lightningcss-wasm.LICENSE'));
   }
   if (pkg.name === 'napi-wasm' && pkg.version === '1.1.3' && pkg.license === 'MIT') {
-    // Bundled with lightningcss-wasm. Its manifest supplies the MIT author credit.
+    // Bundled by lightningcss-wasm. Credit the author from the published package.json.
     return read(join(import.meta.dirname, 'napi-wasm.LICENSE'));
   }
 
