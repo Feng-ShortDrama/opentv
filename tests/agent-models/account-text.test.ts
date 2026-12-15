@@ -561,7 +561,10 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   await page.waitForFunction(() => document.querySelector('[data-testid="home-model"]')?.textContent?.includes('Model One'));
   const choose = async (field: string, id: string) => {
-    await page.click(`[data-testid="home-${field}"]`);
+    // Opening the picker refreshes the agent catalog, which can re-render the menu
+    // between lookup and click. Locators re-query and retry instead of clicking a
+    // detached handle ("Node is detached from document").
+    await page.locator(`[data-testid="home-${field}"]`).click();
     const option = `[data-testid="home-${field}-option-${id}"]`;
     await page.waitForSelector(option, { visible: true });
     assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
