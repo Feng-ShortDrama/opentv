@@ -1,3 +1,5 @@
+import { compatibleMediaFallback } from '../../shared/compatible-provider.ts';
+import { missingAccountModelMessage } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -163,6 +165,16 @@ export interface MediaGenerationResult {
 }
 
 export { MissingProviderCredentialsError };
+
+export class NoAccountModelError extends Error {
+  readonly modality: ModelModality;
+
+  constructor(modality: ModelModality) {
+    super(`${missingAccountModelMessage(modality, false)} ${missingAccountModelMessage(modality, true)}`);
+    this.name = 'NoAccountModelError';
+    this.modality = modality;
+  }
+}
 
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
@@ -907,7 +919,7 @@ export class ProviderService {
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
-    if (pinned && needsKey(pinned)) explicitProviderId = undefined;
+    if ((pinned && needsKey(pinned)) || (!pinned && explicitProviderId === 'atlascloud')) explicitProviderId = undefined;
     const candidates = enabled.filter((p) =>
       (!explicitProviderId || p.id === explicitProviderId) &&
       !needsKey(p) &&
@@ -954,14 +966,16 @@ export class ProviderService {
                 .join('、');
               throw buildUnavailableModelError(matched, suggestions || undefined);
             }
-            if (matched) {
-              return { model: matched, provider };
-            }
+            if (matched) return { model: matched, provider };
+            if (!odCatalog.some(isModelAvailable)) throw new NoAccountModelError('text');
+            // Link returns model_not_found for stale IDs even on the correct endpoint.
+            throw new ModelUnavailableError(resolvedId,
+              'This text model is no longer in your OpenDesign catalog. Switch to an available model. 当前 OpenDesign 账号目录不含此文本模型，请切换可用模型。');
           }
         } else {
           const odStatus = await getOpenDesignAccountStatus(false);
           if (odStatus.signedIn) {
-            const { models: odCatalog } = await listOpenDesignModelsWithWarnings(false);
+            const { models: odCatalog, warnings } = await listOpenDesignModelsWithWarnings(false);
             const matched = odCatalog.find((m) => m.id === resolvedId);
             if (matched) {
               if (matched.modality !== fallbackModality) {
@@ -978,6 +992,10 @@ export class ProviderService {
                 throw buildUnavailableModelError(matched, suggestions || undefined);
               }
               return { model: matched, provider };
+            }
+            if (!warnings.some(w => w.code === 'media_catalog_failed') &&
+                !odCatalog.some(m => m.modality === fallbackModality && isModelAvailable(m))) {
+              throw new NoAccountModelError(fallbackModality);
             }
           }
         }
@@ -1091,6 +1109,7 @@ export class ProviderService {
     }
 
     // If AtlasCloud has no key, try OpenDesign account or OpenAI-compatible provider automatically.
+    let compat: ProviderConfig | undefined;
     const opendesign = pickProvider('opendesign-account', 'opendesign-account');
     if (opendesign) {
       const odStatus = await getOpenDesignAccountStatus(false);
@@ -1157,11 +1176,12 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
-        if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
+        compat = compatibleMediaFallback(enabled, fallbackModality, resolvedId, explicitProviderId);
+        if (!compat) throw new NoAccountModelError(fallbackModality);
       }
     }
 
-    const compat = enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
+    compat ??= enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
     if (compat) {
       const compatDefault =
         fallbackModality === 'text'

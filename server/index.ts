@@ -99,6 +99,7 @@ import {
   getProviderService,
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
+  NoAccountModelError,
   ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
@@ -307,6 +308,9 @@ export async function createServer(
       if (err.authExpired) {
         return c.json({ error: err.message, authExpired: true }, 401);
       }
+    }
+    if (err instanceof NoAccountModelError) {
+      return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);
     }
     if (err instanceof NodeValidationError) {
       return c.json(
@@ -1622,7 +1626,7 @@ export async function createServer(
         store,
         body.templateId,
         {
-          name: body.name, locale: body.locale, signal,
+          name: body.name, locale: body.locale, providers, signal,
           onPersist: () => progress(70, '正在保存模板', false),
         },
       );
@@ -1658,7 +1662,7 @@ export async function createServer(
         projectId,
         body.templateId,
         {
-          name: body.name, locale: body.locale, signal,
+          name: body.name, locale: body.locale, providers, signal,
           onPersist: () => progress(70, '正在保存模板', false),
         },
       );

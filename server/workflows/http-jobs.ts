@@ -7,6 +7,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
 import type { WorkflowJob } from '../../shared/types.ts';
+import { NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
 import { LinkError } from '../providers/link.ts';
 import type { JobRetention, WorkflowExecutor } from './executor.ts';
@@ -166,7 +167,9 @@ export class HttpJobs {
       this.executor.finishJob(completed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof LinkError && error.billing) {
+      if (error instanceof NoAccountModelError) {
+        this.save(queued, { status: 400, code: 'no_account_model_for_modality', modality: error.modality }, true);
+      } else if (error instanceof LinkError && error.billing) {
         this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 400 : 402 }, true);
       } else if (error instanceof OpenDesignMediaError) {
         if (error.status === 429) this.save(queued, { status: 429 }, true);

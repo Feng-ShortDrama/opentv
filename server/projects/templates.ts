@@ -1,3 +1,5 @@
+import { loadGraphModels, type BlockedNode } from './account-models.ts';
+import type { ProviderService } from '../providers/store.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -428,10 +430,8 @@ export function getTemplatesFilePath(): string {
   );
 }
 
-function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-} {
+async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
+  const routing = template.builtin && providers ? await loadGraphModels(providers) : undefined;
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = template.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;
@@ -440,6 +440,9 @@ function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
     clonedData.status = 'idle';
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
+    // A/B comparisons need distinct video families even when only one alternative exists.
+    const compare = template.id === 'tpl-ab-compare-h3-happywan' && node.type === 'video';
+    routing?.bind(node.type, clonedData, !compare);
     return {
       ...structuredClone(node),
       id: newId,
@@ -457,7 +460,7 @@ function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
       animated: false,
     }));
 
-  return { nodes, edges };
+  return { nodes, edges, ...routing?.report(nodes) };
 }
 
 function localizeTemplate(template: WorkflowTemplate, locale?: string): WorkflowTemplate {
@@ -639,11 +642,12 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string; locale?: string; signal?: AbortSignal; onPersist?: () => void } = {},
+    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
     template: WorkflowTemplate;
+    blockedNodes?: BlockedNode[];
   }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
@@ -661,8 +665,9 @@ export class TemplateStore {
       return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
     }
 
+    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
     opts.onPersist?.();
-    const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const kind: ProjectMetadata['kind'] =
       template.kind ??
       (template.category === 'comic-drama'
@@ -681,15 +686,20 @@ export class TemplateStore {
       initialNodes: nodes,
       initialEdges: edges,
     });
-    return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
+    return {
+      project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }),
+      canvas,
+      template,
+      ...report,
+    };
   }
 
   async instantiateCanvas(
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string; signal?: AbortSignal; onPersist?: () => void } = {},
-  ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate }> {
+    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
+  ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate; blockedNodes?: BlockedNode[] }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
@@ -704,14 +714,15 @@ export class TemplateStore {
       });
       return { canvas, template };
     }
+    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
     opts.onPersist?.();
-    const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,
       nodes,
       edges,
       activate: true,
     });
-    return { canvas, template };
+    return { canvas, template, ...report };
   }
 }
