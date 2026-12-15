@@ -60,6 +60,7 @@ export interface ProviderGatewayLike {
     imagePaths?: string[];
     seed?: number;
     mode?: string;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -84,6 +85,7 @@ export interface ProviderGatewayLike {
     audioPath?: string;
     mode?: string;
     seed?: number;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -100,6 +102,7 @@ export interface ProviderGatewayLike {
     voiceId?: string;
     mode?: string;
     durationSec?: number;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -1023,6 +1026,7 @@ export class WorkflowExecutor {
           imagePaths: upstream.referenceImagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode,
+          idempotencyKey: `${jobId}:${effectiveNode.id}`,
           signal: controller.signal,
         });
         usedModel = res.model || model;
@@ -1119,6 +1123,7 @@ export class WorkflowExecutor {
           audioPath: upstreamAudioPath,
           mode: effectiveNode.data.mode,
           seed: effectiveNode.data.seed,
+          idempotencyKey: `${jobId}:${effectiveNode.id}`,
           signal: controller.signal,
         });
         usedModel = res.model || model;
@@ -1192,6 +1197,7 @@ export class WorkflowExecutor {
           voiceId: effectiveVoiceId,
           mode: effectiveNode.data.mode,
           durationSec: effectiveNode.data.durationSec,
+          idempotencyKey: `${jobId}:${effectiveNode.id}`,
           signal: controller.signal,
         });
         usedModel = res.model || model;

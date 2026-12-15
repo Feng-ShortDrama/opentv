@@ -872,6 +872,7 @@ async function uploadOpenDesignReference(
   token: string,
   input: string | Buffer,
   signal?: AbortSignal,
+  idempotencyPrefix?: string,
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -891,7 +892,7 @@ async function uploadOpenDesignReference(
     mimeType = mimeTypeFromPath(input);
   }
 
-  const uploadKey = randomUUID();
+  const uploadKey = idempotencyPrefix?.trim() || randomUUID();
   const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
@@ -1018,8 +1019,15 @@ export function buildOpenDesignImagePayload(
       (allowedRes[0] && !isVideoResolution(allowedRes[0]) ? allowedRes[0] : '1K');
     output = { aspect_ratio: requestedAspect, resolution: safeRes };
   } else if (requestedRes) {
-    const allowedRes = getAllowedResolutions('image', modelDesc, undefined, modeHint);
-    size = findResolutionMatch(allowedRes, requestedRes) ?? requestedRes;
+    const publishedRes = (modelDesc?.capabilities?.resolutions ?? []).filter(
+      (r) => !isVideoResolution(r),
+    );
+    if (publishedRes.length > 0) {
+      size =
+        findResolutionMatch(publishedRes, requestedRes) ??
+        findResolutionMatch(publishedRes, modelDesc?.capabilities?.defaultResolution) ??
+        publishedRes[0];
+    }
   }
 
   return {
@@ -1042,14 +1050,19 @@ export async function generateOpenDesignImage(opts: {
   const auth = await getOpenDesignBearer();
   if (!auth) throw new Error('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
+  const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
-    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+    'Idempotency-Key': taskKey,
   };
 
   const uploaded = opts.referenceImages?.length
-    ? await Promise.all(opts.referenceImages.map((r) => uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal)))
+    ? await Promise.all(
+        opts.referenceImages.map((r, idx) =>
+          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, `${taskKey}-ref-${idx}`),
+        ),
+      )
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
@@ -1180,24 +1193,39 @@ export async function generateOpenDesignVideo(opts: {
   const auth = await getOpenDesignBearer();
   if (!auth) throw new Error('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
+  const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
-    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+    'Idempotency-Key': taskKey,
   };
 
   const images: Array<{ asset_id: string; role: string }> = [];
   if (opts.image) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.image, opts.signal);
+    const id = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.image,
+      opts.signal,
+      `${taskKey}-first-frame`,
+    );
     images.push({ asset_id: id, role: 'first_frame' });
   }
   if (opts.lastImage) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.lastImage, opts.signal);
+    const id = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.lastImage,
+      opts.signal,
+      `${taskKey}-last-frame`,
+    );
     images.push({ asset_id: id, role: 'last_frame' });
   }
   if (opts.referenceImages?.length) {
     const refIds = await Promise.all(
-      opts.referenceImages.map((ref) => uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal)),
+      opts.referenceImages.map((ref, idx) =>
+        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, `${taskKey}-ref-${idx}`),
+      ),
     );
     for (const id of refIds) {
       images.push({ asset_id: id, role: 'reference' });
@@ -1262,7 +1290,7 @@ export async function generateOpenDesignAudio(opts: {
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
-    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+    'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
   };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
   const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');

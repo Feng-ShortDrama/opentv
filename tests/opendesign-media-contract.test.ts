@@ -226,5 +226,32 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     );
     assert.equal(sizeOnlyPayload.size, '1.5K');
     assert.equal('output' in sizeOnlyPayload, false);
+
+    // Unsupported resolution on a sizes-only model clamps to defaultResolution instead of echoing invalid size.
+    const clampedSizePayload = buildOpenDesignImagePayload(
+      {
+        modelId: 'seedream-5.0-flash',
+        prompt: 'Minimalist studio portrait',
+        resolution: '4K',
+      },
+      seedream,
+    );
+    assert.equal(clampedSizePayload.size, '1K');
+
+    // Models publishing no image sizes omit `size` rather than forwarding an unvalidated value.
+    const noSizesModel = normalizeOpenDesignRow({
+      model: 'custom-image',
+      kind: 'image',
+      capabilities: {},
+    })!;
+    const noSizePayload = buildOpenDesignImagePayload(
+      {
+        modelId: 'custom-image',
+        prompt: 'Studio product shot',
+        resolution: '4K',
+      },
+      noSizesModel,
+    );
+    assert.equal('size' in noSizePayload, false);
   });
 });
