@@ -4,6 +4,7 @@ import type { AssetItem, CanvasDocument, ProjectMetadata } from '../../shared/ty
 export const PROJECT_SCHEMA_VERSION = 1;
 
 export class ProjectSchemaError extends Error {}
+export class MalformedProjectFileError extends ProjectSchemaError {}
 
 type ProjectFiles = {
   project: ProjectMetadata;
@@ -46,10 +47,10 @@ export function parseProjectFile<K extends keyof ProjectFiles>(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new ProjectSchemaError('项目文件已损坏。Corrupt project file. Invalid JSON.');
+    throw new MalformedProjectFileError('项目文件已损坏。Corrupt project file. Invalid JSON.');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ProjectSchemaError('项目文件已损坏。Corrupt project file. Expected a JSON object.');
+    throw new MalformedProjectFileError('项目文件已损坏。Corrupt project file. Expected a JSON object.');
   }
   const data = migrateProjectFile(kind, parsed as Record<string, unknown>);
   // The index stays a flat path map on disk. Never enumerate its version as an asset.

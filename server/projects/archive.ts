@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -18,6 +18,7 @@ import {
 } from './store.ts';
 import {
   assetIndexDocument,
+  MalformedProjectFileError,
   parseProjectFile,
   PROJECT_SCHEMA_VERSION,
   readProjectFile,
@@ -33,33 +34,57 @@ function isSafeArchiveRelativePath(rel: string): boolean {
   return parts.every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
-// Tool summaries can contain truncated, stringified JSON. Scrub strings as
-// well as structured fields, without treating API URLs as filesystem paths.
-function archiveJson(value: unknown, projectRoot: string): string {
-  const roots = [projectRoot, os.homedir()]
-    .filter((dir) => dir !== path.parse(dir).root)
-    .flatMap((dir) => dir.includes('\\') ? [dir, JSON.stringify(dir).slice(1, -1)] : [dir]);
-  return JSON.stringify(value, (key, field) => {
+// Protect web links before scanning prose. Tool summaries can be truncated
+// stringified JSON, so parsing nested strings alone would miss paths.
+const webLink = /(https?:\/\/[^\s"'<>，。；（）]+|\/api\/[^\s"'<>，。；（）]+)/gi;
+const pathField = /(?:path|dir|file|url|cwd|src|dest|source|target|input|output|root|home)$/i;
+// In prose, limit Unix paths to system roots and require a host and share
+// for UNC paths. Keep spaces within directory names such as "Alice SSD".
+const unixRoot = /\/(?:Users|home|Volumes|private|var|tmp|opt|etc|mnt|media|root|srv|Applications|Library|System|usr)\//;
+const windowsRoot = /(?:[a-z]:[\\/]+|\\{2,4}[\w.-]+\\+(?=[^\s\\]))/;
+const pathTail = /(?:[^\s"'<>()[\]{},，。；：（）【】「」、]| (?=[^\s"'<>()[\]{},，。；：（）【】「」、]*[\\/]))*/;
+const localPath = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail.source}`,
+  'giu',
+);
+
+async function archiveSerializer(projectRoot: string) {
+  const aliases = new Set<string>();
+  for (const dir of [projectRoot, os.homedir()]) {
+    for (const root of [dir, await realpath(dir).catch(() => dir)]) {
+      if (root === path.parse(root).root) continue;
+      aliases.add(root);
+      aliases.add(root.replaceAll('\\', '/'));
+      aliases.add(JSON.stringify(root).slice(1, -1));
+    }
+  }
+  const roots = [...aliases].map((root) =>
+    new RegExp(root.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), process.platform === 'win32' ? 'gi' : 'g'),
+  );
+
+  function redact(this: { kind?: string }, key: string, field: unknown) {
     if (key === 'rootDir') return undefined;
     if (typeof field !== 'string') return field;
-    if (/^(?:\/api\/|https?:\/\/)\S*$/i.test(field)) return field;
-    if (/(?:path|dir|file|url)$/i.test(key) && path.win32.isAbsolute(field)) return '[local]';
+    const isPathField = pathField.test(key) || this.kind === 'file';
+    if (isPathField && !field.startsWith('/api/') &&
+        (path.win32.isAbsolute(field) || /^file:\/\//i.test(field))) {
+      return '[local]';
+    }
+    return field.split(webLink).map((part, index) => {
+      if (index % 2) return part;
+      for (const root of roots) part = part.replace(root, '[local]');
+      return part.replace(localPath, '[local]');
+    }).join('');
+  }
 
-    let text = field;
-    for (const root of roots) text = text.replaceAll(root, '[local]');
-    // Also cover stale paths from another machine, external imports and
-    // diagnostics, including Windows paths in a project exported on Unix.
-    return text.replace(
-      /(^|[\s"'(=:\x60])(?:file:\/\/|[a-z]:[\\/]|\\\\|\/(?!api\/|\/)(?=[^/\s"']+\/))[^\s"'<>\x60]*/gi,
-      '$1[local]',
-    );
-  }, 2);
+  return (value: unknown) => JSON.stringify(value, redact, 2);
 }
 
 async function addDirectoryToZip(
   zipFolder: JSZip,
   projectRoot: string,
   relPrefix: string,
+  serialize: (value: unknown) => string,
   canvasFiles?: Set<string>,
 ): Promise<void> {
   const absDir = path.join(projectRoot, relPrefix);
@@ -72,16 +97,20 @@ async function addDirectoryToZip(
     const full = path.join(absDir, entry.name);
     const rel = `${relPrefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      await addDirectoryToZip(zipFolder, projectRoot, rel, canvasFiles);
+      await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvasFiles);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
         zipFolder.file(rel, await readFile(full));
       } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
         const canvas = await readProjectFile('canvas', full);
-        zipFolder.file(rel, archiveJson(canvas, projectRoot));
+        zipFolder.file(rel, serialize(canvas));
       } else if (rel.endsWith('.json')) {
-        const doc = await readJsonFile(full);
-        zipFolder.file(rel, archiveJson(doc, projectRoot));
+        try {
+          zipFolder.file(rel, serialize(await readJsonFile(full)));
+        } catch (error) {
+          // Never copy an unreadable session into the ZIP without redaction.
+          if (!(error instanceof SyntaxError) || !rel.startsWith('sessions/')) throw error;
+        }
       }
     }
   }
@@ -100,22 +129,29 @@ export async function exportProjectZip(
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;
 
-  rootFolder.file('project.json', archiveJson(project, project.rootDir));
+  const serialize = await archiveSerializer(project.rootDir);
+  rootFolder.file('project.json', serialize(project));
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   if (existsSync(assetsIndexPath)) {
-    const index = await store.readAssetIndex(project.rootDir);
-    rootFolder.file('assets-index.json', archiveJson(assetIndexDocument(index), project.rootDir));
+    try {
+      const index = await store.readAssetIndex(project.rootDir);
+      rootFolder.file('assets-index.json', serialize(assetIndexDocument(index)));
+    } catch (error) {
+      // A malformed optional index can be rebuilt. Version errors must still block export.
+      if (!(error instanceof MalformedProjectFileError)) throw error;
+    }
   }
 
   await addDirectoryToZip(
     rootFolder,
     project.rootDir,
     'canvases',
+    serialize,
     new Set(project.canvases?.map((ref) => ref.file)),
   );
-  await addDirectoryToZip(rootFolder, project.rootDir, 'assets');
-  await addDirectoryToZip(rootFolder, project.rootDir, 'sessions');
+  await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
+  await addDirectoryToZip(rootFolder, project.rootDir, 'sessions', serialize);
 
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
