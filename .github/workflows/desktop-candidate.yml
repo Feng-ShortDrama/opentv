@@ -164,7 +164,9 @@ jobs:
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}"
           ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=false --publish never
-      - name: Sign and notarize macOS app
+      - name: Sign and notarize macOS app and DMG
+        id: notarize
+        shell: bash
         if: runner.os == 'macOS' && inputs.sign && inputs.notarize
         working-directory: desktop
         env:
@@ -175,7 +177,52 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=true --publish never
+          # @electron/notarize appends the full Apple log to rejection errors.
+          # Keep it local for ID lookup and print only the filtered issues below.
+          capture_notarization() {
+            tee -a "$RUNNER_TEMP/notarize.log" | sed '/Diagnostics from notarytool log:/,$d'
+          }
+          # Stapling changes the DMG checksum. Keep the ZIP as the updater payload.
+          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true \
+            -c.mac.notarize=true -c.dmg.sign=true -c.dmg.writeUpdateInfo=false --publish never 2>&1 | capture_notarization
+          shopt -s nullglob
+          images=("$PWD"/release/*.dmg)
+          if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
+            echo "::error::Expected exactly one non-empty DMG in desktop/release"
+            exit 1
+          fi
+          # notarize() resolves relative paths in a temporary directory and runs
+          # xcrun stapler staple (with retries) after Apple accepts the image.
+          node --input-type=module - "${images[0]}" <<'NODE' 2>&1 | capture_notarization
+          import { notarize } from '@electron/notarize';
+          await notarize({
+            appPath: process.argv[2],
+            appleId: process.env.APPLE_ID,
+            appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD,
+            teamId: process.env.APPLE_TEAM_ID,
+          });
+          NODE
+          xcrun stapler validate "${images[0]}"
+      - name: Diagnose rejected macOS submission
+        if: failure() && steps.notarize.outcome == 'failure'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +x
+          notary() {
+            xcrun notarytool "$@" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          }
+          # Both architectures share a team and archive name. Never dump another job's log.
+          [[ -s "$RUNNER_TEMP/notarize.log" ]] || exit 0
+          id=$(sed -nE 's/.*"id":[[:space:]]*"([0-9a-fA-F-]{36})".*/\1/p' "$RUNNER_TEMP/notarize.log" | tail -1)
+          if [[ -n "$id" ]]; then
+            notary history --output-format json | jq --arg id "$id" \
+              '.history[] | select(.id == $id) | {status}' || true
+            notary log "$id" | jq '{status, statusSummary, issues: [.issues[]? | {path, message, severity}]}'
+          fi
       - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
         working-directory: desktop
@@ -188,6 +235,8 @@ jobs:
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
+            codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
+            ls -l release/*.dmg release/*.zip
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi

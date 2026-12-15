@@ -22,7 +22,11 @@ import type {
   ModelModality,
   ModelOutputProfile,
   ModelParamSpec,
+  OpenDesignBillingOverview,
+  OpenDesignWorkspaceSummary,
+  OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
+import { findCuratedModel } from '../../shared/model-presets.ts';
 import {
   findResolutionMatch,
   getActiveImageProfiles,
@@ -47,9 +51,18 @@ const execFileAsync = promisify(execFile);
 
 export const OPENDESIGN_API_URL = 'https://amr-api.open-design.ai';
 export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true';
+export const OPENDESIGN_WORKSPACES_PATH = '/api/v1/workspaces';
+export const OPENDESIGN_BILLING_SUMMARY_PATH = '/api/v1/billing/summary';
+export const OPENDESIGN_WORKSPACE_HEADER = 'x-vela-workspace-id';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
+const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
+
+export interface GetAccountStatusOptions {
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
+}
 
 interface VelaProfile {
   linkUrl?: string;
@@ -89,6 +102,7 @@ export interface StartLoginOptions {
   readonly requireAuthUrl?: boolean;
   readonly attribution?: AccountLoginAttribution;
   readonly onFinish?: (record: AccountLoginFinishRecord) => void;
+  readonly accountScope?: GetAccountStatusOptions;
 }
 
 interface PendingLoginState {
@@ -97,7 +111,14 @@ interface PendingLoginState {
   stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url') => void;
 }
 
-let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
+let cachedStatus: {
+  fetchedAt: number;
+  status: AccountStatus;
+  token?: string;
+  tokenHash?: string;
+  apiUrl: string;
+  selectionKey: string;
+} | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
@@ -111,6 +132,442 @@ export function clearOpenDesignCaches(): void {
   cachedModels = null;
   pendingBalance = null;
   loadCatalog = createLinkCatalog();
+}
+
+export function invalidateOpenDesignStatusCache(): void {
+  if (cachedStatus) {
+    cachedStatus = { ...cachedStatus, fetchedAt: 0 };
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function readEnvWorkspaceId(): string | undefined {
+  const raw =
+    nonEmptyString(process.env.OPENTV_OPENDESIGN_WORKSPACE_ID) ||
+    nonEmptyString(process.env.VELA_WORKSPACE_ID) ||
+    nonEmptyString(process.env.OPEN_DESIGN_WORKSPACE_ID);
+  return raw;
+}
+
+export function buildOpenDesignWorkspaceHeaders(workspaceId?: string): Record<string, string> {
+  const trimmed = workspaceId?.trim();
+  return trimmed ? { [OPENDESIGN_WORKSPACE_HEADER]: trimmed } : {};
+}
+
+function parseFiniteUsd(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Number(value.toFixed(6));
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Number(parsed.toFixed(6));
+    }
+  }
+  return undefined;
+}
+
+export function extractUpstreamCostUsd(payload: unknown): number | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const obj = payload as Record<string, unknown>;
+  const direct =
+    parseFiniteUsd(obj.actual_cost_usd) ??
+    parseFiniteUsd(obj.actualCostUsd) ??
+    parseFiniteUsd(obj.billed_usd) ??
+    parseFiniteUsd(obj.billedUsd) ??
+    parseFiniteUsd(obj.cost_usd) ??
+    parseFiniteUsd(obj.costUsd) ??
+    parseFiniteUsd(obj.total_cost_usd) ??
+    parseFiniteUsd(obj.totalCostUsd);
+  if (direct !== undefined && direct > 0) return direct;
+
+  const usage =
+    obj.usage && typeof obj.usage === 'object' ? (obj.usage as Record<string, unknown>) : undefined;
+  if (usage) {
+    const usageCost =
+      parseFiniteUsd(usage.cost_usd) ??
+      parseFiniteUsd(usage.costUsd) ??
+      parseFiniteUsd(usage.total_cost) ??
+      parseFiniteUsd(usage.cost);
+    if (usageCost !== undefined && usageCost > 0) return usageCost;
+    const creditsUsed = parseFiniteUsd(usage.credits_used) ?? parseFiniteUsd(usage.creditsUsed);
+    const creditsPerUsd =
+      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? 10_000;
+    if (creditsUsed !== undefined && creditsUsed > 0 && creditsPerUsd > 0) {
+      return Number((creditsUsed / creditsPerUsd).toFixed(6));
+    }
+  }
+  return undefined;
+}
+
+export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWorkspaceSummary[] {
+  const rawItems = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown[] }).items)
+      ? (payload as { items: unknown[] }).items
+      : payload && typeof payload === 'object' && Array.isArray((payload as { workspaces?: unknown[] }).workspaces)
+        ? (payload as { workspaces: unknown[] }).workspaces
+        : [];
+
+  const seen = new Set<string>();
+  const workspaces: OpenDesignWorkspaceSummary[] = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const workspaceId =
+      (typeof rec.workspaceId === 'string' && rec.workspaceId.trim()) ||
+      (typeof rec.workspace_id === 'string' && rec.workspace_id.trim()) ||
+      (typeof rec.id === 'string' && rec.id.trim()) ||
+      '';
+    if (!workspaceId || seen.has(workspaceId)) continue;
+
+    const lifecycleState =
+      typeof rec.lifecycleState === 'string'
+        ? rec.lifecycleState.trim().toLowerCase()
+        : typeof rec.lifecycle_state === 'string'
+          ? rec.lifecycle_state.trim().toLowerCase()
+          : undefined;
+    const memberStatus =
+      typeof rec.memberStatus === 'string'
+        ? rec.memberStatus.trim().toLowerCase()
+        : typeof rec.member_status === 'string'
+          ? rec.member_status.trim().toLowerCase()
+          : undefined;
+    if (
+      lifecycleState &&
+      ['deleted', 'archived', 'disabled', 'inactive'].includes(lifecycleState)
+    ) {
+      continue;
+    }
+    if (memberStatus && ['removed', 'suspended', 'inactive', 'revoked'].includes(memberStatus)) {
+      continue;
+    }
+
+    const rawType =
+      (typeof rec.workspaceType === 'string' && rec.workspaceType.trim().toLowerCase()) ||
+      (typeof rec.workspace_type === 'string' && rec.workspace_type.trim().toLowerCase()) ||
+      (typeof rec.type === 'string' && rec.type.trim().toLowerCase()) ||
+      'personal';
+    const workspaceType: OpenDesignWorkspaceType = rawType === 'team' ? 'team' : 'personal';
+    const workspaceName =
+      (typeof rec.workspaceName === 'string' && rec.workspaceName.trim()) ||
+      (typeof rec.workspace_name === 'string' && rec.workspace_name.trim()) ||
+      (typeof rec.name === 'string' && rec.name.trim()) ||
+      (workspaceType === 'team' ? workspaceId : 'Personal Workspace');
+    const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : undefined;
+    const isDefault = rec.isDefault === true || rec.is_default === true;
+    const memberCount =
+      typeof rec.memberCount === 'number' && Number.isFinite(rec.memberCount)
+        ? rec.memberCount
+        : typeof rec.member_count === 'number' && Number.isFinite(rec.member_count)
+          ? rec.member_count
+          : undefined;
+
+    seen.add(workspaceId);
+    workspaces.push({
+      workspaceId,
+      workspaceName,
+      workspaceType,
+      ...(role ? { role } : {}),
+      ...(isDefault ? { isDefault: true } : {}),
+      ...(memberCount !== undefined ? { memberCount } : {}),
+      ...(lifecycleState ? { lifecycleState } : {}),
+      ...(memberStatus ? { memberStatus } : {}),
+    });
+  }
+
+  return workspaces.sort((a, b) => {
+    const aPrimary = a.isDefault ? 0 : a.workspaceType === 'personal' ? 1 : 2;
+    const bPrimary = b.isDefault ? 0 : b.workspaceType === 'personal' ? 1 : 2;
+    if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+    return a.workspaceName.localeCompare(b.workspaceName);
+  });
+}
+
+export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBillingOverview | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const wallet = obj.wallet && typeof obj.wallet === 'object' ? (obj.wallet as Record<string, unknown>) : undefined;
+  const plan = obj.plan && typeof obj.plan === 'object' ? (obj.plan as Record<string, unknown>) : undefined;
+  const billing = obj.billing && typeof obj.billing === 'object' ? (obj.billing as Record<string, unknown>) : undefined;
+
+  const balanceUsd = parseFiniteUsd(wallet?.balanceUsd ?? obj.balanceUsd);
+  if (balanceUsd === undefined) return null;
+
+  let subscriptionCreditsUsd: number | undefined;
+  let rechargeCreditsUsd: number | undefined;
+  if (Array.isArray(obj.walletBreakdown)) {
+    let subTotal = 0;
+    let nonSubTotal = 0;
+    let sawBreakdown = false;
+    for (const item of obj.walletBreakdown) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const amount = parseFiniteUsd(entry.amountUsd);
+      if (amount === undefined) continue;
+      sawBreakdown = true;
+      const kind = typeof entry.kind === 'string' ? entry.kind.trim().toLowerCase() : '';
+      if (kind.includes('plan') || kind.includes('subscription')) {
+        subTotal += amount;
+      } else {
+        nonSubTotal += amount;
+      }
+    }
+    if (sawBreakdown) {
+      subscriptionCreditsUsd = Number(subTotal.toFixed(6));
+      rechargeCreditsUsd = Number(nonSubTotal.toFixed(6));
+    }
+  }
+
+  const planTier =
+    (typeof plan?.tier === 'string' && plan.tier.trim()) ||
+    (typeof billing?.planId === 'string' && billing.planId.trim()) ||
+    undefined;
+  const planStatus =
+    (typeof plan?.status === 'string' && plan.status.trim()) ||
+    (typeof billing?.billingState === 'string' && billing.billingState.trim()) ||
+    undefined;
+  const billingInterval =
+    typeof plan?.interval === 'string' && plan.interval.trim() ? plan.interval.trim() : undefined;
+  const billingMode =
+    typeof obj.billingMode === 'string' && obj.billingMode.trim() ? obj.billingMode.trim() : undefined;
+  const expiresAt =
+    (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) ||
+    (typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim()) ||
+    undefined;
+  const updatedAt =
+    (typeof wallet?.updatedAt === 'string' && wallet.updatedAt.trim()) ||
+    (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) ||
+    undefined;
+
+  return {
+    balanceUsd,
+    ...(subscriptionCreditsUsd !== undefined ? { subscriptionCreditsUsd } : {}),
+    ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
+    ...(planTier ? { planTier } : {}),
+    ...(planStatus ? { planStatus } : {}),
+    ...(billingInterval ? { billingInterval } : {}),
+    ...(billingMode ? { billingMode } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    source: 'workspace_snapshot',
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export function parseOpenDesignBillingSummary(payload: unknown): OpenDesignBillingOverview | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const balanceUsd = parseFiniteUsd(obj.totalAvailableCreditsUsd ?? obj.balanceUsd);
+  if (balanceUsd === undefined) return null;
+
+  const subscriptionCreditsUsd = parseFiniteUsd(obj.subscriptionCreditsUsd);
+  const rechargeCreditsUsd = parseFiniteUsd(obj.rechargeCreditsUsd);
+  const totalConsumedUsd = parseFiniteUsd(obj.totalConsumedUsd);
+  const todayConsumedUsd = parseFiniteUsd(obj.todayConsumedUsd);
+  const planTier =
+    (typeof obj.membershipTier === 'string' && obj.membershipTier.trim()) ||
+    (typeof obj.plan === 'string' && obj.plan.trim()) ||
+    undefined;
+  const planStatus =
+    (typeof obj.subscriptionEntitlementStatus === 'string' && obj.subscriptionEntitlementStatus.trim()) ||
+    (typeof obj.subscriptionStatus === 'string' && obj.subscriptionStatus.trim()) ||
+    undefined;
+  const billingInterval =
+    typeof obj.billingInterval === 'string' && obj.billingInterval.trim()
+      ? obj.billingInterval.trim()
+      : undefined;
+  const expiresAt =
+    typeof obj.subscriptionCurrentPeriodEnd === 'string' && obj.subscriptionCurrentPeriodEnd.trim()
+      ? obj.subscriptionCurrentPeriodEnd.trim()
+      : undefined;
+  const updatedAt =
+    typeof obj.updatedAt === 'string' && obj.updatedAt.trim() ? obj.updatedAt.trim() : undefined;
+
+  return {
+    balanceUsd,
+    ...(subscriptionCreditsUsd !== undefined ? { subscriptionCreditsUsd } : {}),
+    ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
+    ...(planTier ? { planTier } : {}),
+    ...(planStatus ? { planStatus } : {}),
+    ...(billingInterval ? { billingInterval } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(totalConsumedUsd !== undefined ? { totalConsumedUsd } : {}),
+    ...(todayConsumedUsd !== undefined ? { todayConsumedUsd } : {}),
+    source: 'personal_summary',
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function hashToken(token: string | undefined): string | undefined {
+  return token ? createHash('sha256').update(token).digest('hex').slice(0, 16) : undefined;
+}
+
+function resolvePreferredWorkspaceId(
+  userId: string | undefined,
+  options?: GetAccountStatusOptions,
+): string | undefined {
+  const explicit = nonEmptyString(options?.workspaceId);
+  if (explicit) return explicit;
+  const persisted = userId ? nonEmptyString(options?.workspaceByUser?.[userId]) : undefined;
+  if (persisted) return persisted;
+  return readEnvWorkspaceId();
+}
+
+function buildSelectionKey(options?: GetAccountStatusOptions): string {
+  const safeMap: Record<string, string> = {};
+  if (options?.workspaceByUser && typeof options.workspaceByUser === 'object' && !Array.isArray(options.workspaceByUser)) {
+    for (const [k, v] of Object.entries(options.workspaceByUser)) {
+      const cleanKey = nonEmptyString(k);
+      const cleanVal = nonEmptyString(v);
+      if (cleanKey && cleanVal) safeMap[cleanKey] = cleanVal;
+    }
+  }
+  return JSON.stringify([
+    nonEmptyString(options?.workspaceId) ?? '',
+    Object.keys(safeMap).length > 0 ? safeMap : null,
+    readEnvWorkspaceId() ?? '',
+  ]);
+}
+
+async function fetchOpenDesignJson(
+  url: string,
+  token: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...extraHeaders,
+      },
+      signal: AbortSignal.timeout(ACCOUNT_REMOTE_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status };
+    }
+    const data = await res.json().catch(() => undefined);
+    return { ok: true, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, networkError: true };
+  }
+}
+
+async function fetchWorkspaceAndBillingState(params: {
+  apiUrl: string;
+  token: string;
+  preferredWorkspaceId?: string;
+}): Promise<{
+  workspaces?: OpenDesignWorkspaceSummary[];
+  activeWorkspace?: OpenDesignWorkspaceSummary;
+  workspaceId?: string;
+  billing?: OpenDesignBillingOverview;
+  billingSyncWarning?: string;
+}> {
+  const { apiUrl, token, preferredWorkspaceId } = params;
+
+  const wsRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_WORKSPACES_PATH}`, token);
+  const workspaces = wsRes.ok ? parseOpenDesignWorkspacesPayload(wsRes.data) : [];
+
+  let activeWorkspace: OpenDesignWorkspaceSummary | undefined;
+  if (workspaces.length > 0) {
+    if (preferredWorkspaceId) {
+      activeWorkspace = workspaces.find((w) => w.workspaceId === preferredWorkspaceId);
+    }
+    if (!activeWorkspace) {
+      activeWorkspace =
+        workspaces.find((w) => w.isDefault) ??
+        workspaces.find((w) => w.workspaceType === 'personal') ??
+        workspaces[0];
+    }
+  }
+
+  const effectiveWorkspaceId = activeWorkspace?.workspaceId ?? preferredWorkspaceId;
+  // Only treat billing scope as personal when `/api/v1/workspaces` confirmed it is personal.
+  // If a preferred workspace is set while `/api/v1/workspaces` failed or omitted it, fail closed
+  // on the workspace billing snapshot so personal credits never leak into a team workspace.
+  const isConfirmedPersonal = activeWorkspace?.workspaceType === 'personal';
+  const isTeamWorkspace = activeWorkspace?.workspaceType === 'team';
+  const isSyncErrorStatus = (status: number) =>
+    status === 401 || status === 403 || status === 429 || status >= 500;
+
+  let billing: OpenDesignBillingOverview | undefined;
+  let billingSyncWarning: string | undefined;
+
+  if (effectiveWorkspaceId) {
+    const snapshotPath = `/api/v1/workspaces/${encodeURIComponent(effectiveWorkspaceId)}/billing/snapshot`;
+    const [snapshotRes, summaryRes] = await Promise.all([
+      fetchOpenDesignJson(`${apiUrl}${snapshotPath}`, token),
+      // Only query personal billing summary when the active workspace is confirmed personal.
+      isConfirmedPersonal
+        ? fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token)
+        : Promise.resolve<{ ok: boolean; status: number; data?: unknown; networkError?: boolean } | null>(null),
+    ]);
+
+    const snapshot = snapshotRes.ok ? parseOpenDesignBillingSnapshot(snapshotRes.data) : null;
+    const summary = summaryRes?.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
+
+    if (snapshot) {
+      billing = {
+        ...snapshot,
+        ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
+          ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
+          : {}),
+        ...(summary?.rechargeCreditsUsd !== undefined && snapshot.rechargeCreditsUsd === undefined
+          ? { rechargeCreditsUsd: summary.rechargeCreditsUsd }
+          : {}),
+        ...(summary?.totalConsumedUsd !== undefined ? { totalConsumedUsd: summary.totalConsumedUsd } : {}),
+        ...(summary?.todayConsumedUsd !== undefined ? { todayConsumedUsd: summary.todayConsumedUsd } : {}),
+        ...(summary?.billingInterval && !snapshot.billingInterval
+          ? { billingInterval: summary.billingInterval }
+          : {}),
+      };
+    } else if (isConfirmedPersonal && summary) {
+      billing = summary;
+    } else if (
+      snapshotRes.networkError ||
+      isSyncErrorStatus(snapshotRes.status) ||
+      snapshotRes.status === 404
+    ) {
+      billingSyncWarning = isTeamWorkspace
+        ? 'Failed to sync team workspace balance from OpenDesign.'
+        : !isConfirmedPersonal
+          ? 'Failed to sync selected workspace balance from OpenDesign.'
+          : 'Failed to sync OpenDesign cloud balance.';
+    }
+  } else if (!wsRes.ok) {
+    // Never query the personal billing summary when `/api/v1/workspaces` failed to confirm the
+    // workspace scope. Legacy/mock servers that return 404 for `/api/v1/workspaces` keep billing
+    // unavailable without a warning so the CLI balance fallback still works.
+    if (wsRes.status !== 404) {
+      billingSyncWarning = 'Failed to sync OpenDesign workspaces and cloud balance.';
+    }
+  } else {
+    const summaryRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token);
+    const summary = summaryRes.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
+    if (summary) {
+      billing = summary;
+    } else if (
+      summaryRes.networkError ||
+      isSyncErrorStatus(summaryRes.status)
+    ) {
+      billingSyncWarning = 'Failed to sync OpenDesign cloud balance.';
+    }
+  }
+
+  return {
+    ...(workspaces.length > 0 ? { workspaces } : {}),
+    ...(activeWorkspace ? { activeWorkspace } : {}),
+    ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),
+    ...(billing ? { billing } : {}),
+    ...(billingSyncWarning ? { billingSyncWarning } : {}),
+  };
 }
 
 export function getCachedAccountUserId(): string | null {
@@ -155,9 +612,12 @@ export async function resolveVelaBinary(): Promise<string | null> {
 async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   try {
     const raw = await readFile(path.join(dir, 'config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as VelaConfigFile;
-    const prod = parsed?.profiles?.prod;
-    if (!prod || typeof prod !== 'object') return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const profiles = (parsed as VelaConfigFile).profiles;
+    if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
+    const prod = profiles.prod;
+    if (!prod || typeof prod !== 'object' || Array.isArray(prod)) return null;
     return prod;
   } catch {
     return null;
@@ -170,13 +630,13 @@ async function resolveActiveCredentials(): Promise<{
 }> {
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
   const defaultProfile = await readVelaConfigAt(defaultAmrDir);
-  if (defaultProfile?.controlKey && !defaultProfile.pendingLogin) {
+  if (nonEmptyString(defaultProfile?.controlKey) && !defaultProfile?.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
   }
 
   const sharedDir = sharedOpenDesignCredentialsDir();
   const sharedProfile = await readVelaConfigAt(sharedDir);
-  if (sharedProfile?.controlKey && !sharedProfile.pendingLogin) {
+  if (nonEmptyString(sharedProfile?.controlKey) && !sharedProfile?.pendingLogin) {
     return { amrHome: sharedDir, profile: sharedProfile };
   }
 
@@ -184,12 +644,44 @@ async function resolveActiveCredentials(): Promise<{
 }
 
 // Read the active profile again on enable so rotation invalidates old previews.
-export async function getAgentLinkProfile() {
+export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   const { profile } = await resolveActiveCredentials();
-  if (!profile?.controlKey || profile.pendingLogin) return null;
+  const controlKey = nonEmptyString(profile?.controlKey);
+  if (!controlKey || profile?.pendingLogin) return null;
+  const tokenHash = hashToken(controlKey);
+  const userId = nonEmptyString(profile?.user?.id);
+  const selectionKey = buildSelectionKey(options);
+  const sameTokenCachedStatus =
+    cachedStatus?.status.signedIn && cachedStatus.tokenHash === tokenHash
+      ? cachedStatus
+      : undefined;
+  const cacheFresh =
+    Boolean(sameTokenCachedStatus) &&
+    sameTokenCachedStatus!.selectionKey === selectionKey &&
+    Date.now() - sameTokenCachedStatus!.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
+    !pendingLogin;
+  let workspaceId: string | undefined;
+  if (cacheFresh) {
+    // Only emit the workspace validated against `/api/v1/workspaces` on the last sync.
+    workspaceId = sameTokenCachedStatus!.status.activeWorkspace?.workspaceId;
+  } else {
+    const preferredWorkspaceId = resolvePreferredWorkspaceId(userId, options);
+    const previouslyValidatedWorkspaceId =
+      sameTokenCachedStatus?.status.activeWorkspace?.workspaceId;
+    // Reconcile/validate a preferred or previously cached workspace on cold/expired cache.
+    // When neither exists, avoid an unnecessary outbound call to the AMR API.
+    if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
+      const validatedStatus = await getAccountStatus(false, options);
+      workspaceId = validatedStatus.activeWorkspace?.workspaceId;
+    }
+  }
   return {
-    runtimeKey: profile.runtimeKey?.trim(),
-    linkBaseUrl: profile.linkBaseUrl?.trim() || profile.linkUrl?.trim() || 'https://amr-link.open-design.ai',
+    runtimeKey: nonEmptyString(profile?.runtimeKey),
+    linkBaseUrl:
+      nonEmptyString(profile?.linkBaseUrl) ||
+      nonEmptyString(profile?.linkUrl) ||
+      'https://amr-link.open-design.ai',
+    ...(workspaceId ? { workspaceId } : {}),
   };
 }
 
@@ -252,9 +744,24 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
   }
 }
 
-export async function getAccountBalanceUsd(): Promise<number | null> {
-  const account = await getAccountStatus();
-  if (!account.signedIn || !account.connectorInstalled) return null;
+export async function getAccountBalanceUsd(
+  options?: GetAccountStatusOptions,
+): Promise<number | null> {
+  const account = await getAccountStatus(false, options);
+  if (!account.signedIn) return null;
+  if (
+    account.billing &&
+    typeof account.billing.balanceUsd === 'number' &&
+    Number.isFinite(account.billing.balanceUsd) &&
+    account.billing.balanceUsd >= 0
+  ) {
+    return account.billing.balanceUsd;
+  }
+  // Never fall back to personal CLI summary when scoped to a team or unverified preferred workspace.
+  if (account.workspaceId && account.workspaceType !== 'personal') {
+    return null;
+  }
+  if (!account.connectorInstalled) return null;
   if (pendingBalance?.account !== account) {
     pendingBalance = { account, result: readAvailableBalance(account) };
   }
@@ -276,63 +783,91 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
-export async function getOpenDesignBearer(): Promise<{
+export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Promise<{
   token: string;
   apiUrl: string;
   email?: string;
   userId?: string;
+  workspaceId?: string;
 } | null> {
-  const status = await getAccountStatus(false);
+  const status = await getAccountStatus(false, options);
   if (!status.signedIn || !cachedStatus?.token) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
     email: status.email,
     userId: status.userId,
+    ...(status.workspaceId ? { workspaceId: status.workspaceId } : {}),
   };
 }
 
-export async function getAccountStatus(forceRefresh = false): Promise<AccountStatus> {
-  if (!forceRefresh && cachedStatus && Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS && !pendingLogin) {
+export async function getAccountStatus(
+  forceRefresh = false,
+  options?: GetAccountStatusOptions,
+): Promise<AccountStatus> {
+  const selectionKey = buildSelectionKey(options);
+  if (
+    !forceRefresh &&
+    cachedStatus &&
+    cachedStatus.selectionKey === selectionKey &&
+    Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
+    !pendingLogin
+  ) {
     return cachedStatus.status;
   }
 
+  const prevStatus = cachedStatus;
   const bin = await resolveVelaBinary();
   const checkedAt = new Date().toISOString();
 
+  let signedIn = false;
+  let email: string | undefined;
+  let userId: string | undefined;
+  let displayName: string | undefined;
+  let connectorInstalled = false;
+  let connectorVersion: string | undefined;
+  let token: string | undefined;
+  let apiUrl = OPENDESIGN_API_URL;
+
   if (!bin) {
     const { profile } = await resolveActiveCredentials();
-    const signedIn = Boolean(profile?.controlKey && !profile.pendingLogin);
-    const status: AccountStatus = {
-      mode: signedIn ? 'hybrid' : 'byok',
-      signedIn,
-      email: profile?.user?.email,
-      userId: profile?.user?.id,
-      displayName: profile?.user?.name,
-      connectorInstalled: false,
-      ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
-      checkedAt,
-    };
-    cachedStatus = {
-      fetchedAt: Date.now(),
-      status,
-      token: signedIn ? profile?.controlKey : undefined,
-      apiUrl: (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, ''),
-    };
-    return status;
+    const controlKey = nonEmptyString(profile?.controlKey);
+    signedIn = Boolean(controlKey && !profile?.pendingLogin);
+    email = nonEmptyString(profile?.user?.email);
+    userId = nonEmptyString(profile?.user?.id);
+    displayName = nonEmptyString(profile?.user?.name);
+    token = signedIn ? controlKey : undefined;
+    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  } else {
+    connectorInstalled = true;
+    const [{ amrHome, profile }, version] = await Promise.all([
+      resolveActiveCredentials(),
+      readVelaVersion(bin),
+    ]);
+    connectorVersion = version;
+    const controlKey = nonEmptyString(profile?.controlKey);
+    const whoami = await runVelaWhoami(bin, amrHome);
+    signedIn = Boolean(whoami.ok || (controlKey && !profile?.pendingLogin));
+    email = whoami.email || nonEmptyString(profile?.user?.email);
+    userId = whoami.userId || nonEmptyString(profile?.user?.id);
+    displayName = nonEmptyString(profile?.user?.name);
+    token = signedIn ? controlKey : undefined;
+    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
   }
 
-  const [{ amrHome, profile }, connectorVersion] = await Promise.all([
-    resolveActiveCredentials(),
-    readVelaVersion(bin),
-  ]);
+  const preferredWorkspaceId = signedIn ? resolvePreferredWorkspaceId(userId, options) : undefined;
+  const remoteState =
+    signedIn && token
+      ? await fetchWorkspaceAndBillingState({
+          apiUrl,
+          token,
+          preferredWorkspaceId,
+        })
+      : {};
 
-  const whoami = await runVelaWhoami(bin, amrHome);
-  const signedIn = Boolean(whoami.ok || (profile?.controlKey && !profile.pendingLogin));
-  const email = whoami.email || profile?.user?.email;
-  const userId = whoami.userId || profile?.user?.id;
-  const displayName = profile?.user?.name;
-  const apiUrl = (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const activeWorkspace = remoteState.activeWorkspace;
+  const resolvedWorkspaceId = activeWorkspace?.workspaceId ?? remoteState.workspaceId;
+  const resolvedPlan = remoteState.billing?.planTier;
 
   const status: AccountStatus = {
     mode: signedIn ? 'hybrid' : 'byok',
@@ -340,18 +875,41 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
     ...(email ? { email } : {}),
     ...(userId ? { userId } : {}),
     ...(displayName ? { displayName } : {}),
-    connectorInstalled: true,
+    ...(resolvedPlan ? { plan: resolvedPlan } : {}),
+    ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
+    ...(activeWorkspace?.workspaceName ? { workspaceName: activeWorkspace.workspaceName } : {}),
+    ...(activeWorkspace?.workspaceType ? { workspaceType: activeWorkspace.workspaceType } : {}),
+    ...(activeWorkspace?.role ? { workspaceRole: activeWorkspace.role } : {}),
+    ...(activeWorkspace ? { activeWorkspace } : {}),
+    ...(remoteState.workspaces?.length ? { workspaces: remoteState.workspaces } : {}),
+    ...(remoteState.billing ? { billing: remoteState.billing } : {}),
+    ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
+    connectorInstalled,
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
     ...(pendingLogin?.error ? { error: pendingLogin.error } : {}),
     checkedAt,
   };
 
+  const nextTokenHash = hashToken(token);
+  const identityOrScopeChanged =
+    Boolean(prevStatus) &&
+    (prevStatus?.status.userId !== status.userId ||
+      prevStatus?.tokenHash !== nextTokenHash ||
+      prevStatus?.status.workspaceId !== status.workspaceId);
+  if (identityOrScopeChanged) {
+    cacheEpoch += 1;
+    cachedModels = null;
+    loadCatalog = createLinkCatalog();
+  }
+
   cachedStatus = {
     fetchedAt: Date.now(),
     status,
-    token: signedIn ? profile?.controlKey : undefined,
+    token,
+    tokenHash: nextTokenHash,
     apiUrl,
+    selectionKey,
   };
   return status;
 }
@@ -435,7 +993,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
-  const current = await getAccountStatus(true);
+  const current = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
@@ -517,7 +1075,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       state.error = `vela login exited with status ${code ?? 'unknown'}`;
     }
     if (code === 0) {
-      void getAccountStatus(true)
+      void getAccountStatus(true, options?.accountScope)
         .then((after) => {
           if (after.signedIn) {
             finishOnce('success');
@@ -554,7 +1112,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (state.error) return { ...current, error: state.error };
-  const refreshed = await getAccountStatus(true);
+  const refreshed = await getAccountStatus(true, options?.accountScope);
   return {
     ...refreshed,
     ...(state.authUrl ? { authUrl: state.authUrl } : {}),
@@ -822,6 +1380,43 @@ function buildOpenDesignParamSpecs(
   return specs;
 }
 
+export function parseOpenDesignDescriptionPrice(
+  description: string | undefined,
+  modality: ModelModality,
+): { priceUsd?: number; priceUnit?: ModelDescriptor['priceUnit'] } {
+  if (!description) return {};
+  const perSec = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:s|sec|second)\b/i.exec(description);
+  if (perSec) {
+    const val = Number(perSec[1]);
+    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'second' };
+  }
+  const perMin = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*min(?:ute)?\b/i.exec(description);
+  if (perMin) {
+    const val = Number(perMin[1]);
+    if (Number.isFinite(val) && val > 0) {
+      return { priceUsd: Number((val / 60).toFixed(5)), priceUnit: 'second' };
+    }
+  }
+  const perImage = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:img|image)\b/i.exec(description);
+  if (perImage) {
+    const val = Number(perImage[1]);
+    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'image' };
+  }
+  const per1kChars = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*1k\s*char/i.exec(description);
+  if (per1kChars) {
+    const val = Number(per1kChars[1]);
+    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: '1k-chars' };
+  }
+  const perTask = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*task\b/i.exec(description);
+  if (perTask) {
+    const val = Number(perTask[1]);
+    if (Number.isFinite(val) && val > 0) {
+      return { priceUsd: val, priceUnit: modality === 'image' ? 'image' : 'request' };
+    }
+  }
+  return {};
+}
+
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
   const modelId = typeof row.model === 'string' ? row.model.trim() : '';
   const kind = typeof row.kind === 'string' ? row.kind.trim() : '';
@@ -892,6 +1487,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
+  const parsedPrice = parseOpenDesignDescriptionPrice(description, modality);
+  const curatedMatch = parsedPrice.priceUsd === undefined ? findCuratedModel(modelId) : undefined;
+  const priceUsd = parsedPrice.priceUsd ?? curatedMatch?.priceUsd;
+  const priceUnit = parsedPrice.priceUnit ?? curatedMatch?.priceUnit;
 
   return {
     id: `opendesign:${modelId}`,
@@ -903,6 +1502,8 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     categories: [...new Set([...categories, ...recommended.map((r) => r.toUpperCase())])],
     ...(description ? { description: description.slice(0, 500) } : {}),
     costTier: 'standard',
+    ...(priceUsd !== undefined ? { priceUsd } : {}),
+    ...(priceUnit ? { priceUnit } : {}),
     priceLabel: 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
@@ -915,8 +1516,8 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   };
 }
 
-async function requireLinkProfile() {
-  const profile = await getAgentLinkProfile();
+async function requireLinkProfile(options?: GetAccountStatusOptions) {
+  const profile = await getAgentLinkProfile(options);
   if (!profile?.runtimeKey) throw new LinkError(401);
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
@@ -961,16 +1562,25 @@ function buildOpenDesignTextModels(
 export async function listOpenDesignTextModels(
   refresh = false,
   signal?: AbortSignal,
-  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+  options?: {
+    excludeModelIds?: ReadonlySet<string>;
+    failClosedUntyped?: boolean;
+    workspaceId?: string;
+    workspaceByUser?: Record<string, string>;
+  },
 ): Promise<ModelDescriptor[]> {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    options?.workspaceId || options?.workspaceByUser
+      ? { workspaceId: options.workspaceId, workspaceByUser: options.workspaceByUser }
+      : undefined;
+  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts);
   try {
-    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal, workspaceId });
     let excludeModelIds = options?.excludeModelIds;
     let failClosedUntyped = Boolean(options?.failClosedUntyped);
     const hasUntypedEntry = data.some((item) => !item.architecture?.output_modalities?.length);
     if (!excludeModelIds && hasUntypedEntry) {
-      const mediaResult = await listOpenDesignMediaModelsDetailed(false);
+      const mediaResult = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
       if (mediaResult.warning) {
         failClosedUntyped = true;
       } else if (mediaResult.models.length > 0) {
@@ -987,14 +1597,19 @@ export async function listOpenDesignTextModels(
 export async function listOpenDesignModelsWithWarnings(
   forceRefresh = false,
   modality?: ModelModality,
+  options?: GetAccountStatusOptions,
 ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
   const warnings: ModelCatalogWarning[] = [];
   const wantsText = !modality || modality === 'text';
 
-  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh);
+  // Warm validated account & active workspace before running media + Link fetches in parallel
+  // so Link `/v1/models` receives the reconciled `x-vela-workspace-id` even on cold start.
+  await getAccountStatus(false, options);
+
+  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options);
   const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
     ? (async () => {
-        const profile = await getAgentLinkProfile();
+        const profile = await getAgentLinkProfile(options);
         if (!profile) return null;
         if (!profile.runtimeKey) {
           warnings.push({
@@ -1006,7 +1621,10 @@ export async function listOpenDesignModelsWithWarnings(
           return null;
         }
         try {
-          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, { refresh: forceRefresh });
+          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, {
+            refresh: forceRefresh,
+            workspaceId: profile.workspaceId,
+          });
           return data;
         } catch (error) {
           warnings.push({
@@ -1041,19 +1659,26 @@ export async function listOpenDesignModelsWithWarnings(
   return { models: combined, warnings };
 }
 
-export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
-  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality);
+export async function listOpenDesignModels(
+  forceRefresh = false,
+  modality?: ModelModality,
+  options?: GetAccountStatusOptions,
+): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality, options);
   return models;
 }
 
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
+  options?: GetAccountStatusOptions,
 ): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
-  const epoch = cacheEpoch;
-  const auth = await getOpenDesignBearer();
+  const auth = await getOpenDesignBearer(options);
   if (!auth) return { models: [] };
+  const epoch = cacheEpoch;
 
-  const key = createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.token])).digest('hex');
+  const key = createHash('sha256')
+    .update(JSON.stringify([auth.apiUrl, auth.token, auth.workspaceId ?? '']))
+    .digest('hex');
   const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
     return { models: matchingCache.models };
@@ -1065,6 +1690,7 @@ async function listOpenDesignMediaModelsDetailed(
       headers: {
         Authorization: `Bearer ${auth.token}`,
         Accept: 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
       },
       signal: AbortSignal.timeout(15_000),
     });
@@ -1106,8 +1732,11 @@ async function listOpenDesignMediaModelsDetailed(
   }
 }
 
-async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
-  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh);
+async function listOpenDesignMediaModels(
+  forceRefresh: boolean,
+  options?: GetAccountStatusOptions,
+): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh, options);
   return models;
 }
 
@@ -1129,6 +1758,7 @@ async function uploadOpenDesignReference(
   signal?: AbortSignal,
   taskKey?: string,
   slot = 'upload',
+  workspaceId?: string,
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -1152,6 +1782,7 @@ async function uploadOpenDesignReference(
   const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
+    ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
 
   const createRes = await fetch(`${apiBase}/api/v1/media/uploads`, {
@@ -1224,13 +1855,18 @@ async function pollOpenDesignTask(
   token: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  workspaceId?: string,
 ): Promise<Record<string, any>> {
   const deadline = Date.now() + timeoutMs;
+  const pollHeaders = {
+    Authorization: `Bearer ${token}`,
+    ...buildOpenDesignWorkspaceHeaders(workspaceId),
+  };
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     await delay(2_500, undefined, { signal });
     const res = await fetch(taskUrl, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: pollHeaders,
       signal: signal ?? AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
@@ -1327,9 +1963,15 @@ export async function generateOpenDesignImage(opts: {
   resolution?: string;
   referenceImages?: Array<string | Buffer>;
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
@@ -1337,18 +1979,27 @@ export async function generateOpenDesignImage(opts: {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': taskKey,
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
 
   const uploaded = opts.referenceImages?.length
     ? await Promise.all(
         opts.referenceImages.map((r, idx) =>
-          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, taskKey, `ref-${idx}`),
+          uploadOpenDesignReference(
+            auth.apiUrl,
+            auth.token,
+            r,
+            opts.signal,
+            taskKey,
+            `ref-${idx}`,
+            auth.workspaceId,
+          ),
         ),
       )
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   const payload = buildOpenDesignImagePayload(
     {
@@ -1380,12 +2031,19 @@ export async function generateOpenDesignImage(opts: {
     auth.token,
     180_000,
     opts.signal,
+    auth.workspaceId,
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign image task succeeded without assets');
-  return { urls, taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    urls,
+    taskId: submitted.task_id,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
@@ -1514,17 +2172,23 @@ export async function generateOpenDesignVideo(opts: {
   aspectRatio?: string;
   generateAudio?: boolean;
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string }> {
+}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number }> {
   const modelId = stripProviderPrefix(opts.model);
   const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
   const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
   checkVideoImages(modelId, frameCount, referenceCount);
-  const auth = await getOpenDesignBearer();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
@@ -1532,6 +2196,7 @@ export async function generateOpenDesignVideo(opts: {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': taskKey,
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
 
   const videos: Array<{ asset_id: string; role: string }> = [];
@@ -1543,6 +2208,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'video-ref',
+      auth.workspaceId,
     );
     videos.push({ asset_id: vidId, role: 'reference' });
   }
@@ -1558,6 +2224,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'first-frame',
+      auth.workspaceId,
     );
     images.push({ asset_id: id, role: treatFirstImageAsStyleRef ? 'reference' : 'first_frame' });
   }
@@ -1569,6 +2236,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'last-frame',
+      auth.workspaceId,
     );
     images.push({ asset_id: id, role: 'last_frame' });
   }
@@ -1578,7 +2246,15 @@ export async function generateOpenDesignVideo(opts: {
   if (uniqueRefs.length) {
     const refIds = await Promise.all(
       uniqueRefs.map((ref, idx) =>
-        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, taskKey, `ref-${idx}`),
+        uploadOpenDesignReference(
+          auth.apiUrl,
+          auth.token,
+          ref,
+          opts.signal,
+          taskKey,
+          `ref-${idx}`,
+          auth.workspaceId,
+        ),
       ),
     );
     for (const id of refIds) {
@@ -1615,10 +2291,13 @@ export async function generateOpenDesignVideo(opts: {
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal);
+  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId);
 
   const contentRes = await fetch(`${taskUrl}/content`, {
-    headers: { Authorization: `Bearer ${auth.token}` },
+    headers: {
+      Authorization: `Bearer ${auth.token}`,
+      ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+    },
     redirect: 'follow',
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
@@ -1626,7 +2305,13 @@ export async function generateOpenDesignVideo(opts: {
     throw new Error(`OpenDesign video download HTTP ${contentRes.status}`);
   }
   const buf = Buffer.from(await contentRes.arrayBuffer());
-  return { buffers: [buf], taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    buffers: [buf],
+    taskId: submitted.task_id,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 export async function generateOpenDesignAudio(opts: {
@@ -1637,15 +2322,22 @@ export async function generateOpenDesignAudio(opts: {
   duration?: number;
   categories?: string[];
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
   const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
@@ -1692,27 +2384,47 @@ export async function generateOpenDesignAudio(opts: {
     auth.token,
     180_000,
     opts.signal,
+    auth.workspaceId,
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign audio task succeeded without assets');
-  return { urls, taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    urls,
+    taskId: submitted.task_id,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 export async function generateOpenDesignText(
-  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'>,
+  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'> & {
+    workspaceId?: string;
+    workspaceByUser?: Record<string, string>;
+  },
 ) {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts);
   try {
-    return await generateCompatibleText({
+    const res = await generateCompatibleText({
       ...opts,
       baseUrl: linkRoot(linkBaseUrl) + '/v1',
       apiKey: runtimeKey,
+      headers: {
+        ...buildOpenDesignWorkspaceHeaders(workspaceId),
+        ...(opts.headers ?? {}),
+      },
       model: stripProviderPrefix(opts.model),
       redirect: 'error',
       httpError: (status, body) => new LinkError(status, body),
     });
+    invalidateOpenDesignStatusCache();
+    return res;
   } catch (error) {
     if (opts.signal?.aborted || error instanceof LinkError) throw error;
     throw new LinkError();

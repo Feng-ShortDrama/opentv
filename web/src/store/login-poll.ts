@@ -44,3 +44,29 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   timer = win.setTimeout(poll, 2500);
   return Object.assign(stop, { isActive: () => !stopped });
 }
+
+export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; error?: string }> {
+  attempt: number;
+  getLoginAttempt: () => number;
+  nextAccountRequest: () => number;
+  getAccountRequest: () => number;
+  isSignedIn: () => boolean;
+  fetchStatus: () => Promise<TStatus | null>;
+  onSignedIn: (status: TStatus) => Promise<void> | void;
+}
+
+// Run one browser-login poll check. Returns true only when polling should stop.
+export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean; error?: string }>(
+  params: BrowserLoginPollCheck<TStatus>,
+): Promise<boolean> {
+  if (params.attempt !== params.getLoginAttempt() || params.isSignedIn()) return true;
+  const pollReq = params.nextAccountRequest();
+  const status = await params.fetchStatus().catch(() => null);
+  if (params.attempt !== params.getLoginAttempt() || params.isSignedIn()) return true;
+  // A concurrent account refresh bumped accountRequest. Ignore only this stale response and
+  // keep polling so browser authorization can still complete.
+  if (pollReq !== params.getAccountRequest()) return false;
+  if (!status?.signedIn) return Boolean(status?.error);
+  await params.onSignedIn(status);
+  return true;
+}
