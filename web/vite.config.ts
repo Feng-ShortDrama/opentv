@@ -2,10 +2,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = __dirname;
 const sharedDir = path.resolve(__dirname, '../shared');
+
+const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
+const apiOrigin = `http://127.0.0.1:${apiPort}`;
 
 export default defineConfig({
   root: rootDir,
@@ -22,12 +26,16 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
+      '^/api/agent-models(?:/|$)': {
+        target: apiOrigin,
+        changeOrigin: false,
+      },
       '^/api(?:/|$)': {
-        target: 'http://127.0.0.1:41730',
+        target: apiOrigin,
         changeOrigin: true,
       },
       '^/mcp(?:/|$)': {
-        target: 'http://127.0.0.1:41730',
+        target: apiOrigin,
         changeOrigin: true,
       },
     },

@@ -101,9 +101,9 @@ const NAV_GROUPS: NavGroupDef[] = [
       },
       {
         id: 'local',
-        labelZh: '本地 Agent',
+        labelZh: '本机 Agent',
         labelEn: 'Local Agents',
-        keywords: 'local agents codex claude antigravity opencode cursor gemini 本地',
+        keywords: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本地 本机',
         testId: 'settings-nav-agents',
         icon: Monitor,
       },

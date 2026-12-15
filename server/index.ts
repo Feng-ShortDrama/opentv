@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { agentRoutes } from './agent-models/routes.ts';
+import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
@@ -43,6 +45,7 @@ import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/h
 import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
 import {
   clearRuntimeStateIfOwned,
+  DEFAULT_OPENTV_PORT,
   resolveRuntimeStatePath,
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
@@ -211,7 +214,7 @@ export async function createServer(
 
   const host = options.host ?? '127.0.0.1';
   const configuredPort =
-    options.port ?? Number(process.env.OPENTV_PORT || process.env.PORT || 41730);
+    options.port ?? Number(process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT);
   const webDistDir = path.resolve(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
@@ -244,7 +247,7 @@ export async function createServer(
     createWorkflowProviderAdapter(providers),
   );
 
-  let currentBaseUrl = `http://${host}:${configuredPort || 41730}`;
+  let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
@@ -258,6 +261,9 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const agentModels = createAgentService();
+  await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
+  app.route('/api/agent-models', agentRoutes(agentModels));
 
   // Global error handler
   app.onError((err, c) => {

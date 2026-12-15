@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
 
-export const DEFAULT_STUDIO_ORIGIN = 'http://127.0.0.1:41730';
+export const DEFAULT_STUDIO_ORIGIN = `http://127.0.0.1:${DEFAULT_OPENTV_PORT}`;
 export const OPENTV_RIGHT_TAB_ID = 'opentv.studio';
 export const OPENTV_RIGHT_TAB_KIND = 'opentv-studio';
 

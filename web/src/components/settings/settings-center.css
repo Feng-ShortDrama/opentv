@@ -972,3 +972,83 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* OpenDesign GO model switching */
+.otv-go .otv-sc-row,
+.otv-go .otv-sc-card-head,
+.otv-go-notice {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.otv-go .otv-sc-row-info {
+  flex: 1 1 180px;
+}
+
+.otv-go [data-state='switched'] {
+  color: var(--otv-success);
+}
+
+.otv-go [data-state='drifted'],
+.otv-go [data-state='unsupported'] {
+  color: var(--otv-warning);
+}
+
+.otv-go-notice {
+  padding: var(--od-space-12) var(--od-space-16);
+  border-radius: var(--od-radius-lg);
+  color: var(--otv-warning);
+  background: var(--otv-warning-soft);
+  line-height: 1.55;
+}
+
+.otv-go-notice > div + div {
+  margin-top: var(--od-space-6);
+}
+
+.otv-go-success {
+  color: var(--otv-success);
+  background: var(--otv-success-soft);
+}
+
+.otv-go-dialog {
+  width: min(540px, 94vw);
+  max-height: 88vh;
+  padding: var(--od-space-22);
+  border-radius: var(--od-radius-xl);
+  border: 1px solid var(--otv-border);
+  background: var(--otv-elevated);
+  color: var(--otv-text-1);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.otv-go-dialog::backdrop {
+  background: var(--otv-overlay);
+}
+
+.otv-go-dialog > * + * {
+  margin: var(--od-space-16) 0 0;
+}
+
+.otv-go-file {
+  padding: var(--od-space-12) var(--od-space-14);
+  border-radius: var(--od-radius-md);
+  background: var(--otv-inset);
+  font: 12px/1.6 var(--otv-font-mono);
+}
+
+.otv-go-file > div {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: var(--od-space-12);
+  margin-top: var(--od-space-6);
+  color: var(--otv-text-2);
+}
+
+.otv-go-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--od-space-8);
+}

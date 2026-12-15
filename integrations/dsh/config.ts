@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
 export interface IntegrationConfig {
   root: string;
@@ -98,7 +99,7 @@ export function integrationConfig(
   const homeDir = env.HOME || env.USERPROFILE || os.homedir();
   const home = path.resolve(env.OPENTV_DSH_HOME?.trim() || path.join(homeDir, '.opentv-dsh'));
   const host = resolveLoopbackHost(env.OPENTV_HOST);
-  const port = parsePort(env.OPENTV_PORT ?? env.PORT, 41730, 'OPENTV_PORT');
+  const port = parsePort(env.OPENTV_PORT ?? env.PORT, DEFAULT_OPENTV_PORT, 'OPENTV_PORT');
   const dshPort = parsePort(env.OPENTV_DSH_PORT, 3085, 'OPENTV_DSH_PORT');
   const projectsDir = path.resolve(
     env.OPENTV_PROJECTS_DIR?.trim() || path.join(homeDir, 'OpenTVProjects'),

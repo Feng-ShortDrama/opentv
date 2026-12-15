@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
+  Cloud,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -18,6 +19,8 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
+import type { AgentModelsStatus } from '../../../../server/agent-models/types';
+import { AgentModelsPanel } from './AgentModelsPanel';
 
 function getAgentBadge(agent: LocalAgentInfo): string {
   const words = agent.label.split(/\s+/).filter(Boolean);
@@ -41,9 +44,10 @@ export function LocalAgentsSection() {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [goStatus, setGoStatus] = useState<AgentModelsStatus>();
   const [agentQuery, setAgentQuery] = useState('');
   const [onlyInstalled, setOnlyInstalled] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>(() => localAgents[0]?.id ?? 'agy');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [installOpen, setInstallOpen] = useState(true);
@@ -77,6 +81,9 @@ export function LocalAgentsSection() {
 
   const activeAgent =
     localAgents.find((a) => a.id === selectedId) ?? filteredAgents[0] ?? localAgents[0] ?? null;
+
+  const goId = activeAgent?.id === 'agy' ? 'antigravity' : activeAgent?.id;
+  const followsGo = goStatus?.agents.some(a => a.id === goId && a.state === 'switched' && !!a.model);
 
   const activeAgentSelectedModel = activeAgent
     ? selectedModelByAgent[activeAgent.id] ??
@@ -219,6 +226,20 @@ export function LocalAgentsSection() {
             <span className="otv-sc-pill otv-sc-pill--success">1</span>
           </div>
 
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-sc-list-item"
+            data-active={!creating && selectedId === null}
+            onClick={() => {
+              setCreating(false);
+              setSelectedId(null);
+            }}
+          >
+            <Cloud size={15} aria-hidden="true" />
+            <span className="otv-sc-list-item-name">OpenDesign GO</span>
+          </Button>
+
           <div className="otv-sc-list-search-row">
             <div className="otv-sc-search-wrap">
               <Search size={13} />
@@ -242,7 +263,7 @@ export function LocalAgentsSection() {
 
           <div className="otv-sc-list-meta">
             <span>
-              {isZh ? '本地 Agent' : 'Local Agents'} · {filteredAgents.length}
+              {isZh ? '本机 Agent' : 'Local Agents'} · {filteredAgents.length}
             </span>
             <IconButton
               type="button"
@@ -258,7 +279,7 @@ export function LocalAgentsSection() {
 
         <div className="otv-sc-list-scroll">
           {filteredAgents.map((agent) => {
-            const active = !creating && activeAgent?.id === agent.id;
+            const active = !creating && selectedId !== null && activeAgent?.id === agent.id;
             return (
               <Button
                 key={agent.id}
@@ -306,7 +327,7 @@ export function LocalAgentsSection() {
           {creating ? (
             <>
               <div className="otv-sc-page-header">
-                <h2 className="otv-sc-page-title">{isZh ? '添加自定义本地 Agent' : 'Add custom Local Agent'}</h2>
+                <h2 className="otv-sc-page-title">{isZh ? '添加自定义本机 Agent' : 'Add custom Local Agent'}</h2>
                 <p className="otv-sc-page-desc">
                   {isZh
                     ? '绑定本机任意支持命令行的 AI Agent，OpenTV 会通过本地进程和 MCP 与其协作。'
@@ -369,6 +390,8 @@ export function LocalAgentsSection() {
                 </div>
               </div>
             </>
+          ) : selectedId === null ? (
+            <AgentModelsPanel status={goStatus} setStatus={setGoStatus} />
           ) : activeAgent ? (
             <>
               {/* Header */}
@@ -387,7 +410,7 @@ export function LocalAgentsSection() {
                       )}
                     </div>
                     <p className="otv-sc-detail-sub">
-                      {isZh ? '本地 Agent' : 'Local Agent'}
+                      {isZh ? '本机 Agent' : 'Local Agent'}
                       {activeAgent.version ? ` · v${activeAgent.version}` : ''}
                     </p>
                   </div>
@@ -541,6 +564,11 @@ export function LocalAgentsSection() {
                   </div>
                 </div>
 
+                {followsGo && (
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '已切到 OpenDesign GO，模型跟随 GO 设置' : 'Using OpenDesign GO. The model follows your GO settings.'}
+                  </div>
+                )}
                 {addingModel && (
                   <div className="otv-sc-row-actions" style={{ width: '100%' }}>
                     <input
