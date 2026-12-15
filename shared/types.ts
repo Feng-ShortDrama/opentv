@@ -123,6 +123,8 @@ export interface ScriptShot {
 export interface AssetRef {
   id: string;
   relativePath: string;
+  /** Older canvases may reference files owned by another project. */
+  sourceProjectId?: string;
   /** External URL or a derived local file URL in API responses. */
   url?: string;
   kind: AssetKind;

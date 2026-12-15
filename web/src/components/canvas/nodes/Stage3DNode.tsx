@@ -444,8 +444,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (!project || !stage.glbRelativePath) return null;
     const assets = projectAssets[project.id] ?? [];
     const matched = assets.find((a) => a.relativePath === stage.glbRelativePath);
-    if (matched?.url) return matched.url;
-    return api.getAssetFileUrl(project.id, stage.glbRelativePath);
+    return api.getAssetFileUrl(project.id, matched ?? stage.glbRelativePath);
   }, [project, stage.glbRelativePath, projectAssets]);
 
   const activeCamera = useMemo(
@@ -781,7 +780,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         updatedCameras.push({
           ...pin,
           linkedNodeId,
-          lastCaptureUrl: uploaded.url,
+          lastCaptureUrl: undefined,
           lastCapturePath: uploaded.relativePath,
         });
       }
@@ -911,14 +910,14 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         if (c.id === startCamera.id) {
           return {
             ...c,
-            lastCaptureUrl: startAsset.url,
+            lastCaptureUrl: undefined,
             lastCapturePath: startAsset.relativePath,
           };
         }
         if (c.id === endCamera.id) {
           return {
             ...c,
-            lastCaptureUrl: endAsset.url,
+            lastCaptureUrl: undefined,
             lastCapturePath: endAsset.relativePath,
           };
         }

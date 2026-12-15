@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import JSZip from 'jszip';
-import { buildAssetUrl } from '../shared/asset-urls.ts';
+import { createServer } from '../server/index.ts';
+import { storedAsset } from '../server/projects/asset-paths.ts';
+import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import type { AssetRef, CanvasNode } from '../shared/types.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -17,13 +19,15 @@ test('asset URLs use the current project and API base exactly once', () => {
   const expected = `/api/opentv/projects/new%20id/assets/file?path=${encodeURIComponent(relativePath)}`;
   for (const asset of [
     relativePath,
-    legacyUrl,
-    { relativePath, url: '/api/projects/old/assets/file?path=stale' },
-    { relativePath: '', url: legacyUrl },
+    expected,
+    { relativePath, url: '/api/projects/new%20id/assets/file?path=stale' },
+    { relativePath: '', url: expected + '&v=2#preview' },
+    { relativePath: '', url: expected + '#preview' },
   ]) {
     assert.equal(buildAssetUrl('new id', asset, '/api/opentv'), expected);
   }
-  for (const url of external) {
+  assert.equal(buildAssetUrl('new', { relativePath: '', url: legacyUrl }), legacyUrl);
+  for (const url of [...external, 'https://example.org/api/projects/p/assets/file?path=a']) {
     assert.equal(buildAssetUrl(null, { relativePath, url }), url);
     assert.equal(buildAssetUrl('new', url), url);
   }
@@ -62,7 +66,7 @@ test('local URLs stay out of project and index writes, including legacy edits an
   assert.doesNotMatch(await readFile(indexPath, 'utf8'), /\/api\//);
 
   // Simulate an old project before its first save, including a URL-only reference.
-  const old = { ...asset, url: buildAssetUrl('old', asset.relativePath) };
+  const old = { ...asset, url: asset.url + '&cache=1#preview' };
   const oldCanvas = JSON.stringify({ ...canvas, nodes: [imageNode({ ...old, relativePath: '' })] });
   const oldIndex = JSON.stringify({ [asset.relativePath]: old, [copy.relativePath]: { ...copy, url: external[1] } });
   await writeFile(canvasPath, oldCanvas);
@@ -76,7 +80,9 @@ test('local URLs stay out of project and index writes, including legacy edits an
   const { buffer } = await exportProjectZip(reopened, project.id);
   const zip = await JSZip.loadAsync(buffer);
   for (const name of [file, 'assets-index.json']) {
-    assert.doesNotMatch(await zip.file('example/' + name)!.async('string'), /\/api\//);
+    const raw = await zip.file('example/' + name)!.async('string');
+    assert.doesNotMatch(raw, /"url":\s*"\/api\//);
+    assert.equal(JSON.parse(raw).schemaVersion, 1);
   }
   assert.equal(await readFile(canvasPath, 'utf8'), oldCanvas);
   await reopened.updateCanvas(project.id, canvas.id, { name: 'Saved' }, { expectedRevision: loaded.revision });
@@ -102,5 +108,123 @@ test('local URLs stay out of project and index writes, including legacy edits an
     const index = await readFile(path.join(rootDir, 'assets-index.json'), 'utf8');
     assert.doesNotMatch(index, /\/api\//);
     assert.equal(JSON.parse(index)[copy.relativePath].url, external[1]);
+  }
+});
+
+test('invalid local paths cannot be recovered as files or external links', () => {
+  const unsafe = [
+    '', '/abs/secret.mp4', 'C:/movie.mp4', 'C:movie.mp4', 'assets\\images\\still.png',
+    'assets/./still.png', '../../project.json', 'assets//still.png', 'assets/bad\0name',
+    'https://example.org/a.png', 'data:text/plain,hello', 'blob:example',
+  ];
+  for (const value of unsafe) {
+    assert.equal(isSafeRelativeAssetPath(value), false);
+    assert.equal(buildAssetUrl('p', { relativePath: value }), '');
+    const ref: AssetRef = {
+      id: 'bad', name: 'image', kind: 'image', createdAt: '', relativePath: '',
+      url: '/api/projects/p/assets/file?version=1&path=' + encodeURIComponent(value),
+    };
+    assert.equal(buildAssetUrl('p', ref), '');
+    assert.equal(storedAsset(ref, 'p').relativePath, '');
+    assert.equal(storedAsset(ref, 'p').url, undefined);
+  }
+});
+
+test('legacy references keep their owner while new project copies survive source removal', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-copy-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { store, app } = handle;
+  const { project: source } = await store.createProject({ name: 'Source' });
+  const asset = await store.saveAssetBuffer(source.id, { filename: 'ref.png', buffer: Buffer.from('pixels') });
+  const { project, canvas } = await store.createProject({ name: 'Target', initialNodes: [imageNode(asset)] });
+  const duplicate = await store.duplicateCanvas(project.id, canvas.id);
+  const saved = await store.getCanvas(project.id, duplicate.id);
+  const legacy = saved.nodes[0].data.outputAssets![0];
+  assert.equal(legacy.url, undefined);
+  assert.equal(legacy.sourceProjectId, source.id);
+  assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
+
+  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
+  });
+  assert.equal(response.status, 201);
+  const { asset: copy } = await response.json();
+  assert.equal(copy.projectId, project.id);
+  assert.notEqual(copy.id, asset.id);
+  await store.updateCanvas(project.id, canvas.id, { nodes: [imageNode(copy)] });
+  await store.deleteAsset(source.id, asset.relativePath);
+  const imported = await importProjectZip(store, (await exportProjectZip(store, project.id)).buffer);
+  const local = (await store.getCanvas(imported.project.id, canvas.id)).nodes[0].data.outputAssets![0];
+  assert.equal(local.sourceProjectId, undefined);
+  assert.equal(await (await app.request(buildAssetUrl(imported.project.id, local))).text(), 'pixels');
+  const linked = imported.canvas.nodes[0].data.outputAssets![0];
+  assert.equal(buildAssetUrl(imported.project.id, linked), asset.url);
+});
+
+test('session attachments, camera captures and templates store paths through legacy ZIP import', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-sessions-'));
+  const templatesPath = path.join(root, 'templates.json');
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    templatesPath, enableWatcher: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { store, app, agentRuntime, templateStore } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Example' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'ref.png', buffer: Buffer.from('image') });
+  const stage: CanvasNode = {
+    id: 'stage', type: 'stage3d', position: { x: 0, y: 0 },
+    data: {
+      label: 'Stage', nodeType: 'stage3d', status: 'completed',
+      stage3d: { actors: [], cameras: [{
+        id: 'camera', label: 'View', position: [1, 2, 3], target: [0, 0, 0], lastCaptureUrl: asset.url,
+      }] },
+    },
+  };
+  const saved = await store.updateCanvas(project.id, canvas.id, { nodes: [stage] });
+  const camera = saved.nodes[0].data.stage3d!.cameras[0];
+  assert.equal(camera.lastCapturePath, asset.relativePath);
+  assert.equal(camera.lastCaptureUrl, undefined);
+  await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
+  assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
+
+  // Stop after the real runtime persists the user message, before any agent turn.
+  t.mock.method(agentRuntime, 'resolveMentions', async () => { throw new Error('Offline test'); });
+  const session = await agentRuntime.createSession(project.id, {});
+  const file = `sessions/${session.id}.json`;
+  const attachments = [asset, { ...asset, url: external[1] }];
+  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Attachment', attachments }),
+  });
+  const savedSession = JSON.parse(await readFile(path.join(project.rootDir, file), 'utf8'));
+  assert.equal(savedSession.messages[0].attachments[0].url, undefined);
+  assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
+  savedSession.messages[0].attachments = attachments;
+  const raw = JSON.stringify(savedSession);
+  await writeFile(path.join(project.rootDir, file), raw);
+  const { buffer } = await exportProjectZip(store, project.id);
+  const zip = await JSZip.loadAsync(buffer);
+  assert.doesNotMatch(await zip.file('example/' + file)!.async('string'), /\/api\//);
+  zip.file('example/' + file, raw);
+  for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
+    const imported = await importProjectZip(store, archive);
+    const next = await agentRuntime.getSession(imported.project.id, session.id);
+    assert.equal(next?.projectId, imported.project.id);
+    const refs = next!.messages[0].attachments!;
+    assert.equal(refs[0].url, undefined);
+    assert.equal(buildAssetUrl(imported.project.id, refs[0]), buildAssetUrl(imported.project.id, asset.relativePath));
+    assert.equal(refs[1].url, external[1]);
   }
 });

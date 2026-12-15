@@ -1,18 +1,38 @@
 import type { AssetRef } from './types.ts';
 
-type AssetLocation = Pick<AssetRef, 'relativePath' | 'url'>;
+type AssetLocation = Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>;
 
 export function isExternalAssetUrl(url?: string): boolean {
   return !!url && /^(?:https?:\/\/|data:|blob:)/i.test(url);
 }
 
-// Older projects cached the file endpoint. Prefer the real path when both exist.
-export function assetRelativePath(asset: AssetLocation): string {
-  const value = asset.relativePath || asset.url || '';
-  if (/^\/api\/projects\/[^/]+\/assets\/file\?/.test(value)) {
-    return new URLSearchParams(value.slice(value.indexOf('?') + 1)).get('path') ?? '';
+export function isSafeRelativeAssetPath(value: string): boolean {
+  return typeof value === 'string' && !!value && !value.includes('\0') && !value.includes('\\')
+    && !/^[a-z][a-z\d+.-]*:/i.test(value)
+    && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+// Match only root-relative file endpoints. Never interpret a query value as an external URL.
+export function localAssetLocation(asset: AssetLocation) {
+  const value = asset.url || asset.relativePath || '';
+  const endpoint = value.split('#', 1)[0];
+  const match = /^\/(?:[^/?#]+\/)*projects\/([^/?#]+)\/assets\/file\?(.*)$/.exec(endpoint);
+  let sourceProjectId = asset.sourceProjectId;
+  let relativePath = asset.relativePath;
+  if (match) {
+    if (!relativePath || relativePath === value) {
+      relativePath = new URLSearchParams(match[2]).get('path') ?? '';
+    }
+    try {
+      sourceProjectId ??= decodeURIComponent(match[1]);
+    } catch {
+      return { relativePath: '' };
+    }
   }
-  return asset.relativePath || '';
+  if (sourceProjectId && (!isSafeRelativeAssetPath(sourceProjectId) || sourceProjectId.includes('/'))) {
+    return { relativePath: '' };
+  }
+  return { relativePath: isSafeRelativeAssetPath(relativePath) ? relativePath : '', sourceProjectId };
 }
 
 export function buildAssetUrl(
@@ -20,11 +40,11 @@ export function buildAssetUrl(
   asset: AssetLocation | string,
   apiBase = '/api',
 ): string {
+  if (typeof asset === 'string' && isExternalAssetUrl(asset)) return asset;
   const ref = typeof asset === 'string' ? { relativePath: asset } : asset;
   if (ref.url && isExternalAssetUrl(ref.url)) return ref.url;
-  const relativePath = assetRelativePath(ref);
-  if (isExternalAssetUrl(relativePath)) return relativePath;
-  if (!projectId || !relativePath) return '';
-  const cleanRel = relativePath.replace(/^\/+/, '');
-  return `${apiBase}/projects/${encodeURIComponent(projectId)}/assets/file?path=${encodeURIComponent(cleanRel)}`;
+  const { relativePath, sourceProjectId } = localAssetLocation(ref);
+  const owner = sourceProjectId || projectId;
+  if (!owner || !relativePath) return '';
+  return `${apiBase.replace(/\/+$/, '')}/projects/${encodeURIComponent(owner)}/assets/file?path=${encodeURIComponent(relativePath)}`;
 }

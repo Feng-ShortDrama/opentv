@@ -317,6 +317,14 @@ export const api = {
     return unwrap<AssetItem>(data, 'asset');
   },
 
+  async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
+    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+      method: 'POST',
+      body: JSON.stringify({ sourceProjectId, relativePath }),
+    });
+    return unwrap<AssetItem>(data, 'asset');
+  },
+
   getAssetFileUrl: buildAssetUrl,
 
   async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
