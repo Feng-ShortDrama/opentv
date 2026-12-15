@@ -90,6 +90,10 @@ export const NATIVE_AGENT_ID = 'opentv-native';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
+function conversationKey(session: AgentSession): string {
+  return JSON.stringify([session.projectId, session.id, session.createdAt]);
+}
+
 export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
   providers?: ProviderService;
@@ -1657,7 +1661,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const nodeId = String(args.nodeId);
-        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId);
+        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
+          conversationKey: conversationKey(session),
+        });
         return {
           result: {
             nodeId: node.id,
@@ -1674,6 +1680,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const { job } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
+          conversationKey: conversationKey(session),
           nodeIds: Array.isArray(args.nodeIds) ? (args.nodeIds as string[]) : undefined,
         });
         return { result: job };
@@ -2073,6 +2080,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           createWorkflowProviderAdapter(this.providers),
           projectId,
           {
+            conversationKey: conversationKey(session),
             text: sourceText || undefined,
             canvasId: defaultCanvasId,
             createCharacterNodes: args.createCharacterNodes === true,
@@ -2274,6 +2282,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
 
       const response = await this.providers.generateText({
+        conversationKey: conversationKey(session),
         stream: true,
         onDelta: (delta) => {
           emitEvent({
@@ -3325,6 +3334,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const targetModel =
         session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
       const summaryRes = await this.providers.generateText({
+        conversationKey: conversationKey(session),
         model: targetModel,
         temperature: 0.2,
         maxTokens: 900,
