@@ -17,7 +17,12 @@ import {
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import {
+  isModelAvailable,
+  matchOpenDesignModel,
+  pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '@shared/model-capabilities';
 import {
   applyNodeOverrides,
   validateCanvasNodeInputs,
@@ -3519,6 +3524,18 @@ function selectTextModels(
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const available = scoped.filter(isModelAvailable);
   const unavailable = scoped.filter((m) => !isModelAvailable(m));
+
+  // Signed-out first-run preview: retain native text presets in Home/Agent pickers until the user
+  // signs in or configures a BYOK key (the pre-run / send check still prompts for credentials).
+  if (!signedIn && available.length === 0 && unavailable.length > 0) {
+    const previewModels = unavailable.map((m) => ({ ...m, available: true }));
+    const model = previewModels.find((m) => m.id === selected)
+      ?? previewModels.find((m) => m.id === preferred)
+      ?? previewModels.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY.text)
+      ?? previewModels[0];
+    return { textModels: previewModels, selectedModelId: model?.id ?? '' };
+  }
+
   const textModels = [...available, ...unavailable];
   const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find((m) => m.providerKind === 'opendesign-account');
@@ -3541,24 +3558,13 @@ function selectMediaModel(
   if (signedIn && !atlasHasKey) {
     const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
     if (odModels.length > 0) {
-      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
-      if (fromPreferred) return fromPreferred;
-      const matched = matchOpenDesignModel(
-        preferred ?? '',
-        DEFAULT_MODEL_BY_MODALITY[modality],
-        modality,
-        odModels,
-      );
+      const matched = preferred
+        ? (odModels.find((m) => m.id === preferred) ??
+            matchOpenDesignModel(preferred, preferred, modality, odModels))
+        : undefined;
       if (matched) return matched;
-      if (modality === 'video') {
-        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
-        if (happywan) return happywan;
-      }
-      if (modality === 'audio') {
-        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
-        if (tts) return tts;
-      }
-      return odModels.find((m) => m.isDefault) ?? odModels[0];
+      const picked = pickPreferredOpenDesignModel(modality, odModels, { preferredModelId: preferred });
+      if (picked) return picked;
     }
   }
   if (preferred) {

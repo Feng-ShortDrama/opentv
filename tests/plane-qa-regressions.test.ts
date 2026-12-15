@@ -14,7 +14,7 @@ import {
   generateOpenDesignVideo,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
-import { ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, ModelUnavailableError, ProviderService } from '../server/providers/store.ts';
 import {
   NodeValidationError,
   WorkflowExecutor,
@@ -564,16 +564,26 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
   it('#7076 & #7080: OpenDesign submission clamps invalid params and resolveModel routes signed-in templates cleanly', async (t) => {
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7076-7080-'));
     const amrDir = path.join(tmpRoot, 'amr');
-    const prevAmrHome = process.env.AMR_HOME;
-    const prevVelaBin = process.env.OPENTV_VELA_BIN;
-    const prevAtlasKey = process.env.ATLASCLOUD_API_KEY;
+    const prevEnv = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      AMR_HOME: process.env.AMR_HOME,
+      OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
+      ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
+      FAL_API_KEY: process.env.FAL_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+    };
     t.after(async () => {
-      if (prevAmrHome === undefined) delete process.env.AMR_HOME;
-      else process.env.AMR_HOME = prevAmrHome;
-      if (prevVelaBin === undefined) delete process.env.OPENTV_VELA_BIN;
-      else process.env.OPENTV_VELA_BIN = prevVelaBin;
-      if (prevAtlasKey === undefined) delete process.env.ATLASCLOUD_API_KEY;
-      else process.env.ATLASCLOUD_API_KEY = prevAtlasKey;
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       clearOpenDesignCaches();
       await rm(tmpRoot, { recursive: true, force: true });
     });
@@ -701,9 +711,19 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       }),
     );
 
+    process.env.HOME = tmpRoot;
+    process.env.USERPROFILE = tmpRoot;
     process.env.AMR_HOME = amrDir;
     process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
     delete process.env.ATLASCLOUD_API_KEY;
+    delete process.env.FAL_API_KEY;
+    delete process.env.WAVESPEED_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    delete process.env.OPENAI_COMPATIBLE_API_KEY;
     clearOpenDesignCaches();
 
     // 1. Defense-in-depth submission tests (#7076)
@@ -782,5 +802,143 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     const byokImg = await providers.resolveModel('google/nano-banana-3/text-to-image', 'image');
     assert.equal(byokImg.provider.kind, 'atlascloud');
     assert.equal(byokImg.model.id, 'google/nano-banana-3/text-to-image');
+  });
+
+  it('#7116, #7120 & #7080: model-less video/image/audio execution routes to OpenDesign, keyless AtlasCloud is marked unavailable, and empty modality never leaks AtlasCloud key error', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7116-'));
+    const amrDir = path.join(tmpRoot, '.amr');
+    const projectsDir = path.join(tmpRoot, 'projects');
+    await mkdir(amrDir, { recursive: true });
+    await mkdir(projectsDir, { recursive: true });
+
+    const prevEnv = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      AMR_HOME: process.env.AMR_HOME,
+      OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
+      ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
+      FAL_API_KEY: process.env.FAL_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+    };
+    t.after(async () => {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      clearOpenDesignCaches();
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    let mediaModels: Array<Record<string, unknown>> = [
+      {
+        model: 'nano-banana-3',
+        kind: 'image',
+        display_name: 'Nano Banana 3',
+        capabilities: {},
+      },
+      {
+        model: 'happywan',
+        kind: 'video',
+        display_name: 'HappyWan',
+        capabilities: { durations: { values: [5], default: 5 }, resolutions: { values: ['720p'], default: '720p' } },
+      },
+      {
+        model: 'byteplus-tts-2',
+        kind: 'audio_speech',
+        display_name: 'BytePlus Seed Speech',
+        capabilities: {},
+      },
+    ];
+    let apiUrl = '';
+    const httpServer = createHttpServer(async (req, res) => {
+      if (req.url === '/api/v1/media/models?include_audio=true') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: mediaModels }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'vid-7116' }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks/vid-7116') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded' }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks/vid-7116/content') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('mp4-7116'));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => httpServer.close(() => resolve())));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    apiUrl = `http://127.0.0.1:${addr.port}`;
+
+    await writeFile(
+      path.join(amrDir, 'config.json'),
+      JSON.stringify({
+        profiles: {
+          prod: { apiUrl, controlKey: 'od-7116-key', user: { id: 'u7116', email: 'qa7116@example.com' } },
+        },
+      }),
+    );
+    process.env.HOME = tmpRoot;
+    process.env.USERPROFILE = tmpRoot;
+    process.env.AMR_HOME = amrDir;
+    process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
+    delete process.env.ATLASCLOUD_API_KEY;
+    delete process.env.FAL_API_KEY;
+    delete process.env.WAVESPEED_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    delete process.env.OPENAI_COMPATIBLE_API_KEY;
+    clearOpenDesignCaches();
+
+    const providers = new ProviderService(path.join(tmpRoot, 'providers.json'));
+    const store = new ProjectStore(projectsDir);
+    const { project, canvas } = await store.createProject({ name: 'QA 7116' });
+
+    // #7120: keyless AtlasCloud models have available === false + unavailableReason
+    const listed = await providers.listModels();
+    const atlasListed = listed.filter((m) => m.providerId === 'atlascloud');
+    assert.ok(atlasListed.length > 0);
+    assert.ok(atlasListed.every((m) => m.available === false && Boolean(m.unavailableReason)));
+
+    // #7116: model-less video node runs on OpenDesign instead of failing with AtlasCloud API key missing
+    const { node: vidNode } = await store.addNode(project.id, canvas.id, {
+      type: 'video',
+      data: { label: 'Unselected Video', prompt: 'Ocean waves at sunset' },
+    });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(providers));
+    const ran = await executor.runNode(project.id, canvas.id, vidNode.id);
+    assert.equal(ran.node.data.status, 'completed');
+    assert.equal(ran.node.data.model, 'opendesign:happywan');
+    assert.equal(ran.node.data.providerId, 'opendesign-account');
+
+    // #7080: empty modality catalog never falls through to keyless AtlasCloud
+    mediaModels = [{ model: 'happywan', kind: 'video', display_name: 'HappyWan', capabilities: {} }];
+    clearOpenDesignCaches();
+    await assert.rejects(
+      () => providers.resolveModel(undefined, 'image'),
+      (err: unknown) =>
+        err instanceof ModelUnavailableError &&
+        /OpenDesign/.test(err.message) &&
+        !/AtlasCloud API key is missing/i.test(err.message),
+    );
   });
 });

@@ -27,6 +27,11 @@ import { Film, FolderOpen, Image as ImageIcon, Music, Play } from 'lucide-react'
 import { Button } from 'open-design-ui/button';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import {
+  isModelAvailable,
+  pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '@shared/model-capabilities';
+import {
   computeCompactAutoLayout,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
@@ -102,6 +107,39 @@ function defaultDataForQuickOption(opt: QuickSpawnOption): Partial<CanvasNodeDat
   const patch: Partial<CanvasNodeData> = {};
   if (opt.mode) {
     patch.mode = opt.mode;
+    if (opt.mode === 'text-to-music') patch.audioTrackKind = 'bgm';
+    else if (opt.mode === 'text-to-sfx') patch.audioTrackKind = 'sfx';
+    else if (opt.mode === 'text-to-speech') patch.audioTrackKind = 'voiceover';
+
+    const state = useAppStore.getState();
+    const atlasHasKey = state.providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+    const modality =
+      opt.nodeType === 'image'
+        ? 'image'
+        : opt.nodeType === 'video'
+          ? 'video'
+          : opt.nodeType === 'audio'
+            ? 'audio'
+            : null;
+    if (modality && state.accountStatus?.signedIn && !atlasHasKey) {
+      const odModels = state.models.filter(
+        (m) => m.providerKind === 'opendesign-account' && m.modality === modality && isModelAvailable(m),
+      );
+      const odPicked = pickPreferredOpenDesignModel(modality, odModels, {
+        preferredModelId: state.userSettings.defaultModels?.[modality],
+        mode: opt.mode,
+        audioTrackKind: patch.audioTrackKind,
+      });
+      if (odPicked) {
+        patch.model = odPicked.id;
+        patch.providerId = odPicked.providerId;
+        if (opt.nodeType === 'image' || opt.nodeType === 'video') {
+          Object.assign(patch, reconcileNodeParamsForModel(opt.nodeType, patch, odPicked));
+        }
+        return patch;
+      }
+    }
+
     if (opt.mode === 'text-to-video') {
       patch.model = 'minimax/h3-developer/text-to-video';
     } else if (opt.mode === 'image-to-video') {
@@ -123,13 +161,13 @@ function defaultDataForQuickOption(opt: QuickSpawnOption): Partial<CanvasNodeDat
       patch.model = DEFAULT_MODEL_BY_MODALITY.image;
     } else if (opt.mode === 'text-to-music') {
       patch.model = 'minimax/music-3.0';
-      patch.audioTrackKind = 'bgm';
     } else if (opt.mode === 'text-to-sfx') {
       patch.model = 'elevenlabs/sfx-v3/text-to-sound-effects';
-      patch.audioTrackKind = 'sfx';
     } else if (opt.mode === 'text-to-speech') {
       patch.model = 'google/gemini-2.5-flash-tts';
-      patch.audioTrackKind = 'voiceover';
+    }
+    if (patch.model) {
+      patch.providerId = 'atlascloud';
     }
   }
   return patch;

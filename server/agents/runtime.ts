@@ -28,6 +28,7 @@ import {
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -168,6 +169,21 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'list_models',
+      description:
+        'List currently usable (available: true) AI models for text, image, video, or audio generation based on active credentials/OpenDesign sign-in.',
+      parameters: {
+        type: 'object',
+        properties: {
+          modality: { type: 'string', enum: ['text', 'image', 'video', 'audio'] },
+          query: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'update_plan',
       description: 'Update the structured multi-step execution plan shown live in the timeline.',
       parameters: {
@@ -205,7 +221,10 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
           model: { type: 'string' },
-          aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
+          providerId: { type: 'string' },
+          mode: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
+          aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
           resolution: { type: 'string', enum: ['480p', '720p', '1080p', '2k', '4k'] },
         },
@@ -227,6 +246,9 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
           model: { type: 'string' },
+          providerId: { type: 'string' },
+          mode: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
           resolution: { type: 'string' },
@@ -323,6 +345,9 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 prompt: { type: 'string' },
                 dialogueText: { type: 'string' },
                 model: { type: 'string' },
+                providerId: { type: 'string' },
+                mode: { type: 'string' },
+                audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
@@ -604,6 +629,8 @@ function summarizeNode(node: CanvasNode): Record<string, unknown> {
     label: node.data.label,
     status: node.data.status,
     model: node.data.model,
+    providerId: node.data.providerId,
+    mode: node.data.mode,
     prompt: node.data.prompt?.slice(0, 240),
     outputCount: node.data.outputAssets?.length ?? 0,
     outputs: node.data.outputAssets?.map((a) => ({ id: a.id, relativePath: a.relativePath, kind: a.kind })),
@@ -1267,16 +1294,23 @@ export class AgentRuntime {
     canvasId?: string,
     mode: AgentExecutionMode = 'auto',
     extraGuidance?: string,
+    toolMode: 'native' | 'mcp' = 'native',
   ): Promise<{ systemPrompt: string; projectDir: string }> {
     const project = await this.projectStore.getProject(projectId);
     const projectDir = project.rootDir;
     const targetCanvasId = canvasId || project.activeCanvasId || 'canvas-1';
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
-    const allModels = await this.providers.listModels({}).catch(() => []);
-    const modelLines = allModels
-      .slice(0, 35)
-      .map((m) => `  - ${m.id} (${m.modality}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
-      .join('\n');
+    const [allModels, channelModelGuidance] = await Promise.all([
+      this.providers.listModels({}).catch(() => []),
+      this.buildChannelModelGuidance(toolMode),
+    ]);
+    const availableModels = allModels.filter(isModelAvailable);
+    const modelLines = availableModels.length > 0
+      ? availableModels
+          .slice(0, 35)
+          .map((m) => `  - ${m.id} (${m.modality}, provider=${m.providerId}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
+          .join('\n')
+      : '  (当前暂无已就绪的可用模型；建图时请留空 model 或先引导用户登录 OpenDesign / 配置 BYOK API Key)';
 
     const entitiesSummary = (project.entities ?? [])
       .slice(0, 20)
@@ -1323,8 +1357,11 @@ ${modeHint}
 ${(canvas?.nodes || []).map((n) => `  - [${n.id}] (${n.type}) "${n.data.label}" model=${n.data.model || 'default'} status=${n.data.status}`).join('\n') || '  (画布目前为空)'}
 
 ${entitiesSummary ? `项目角色/场景设定库 (Story Entities):\n${entitiesSummary}\n` : ''}
-可用精选模型目录:
+可用精选模型目录 (available: true):
 ${modelLines}
+
+模型渠道路由规范:
+${channelModelGuidance}
 
 可用 MCP / 原生工作流建议:
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
@@ -1497,18 +1534,45 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
         const type = (args.type as NodeType) || 'text';
         const index = canvas.nodes.length;
-        const modality: 'text' | 'image' | 'video' | 'audio' =
-          type === 'text' || type === 'script' || type === 'director'
-            ? 'text'
-            : type === 'editor' || type === 'video'
-              ? 'video'
-              : type === 'audio'
-                ? 'audio'
-                : 'image';
-        const model =
-          typeof args.model === 'string' && args.model
-            ? resolveModelAlias(args.model)
-            : DEFAULT_MODEL_BY_MODALITY[modality];
+        const requestedAspectRatio = (args.aspectRatio as AspectRatio) || '16:9';
+        const requestedDurationSec =
+          typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined;
+        const requestedResolution =
+          typeof args.resolution === 'string'
+            ? (args.resolution as CanvasNode['data']['resolution'])
+            : type === 'video'
+              ? '720p'
+              : undefined;
+        const binding = await this.providers.resolveNodeModelBinding({
+          nodeType: type,
+          model: typeof args.model === 'string' && args.model ? args.model : undefined,
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          mode: typeof args.mode === 'string' ? args.mode : undefined,
+          audioTrackKind:
+            typeof args.audioTrackKind === 'string'
+              ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
+              : undefined,
+          aspectRatio: requestedAspectRatio,
+          resolution: requestedResolution,
+          durationSec: requestedDurationSec,
+        });
+        const nodeData: Partial<CanvasNode['data']> = {
+          label: String(args.title || `${type.toUpperCase()} 节点`),
+          prompt: typeof args.prompt === 'string' ? args.prompt : '',
+          dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
+          ...(typeof args.model === 'string' && args.model ? { model: resolveModelAlias(args.model) } : {}),
+          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.audioTrackKind === 'string'
+            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
+            : {}),
+          aspectRatio: requestedAspectRatio,
+          durationSec: requestedDurationSec,
+          resolution: requestedResolution,
+        };
+        if (binding.model !== undefined) nodeData.model = binding.model;
+        if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+        if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
 
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type,
@@ -1516,20 +1580,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
           },
-          data: {
-            label: String(args.title || `${type.toUpperCase()} 节点`),
-            prompt: typeof args.prompt === 'string' ? args.prompt : '',
-            dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
-            model,
-            aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
-            durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
-            resolution:
-              typeof args.resolution === 'string'
-                ? (args.resolution as CanvasNode['data']['resolution'])
-                : type === 'video'
-                  ? '720p'
-                  : undefined,
-          },
+          data: nodeData,
         });
         emitEvent({
           type: 'canvas:updated',
@@ -1537,7 +1588,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           canvasId: defaultCanvasId,
           payload: { reason: 'agent-create-node', node },
         });
-        return { result: { nodeId: node.id, title: node.data.label, model: node.data.model }, nodeId: node.id };
+        return {
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId },
+          nodeId: node.id,
+        };
       }
       case 'update_canvas_node': {
         const nodeId = String(args.nodeId);
@@ -1546,10 +1600,58 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (typeof args.prompt === 'string') patch.prompt = args.prompt;
         if (typeof args.dialogueText === 'string') patch.dialogueText = args.dialogueText;
         if (typeof args.model === 'string') patch.model = resolveModelAlias(args.model);
+        if (typeof args.providerId === 'string') patch.providerId = args.providerId;
+        if (typeof args.mode === 'string') patch.mode = args.mode as any;
+        if (typeof args.audioTrackKind === 'string') {
+          patch.audioTrackKind = args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx';
+        }
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
+        }
+        const hasExplicitModel = args.model !== undefined;
+        const hasExplicitProviderId = args.providerId !== undefined;
+        if (hasExplicitModel || hasExplicitProviderId) {
+          const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+          const target = currentCanvas.nodes.find((n) => n.id === nodeId);
+          if (target) {
+            const binding = await this.providers.resolveNodeModelBinding({
+              nodeType: target.type,
+              model: typeof args.model === 'string' ? args.model : target.data.model,
+              providerId: hasExplicitProviderId
+                ? typeof args.providerId === 'string'
+                  ? args.providerId
+                  : undefined
+                : hasExplicitModel
+                  ? undefined
+                  : target.data.providerId,
+              mode: typeof args.mode === 'string' ? args.mode : target.data.mode,
+              audioTrackKind:
+                typeof args.audioTrackKind === 'string'
+                  ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
+                  : target.data.audioTrackKind,
+              aspectRatio:
+                typeof args.aspectRatio === 'string'
+                  ? (args.aspectRatio as AspectRatio)
+                  : target.data.aspectRatio,
+              resolution:
+                typeof args.resolution === 'string'
+                  ? args.resolution
+                  : target.data.resolution,
+              durationSec:
+                typeof args.durationSec === 'number'
+                  ? args.durationSec
+                  : target.data.durationSec,
+            });
+            if (binding.model !== undefined) patch.model = binding.model;
+            if (binding.providerId !== undefined) {
+              patch.providerId = binding.providerId;
+            } else if (hasExplicitModel && !hasExplicitProviderId) {
+              patch.providerId = undefined;
+            }
+            if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
+          }
         }
         const { node } = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, { data: patch });
         emitEvent({
@@ -1559,7 +1661,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           nodeId: node.id,
           payload: { reason: 'agent-update-node', node },
         });
-        return { result: { nodeId: node.id, title: node.data.label, updated: true }, nodeId: node.id };
+        return {
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true },
+          nodeId: node.id,
+        };
       }
       case 'connect_nodes': {
         const { edge } = await this.projectStore.connectNodes(projectId, defaultCanvasId, {
@@ -1718,16 +1823,19 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return { result: { files } };
       }
       case 'list_models': {
-        const models = await this.providers.listModels({
-          modality: args.modality as any,
-          query: typeof args.query === 'string' ? args.query : undefined,
-        });
+        const models = (
+          await this.providers.listModels({
+            modality: args.modality as any,
+            query: typeof args.query === 'string' ? args.query : undefined,
+          })
+        ).filter(isModelAvailable);
         return {
           result: models.slice(0, 30).map((m) => ({
             id: m.id,
             displayName: m.displayName,
             modality: m.modality,
             providerId: m.providerId,
+            available: true,
             costTier: m.costTier,
             priceLabel: m.priceLabel,
             categories: m.categories,
@@ -1747,19 +1855,42 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'add_node': {
+        const nodeType = args.type as NodeType;
+        const binding = await this.providers.resolveNodeModelBinding({
+          nodeType,
+          model: typeof args.model === 'string' ? args.model : undefined,
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          mode: typeof args.mode === 'string' ? args.mode : undefined,
+          audioTrackKind:
+            typeof args.audioTrackKind === 'string'
+              ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
+              : undefined,
+          aspectRatio: typeof args.aspectRatio === 'string' ? (args.aspectRatio as AspectRatio) : undefined,
+          resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
+          durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+        });
+        const nodeData: Partial<CanvasNode['data']> = {
+          ...(typeof args.label === 'string' ? { label: args.label } : {}),
+          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+          ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
+          ...(typeof args.model === 'string' ? { model: args.model } : {}),
+          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.audioTrackKind === 'string'
+            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
+            : {}),
+          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
+          ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
+          ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+        };
+        if (binding.model !== undefined) nodeData.model = binding.model;
+        if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+        if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type: args.type as NodeType,
+          type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
-          data: {
-            ...(typeof args.label === 'string' ? { label: args.label } : {}),
-            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-            ...(typeof args.model === 'string' ? { model: args.model } : {}),
-            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
-          },
+          data: nodeData,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { result: { addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
@@ -1769,17 +1900,66 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (!nodeId) {
           return { result: { error: 'update_node requires a non-empty nodeId' } };
         }
+        const patchData: Partial<CanvasNode['data']> = {
+          ...(typeof args.label === 'string' ? { label: args.label } : {}),
+          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+          ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
+          ...(typeof args.model === 'string' ? { model: args.model } : {}),
+          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.audioTrackKind === 'string'
+            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
+            : {}),
+          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
+          ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
+          ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+        };
+        const hasExplicitModel = args.model !== undefined;
+        const hasExplicitProviderId = args.providerId !== undefined;
+        if (hasExplicitModel || hasExplicitProviderId) {
+          const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+          const target = currentCanvas.nodes.find((n) => n.id === nodeId);
+          if (target) {
+            const binding = await this.providers.resolveNodeModelBinding({
+              nodeType: target.type,
+              model: typeof args.model === 'string' ? args.model : target.data.model,
+              providerId: hasExplicitProviderId
+                ? typeof args.providerId === 'string'
+                  ? args.providerId
+                  : undefined
+                : hasExplicitModel
+                  ? undefined
+                  : target.data.providerId,
+              mode: typeof args.mode === 'string' ? args.mode : target.data.mode,
+              audioTrackKind:
+                typeof args.audioTrackKind === 'string'
+                  ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
+                  : target.data.audioTrackKind,
+              aspectRatio:
+                typeof args.aspectRatio === 'string'
+                  ? (args.aspectRatio as AspectRatio)
+                  : target.data.aspectRatio,
+              resolution:
+                typeof args.resolution === 'string'
+                  ? args.resolution
+                  : target.data.resolution,
+              durationSec:
+                typeof args.durationSec === 'number'
+                  ? args.durationSec
+                  : target.data.durationSec,
+            });
+            if (binding.model !== undefined) patchData.model = binding.model;
+            if (binding.providerId !== undefined) {
+              patchData.providerId = binding.providerId;
+            } else if (hasExplicitModel && !hasExplicitProviderId) {
+              patchData.providerId = undefined;
+            }
+            if (binding.reconciledParams) Object.assign(patchData, binding.reconciledParams);
+          }
+        }
         const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
-          data: {
-            ...(typeof args.label === 'string' ? { label: args.label } : {}),
-            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-            ...(typeof args.model === 'string' ? { model: args.model } : {}),
-            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
-          },
+          data: patchData,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { result: { updatedNode: summarizeNode(res.node) }, nodeId: res.node.id };
@@ -1824,6 +2004,82 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       case 'batch_build_workflow': {
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
+
+        // Validate node types and resolve channel-aware model bindings before the sync canvas mutation.
+        const aliasTypeMap = new Map<string, NodeType>();
+        for (const item of nodesInput) {
+          if (!item || typeof item !== 'object' || !VALID_NODE_TYPES.has(item.type as NodeType)) {
+            throw new Error(
+              `Invalid node type "${String(item?.type)}". Expected one of: ${[...VALID_NODE_TYPES].join(', ')}`,
+            );
+          }
+          for (const alias of [item.id, item.key, item.refId]) {
+            if (typeof alias === 'string' && alias.trim()) {
+              aliasTypeMap.set(alias, item.type as NodeType);
+            }
+          }
+        }
+        const legacyImgCount = new Map<string, number>();
+        const explicitFirstFrame = new Set<string>();
+        const explicitLastFrame = new Set<string>();
+        const incomingRefImage = new Set<string>();
+        const incomingVideoInput = new Set<string>();
+        for (const edge of edgesInput) {
+          const src = edge?.source ?? edge?.sourceKey;
+          const tgt = edge?.target ?? edge?.targetKey;
+          if (typeof src !== 'string' || typeof tgt !== 'string') continue;
+          const srcType = aliasTypeMap.get(src);
+          const tgtHandle = typeof edge?.targetHandle === 'string' ? edge.targetHandle : '';
+          if (srcType === 'image') {
+            if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
+              explicitFirstFrame.add(tgt);
+            } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
+              explicitLastFrame.add(tgt);
+            } else if (tgtHandle === 'ref_image' || tgtHandle === 'reference') {
+              incomingRefImage.add(tgt);
+            } else if (!tgtHandle || tgtHandle === 'in') {
+              legacyImgCount.set(tgt, (legacyImgCount.get(tgt) ?? 0) + 1);
+              incomingRefImage.add(tgt);
+            } else {
+              incomingRefImage.add(tgt);
+            }
+          } else if (srcType === 'video') {
+            incomingVideoInput.add(tgt);
+          }
+        }
+        const resolvedBindings = await Promise.all(
+          nodesInput.map((item) => {
+            const aliases = [
+              ...new Set(
+                [item.id, item.key, item.refId].filter(
+                  (v): v is string => typeof v === 'string' && v.trim().length > 0,
+                ),
+              ),
+            ];
+            const legacyCount = aliases.reduce((sum, a) => sum + (legacyImgCount.get(a) ?? 0), 0);
+            const hasFirst = aliases.some((a) => explicitFirstFrame.has(a)) || legacyCount >= 1;
+            const hasLast = aliases.some((a) => explicitLastFrame.has(a)) || legacyCount >= 2;
+            const hasRef = aliases.some((a) => incomingRefImage.has(a));
+            const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
+            return this.providers.resolveNodeModelBinding({
+              nodeType: item.type as NodeType,
+              model: typeof item.model === 'string' ? item.model : undefined,
+              providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
+              mode: typeof item.mode === 'string' ? item.mode : undefined,
+              audioTrackKind:
+                typeof item.audioTrackKind === 'string'
+                  ? (item.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
+                  : undefined,
+              hasFirstFrame: hasFirst,
+              hasLastFrame: hasLast,
+              hasReferenceImages: hasRef,
+              hasVideoInput: hasVidIn,
+              aspectRatio: typeof item.aspectRatio === 'string' ? (item.aspectRatio as AspectRatio) : undefined,
+              resolution: typeof item.resolution === 'string' ? item.resolution : undefined,
+              durationSec: typeof item.durationSec === 'number' ? item.durationSec : undefined,
+            });
+          }),
+        );
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
           projectId,
           defaultCanvasId,
@@ -1834,12 +2090,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             const refMap = new Map<string, string>();
             const createdIds: string[] = [];
 
-            for (const item of nodesInput) {
-              if (!item || typeof item !== 'object' || !VALID_NODE_TYPES.has(item.type as NodeType)) {
-                throw new Error(
-                  `Invalid node type "${String(item?.type)}". Expected one of: ${[...VALID_NODE_TYPES].join(', ')}`,
-                );
-              }
+            for (let itemIdx = 0; itemIdx < nodesInput.length; itemIdx++) {
+              const item = nodesInput[itemIdx]!;
+              const binding = resolvedBindings[itemIdx];
               const nodeType = item.type as NodeType;
               const rawAlias = item.id ?? item.key ?? item.refId;
               const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
@@ -1853,22 +2106,29 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 }
               }
               const idx = baseNodes.length;
+              const nodeData: CanvasNode['data'] = {
+                label: item.label || item.type,
+                nodeType,
+                status: 'idle',
+                ...(item.prompt ? { prompt: item.prompt } : {}),
+                ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
+                ...(item.model ? { model: item.model } : {}),
+                ...(item.providerId ? { providerId: item.providerId } : {}),
+                ...(item.mode ? { mode: item.mode } : {}),
+                ...(item.audioTrackKind ? { audioTrackKind: item.audioTrackKind } : {}),
+                ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
+                ...(item.resolution ? { resolution: item.resolution } : {}),
+                ...(item.durationSec ? { durationSec: item.durationSec } : {}),
+                ...(item.voiceId ? { voiceId: item.voiceId } : {}),
+              };
+              if (binding?.model !== undefined) nodeData.model = binding.model;
+              if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
+              if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               const node: CanvasNode = {
                 id: nodeId,
                 type: nodeType,
                 position: item.position ?? { x: 100 + (idx % 4) * 320, y: 100 + Math.floor(idx / 4) * 260 },
-                data: {
-                  label: item.label || item.type,
-                  nodeType,
-                  status: 'idle',
-                  ...(item.prompt ? { prompt: item.prompt } : {}),
-                  ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
-                  ...(item.model ? { model: item.model } : {}),
-                  ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
-                  ...(item.resolution ? { resolution: item.resolution } : {}),
-                  ...(item.durationSec ? { durationSec: item.durationSec } : {}),
-                  ...(item.voiceId ? { voiceId: item.voiceId } : {}),
-                },
+                data: nodeData,
               };
               baseNodes.push(node);
               createdIds.push(nodeId);
@@ -2169,6 +2429,36 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       default:
         throw new Error(`Unknown native tool: ${name}`);
     }
+  }
+
+  async buildChannelModelGuidance(toolMode: 'native' | 'mcp' = 'native'): Promise<string> {
+    const listTool = toolMode === 'mcp' ? 'opentv_list_models' : 'list_models';
+    const [accountStatus, models] = await Promise.all([
+      this.providers.getAccountStatus(false).catch(() => null),
+      this.providers.listModels().catch(() => []),
+    ]);
+    const usable = models.filter(isModelAvailable);
+    const summarizeByModality = (modality: 'text' | 'image' | 'video' | 'audio') => {
+      const picked = usable.filter((m) => m.modality === modality).slice(0, 3);
+      return picked.length ? picked.map((m) => `\`${m.id}\``).join(', ') : '(none available)';
+    };
+
+    if (accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
+      return [
+        `Active model channel: OpenDesign account (no AtlasCloud BYOK API key configured).`,
+        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so OpenTV auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
+        `Currently available OpenDesign models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
+      ].join(' ');
+    }
+
+    if (usable.length > 0) {
+      return [
+        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so OpenTV auto-selects from the active configured provider).`,
+        `Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
+      ].join(' ');
+    }
+
+    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so OpenTV selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
   private async runNativeTurn(
@@ -3055,6 +3345,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         session.canvasId,
         session.mode,
         `${mentionBlock}${mediaModelHint}`.trim() || undefined,
+        session.agentId === NATIVE_AGENT_ID ? 'native' : 'mcp',
       );
 
       if (session.agentId === NATIVE_AGENT_ID) {

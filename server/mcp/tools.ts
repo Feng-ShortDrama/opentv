@@ -518,12 +518,16 @@ const ASSET_ROLE_ENUM = z.enum([
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
 
 function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
+  const available = isModelAvailable(model);
+  const unavailableReason = !available
+    ? (model.unavailableReason ?? model.disabledReason ?? 'Provider credentials missing or model unavailable')
+    : undefined;
   return {
     model: model.id,
     modality: model.modality,
     providerId: model.providerId,
-    available: isModelAvailable(model),
-    ...(model.disabledReason ? { disabledReason: model.disabledReason } : {}),
+    available,
+    ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),
@@ -918,9 +922,18 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         enabled: p.enabled,
         hasApiKey: Boolean(p.hasApiKey || p.apiKey),
       }));
-      const enabledReadyProviders = sanitizedProviders.filter(
-        (p) => p.enabled && (p.hasApiKey || (p.kind === 'opendesign-account' && account?.signedIn)),
-      );
+      const enabledReadyProviders = providerList.filter((p) => {
+        if (!p.enabled) return false;
+        if (p.kind === 'opendesign-account') return Boolean(account?.signedIn);
+        if (p.kind === 'local-video') return Boolean(p.baseUrl?.trim());
+        if (
+          p.kind === 'openai-compatible' &&
+          !['openrouter', 'openai', 'gemini', 'deepseek', 'new-api'].includes(p.id)
+        ) {
+          return Boolean(p.baseUrl?.trim());
+        }
+        return Boolean(p.hasApiKey || p.apiKey?.trim());
+      });
       let modelsSummary: Record<string, number> | undefined;
       if (args.includeModelsSummary) {
         const allModels = await deps.providers.listModels({});
@@ -928,6 +941,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         modelsSummary = {
           total: models.length,
           unavailable: allModels.length - models.length,
+          catalogTotal: allModels.length,
           text: models.filter((m) => m.modality === 'text').length,
           image: models.filter((m) => m.modality === 'image').length,
           video: models.filter((m) => m.modality === 'video').length,
@@ -1232,6 +1246,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       data: z.record(z.unknown()).optional(),
     },
     handler: async (args, deps) => {
+      const nodeType = args.type as NodeType;
       const dataPatch: Partial<CanvasNodeData> = {
         ...(args.data ?? {}),
         ...(args.label !== undefined ? { label: args.label } : {}),
@@ -1255,12 +1270,25 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      const binding = await deps.providers.resolveNodeModelBinding({
+        nodeType,
+        model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
+        providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
+        mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
+        audioTrackKind: dataPatch.audioTrackKind,
+        aspectRatio: dataPatch.aspectRatio,
+        resolution: dataPatch.resolution,
+        durationSec: dataPatch.durationSec,
+      });
+      if (binding.model !== undefined) dataPatch.model = binding.model;
+      if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
+      if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
         {
           id: args.id,
-          type: args.type as NodeType,
+          type: nodeType,
           position: args.position,
           data: dataPatch,
         },
@@ -1313,6 +1341,65 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projectId = String(args.projectId);
       const nodeId = String(args.nodeId);
       const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
+      const rawDataObj =
+        args.data && typeof args.data === 'object'
+          ? (args.data as Record<string, unknown>)
+          : undefined;
+      const hasExplicitModel = args.model !== undefined || rawDataObj?.model !== undefined;
+      const hasExplicitProviderId = args.providerId !== undefined || rawDataObj?.providerId !== undefined;
+      const hasModelUpdate = hasExplicitModel || hasExplicitProviderId;
+      let resolvedBinding:
+        | Awaited<ReturnType<ProviderService['resolveNodeModelBinding']>>
+        | undefined;
+      if (hasModelUpdate) {
+        const currentCanvas = await deps.projectStore.getCanvas(projectId, args.canvasId);
+        const target = currentCanvas.nodes.find((n) => n.id === nodeId);
+        if (target) {
+          const nextModel =
+            args.model !== undefined
+              ? String(args.model)
+              : typeof rawDataObj?.model === 'string'
+                ? rawDataObj.model
+                : target.data.model;
+          const nextProviderId = hasExplicitProviderId
+            ? args.providerId !== undefined
+              ? String(args.providerId)
+              : typeof rawDataObj?.providerId === 'string'
+                ? rawDataObj.providerId
+                : undefined
+            : hasExplicitModel
+              ? undefined
+              : target.data.providerId;
+          const nextMode =
+            args.mode !== undefined
+              ? String(args.mode)
+              : typeof rawDataObj?.mode === 'string'
+                ? rawDataObj.mode
+                : target.data.mode;
+          resolvedBinding = await deps.providers.resolveNodeModelBinding({
+            nodeType: target.type,
+            model: nextModel,
+            providerId: nextProviderId,
+            mode: nextMode,
+            audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind ?? target.data.audioTrackKind) as
+              | 'voiceover'
+              | 'bgm'
+              | 'sfx'
+              | undefined,
+            aspectRatio: (args.aspectRatio ?? rawDataObj?.aspectRatio ?? target.data.aspectRatio) as
+              | AspectRatio
+              | undefined,
+            resolution:
+              typeof (args.resolution ?? rawDataObj?.resolution ?? target.data.resolution) === 'string'
+                ? String(args.resolution ?? rawDataObj?.resolution ?? target.data.resolution)
+                : undefined,
+            durationSec:
+              typeof (args.durationSec ?? rawDataObj?.durationSec ?? target.data.durationSec) === 'number'
+                ? Number(args.durationSec ?? rawDataObj?.durationSec ?? target.data.durationSec)
+                : undefined,
+          });
+        }
+      }
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
         args.canvasId,
@@ -1353,6 +1440,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             }
             if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
+              if (args.providerId === undefined && rawData?.providerId === undefined) {
+                takePatch.providerId = chosen.providerId;
+              }
             }
             if (chosen.costUsd !== undefined) {
               takePatch.lastCostUsd = chosen.costUsd;
@@ -1380,6 +1470,15 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...(args.presets !== undefined ? { presets: args.presets } : {}),
             ...takePatch,
           };
+          if (resolvedBinding) {
+            if (resolvedBinding.model !== undefined) dataPatch.model = resolvedBinding.model;
+            if (resolvedBinding.providerId !== undefined) {
+              dataPatch.providerId = resolvedBinding.providerId;
+            } else if (hasExplicitModel && !hasExplicitProviderId) {
+              dataPatch.providerId = undefined;
+            }
+            if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
+          }
           const nextNode: CanvasNode = {
             ...existing,
             position: args.position ?? existing.position,
@@ -1590,6 +1689,105 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
+      const rawNodes = args.nodes as Array<Record<string, any>>;
+      const rawEdges = (args.edges ?? []) as Array<Record<string, any>>;
+
+      const aliasTypeMap = new Map<string, NodeType>();
+      for (const rawNode of rawNodes) {
+        for (const alias of [rawNode.id, rawNode.key, rawNode.refId]) {
+          if (typeof alias === 'string' && alias.trim()) {
+            aliasTypeMap.set(alias, rawNode.type as NodeType);
+          }
+        }
+      }
+      const legacyImgCount = new Map<string, number>();
+      const explicitFirstFrame = new Set<string>();
+      const explicitLastFrame = new Set<string>();
+      const incomingRefImage = new Set<string>();
+      const incomingVideoInput = new Set<string>();
+      for (const rawEdge of rawEdges) {
+        const src = rawEdge.source ?? rawEdge.sourceKey;
+        const tgt = rawEdge.target ?? rawEdge.targetKey;
+        if (typeof src !== 'string' || typeof tgt !== 'string') continue;
+        const srcType = aliasTypeMap.get(src);
+        const tgtHandle = typeof rawEdge.targetHandle === 'string' ? rawEdge.targetHandle : '';
+        if (srcType === 'image') {
+          if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
+            explicitFirstFrame.add(tgt);
+          } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
+            explicitLastFrame.add(tgt);
+          } else if (tgtHandle === 'ref_image' || tgtHandle === 'reference') {
+            incomingRefImage.add(tgt);
+          } else if (!tgtHandle || tgtHandle === 'in') {
+            legacyImgCount.set(tgt, (legacyImgCount.get(tgt) ?? 0) + 1);
+            incomingRefImage.add(tgt);
+          } else {
+            incomingRefImage.add(tgt);
+          }
+        } else if (srcType === 'video') {
+          incomingVideoInput.add(tgt);
+        }
+      }
+
+      const resolvedBindings = await Promise.all(
+        rawNodes.map((rawNode) => {
+          const aliases = [
+            ...new Set(
+              [rawNode.id, rawNode.key, rawNode.refId].filter(
+                (v): v is string => typeof v === 'string' && v.trim().length > 0,
+              ),
+            ),
+          ];
+          const legacyCount = aliases.reduce((sum, a) => sum + (legacyImgCount.get(a) ?? 0), 0);
+          const hasFirst = aliases.some((a) => explicitFirstFrame.has(a)) || legacyCount >= 1;
+          const hasLast = aliases.some((a) => explicitLastFrame.has(a)) || legacyCount >= 2;
+          const hasRef = aliases.some((a) => incomingRefImage.has(a));
+          const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
+          const mergedData = (rawNode.data && typeof rawNode.data === 'object'
+            ? rawNode.data
+            : {}) as Record<string, unknown>;
+          return deps.providers.resolveNodeModelBinding({
+            nodeType: rawNode.type as NodeType,
+            model:
+              rawNode.model !== undefined
+                ? String(rawNode.model)
+                : typeof mergedData.model === 'string'
+                  ? mergedData.model
+                  : undefined,
+            providerId:
+              rawNode.providerId !== undefined
+                ? String(rawNode.providerId)
+                : typeof mergedData.providerId === 'string'
+                  ? mergedData.providerId
+                  : undefined,
+            mode:
+              rawNode.mode !== undefined
+                ? String(rawNode.mode)
+                : typeof mergedData.mode === 'string'
+                  ? mergedData.mode
+                  : undefined,
+            audioTrackKind: (rawNode.audioTrackKind ?? mergedData.audioTrackKind) as
+              | 'voiceover'
+              | 'bgm'
+              | 'sfx'
+              | undefined,
+            hasFirstFrame: hasFirst,
+            hasLastFrame: hasLast,
+            hasReferenceImages: hasRef,
+            hasVideoInput: hasVidIn,
+            aspectRatio: (rawNode.aspectRatio ?? mergedData.aspectRatio) as AspectRatio | undefined,
+            resolution:
+              typeof (rawNode.resolution ?? mergedData.resolution) === 'string'
+                ? String(rawNode.resolution ?? mergedData.resolution)
+                : undefined,
+            durationSec:
+              typeof (rawNode.durationSec ?? mergedData.durationSec) === 'number'
+                ? Number(rawNode.durationSec ?? mergedData.durationSec)
+                : undefined,
+          });
+        }),
+      );
+
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -1601,7 +1799,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           const aliasToNodeId = new Map<string, string>();
           const addedNodes: CanvasNode[] = [];
 
-          for (const rawNode of args.nodes as Array<Record<string, any>>) {
+          for (let nodeIdx = 0; nodeIdx < rawNodes.length; nodeIdx++) {
+            const rawNode = rawNodes[nodeIdx]!;
+            const binding = resolvedBindings[nodeIdx];
             const nodeType = rawNode.type as NodeType;
             const rawAlias = rawNode.id ?? rawNode.key ?? rawNode.refId;
             const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
@@ -1620,35 +1820,41 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               x: 100 + (idx % 4) * 340,
               y: 100 + Math.floor(idx / 4) * 260,
             };
+            const nodeData: CanvasNodeData = {
+              label: rawNode.label ?? defaultLabelForType(nodeType),
+              nodeType,
+              status: 'idle',
+              ...(rawNode.data ?? {}),
+              ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
+              ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
+              ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
+              ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
+              ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
+              ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
+              ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
+              ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
+              ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
+              ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
+              ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
+              ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
+              ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
+              ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
+              ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
+              ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
+              ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
+              ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
+              ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
+            };
+            if (binding) {
+              if (binding.model !== undefined) nodeData.model = binding.model;
+              if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+              if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+            }
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,
               position,
-              data: {
-                label: rawNode.label ?? defaultLabelForType(nodeType),
-                nodeType,
-                status: 'idle',
-                ...(rawNode.data ?? {}),
-                ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
-                ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
-                ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
-                ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
-                ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
-                ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
-                ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
-                ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
-                ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
-                ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
-                ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
-                ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
-                ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
-                ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
-                ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
-                ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
-                ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
-                ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
-                ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
-              },
+              data: nodeData,
             };
             baseNodes.push(node);
             addedNodes.push(node);
@@ -1807,7 +2013,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_list_models',
     title: 'List Available AI Models',
     description:
-      'List curated & live models across AtlasCloud, OpenDesign, and configured BYOK providers with pricing, costTier, and inputContract parameter constraints.',
+      'List curated & live models across OpenDesign, AtlasCloud, and configured BYOK providers with real credential-checked availability (`available` / `unavailableReason`), pricing, costTier, and inputContract parameter constraints. Always pick models with `available: true` (or omit `model` when adding nodes so the server binds the signed-in channel automatically).',
     readOnlyHint: true,
     inputShape: {
       modality: z.enum(['text', 'image', 'video', 'audio']).optional(),
@@ -1849,13 +2055,25 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
       );
       const totalCount = models.length;
+      const availableCount = models.filter(isModelAvailable).length;
+      const unavailableCount = totalCount - availableCount;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {
-        models: models.slice(0, limit).map((m) => ({
-          ...m,
-          inputContract: toModelInputContract(m),
-        })),
+        models: models.slice(0, limit).map((m) => {
+          const available = isModelAvailable(m);
+          const unavailableReason = !available
+            ? (m.unavailableReason ?? m.disabledReason ?? 'Provider credentials missing or model unavailable')
+            : undefined;
+          return {
+            ...m,
+            available,
+            ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
+            inputContract: toModelInputContract(m),
+          };
+        }),
         totalCount,
+        availableCount,
+        unavailableCount,
       };
     },
   },
