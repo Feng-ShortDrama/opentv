@@ -729,6 +729,7 @@ export const PromptMentionEditor = forwardRef<PromptMentionEditorHandle, PromptM
         spellCheck={false}
         className="otv-dock-prompt-input otv-dock-prompt-rich nowheel nodrag"
         data-placeholder={placeholder}
+        data-prompt-value={value}
         data-empty={value.length === 0 && !isComposing ? 'true' : undefined}
         onInput={handleInput}
         onCompositionStart={() => {

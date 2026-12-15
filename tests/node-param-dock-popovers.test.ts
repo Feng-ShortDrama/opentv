@@ -370,7 +370,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await page.click('[data-testid="dock-presets-popover"] .otv-mention-item');
       await waitPopoverClosed();
       const afterStyle = await page.evaluate(() => ({
-        prompt: document.querySelector<HTMLTextAreaElement>('.otv-dock-prompt-input')?.value ?? '',
+        prompt: document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue ?? '',
         badge: document.querySelector('.otv-dock-count-dot')?.textContent?.trim() ?? '',
       }));
       assert.ok(afterStyle.prompt.includes('rainy neon street') && afterStyle.prompt.length > 25);
@@ -455,12 +455,17 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await new Promise((r) => setTimeout(r, 300));
       await page.click('[data-id="node-image-1"]');
       await page.waitForFunction(
-        () => document.querySelector<HTMLTextAreaElement>('.otv-dock-prompt-input')?.value === 'neon detective in rain',
+        () =>
+          document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue ===
+          'neon detective in rain',
         { timeout: 5_000 },
       );
 
       // 1. Model search works, empty search shows explicit empty state, and double-clicking inside popover never spawns canvas node menu
-      const initialPrompt = await page.$eval('.otv-dock-prompt-input', (el) => (el as HTMLTextAreaElement).value);
+      const initialPrompt = await page.$eval(
+        '.otv-dock-prompt-input',
+        (el) => (el as HTMLElement).dataset.promptValue ?? '',
+      );
       assert.equal(initialPrompt, 'neon detective in rain');
       await clickTrigger('dock-models-btn', 'models');
       await page.type('[data-testid="dock-models-popover"] .otv-search-wrap input', 'ZZZZ_NO_MATCH');
@@ -556,7 +561,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       assert.equal(runRequestCount, 1, 'Clicking Generate with open popover must submit exactly once');
       const runningState = await page.evaluate(() => ({
         running: Boolean(document.querySelector('[data-id="node-image-1"] .otv-node.running')),
-        prompt: document.querySelector<HTMLTextAreaElement>('.otv-dock-prompt-input')?.value ?? '',
+        prompt: document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue ?? '',
         paramsLabel: document.querySelector('[data-testid="dock-params-btn"]')?.textContent ?? '',
       }));
       assert.equal(runningState.running, true, 'Node must enter running state immediately');

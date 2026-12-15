@@ -1843,6 +1843,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tgtInputPorts = getNodeInputPorts(tgtNode.type, tgtNode.data.mode);
     const hasExplicitTargetHandle = Boolean(targetHandle?.trim() && targetHandle.trim() !== 'in');
     if (!hasExplicitTargetHandle && resolvedTargetHandle && check.channel) {
+      const alreadyConnectedSameChannel = current.edges.some((e) => {
+        if (e.source !== source || e.target !== target) return false;
+        if ((e.sourceHandle ?? null) !== resolvedSourceHandle) return false;
+        const handle = e.targetHandle ?? null;
+        if (!handle || handle === 'in') return true;
+        const existingPort = tgtInputPorts.find((p) => p.id === handle);
+        return existingPort?.channel === check.channel;
+      });
+      if (alreadyConnectedSameChannel) return;
+
       const initialPort = tgtInputPorts.find((p) => p.id === resolvedTargetHandle);
       const isInitialOccupied =
         initialPort &&

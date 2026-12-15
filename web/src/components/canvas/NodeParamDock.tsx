@@ -87,6 +87,8 @@ const POPOVER_ALIGN: Record<DockPopoverKind, DockPopoverAlign> = {
   params: 'end',
 };
 
+const TOP_ROW_POPOVERS = new Set<DockPopoverKind>(['add-ref', 'presets', 'at-ref', 'more']);
+
 interface DockPopoverPortalProps {
   kind: DockPopoverKind;
   triggerRefs: React.RefObject<Partial<Record<DockPopoverKind, HTMLElement | null>>>;
@@ -132,7 +134,21 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
     const popEl = localRef.current;
     if (!triggerEl || !popEl) return;
 
-    const triggerRect = triggerEl.getBoundingClientRect();
+    const rawTriggerRect = triggerEl.getBoundingClientRect();
+    const dockRect = dockRef.current?.getBoundingClientRect();
+    // Top-row triggers sit directly above the prompt editor; when a top-row popover
+    // flips downward, anchor it below the dock frame so it never covers the prompt editor.
+    const triggerRect =
+      TOP_ROW_POPOVERS.has(kind) && dockRect && dockRect.bottom > rawTriggerRect.bottom
+        ? {
+            top: rawTriggerRect.top,
+            bottom: dockRect.bottom,
+            left: rawTriggerRect.left,
+            right: rawTriggerRect.right,
+            width: rawTriggerRect.width,
+            height: dockRect.bottom - rawTriggerRect.top,
+          }
+        : rawTriggerRect;
     const borderY = Math.max(0, popEl.offsetHeight - popEl.clientHeight);
     const naturalWidth = Math.max(popEl.offsetWidth, 160);
     const naturalHeight = Math.max(popEl.scrollHeight + borderY, popEl.offsetHeight, 48);
@@ -160,7 +176,7 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
       }
       return next;
     });
-  }, [triggerRefs, kind]);
+  }, [triggerRefs, dockRef, kind]);
 
   useLayoutEffect(() => {
     const onResize = () => updateLayout();
@@ -739,15 +755,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           ? '人声对白轨'
           : 'Voiceover Track';
 
-  const otherNodes = (canvas?.nodes ?? []).filter((n) => n.id !== node.id);
-  const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
-  const filteredRefNodes = useMemo(
-    () =>
-      otherNodes.filter(
-        (n) => !atQuery || n.data.label.toLowerCase().includes(atQuery.toLowerCase()),
-      ),
-    [otherNodes, atQuery],
+  const otherNodes = useMemo(
+    () => (canvas?.nodes ?? []).filter((n) => n.id !== node.id),
+    [canvas?.nodes, node.id],
   );
+  const incomingNodeIds = useMemo(
+    () =>
+      new Set((canvas?.edges ?? []).filter((e) => e.target === node.id).map((e) => e.source)),
+    [canvas?.edges, node.id],
+  );
+  const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
       assets
@@ -756,39 +773,43 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     [assets, atQuery],
   );
 
-  // Upstream connected media thumbs + attached inputAssets for LibTV-style reference slot bar
-  const upstreamThumbs = useMemo(() => {
-    const incomingIds = new Set(
-      (canvas?.edges ?? []).filter((e) => e.target === node.id).map((e) => e.source),
-    );
-    const items: Array<{
+  // Unified unique-token & upstream reference model shared across top reference strip,
+  // @ mention picker, + link-node menu, and PromptMentionEditor resolution.
+  const {
+    upstreamThumbs,
+    nodeMentionMeta,
+    attachedThumbNodeIds,
+    attachedAssetPaths,
+    promptMentionRefs,
+  } = useMemo(() => {
+    const rawItems: Array<{
       id: string;
-      token: string;
       label: string;
       slotIndex: number;
       slotLabel: string;
+      altSlotLabel: string;
       url?: string;
       kind: PromptMentionKind;
       nodeId?: string;
       relativePath?: string;
       assetId?: string;
       removableIndex?: number;
-      hasDuplicateLabel?: boolean;
     }> = [];
+
     for (const n of canvas?.nodes ?? []) {
-      if (!incomingIds.has(n.id)) continue;
+      if (!incomingNodeIds.has(n.id)) continue;
       const out = n.data.outputAssets?.[0];
       if (!out) continue;
       const url = api.getAssetFileUrl(activeProjectId, out);
       const kind: PromptMentionKind =
         out.kind === 'image' || out.kind === 'video' || out.kind === 'audio' ? out.kind : 'other';
-      const slotIndex = items.length + 1;
-      items.push({
+      const slotIndex = rawItems.length + 1;
+      rawItems.push({
         id: `up-${n.id}`,
-        token: n.data.label,
         label: n.data.label,
         slotIndex,
         slotLabel: formatSlotLabel(kind, slotIndex, isZh),
+        altSlotLabel: formatSlotLabel(kind, slotIndex, !isZh),
         url,
         kind,
         nodeId: n.id,
@@ -796,17 +817,18 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         assetId: out.id,
       });
     }
+
     (node.data.inputAssets ?? []).forEach((a, idx) => {
       const url = api.getAssetFileUrl(activeProjectId, a);
       const kind: PromptMentionKind =
         a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' ? a.kind : 'other';
-      const slotIndex = items.length + 1;
-      items.push({
+      const slotIndex = rawItems.length + 1;
+      rawItems.push({
         id: `in-${a.id}-${idx}`,
-        token: a.name,
         label: a.name,
         slotIndex,
         slotLabel: formatSlotLabel(kind, slotIndex, isZh),
+        altSlotLabel: formatSlotLabel(kind, slotIndex, !isZh),
         url,
         kind,
         relativePath: a.relativePath,
@@ -815,34 +837,96 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       });
     });
 
-    // Disambiguate duplicate raw labels/filenames across multiple slots so clicking slot #2 never resolves to slot #1
-    const labelCounts = new Map<string, number>();
-    for (const item of items) {
-      const key = item.label.trim().toLowerCase();
-      labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+    // Count raw labels across ALL canvas nodes + attached inputAssets so duplicates never collide
+    const rawLabelCounts = new Map<string, number>();
+    for (const n of otherNodes) {
+      const key = n.data.label.trim().toLowerCase();
+      rawLabelCounts.set(key, (rawLabelCounts.get(key) ?? 0) + 1);
     }
-    return items.map((item) => {
-      const isDup = (labelCounts.get(item.label.trim().toLowerCase()) ?? 0) > 1;
-      return isDup
-        ? { ...item, token: item.slotLabel, hasDuplicateLabel: true }
-        : item;
-    });
-  }, [canvas?.edges, canvas?.nodes, node.id, node.data.inputAssets, activeProjectId, isZh]);
+    for (const a of node.data.inputAssets ?? []) {
+      const key = a.name.trim().toLowerCase();
+      rawLabelCounts.set(key, (rawLabelCounts.get(key) ?? 0) + 1);
+    }
 
-  const promptMentionRefs = useMemo<PromptMentionRef[]>(() => {
-    const list: PromptMentionRef[] = [];
+    const reservedSlotLabels = new Set<string>();
+    for (const item of rawItems) {
+      reservedSlotLabels.add(item.slotLabel.trim().toLowerCase());
+      reservedSlotLabels.add(item.altSlotLabel.trim().toLowerCase());
+    }
+
+    // Reserve all slot labels and non-colliding raw labels before allocating disambiguated tokens
+    const usedTokensLower = new Set<string>(reservedSlotLabels);
+    for (const [labelKey, count] of rawLabelCounts.entries()) {
+      if (count === 1 && !reservedSlotLabels.has(labelKey)) {
+        usedTokensLower.add(labelKey);
+      }
+    }
+
+    const metaMap = new Map<
+      string,
+      { token: string; displayLabel: string; hasDuplicateLabel: boolean }
+    >();
+    const dupSeq = new Map<string, number>();
+    for (const n of otherNodes) {
+      const norm = n.data.label.trim().toLowerCase();
+      const isDup = (rawLabelCounts.get(norm) ?? 0) > 1 || reservedSlotLabels.has(norm);
+      if (!isDup) {
+        metaMap.set(n.id, {
+          token: n.data.label,
+          displayLabel: n.data.label,
+          hasDuplicateLabel: false,
+        });
+      } else {
+        let seq = (dupSeq.get(norm) ?? 0) + 1;
+        let candidate = `${n.data.label} #${seq}`;
+        while (usedTokensLower.has(candidate.trim().toLowerCase())) {
+          seq += 1;
+          candidate = `${n.data.label} #${seq}`;
+        }
+        dupSeq.set(norm, seq);
+        usedTokensLower.add(candidate.trim().toLowerCase());
+        metaMap.set(n.id, {
+          token: candidate,
+          displayLabel: candidate,
+          hasDuplicateLabel: true,
+        });
+      }
+    }
+
+    const thumbs = rawItems.map((item) => {
+      const norm = item.label.trim().toLowerCase();
+      const nodeMeta = item.nodeId ? metaMap.get(item.nodeId) : undefined;
+      const isDup =
+        nodeMeta?.hasDuplicateLabel ??
+        ((rawLabelCounts.get(norm) ?? 0) > 1 || reservedSlotLabels.has(norm));
+      return {
+        ...item,
+        token: isDup ? item.slotLabel : item.label,
+        hasDuplicateLabel: isDup,
+        nodeUniqueToken: nodeMeta?.token,
+      };
+    });
+
+    const thumbNodeIds = new Set(
+      thumbs.map((item) => item.nodeId).filter((id): id is string => Boolean(id)),
+    );
+    const assetPathSet = new Set(
+      thumbs.map((item) => item.relativePath).filter((p): p is string => Boolean(p)),
+    );
+
+    const refs: PromptMentionRef[] = [];
     const seenTokens = new Set<string>();
 
-    for (const item of upstreamThumbs) {
+    for (const item of thumbs) {
       const aliases = [
         item.slotLabel,
-        item.hasDuplicateLabel ? undefined : item.label,
+        item.altSlotLabel,
+        item.hasDuplicateLabel ? item.nodeUniqueToken : item.label,
         item.nodeId,
         item.relativePath,
         item.assetId,
-        formatSlotLabel(item.kind, item.slotIndex, !isZh),
       ].filter((v): v is string => Boolean(v));
-      list.push({
+      refs.push({
         token: item.token,
         aliases,
         displayLabel: item.slotLabel,
@@ -851,29 +935,41 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         thumbUrl: item.kind === 'image' ? item.url : undefined,
         slotIndex: item.slotIndex,
       });
-      seenTokens.add(item.token);
+      seenTokens.add(item.token.trim().toLowerCase());
+      if (item.nodeUniqueToken) {
+        seenTokens.add(item.nodeUniqueToken.trim().toLowerCase());
+      }
+      if (!item.hasDuplicateLabel) {
+        seenTokens.add(item.label.trim().toLowerCase());
+      }
     }
 
     for (const n of otherNodes) {
-      if (seenTokens.has(n.data.label)) continue;
+      if (thumbNodeIds.has(n.id)) continue;
+      const meta = metaMap.get(n.id);
+      if (!meta) continue;
+      const tokenKey = meta.token.trim().toLowerCase();
+      if (seenTokens.has(tokenKey)) continue;
       const out = n.data.outputAssets?.[0];
       const thumbUrl = out?.kind === 'image' ? api.getAssetFileUrl(activeProjectId, out) : undefined;
-      list.push({
-        token: n.data.label,
+      refs.push({
+        token: meta.token,
         aliases: [n.id],
-        displayLabel: n.data.label,
-        fullTitle: n.data.label,
+        displayLabel: meta.displayLabel,
+        fullTitle: meta.displayLabel,
         kind: n.type,
         thumbUrl,
       });
-      seenTokens.add(n.data.label);
+      seenTokens.add(tokenKey);
     }
 
     for (const a of assets) {
-      if (seenTokens.has(a.name)) continue;
+      if (assetPathSet.has(a.relativePath)) continue;
+      const nameKey = a.name.trim().toLowerCase();
+      if (seenTokens.has(nameKey) || (rawLabelCounts.get(nameKey) ?? 0) > 1) continue;
       const kind: PromptMentionKind =
         a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' ? a.kind : 'other';
-      list.push({
+      refs.push({
         token: a.name,
         aliases: [a.relativePath, a.id],
         displayLabel: formatFallbackMentionLabel(a.name, kind, isZh),
@@ -881,11 +977,35 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         kind,
         thumbUrl: a.kind === 'image' ? api.getAssetFileUrl(activeProjectId, a) : undefined,
       });
-      seenTokens.add(a.name);
+      seenTokens.add(nameKey);
     }
 
-    return list;
-  }, [upstreamThumbs, otherNodes, assets, activeProjectId, isZh]);
+    return {
+      upstreamThumbs: thumbs,
+      nodeMentionMeta: metaMap,
+      attachedThumbNodeIds: thumbNodeIds,
+      attachedAssetPaths: assetPathSet,
+      promptMentionRefs: refs,
+    };
+  }, [canvas?.nodes, incomingNodeIds, node.data.inputAssets, otherNodes, assets, activeProjectId, isZh]);
+
+  const linkableRefNodes = useMemo(
+    () => otherNodes.filter((n) => !incomingNodeIds.has(n.id)),
+    [otherNodes, incomingNodeIds],
+  );
+
+  const filteredRefNodes = useMemo(() => {
+    const q = atQuery.trim().toLowerCase();
+    return otherNodes.filter((n) => {
+      if (attachedThumbNodeIds.has(n.id)) return false;
+      if (!q) return true;
+      const meta = nodeMentionMeta.get(n.id);
+      return (
+        n.data.label.toLowerCase().includes(q) ||
+        Boolean(meta?.displayLabel.toLowerCase().includes(q))
+      );
+    });
+  }, [otherNodes, attachedThumbNodeIds, nodeMentionMeta, atQuery]);
 
   const filteredAttachedThumbs = useMemo(() => {
     const q = atQuery.trim().toLowerCase();
@@ -897,11 +1017,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         String(item.slotIndex).includes(q),
     );
   }, [upstreamThumbs, atQuery]);
-
-  const attachedAssetPaths = useMemo(
-    () => new Set(upstreamThumbs.map((item) => item.relativePath).filter(Boolean)),
-    [upstreamThumbs],
-  );
 
   const filteredUnattachedAssets = useMemo(
     () => filteredRefAssets.filter((a) => !attachedAssetPaths.has(a.relativePath)),
@@ -1023,23 +1138,28 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', padding: 'var(--od-space-2) var(--od-space-6)' }}>
                     {isZh ? '连接画布节点' : 'Link Canvas Node'}
                   </div>
-                  {otherNodes.length > 0 ? (
-                    otherNodes.slice(0, 8).map((n) => (
-                      <Button
-                        key={n.id}
-                        type="button"
-                        variant="plain"
-                        className="otv-mention-item"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => insertReference(n.data.label, { connectNodeId: n.id })}
-                      >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
-                          <Link2 size={12} className="otv-subtle" aria-hidden="true" />
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.data.label}</span>
-                        </span>
-                        <span className="otv-badge">{n.type}</span>
-                      </Button>
-                    ))
+                  {linkableRefNodes.length > 0 ? (
+                    linkableRefNodes.slice(0, 8).map((n) => {
+                      const meta = nodeMentionMeta.get(n.id);
+                      const mentionToken = meta?.token ?? n.data.label;
+                      const displayLabel = meta?.displayLabel ?? n.data.label;
+                      return (
+                        <Button
+                          key={n.id}
+                          type="button"
+                          variant="plain"
+                          className="otv-mention-item"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertReference(mentionToken, { connectNodeId: n.id })}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
+                            <Link2 size={12} className="otv-subtle" aria-hidden="true" />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayLabel}</span>
+                          </span>
+                          <span className="otv-badge">{n.type}</span>
+                        </Button>
+                      );
+                    })
                   ) : (
                     <div className="otv-dock-popover-empty">
                       {isZh ? '画布暂无其他可连接节点' : 'No other canvas nodes to link'}
@@ -1269,6 +1389,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                               out?.kind === 'image'
                                 ? api.getAssetFileUrl(activeProjectId, out)
                                 : undefined;
+                            const meta = nodeMentionMeta.get(n.id);
+                            const mentionToken = meta?.token ?? n.data.label;
+                            const displayLabel = meta?.displayLabel ?? n.data.label;
                             return (
                               <Button
                                 key={n.id}
@@ -1276,17 +1399,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                                 variant="plain"
                                 className="otv-mention-item"
                                 onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => insertReference(n.data.label, { connectNodeId: n.id })}
+                                onClick={() => insertReference(mentionToken, { connectNodeId: n.id })}
                               >
                                 <span className="otv-mention-option-main">
                                   {thumbUrl ? (
                                     <img
                                       src={thumbUrl}
-                                      alt={n.data.label}
+                                      alt={displayLabel}
                                       className="otv-mention-option-thumb"
                                     />
                                   ) : null}
-                                  <span className="otv-mention-option-title">{n.data.label}</span>
+                                  <span className="otv-mention-option-title">{displayLabel}</span>
                                 </span>
                                 <span className="otv-badge">{n.type}</span>
                               </Button>
