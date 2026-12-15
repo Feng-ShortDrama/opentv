@@ -290,6 +290,16 @@ export async function createServer(
     if (err instanceof NoAccountModelError) {
       return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);
     }
+    if (err instanceof NodeValidationError) {
+      return c.json(
+        {
+          error: err.message,
+          code: 'node_validation_error',
+          ...(err.code ? { reason: err.code } : {}),
+        },
+        400,
+      );
+    }
     if (err instanceof MissingProviderCredentialsError) {
       return c.json({ error: err.message, code: 'missing_provider_credentials' }, 400);
     }
@@ -1089,7 +1099,14 @@ export async function createServer(
       });
     } catch (error) {
       if (error instanceof NodeValidationError) {
-        return c.json({ error: error.message }, 400);
+        return c.json(
+          {
+            error: error.message,
+            code: 'node_validation_error',
+            ...(error.code ? { reason: error.code } : {}),
+          },
+          400,
+        );
       }
       tracker.trackGenerationFinished({
         durationMs: Date.now() - startedAt,
@@ -1153,6 +1170,16 @@ export async function createServer(
       });
       return c.json({ job: result.job, canvas: result.canvas });
     } catch (error) {
+      if (error instanceof NodeValidationError) {
+        return c.json(
+          {
+            error: error.message,
+            code: 'node_validation_error',
+            ...(error.code ? { reason: error.code } : {}),
+          },
+          400,
+        );
+      }
       tracker.trackWorkflowRunFinished({
         totalNodes: body.nodeIds?.length ?? 0,
         durationMs: Date.now() - startedAt,

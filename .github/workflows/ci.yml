@@ -150,6 +150,7 @@ jobs:
         run: |
           node --experimental-strip-types --test \
             tests/provider-setup-gate.test.ts \
+            tests/multimodal-node-validation.test.ts \
             tests/unit.test.ts \
             tests/templates-cms.test.ts \
             tests/opendesign-media-contract.test.ts \

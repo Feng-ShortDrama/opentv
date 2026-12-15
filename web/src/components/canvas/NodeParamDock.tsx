@@ -30,6 +30,11 @@ import {
   getCostSavingsBadge,
 } from '@shared/model-presets';
 import {
+  normalizeAudioMode,
+  normalizeImageMode,
+  normalizeVideoMode,
+} from '@shared/node-validation';
+import {
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
@@ -591,7 +596,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
-    const supportsMode = currentModel?.supportedModes?.includes(modeId);
+    const normalizedSupported = (currentModel?.supportedModes ?? []).map((m) =>
+      node.type === 'image'
+        ? normalizeImageMode(m)
+        : node.type === 'video'
+          ? normalizeVideoMode(m)
+          : node.type === 'audio'
+            ? normalizeAudioMode(m)
+            : m,
+    );
+    const supportsMode = normalizedSupported.includes(modeId);
     if (!supportsMode) {
       if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
       else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
@@ -601,6 +615,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       else if (modeId === 'video-extend') patch.model = 'alibaba/happywan/video-extend';
       else if (modeId === 'reference-to-video') patch.model = 'minimax/h3-fast/reference-to-video';
       else if (modeId === 'first-last-frame') patch.model = 'black-forest-labs/flux-3/first-last-frame-to-video';
+      else if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
+      else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
+      else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
+      else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
       else if (modeId === 'upscale') {
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
       } else if (modeId === 'text-to-sfx') {
@@ -1770,12 +1788,30 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                                 model: m.id,
                                 providerId: m.providerId,
                               };
-                              if (node.type === 'audio' && m.supportedModes?.length === 1) {
-                                const onlyMode = m.supportedModes[0];
-                                nextPatch.mode = onlyMode;
-                                if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
-                                else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
-                                else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                              if (node.type === 'audio' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeAudioMode(sm));
+                                const currentAudioMode = node.data.mode
+                                  ? normalizeAudioMode(node.data.mode, node.data.audioTrackKind)
+                                  : undefined;
+                                if (normalizedModes.length === 1 || !currentAudioMode || !normalizedModes.includes(currentAudioMode)) {
+                                  const nextMode = normalizedModes[0];
+                                  nextPatch.mode = nextMode;
+                                  if (nextMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
+                                  else if (nextMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
+                                  else if (nextMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                                }
+                              } else if (node.type === 'image' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeImageMode(sm));
+                                const currentImageMode = node.data.mode ? normalizeImageMode(node.data.mode) : undefined;
+                                if (normalizedModes.length === 1 || !currentImageMode || !normalizedModes.includes(currentImageMode)) {
+                                  nextPatch.mode = normalizedModes[0];
+                                }
+                              } else if (node.type === 'video' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeVideoMode(sm));
+                                const currentVideoMode = node.data.mode ? normalizeVideoMode(node.data.mode) : undefined;
+                                if (normalizedModes.length === 1 || !currentVideoMode || !normalizedModes.includes(currentVideoMode)) {
+                                  nextPatch.mode = normalizedModes[0];
+                                }
                               }
                               if (node.type === 'image' || node.type === 'video') {
                                 Object.assign(

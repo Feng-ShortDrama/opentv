@@ -19,6 +19,11 @@ import {
 import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import {
+  applyNodeOverrides,
+  validateCanvasNodeInputs,
+  validateCanvasWorkflowInputs,
+} from '@shared/node-validation';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -2118,50 +2123,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
 
-    // Block empty text nodes before saving/creating any job
-    if (targetNode?.type === 'text') {
-      const promptText = String(
-        (overrides?.prompt as string | undefined) ?? targetNode.data.prompt ?? '',
-      ).trim();
-      const presets = targetNode.data.presets;
-      const hasPreset = Boolean(
-        presets &&
-          (presets.styleId ||
-            presets.paletteId ||
-            presets.compositionId ||
-            presets.rhythmId ||
-            presets.cameraId ||
-            (presets.characterIds && presets.characterIds.length > 0)),
-      );
-      const upstreamIds = new Set(
-        (currentCanvas?.edges ?? [])
-          .filter((e) => e.target === nodeId)
-          .map((e) => e.source),
-      );
-      const hasUpstreamContent = (currentCanvas?.nodes ?? []).some((n) => {
-        if (!upstreamIds.has(n.id)) return false;
-        if (n.type === 'text' || n.type === 'script' || n.type === 'director') {
-          return Boolean(
-            (n.data.outputText || n.data.prompt || '').trim() ||
-              (n.data.scriptShots && n.data.scriptShots.length > 0),
-          );
-        }
-        return false;
+    // Validate required inputs by nodeType + mode BEFORE provider setup modal,
+    // saving canvas, optimistic running state, or creating any job.
+    const activeEntities = get().getActiveProject()?.entities;
+    if (targetNode) {
+      const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
+        overrides,
+        locale,
+        entities: activeEntities,
       });
-      if (!promptText && !hasPreset && !hasUpstreamContent) {
-        get().pushToast(
-          locale === 'zh-CN'
-            ? '请先填写文本内容、选择预设或连接有内容的上游节点'
-            : 'Enter text, choose a preset, or connect an upstream node with content first',
-          'warning',
-        );
+      if (validationIssue) {
+        get().pushToast(validationIssue.message, 'warning');
         return;
       }
     }
 
-    const requestedNode = targetNode && overrides
-      ? { ...targetNode, data: { ...targetNode.data, ...overrides } }
-      : targetNode;
+    const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
     if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
@@ -2181,6 +2158,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
+
+    const prevStatus = targetNode?.data.status ?? 'idle';
+    const prevErrorMessage = targetNode?.data.errorMessage;
+    const prevStale = targetNode?.data.stale;
+    const prevStaleReason = targetNode?.data.staleReason;
+    const prevStaleSince = targetNode?.data.staleSince;
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
@@ -2219,15 +2202,38 @@ export const useAppStore = create<AppState>((set, get) => ({
       const msg = missing
         ? missingAccountModelMessage(missing, locale === 'zh-CN')
         : err instanceof Error ? err.message : 'Node execution failed';
+      const isValidationError = detail?.code === 'node_validation_error';
+      if (isValidationError) {
+        get().updateNode(
+          nodeId,
+          {
+            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+            errorMessage: prevErrorMessage,
+            stale: prevStale,
+            staleReason: prevStaleReason,
+            staleSince: prevStaleSince,
+          },
+          false,
+        );
+        get().pushToast(msg, 'warning');
+        return;
+      }
       get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
-    const activeNodes = get().getActiveCanvas()?.nodes ?? [];
+    const activeCanvas = get().getActiveCanvas();
+    const activeEntities = get().getActiveProject()?.entities;
+    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities);
+    if (validationIssue) {
+      get().pushToast(validationIssue.message, 'warning');
+      return;
+    }
+    const activeNodes = activeCanvas?.nodes ?? [];
     if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({

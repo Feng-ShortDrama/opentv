@@ -808,6 +808,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           updateNode(existingLinked, {
             label: `${pin.label} · 3D`,
             status: 'completed',
+            inputAssets: [assetRef],
             outputAssets: [assetRef],
             prompt: promptText,
           });
@@ -823,6 +824,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               label: `${pin.label} · 3D`,
               status: 'completed',
               mode: 'image-to-image',
+              inputAssets: [assetRef],
               outputAssets: [assetRef],
               prompt: promptText,
             },
@@ -1032,6 +1034,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : `Start A · ${startCamera.label}`,
           status: 'completed',
           mode: 'image-to-image',
+          inputAssets: [startRef],
           outputAssets: [startRef],
           prompt: isZh
             ? `3D 片场起幅关键帧（${startCamera.label}），锁定空间透视与人物站位，电影质感渲染`
@@ -1048,6 +1051,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : `End B · ${endCamera.label}`,
           status: 'completed',
           mode: 'image-to-image',
+          inputAssets: [endRef],
           outputAssets: [endRef],
           prompt: isZh
             ? `3D 片场落幅关键帧（${endCamera.label}），与首帧同一 3D 空间连续机位`
