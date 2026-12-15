@@ -52,6 +52,7 @@ export function LocalH3Card() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const pollCountRef = useRef(0);
   const wasLaunchingRef = useRef(false);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
 
   const loadStatus = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -88,6 +89,12 @@ export function LocalH3Card() {
     void loadStatus(false);
     void loadLaunchLogs();
   }, [loadLaunchLogs, loadStatus]);
+
+  useEffect(() => {
+    if (showLogs && logPreRef.current) {
+      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+    }
+  }, [showLogs, launchState?.lines]);
 
   useEffect(() => {
     if (!launchState?.running) return;
@@ -269,7 +276,7 @@ export function LocalH3Card() {
                             : 'Cloud Recommended'}
               </span>
             )}
-            {localProvider && (
+            {localProvider && isRunning && (
               <span className="otv-badge otv-badge-success">
                 {isZh ? '已接入 OpenTV' : 'Connected'}
               </span>
@@ -544,6 +551,7 @@ export function LocalH3Card() {
           )}
           {showLogs && launchState.lines.length > 0 && (
             <pre
+              ref={logPreRef}
               className="otv-code-block"
               style={{
                 margin: 0,

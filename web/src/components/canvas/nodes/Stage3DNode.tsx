@@ -37,6 +37,7 @@ import {
   type GlbCameraController,
   type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
+import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
 
@@ -974,27 +975,17 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
         {/* Top Bar: Sculta Preset + Build 3D + Lighting Cycle + Full Sculta Studio */}
         <div className="otv-stage3d-row nodrag nopan nowheel">
-          <select
-            className="otv-select"
-            style={{
-              flex: '1 1 0',
-              height: 28,
-              padding: '0 var(--od-space-8)',
-              fontSize: 'var(--od-text-xs)',
-            }}
+          <SelectDropdown
+            size="sm"
+            style={{ flex: '1 1 0', minWidth: 0 }}
             value={selectedPresetId}
-            onChange={(e) => {
-              setSelectedPresetId(e.target.value);
-              patchStage({ presetId: e.target.value });
+            ariaLabel={isZh ? '选择 Sculta 3D 场景白模预设' : 'Select Sculta 3D preset'}
+            onValueChange={(val) => {
+              setSelectedPresetId(val);
+              patchStage({ presetId: val });
             }}
-            title={isZh ? '选择 Sculta 3D 场景白模预设' : 'Select Sculta 3D preset'}
-          >
-            {presetOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            options={presetOptions.map((opt) => ({ value: opt.id, label: opt.label }))}
+          />
 
           <Button
             type="button"
@@ -1485,33 +1476,23 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               <span>{isZh ? '运镜起止 A → B' : 'Move A → B'}</span>
             </span>
             <div className="otv-stage3d-row" style={{ gap: 'var(--od-space-4)' }}>
-              <select
-                className="otv-select"
-                style={{ height: 22, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', maxWidth: 112 }}
+              <SelectDropdown
+                size="sm"
+                style={{ maxWidth: 118 }}
                 value={startCamera?.id ?? ''}
-                onChange={(e) => patchStage({ startCameraId: e.target.value })}
-                title={isZh ? '选择运镜起点机位 A' : 'Start camera A'}
-              >
-                {stage.cameras.map((pin) => (
-                  <option key={pin.id} value={pin.id}>
-                    A: {pin.label}
-                  </option>
-                ))}
-              </select>
+                ariaLabel={isZh ? '选择运镜起点机位 A' : 'Start camera A'}
+                onValueChange={(val) => patchStage({ startCameraId: val })}
+                options={stage.cameras.map((pin) => ({ value: pin.id, label: `A: ${pin.label}` }))}
+              />
               <span>→</span>
-              <select
-                className="otv-select"
-                style={{ height: 22, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', maxWidth: 112 }}
+              <SelectDropdown
+                size="sm"
+                style={{ maxWidth: 118 }}
                 value={endCamera?.id ?? ''}
-                onChange={(e) => patchStage({ endCameraId: e.target.value })}
-                title={isZh ? '选择运镜终点机位 B' : 'End camera B'}
-              >
-                {stage.cameras.map((pin) => (
-                  <option key={pin.id} value={pin.id}>
-                    B: {pin.label}
-                  </option>
-                ))}
-              </select>
+                ariaLabel={isZh ? '选择运镜终点机位 B' : 'End camera B'}
+                onValueChange={(val) => patchStage({ endCameraId: val })}
+                options={stage.cameras.map((pin) => ({ value: pin.id, label: `B: ${pin.label}` }))}
+              />
             </div>
           </div>
 

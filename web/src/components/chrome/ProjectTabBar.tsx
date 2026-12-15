@@ -4,17 +4,11 @@ import {
   FolderOpen,
   GitBranch,
   Home,
-  Keyboard,
-  Languages,
   MessageSquare,
-  Moon,
   Plus,
-  Settings,
-  Sun,
   X,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { resolveThemeMode } from 'open-design-ui/dark-mode';
 import { Divider } from 'open-design-ui/divider';
 import {
   Dropdown,
@@ -40,15 +34,12 @@ export function ProjectTabBar() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const theme = useAppStore((s) => s.theme);
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const openProjectIds = useAppStore((s) => s.openProjectIds);
 
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const createProject = useAppStore((s) => s.createProject);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
-  const setLocale = useAppStore((s) => s.setLocale);
   const openModal = useAppStore((s) => s.openModal);
 
   const [creating, setCreating] = useState(false);
@@ -56,7 +47,6 @@ export function ProjectTabBar() {
   const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const isHomeActive = !parsedWorkspace && !location.pathname.startsWith('/settings');
-  const resolvedTheme = resolveThemeMode(theme);
   const isElectron =
     Boolean(desktop) ||
     (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
@@ -224,61 +214,11 @@ export function ProjectTabBar() {
           type="button"
           variant="ghost"
           size="md"
-          onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
-          title={t.app.language}
-          icon={<Languages size={13} strokeWidth={1.7} aria-hidden="true" />}
-          data-testid="locale-toggle-btn"
-        >
-          <span>{locale === 'zh-CN' ? '中文' : 'EN'}</span>
-        </Button>
-
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={toggleTheme}
-          title={resolvedTheme === 'dark' ? t.app.lightMode : t.app.darkMode}
-          aria-label={resolvedTheme === 'dark' ? t.app.lightMode : t.app.darkMode}
-          icon={
-            resolvedTheme === 'dark' ? (
-              <Sun size={14} strokeWidth={1.7} aria-hidden="true" />
-            ) : (
-              <Moon size={14} strokeWidth={1.7} aria-hidden="true" />
-            )
-          }
-          data-testid="theme-toggle-btn"
-        />
-
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={() => openModal('shortcuts')}
-          title={t.app.shortcuts}
-          aria-label={t.app.shortcuts}
-          icon={<Keyboard size={14} strokeWidth={1.7} aria-hidden="true" />}
-        />
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
           onClick={() => openModal('settings', 'feedback')}
           icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
         >
           <span>{t.app.feedback}</span>
         </Button>
-
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={() => openModal('settings', 'models')}
-          title={t.app.settings}
-          aria-label={t.app.settings}
-          icon={<Settings size={14} strokeWidth={1.7} aria-hidden="true" />}
-          data-testid="header-settings-btn"
-        />
       </div>
     </header>
   );

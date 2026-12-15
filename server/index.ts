@@ -84,6 +84,7 @@ import {
   loadLocalEnvOnce,
   ProviderService,
 } from './providers/store.ts';
+import { LinkError } from './providers/link.ts';
 import { getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
@@ -278,6 +279,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof LinkError && err.billing) {
+      return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
     }
