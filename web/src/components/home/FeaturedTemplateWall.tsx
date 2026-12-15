@@ -78,46 +78,58 @@ export function FeaturedTemplateWall({
   const dialog = useRef<HTMLDialogElement>(null);
   const featuredItems = useMemo<FeaturedCanvasCase[]>(() => {
     const serverById = new Map(templates.map((tpl) => [tpl.id, tpl]));
+    const fallbackIds = new Set(
+      FEATURED_CANVAS_CASES.map((item) => item.serverTemplateId).filter(Boolean),
+    );
+    const toFeaturedCase = (tpl: (typeof templates)[number]): FeaturedCanvasCase => {
+      const local = FEATURED_CANVAS_CASES.find((item) => item.serverTemplateId === tpl.id);
+      const category: FeaturedCanvasCase['category'] =
+        tpl.category === 'short-drama' || tpl.category === 'comic-drama'
+          ? tpl.category
+          : 'workflow';
+      const kind: FeaturedCanvasCase['kind'] =
+        tpl.kind ??
+        (tpl.category === 'comic-drama'
+          ? 'comic-drama'
+          : tpl.category === 'short-drama'
+            ? 'short-drama'
+            : 'video');
+      return {
+        id: local?.id ?? tpl.id,
+        sample: local?.sample,
+        serverTemplateId: tpl.id,
+        category,
+        kind,
+        aspectRatio: tpl.aspectRatio,
+        titleZh: tpl.name,
+        titleEn: tpl.i18n?.['en-US']?.name ?? tpl.name,
+        subtitleZh: tpl.description,
+        subtitleEn: tpl.i18n?.['en-US']?.description ?? tpl.description,
+        badgeZh: tpl.badge ?? '官方模板',
+        badgeEn: tpl.i18n?.['en-US']?.badge ?? tpl.badge ?? 'Featured',
+        nodeCount: tpl.nodeCount ?? tpl.nodes.length,
+        estCost: tpl.estCost ?? '~$0.25',
+        posterGradient: tpl.posterGradient ?? 'var(--otv-elevated)',
+        posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
+        posterTagZh: tpl.posterTag ?? tpl.tags[0] ?? '模板',
+        posterTagEn: tpl.i18n?.['en-US']?.posterTag ?? tpl.posterTag ?? 'TEMPLATE',
+        coverImage: tpl.coverImageUrl ?? local?.coverImage,
+        coverPosition: tpl.coverImageUrl ? undefined : local?.coverPosition,
+      };
+    };
+
     const mappedPrism: FeaturedCanvasCase[] = templates
       .filter((tpl) => tpl.source === 'prism')
-      .map((tpl) => {
-        const local = FEATURED_CANVAS_CASES.find(item => item.serverTemplateId === tpl.id);
-        const category: FeaturedCanvasCase['category'] =
-          tpl.category === 'short-drama' || tpl.category === 'comic-drama'
-            ? tpl.category
-            : 'workflow';
-        const kind: FeaturedCanvasCase['kind'] =
-          tpl.kind ??
-          (tpl.category === 'comic-drama'
-            ? 'comic-drama'
-            : tpl.category === 'short-drama'
-              ? 'short-drama'
-              : 'video');
-        return {
-          id: local?.id ?? tpl.id,
-          sample: local?.sample,
-          serverTemplateId: tpl.id,
-          category,
-          kind,
-          aspectRatio: tpl.aspectRatio,
-          titleZh: tpl.name,
-          titleEn: tpl.i18n?.['en-US']?.name ?? tpl.name,
-          subtitleZh: tpl.description,
-          subtitleEn: tpl.i18n?.['en-US']?.description ?? tpl.description,
-          badgeZh: tpl.badge ?? '官方模板',
-          badgeEn: tpl.i18n?.['en-US']?.badge ?? tpl.badge ?? 'Featured',
-          nodeCount: tpl.nodeCount ?? tpl.nodes.length,
-          estCost: tpl.estCost ?? '~$0.25',
-          posterGradient: tpl.posterGradient ?? 'var(--otv-elevated)',
-          posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
-          posterTagZh: tpl.posterTag ?? tpl.tags[0] ?? '模板',
-          posterTagEn: tpl.i18n?.['en-US']?.posterTag ?? tpl.posterTag ?? 'TEMPLATE',
-          coverImage: tpl.coverImageUrl ?? local?.coverImage,
-          coverPosition: tpl.coverImageUrl ? undefined : local?.coverPosition,
-        };
-      });
+      .map(toFeaturedCase);
 
     const prismIds = new Set(mappedPrism.map((item) => item.serverTemplateId));
+    const mappedRepoNew: FeaturedCanvasCase[] = templates
+      .filter(
+        (tpl) =>
+          tpl.source === 'repository' && !prismIds.has(tpl.id) && !fallbackIds.has(tpl.id),
+      )
+      .map(toFeaturedCase);
+
     const fallbackItems = FEATURED_CANVAS_CASES.filter(
       (item) => !item.serverTemplateId || !prismIds.has(item.serverTemplateId),
     ).map((item) => {
@@ -129,7 +141,7 @@ export function FeaturedTemplateWall({
       };
     });
 
-    return [...mappedPrism, ...fallbackItems];
+    return [...mappedPrism, ...mappedRepoNew, ...fallbackItems];
   }, [templates]);
 
   const items = category === 'recommended'
