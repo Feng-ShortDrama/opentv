@@ -362,6 +362,108 @@ test('MCP checks scope, mode, selected target, paid route and replay independent
   assert.equal(stale.structuredContent?.code, 'CANVAS_REVISION_CONFLICT');
 });
 
+for (const transport of ['native', 'MCP'] as const) {
+  test(`${transport} checks only workflows launched by this selected turn and still enforces node bounds`, async t => {
+    const { server, bind, mcp, session, canvasId, projectId } = await fixture(t);
+    const turn = bind('auto', 'selected');
+    const other = bind('auto', 'selected');
+    const call = async (guard: TurnGuard, name: string, args: object) => {
+      if (transport === 'native') {
+        return await server.agentRuntime.executeNativeTool(session, name, { canvasId, ...args }, guard) as Record<string, unknown>;
+      }
+      const result = await mcp(guard, name, args);
+      if (result.isError) throw new Error(String(result.structuredContent?.error));
+      return result.structuredContent!;
+    };
+    const result = await call(turn, 'run_workflow', { nodeIds: ['two'] });
+    const jobId = transport === 'native' ? result.jobId : (result.job as { id: string }).id;
+    assert.equal(typeof jobId, 'string');
+    const found = await call(turn, 'get_job', { jobId });
+    assert.equal((found.job as { status: string }).status, 'completed');
+    const workflow = server.executor.getJob(String(jobId))!;
+    assert.equal(turn.canAccessJob({ ...workflow, projectId: 'other' }), false);
+    assert.equal(turn.canAccessJob({ ...workflow, canvasId: 'other' }), false);
+    assert.equal((await call(turn, 'cancel_job', { jobId })).cancelled, false);
+    const node = server.executor.listJobs(projectId).find(j => j.nodeId === 'two')!;
+    assert.equal((await call(turn, 'get_job', { jobId: node.id })).found, true);
+    for (const op of ['get_job', 'cancel_job']) {
+      await assert.rejects(call(other, op, { jobId }), /outside this turn/);
+    }
+    const unrelated = await server.executor.runNode(projectId, canvasId, 'one');
+    await assert.rejects(call(turn, 'get_job', { jobId: unrelated.job.id }), /outside this turn/);
+    await assert.rejects(call(turn, 'cancel_job', { jobId: unrelated.job.id }), /outside this turn/);
+    const visible = await call(other, 'list_jobs', {});
+    assert.deepEqual((visible.jobs as { id: string }[]).map(j => j.id), [node.id]);
+    assert.equal(visible.totalCount, 1);
+  });
+}
+
+test('a selected MCP turn can inspect and cancel its in-flight workflow before run_workflow returns', async t => {
+  const { bind, mcp, server, projectId } = await fixture(t);
+  const turn = bind('auto', 'selected');
+  const other = bind('auto', 'selected');
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let aborted = false;
+  t.mock.method(server.executor, 'runNode', async (...args: Parameters<typeof server.executor.runNode>) => {
+    const signal = args[3]?.signal;
+    started.resolve();
+    await finish.promise;
+    aborted = Boolean(signal?.aborted);
+    throw new Error('fixture stopped');
+  });
+  const pending = mcp(turn, 'run_workflow', { nodeIds: ['two'] });
+  await started.promise;
+  const jobId = server.executor.listJobs(projectId).find(j => j.kind === 'workflow')!.id;
+  try {
+    assert.equal((await mcp(other, 'cancel_job', { jobId })).isError, true);
+    const { structuredContent: status } = await mcp(turn, 'get_job', { jobId });
+    assert.equal((status?.job as { status: string } | undefined)?.status, 'running');
+    assert.equal((await mcp(turn, 'cancel_job', { jobId })).structuredContent?.cancelled, true);
+  } finally {
+    finish.resolve();
+    await pending;
+  }
+  assert.ok(aborted);
+  assert.equal(server.executor.getJob(jobId)?.status, 'cancelled');
+  assert.equal((await mcp(turn, 'get_job', { jobId })).structuredContent?.found, true);
+});
+
+test('steering a selected turn compares node sets and queues changed or cleared targets', async t => {
+  const { server, providers, store, session, projectId, canvasId } = await fixture(t);
+  await store.addNode(projectId, canvasId, { id: 'three', type: 'text', data: { prompt: 'three' } });
+  const runtime = server.agentRuntime;
+  const finish = Promise.withResolvers<void>();
+  t.mock.method(providers, 'generateText', async () => {
+    await finish.promise;
+    return { content: 'ok' };
+  });
+  await runtime.startTurn(projectId, session.id, {
+    content: '选中两镜', canvasId, selectedNodeIds: ['one', 'two'], explicitSettings: { executionScope: 'selected' },
+  });
+  const live = (runtime as unknown as { activeRuns: Map<string, {
+    liveHandle?: { steer: (text: string) => Promise<void> }; promise: Promise<unknown>;
+  }> }).activeRuns.get(session.id)!;
+  const steers: string[] = [];
+  live.liveHandle = { steer: async text => { steers.push(text); } };
+  const follow = (selectedNodeIds: string[], explicitSettings?: AgentExplicitSettings) =>
+    runtime.startTurn(projectId, session.id, { content: '跟进', followUpMode: 'steer', selectedNodeIds, explicitSettings });
+  try {
+    assert.equal((await follow(['two', 'one'])).steered, true);
+    assert.equal((await follow(['two', 'three'])).queued, true);
+    assert.equal((await follow(['one'])).queued, true);
+    assert.equal((await follow([])).queued, true);
+    assert.equal((await follow(['two', 'one'], { executionScope: 'selected' })).steered, true);
+    assert.equal(steers.length, 2);
+    const saved = await runtime.getSession(projectId, session.id);
+    assert.deepEqual(saved?.queuedMessages?.map(q => q.selectedNodeIds), [['two', 'three'], ['one'], []]);
+  } finally {
+    await runtime.stopSession(projectId, session.id);
+    finish.resolve();
+    await live.promise;
+  }
+});
+
 test('standalone MCP forwards the required source for individual and batch execution', async t => {
   const { server, mcp } = await fixture(t);
   const one = t.mock.method(server.executor, 'runNode');

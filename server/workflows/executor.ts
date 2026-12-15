@@ -159,6 +159,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 }
 
 export interface RunWorkflowOptions extends ExecutionOptions {
+  onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
   idempotencyKey?: string;
   nodeIds?: string[];
@@ -2030,6 +2031,7 @@ export class WorkflowExecutor {
       startedAt,
     });
 
+    options.onWorkflowStarted?.(job.id);
     if (totalNodes === 0) {
       this.abortControllers.delete(jobId);
       job = this.upsertJob({

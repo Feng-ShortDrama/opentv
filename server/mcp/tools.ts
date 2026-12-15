@@ -2319,6 +2319,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      const guard = deps.turn;
+      if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
       if (args.status) {
         jobs = jobs.filter((j) => j.status === args.status);
       }

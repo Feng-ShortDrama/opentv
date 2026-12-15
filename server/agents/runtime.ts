@@ -2243,6 +2243,7 @@ ${choiceHint}
           return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
         }
         let jobs = this.executor.listJobs(projectId);
+        if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
         if (typeof args.status === 'string') {
           jobs = jobs.filter((j) => j.status === args.status);
         }
@@ -3054,9 +3055,15 @@ ${choiceHint}
     if (existingRun) {
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
+      const targets = new Set(selected);
+      const scope = input.explicitSettings?.executionScope;
+      const sameScope = binding.executionScope === 'selected'
+        ? scope !== 'all' && targets.size === new Set(binding.selectedNodeIds).size
+          && binding.selectedNodeIds.every(id => targets.has(id))
+        : !scope;
       const canSteer = live.agentId === session.agentId && live.canvasId === canvas.id
         && live.mode === session.mode && live.permissionMode === session.permissionMode && live.modelId === session.modelId
-        && binding.revision === canvas.revision && !input.explicitSettings?.executionScope
+        && binding.revision === canvas.revision && sameScope
         && JSON.stringify(binding.requiredProviderIds) === JSON.stringify(requiredProviderIds);
       if (canSteer && !existingRun.stopped && existingRun.liveHandle?.steer) {
         try {

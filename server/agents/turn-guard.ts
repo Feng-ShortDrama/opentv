@@ -34,6 +34,7 @@ export class TurnGuard {
   private writing = false;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
+  private readonly workflowIds = new Set<string>();
 
   constructor(binding: TurnBinding, turn: string) {
     this.binding = binding;
@@ -51,6 +52,14 @@ export class TurnGuard {
     }
   }
 
+  canAccessJob(job: WorkflowJob): boolean {
+    const b = this.binding;
+    if (job.projectId !== b.projectId || job.canvasId !== b.canvasId) return false;
+    if (b.executionScope !== 'selected') return true;
+    return job.kind === 'workflow' ? this.workflowIds.has(job.id)
+      : Boolean(job.nodeId && b.selectedNodeIds.includes(job.nodeId));
+  }
+
   executionOptions(nodeId?: string) {
     const b = this.binding;
     return {
@@ -58,6 +67,9 @@ export class TurnGuard {
       expectedRevision: b.revision,
       idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
       authorizedNodeIds: b.executionScope === 'selected' ? b.selectedNodeIds : undefined,
+      // runWorkflow returns only at completion. Bind the executor-created ID
+      // immediately so the same turn can inspect or cancel a running workflow.
+      onWorkflowStarted: nodeId ? undefined : (id: string) => { this.workflowIds.add(id); },
       requiredProviderIds: b.requiredProviderIds,
     };
   }
@@ -73,8 +85,7 @@ export class TurnGuard {
     }
     if (name === 'cancel_job' || name === 'get_job') {
       const job = getJob?.(String(args.jobId));
-      if (!job || job.projectId !== b.projectId || job.canvasId !== b.canvasId
-        || (b.executionScope === 'selected' && (!job.nodeId || !b.selectedNodeIds.includes(job.nodeId)))) {
+      if (!job || !this.canAccessJob(job)) {
         throw new Error('Job is outside this turn.');
       }
     }
