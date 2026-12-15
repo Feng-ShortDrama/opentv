@@ -77,6 +77,22 @@ async function fixture(t: TestContext) {
 
 const selection = { agent: 'codex', model: 'gpt-5.4' };
 
+test('model routes ignore extra fields and return stable errors without coercing input', async t => {
+  const { request } = await fixture(t);
+  for (const [route, body] of [
+    ['preview', { ...selection, model: 123 }],
+    ['enable', selection],
+    ['restore', { agent: 'unknown' }],
+  ] as const) {
+    const response = await request(route, body);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: { code: 'invalid_request', message: 'Invalid request.' } });
+  }
+  const preview = await request('preview', { ...selection, extra: true });
+  assert.equal(preview.status, 200);
+  assert.ok((await preview.json()).previewId);
+});
+
 test('default-off routes reject new changes but allow restoring a switch from an earlier run', async t => {
   const { fake, home, service, file, link } = await fixture(t);
   const original = await readFile(file, 'utf8');
@@ -192,9 +208,11 @@ test('invalid and unknown state versions return useful status and reject writes 
   const tx = new Transaction(home);
   await request('status');
   await writeFile(tx.state, JSON.stringify({ agents: {} }));
-  assert.deepEqual((await tx.readState()).agents, {});
+  const legacy = await tx.readState();
+  assert.equal(legacy.version, 1);
+  assert.deepEqual(legacy.agents, {});
   const badVersions = [null, 0, 2, '1'].map(version => JSON.stringify({ version, agents: {} }));
-  for (const invalid of ['{', ...badVersions, '{"agents":{"unknown":{}}}',
+  for (const invalid of ['{', ...badVersions, '{"agents":{"unknown":{}}}', '{"agents":{},"extra":true}',
     '{"version":1,"agents":{},"pending":[{}]}', '{"version":1,"agents":{"codex":{"model":"test","files":[{}]}}}']) {
     await writeFile(tx.state, invalid);
     const response = await request('status');

@@ -177,6 +177,20 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     }
   });
 
+  it('rejects string dimensions and identifies the invalid field in MCP tool errors', async () => {
+    const dir = await makeTempDir('opentv-node-args-');
+    const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json') });
+    const result = await callOpenTvMcpTool('opentv_add_node', {
+      projectId: 'p', type: 'image', width: '640',
+    }, deps);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.structuredContent, { error: result.content[0].text });
+    const [issue] = JSON.parse(result.content[0].text);
+    assert.equal(issue.code, 'invalid_type');
+    assert.deepEqual(issue.path, ['width']);
+    assert.ok(issue.message);
+  });
+
   it('guides missing-credential errors and keeps local account failures private', async (t) => {
     const dir = await makeTempDir('opentv-account-errors-');
     const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json') });

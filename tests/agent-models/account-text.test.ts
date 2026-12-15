@@ -274,13 +274,19 @@ test('missing runtime credentials never use control credentials and Link errors 
 });
 
 test('catalog metadata survives validation and caller cancellation stops discovery', async t => {
-  const { signIn } = await fixture(t);
+  const { signIn, state } = await fixture(t);
   await signIn();
+  const malformed = { id: 'three', enabled: 'false', context_length: '42', extra: true };
+  state.models.push(malformed);
   const link = createLink();
   await assert.rejects(link.loadCatalog(AbortSignal.abort()), { name: 'AbortError' });
   const { data } = await link.loadCatalog();
   assert.deepEqual(data[0], firstModel);
   assert.deepEqual(data[1], { id: 'two' });
+  assert.equal(data[2].id, 'three');
+  assert.equal(data[2].enabled, undefined);
+  assert.equal(data[2].context_length, undefined);
+  assert.equal('extra' in data[2], false);
 });
 
 test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
