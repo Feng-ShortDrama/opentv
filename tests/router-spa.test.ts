@@ -302,6 +302,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
       };
       await page.goto(url);
+      await page.waitForSelector('[data-testid="nav-projects"]');
       await page.click('[data-testid="nav-projects"]');
       const projects = await covers('.otv-media-stage img', 3);
       assert.ok(projects.includes(asset.url!));
