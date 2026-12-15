@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
-import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
+import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import {
   hasConfiguredRemoteProvider,
   needsProviderSetupForAgent,
@@ -124,7 +124,7 @@ function assertGate(node: CanvasNode, providers: ProviderConfig[], expected: boo
 }
 
 test('enabled compatible endpoints can run keyless except for built-in cloud presets', () => {
-  const node = makeNode('text', 'text');
+  const node = makeNode('text', 'text', { mode: 'llm' });
   const endpoint: ProviderConfig = {
     id: 'openai-compatible', name: 'Custom', kind: 'openai-compatible',
     enabled: true, baseUrl: 'http://127.0.0.1:11434/v1',
@@ -160,13 +160,92 @@ test('local image and video models match enabled providers, including custom IDs
     }
   }
   assertGate(makeNode('remote', 'image', { model: 'google/nano-banana-3/text-to-image' }), providers, true);
-  assertGate(makeNode('text', 'text', { providerId: 'studio' }), providers, true);
+  assertGate(makeNode('text', 'text', { mode: 'llm', providerId: 'studio' }), providers, true);
+  assertGate(makeNode('passive-text', 'text', { prompt: 'Static story seed' }), providers, false);
 });
 
 test('either missing bootstrap result leaves node and workflow execution available', () => {
   const node = makeNode('image', 'image');
   assertGate(node, UNCONFIGURED_PROVIDERS, false, null);
   assertGate(node, [], false);
+});
+
+test('OPEND-7131: text-only openai-compatible BYOK blocks video nodes and media-only fal blocks text nodes', () => {
+  const textByokOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    {
+      id: 'text-byok',
+      kind: 'openai-compatible',
+      name: 'Text BYOK',
+      enabled: true,
+      baseUrl: 'https://api.example.invalid/v1',
+      hasApiKey: true,
+    },
+  ];
+  const textNode = makeNode('txt-1', 'text', { mode: 'llm' });
+  const passiveTextNode = makeNode('txt-passive', 'text', { prompt: 'Passthrough prompt' });
+  const videoNode = makeNode('vid-1', 'video', { model: 'minimax/h3-developer/text-to-video' });
+  assertGate(textNode, textByokOnly, false);
+  assertGate(videoNode, textByokOnly, true);
+
+  const falOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true },
+  ];
+  assertGate(videoNode, falOnly, false);
+  assertGate(textNode, falOnly, true);
+  assertGate(passiveTextNode, falOnly, false);
+
+  // Disabled OpenDesign provider does not count as ready even if signedIn === true
+  const disabledOd: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+  ];
+  assertGate(videoNode, disabledOd, true, SIGNED_IN);
+
+  // Ark Seedance via openai-compatible provider remains video-ready when keyed (OPEND-7156),
+  // while keyless Ark and non-Ark text-only compatible endpoints stay blocked.
+  const arkReady: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    {
+      id: 'volcengine-ark',
+      kind: 'openai-compatible',
+      name: 'Volcengine Ark',
+      enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      hasApiKey: true,
+    },
+  ];
+  const arkKeyless: ProviderConfig[] = arkReady.map((p) =>
+    p.id === 'volcengine-ark' ? { ...p, hasApiKey: false } : p,
+  );
+  const seedanceVideoNode = makeNode('vid-ark', 'video', {
+    model: 'doubao-seedance-2-5-flash-261115',
+    providerId: 'volcengine-ark',
+  });
+  const modelLessVideoNode = makeNode('vid-ark-default', 'video', { prompt: 'Ocean sunset' });
+  const arkCatalog: ModelDescriptor[] = [
+    {
+      id: 'doubao-seedance-2-5-260628',
+      name: 'Doubao Seedance 2.5',
+      displayName: 'Doubao Seedance 2.5',
+      providerId: 'volcengine-ark',
+      providerKind: 'openai-compatible',
+      modality: 'video',
+      categories: ['IMAGE-TO-VIDEO'],
+      costTier: 'standard',
+      available: true,
+    },
+  ];
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForWorkflow([seedanceVideoNode], undefined, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForNode(modelLessVideoNode, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForWorkflow([modelLessVideoNode], undefined, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkKeyless, true, arkCatalog), true);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, textByokOnly, true), true);
 });
 
 test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {
@@ -181,5 +260,15 @@ test('needsProviderSetupForAgent gates unconfigured built-in agent and never blo
     { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
   ];
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, withByok, true), false);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, withByok, true), false);
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, false), false);
+
+  // Media-only fal BYOK does not satisfy built-in agent text/LLM requirement (OPEND-7131 / TV-95)
+  const falOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, falOnly, true), true);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, falOnly, true), true);
 });

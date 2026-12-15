@@ -1,3 +1,4 @@
+import { KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
@@ -55,7 +56,7 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
 async function compatibleSources(providers: ProviderService): Promise<AgentModelSource[]> {
   const configs = await providers.listProviders();
   return configs.filter((p) => p.enabled &&
-    ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl)))
+    ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl && (p.hasApiKey || !KEY_REQUIRED_PRESETS.has(p.id)))))
     .map((p) => {
       const base = (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '');
       return {
@@ -63,10 +64,10 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
         providerId: p.id,
         async listModels(signal?: AbortSignal) {
           const rows = await providers.listModels({ providerId: p.id, modality: 'text', signal });
-          const models = rows.map((row) => modelInfo({
+          const models = rows.filter(row => row.available !== false).map((row) => modelInfo({
             id: row.id, name: row.displayName, default: row.id === p.defaultTextModel,
           }));
-          if (p.defaultTextModel && !models.some((model) => model.isDefault)) {
+          if (p.defaultTextModel && !rows.some(row => row.id === p.defaultTextModel)) {
             models.unshift(modelInfo({ id: p.defaultTextModel, default: true }));
           }
           return models;
