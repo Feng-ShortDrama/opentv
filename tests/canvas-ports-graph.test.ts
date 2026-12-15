@@ -204,6 +204,16 @@ describe('shared/canvas-ports', () => {
     assert.equal(lipsyncAudio.channel, 'audio');
     assert.equal(lipsyncAudio.resolvedTargetHandle, 'audio');
 
+    // Stage3D -> blocking video -> HappyWan video-to-video (+ optional style ref image)
+    const v2vVideo = canConnectPorts('video', undefined, 'video', undefined, 'video-to-video');
+    assert.equal(v2vVideo.valid, true);
+    assert.equal(v2vVideo.channel, 'video');
+    assert.equal(v2vVideo.resolvedSourceHandle, 'out_video');
+    assert.equal(v2vVideo.resolvedTargetHandle, 'video');
+    const v2vStyleImg = canConnectPorts('image', 'out_image', 'video', undefined, 'video-to-video');
+    assert.equal(v2vStyleImg.valid, true);
+    assert.equal(v2vStyleImg.resolvedTargetHandle, 'ref_image');
+
     // Legacy 'out'/'in'/null/undefined auto-resolution
     const legacyImgToVid = canConnectPorts('image', 'out', 'video', 'in', 'image-to-video');
     assert.equal(legacyImgToVid.valid, true);

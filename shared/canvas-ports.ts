@@ -111,6 +111,17 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         ];
       }
       if (
+        normalizedMode === 'video-to-video' ||
+        normalizedMode === 'video_to_video' ||
+        normalizedMode === 'v2v'
+      ) {
+        return [
+          { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Ref Video' },
+          { id: 'ref_image', channel: 'image', labelZh: '风格参考图', labelEn: 'Style Ref', multiple: true },
+          { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
+        ];
+      }
+      if (
         normalizedMode === 'upscale' ||
         normalizedMode === 'video-extend' ||
         normalizedMode === 'extend' ||
