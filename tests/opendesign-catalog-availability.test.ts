@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -1293,4 +1293,79 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await page.waitForSelector('[data-testid="provider-catalog-warning"]');
   await page.waitForSelector('[data-model-id="opendesign:magi-2"]');
   await capture('03-providers-missing-runtime-key-warning');
+});
+
+test('OPEND-7130: REST take switch restores the audio provider and reconciles both voices on disk', async t => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = speechRows;
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'),
+    configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const { project, canvas } = await studio.store.createProject({ name: 'REST take switch' });
+
+  const eleven = 'opendesign:elevenlabs-v3';
+  const byteplus = 'opendesign:byteplus-tts-2';
+  const gemini = 'google/gemini-2.5-flash-tts';
+  const { node: audioNode } = await studio.store.addNode(project.id, canvas.id, {
+    type: 'audio',
+    data: {
+      label: 'VO',
+      model: gemini,
+      providerId: 'atlascloud',
+      voiceId: 'Zephyr',
+      speakerVoice: 'Zephyr',
+      activeTakeIndex: 1,
+      takeHistory: [
+        { id: 'take-el', createdAt: '2026-01-01T00:00:00.000Z', modelId: eleven, providerId: 'opendesign-account', prompt: 'el' },
+        { id: 'take-gemini', createdAt: '2026-01-01T00:00:01.000Z', modelId: gemini, providerId: 'atlascloud', prompt: 'gemini' },
+        { id: 'take-bp', createdAt: '2026-01-01T00:00:02.000Z', modelId: byteplus, providerId: 'opendesign-account', prompt: 'bp' },
+        { id: 'take-private', createdAt: '2026-01-01T00:00:03.000Z', modelId: gemini, providerId: 'byok', prompt: 'private' },
+      ],
+    },
+  });
+  const { node: imageNode } = await studio.store.addNode(project.id, canvas.id, {
+    type: 'image',
+    data: {
+      label: 'Shot',
+      model: 'google/nano-banana-3/text-to-image',
+      providerId: 'atlascloud',
+      activeTakeIndex: 0,
+      takeHistory: [
+        { id: 'img-1', createdAt: new Date().toISOString(), prompt: 'one', modelId: 'google/nano-banana-3-lite/text-to-image', providerId: 'byok' },
+      ],
+    },
+  });
+
+  const canvasPath = path.join(project.rootDir, project.canvases.find(item => item.id === canvas.id)!.file);
+  const postTake = async (nodeId: string, index: number) => {
+    const res = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${nodeId}/takes/${index}`, {
+      method: 'POST',
+    });
+    assert.equal(res.status, 200);
+    const result = await res.json() as { node: CanvasNode; canvas: { nodes: CanvasNode[] } };
+    const disk = JSON.parse(await readFile(canvasPath, 'utf8')) as { nodes: CanvasNode[] };
+    assert.equal(result.node.data.activeTakeIndex, index);
+    assert.deepEqual(result.canvas.nodes.find(node => node.id === nodeId), result.node);
+    assert.deepEqual(disk.nodes.find(node => node.id === nodeId), result.node);
+    return result.node.data;
+  };
+  const assertAudio = async (index: number, model: string, provider: string, voice?: string) => {
+    const data = await postTake(audioNode.id, index);
+    assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice], [model, provider, voice, voice]);
+  };
+  await assertAudio(0, eleven, 'opendesign-account', 'el1');
+  await assertAudio(1, gemini, 'atlascloud', 'Zephyr');
+  await assertAudio(3, gemini, 'byok');
+  await assertAudio(2, byteplus, 'opendesign-account', 'bp2');
+  await assertAudio(0, eleven, 'opendesign-account', 'el1');
+  const imageData = await postTake(imageNode.id, 0);
+  assert.equal(imageData.model, 'google/nano-banana-3-lite/text-to-image');
+  assert.equal(imageData.providerId, 'atlascloud');
 });

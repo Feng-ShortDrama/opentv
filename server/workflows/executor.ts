@@ -25,6 +25,7 @@ import type {
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
+  CanvasNodeData,
   MaterialPreset,
   NodeStatus,
   NodeTake,
@@ -38,6 +39,11 @@ import {
   buildSrtFromShots,
   ffmpegMedia,
 } from '../media/ffmpeg.ts';
+import {
+  type AudioModelSource,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import type { ProjectStore } from '../projects/store.ts';
 
 export interface GeneratedMediaOutput {
@@ -47,7 +53,7 @@ export interface GeneratedMediaOutput {
   url?: string;
 }
 
-export interface ProviderGatewayLike {
+export interface ProviderGatewayLike extends AudioModelSource {
   generateText(input: {
     model?: string;
     providerId?: string;
@@ -1638,35 +1644,52 @@ export class WorkflowExecutor {
     nodeId: string,
     takeIndex: number,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument }> {
-    const canvas = await this.store.getCanvas(projectId, canvasId);
-    const node = canvas.nodes.find((n) => n.id === nodeId);
-    if (!node) {
-      throw new Error(`Node not found: ${nodeId}`);
-    }
-    const takes = node.data.takeHistory ?? [];
-    if (takeIndex < 0 || takeIndex >= takes.length) {
-      throw new Error(`Invalid take index: ${takeIndex}`);
-    }
-    const chosen = takes[takeIndex];
-    const updated = await this.store.updateNode(projectId, canvas.id, nodeId, {
-      data: {
-        activeTakeIndex: takeIndex,
-        ...(chosen.outputAssets ? { outputAssets: chosen.outputAssets } : {}),
-        ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-        ...(chosen.modelId ? { model: chosen.modelId } : {}),
-        ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
-        ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
+    const { canvasId: targetCanvasId, models } = await prepareAudioModelUpdate(
+      this.providers,
+      () => this.store.getCanvas(projectId, canvasId),
+      nodeId,
+      { activeTakeIndex: takeIndex },
+    );
+    const { canvas: updatedCanvas, meta: updatedNode } = await this.store.mutateCanvas<CanvasNode>(
+      projectId,
+      targetCanvasId ?? canvasId,
+      (current) => {
+        const existing = current.nodes.find(node => node.id === nodeId);
+        if (!existing) {
+          throw new Error(`Node not found: ${nodeId}`);
+        }
+        const chosen = existing.data.takeHistory?.[takeIndex];
+        if (!chosen) {
+          throw new Error(`Invalid take index: ${takeIndex}`);
+        }
+        const dataPatch: Partial<CanvasNodeData> = {
+          activeTakeIndex: takeIndex,
+          ...(chosen.outputAssets ? { outputAssets: chosen.outputAssets } : {}),
+          ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
+          ...(chosen.modelId ? { model: chosen.modelId } : {}),
+          ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
+          ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
+        };
+        if (existing.type === 'audio') {
+          if (chosen.providerId) dataPatch.providerId = chosen.providerId;
+          reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
+        }
+        const nextNode = { ...existing, data: { ...existing.data, ...dataPatch } };
+        return {
+          patch: { nodes: current.nodes.map(node => node.id === nodeId ? nextNode : node) },
+          meta: nextNode,
+        };
       },
-    });
-    const nodeLabel = updated.node.data.label || updated.node.type;
+    );
+    const nodeLabel = updatedNode.data.label || updatedNode.type;
     const stalePropagated = await this.propagateDownstreamStale(
       projectId,
-      updated.canvas,
+      updatedCanvas,
       nodeId,
       `上游节点「${nodeLabel}」已切换至版本 v${takeIndex + 1}`,
     );
     const nextCanvas = stalePropagated.canvas;
-    const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updated.node;
+    const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updatedNode;
     emitEvent({
       type: 'node:updated',
       projectId,

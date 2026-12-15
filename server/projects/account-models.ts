@@ -60,8 +60,10 @@ export async function loadGraphModels(service: ProviderService) {
   return { bind, report };
 }
 
+export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
+
 export async function prepareAudioModelUpdate(
-  service: ProviderService,
+  service: AudioModelSource,
   getCanvas: () => Promise<CanvasDocument>,
   nodeId: string,
   patch: Partial<CanvasNodeData>,
@@ -69,7 +71,7 @@ export async function prepareAudioModelUpdate(
   if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return { models: [] };
   const canvas = await getCanvas();
   const node = canvas.nodes.find(node => node.id === nodeId);
-  const models = node?.type === 'audio'
+  const models = node?.type === 'audio' && service.listModels
     ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => [])
     : [];
   return { canvasId: canvas.id, models };

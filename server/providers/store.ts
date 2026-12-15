@@ -1843,6 +1843,8 @@ export function getProviderService(): ProviderService {
  */
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
+    listModels: service.listModels.bind(service),
+
     async generateText(input: {
       model?: string;
       providerId?: string;
