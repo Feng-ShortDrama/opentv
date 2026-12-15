@@ -1,5 +1,5 @@
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
-import { missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
+import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -374,6 +374,33 @@ function buildUnavailableModelError(model: ModelDescriptor, suggestions?: string
   return new ModelUnavailableError(
     model.id,
     `Model "${model.id}" is currently unavailable. 模型「${label}」当前不可用${reasonSuffix}，${hint}`,
+  );
+}
+
+function buildMissingWorkspaceModelError(
+  modelId: string,
+  modality: ModelModality,
+  availableInModality: readonly ModelDescriptor[],
+  context?: ResolveModelContext,
+): ModelUnavailableError {
+  const compatible = modality === 'text'
+    ? availableInModality
+    : availableInModality.filter((m) =>
+        openDesignModelSupportsRequest(m, modality, {
+          ...context,
+          allowUnadvertisedImageModes: true,
+        }),
+      );
+  const picked = (compatible.length > 0 ? compatible : availableInModality).slice(0, 3);
+  const suggestionsEn = picked.map((m) => `${m.displayName} (${m.id})`).join(', ');
+  const suggestionsZh = picked.map((m) => `${m.displayName} (${m.id})`).join('、');
+  const enHint = suggestionsEn ? ` (available: ${suggestionsEn})` : '';
+  const zhHint = suggestionsZh
+    ? `请改选可用模型（如 ${suggestionsZh}）或切换有权限的工作区。`
+    : '请改选可用模型或切换有权限的工作区。';
+  return new ModelUnavailableError(
+    modelId,
+    `Model "${modelId}" is not available in the current OpenDesign workspace catalog${enHint}. Switch to an available model or switch workspaces. 当前 OpenDesign 工作区目录不含模型「${modelId}」，${zhHint}`,
   );
 }
 
@@ -1301,7 +1328,7 @@ export class ProviderService {
       !providerNeedsApiKey(p) &&
       (!text || p.kind !== 'opendesign-account'),
     );
-    const allModels = text && resolvedId.startsWith('opendesign:')
+    const allModels = resolvedId.startsWith('opendesign:')
       ? []
       : await this.collectModels(candidates, { modality: fallbackModality });
 
@@ -1337,7 +1364,13 @@ export class ProviderService {
       }
       if (provider) {
         const scope = await this.getOpenDesignScopeOptions();
-        if (text) {
+        const odStatus = await getOpenDesignAccountStatus(false, scope);
+        if (!odStatus.signedIn && !odStatus.error) {
+          throw new MissingProviderCredentialsError(
+            'OpenDesign account is not signed in. 请先登录 OpenDesign 后再使用账户模型。',
+          );
+        }
+        if (odStatus.signedIn && text) {
           const odCatalog = await listOpenDesignTextModels(false, signal, scope).catch((error) => {
             signal?.throwIfAborted();
             if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -1354,38 +1387,64 @@ export class ProviderService {
               throw buildUnavailableModelError(matched, suggestions || undefined);
             }
             if (matched) return { model: matched, provider };
-            if (!odCatalog.some(isModelAvailable)) throw new NoAccountModelError('text');
+            const availableText = odCatalog.filter(isModelAvailable);
+            if (!availableText.length) throw new NoAccountModelError('text');
             // Link returns model_not_found for stale IDs even on the correct endpoint.
-            throw new ModelUnavailableError(resolvedId,
-              'This text model is no longer in your OpenDesign catalog. Switch to an available model. 当前 OpenDesign 账号目录不含此文本模型，请切换可用模型。');
+            const suggestionsEn = availableText.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join(', ');
+            const suggestionsZh = availableText.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join('、');
+            throw new ModelUnavailableError(
+              resolvedId,
+              `This text model is no longer in your OpenDesign catalog (available: ${suggestionsEn}). Switch to an available model or switch workspaces. 当前 OpenDesign 账号目录不含此文本模型，请切换可用模型（如 ${suggestionsZh}）或切换工作区。`,
+            );
           }
-        } else {
-          const odStatus = await getOpenDesignAccountStatus(false, scope);
-          if (odStatus.signedIn) {
-            const { models: odCatalog, warnings } = await listOpenDesignModelsWithWarnings(false, undefined, scope);
-            const matched = odCatalog.find((m) => m.id === resolvedId);
-            if (matched) {
-              if (matched.modality !== fallbackModality) {
-                throw new Error(
-                  `Invalid model modality: "${matched.id}" is a ${matched.modality} model and cannot be used for ${fallbackModality}. 模型「${matched.displayName}」属于 ${matched.modality} 分类，不能用于 ${fallbackModality} 生成。`,
-                );
-              }
+        } else if (odStatus.signedIn) {
+          const { models: modalityCatalog, warnings } = await listOpenDesignModelsWithWarnings(
+            false,
+            fallbackModality,
+            scope,
+            signal,
+          );
+          const mediaCatalogFailed = warnings.some((w) => w.code === 'media_catalog_failed');
+          let matched = modalityCatalog.find(
+            (m) =>
+              m.id === resolvedId ||
+              m.aliases?.some((a) => a.toLowerCase() === resolvedId.toLowerCase()),
+          );
+          if (!matched && !mediaCatalogFailed) {
+            const { models: fullCatalog } = await listOpenDesignModelsWithWarnings(
+              false,
+              undefined,
+              scope,
+              signal,
+            );
+            matched = fullCatalog.find(
+              (m) =>
+                m.id === resolvedId ||
+                m.aliases?.some((a) => a.toLowerCase() === resolvedId.toLowerCase()),
+            );
+          }
+          if (matched) {
+            if (matched.modality !== fallbackModality) {
+              throw new Error(
+                `Invalid model modality: "${matched.id}" is a ${matched.modality} model and cannot be used for ${fallbackModality}. 模型「${matched.displayName}」属于 ${matched.modality} 分类，不能用于 ${fallbackModality} 生成。`,
+              );
+            }
+            const supportsMode = openDesignModelSupportsRequest(matched, fallbackModality, {
+              ...context,
+              allowUnadvertisedImageModes: true,
+            });
+            if (!mediaCatalogFailed) {
               if (!isModelAvailable(matched)) {
-                const suggestions = odCatalog
+                const suggestions = modalityCatalog
                   .filter((m) => m.modality === fallbackModality && isModelAvailable(m))
                   .slice(0, 3)
                   .map((m) => `${m.displayName} (${m.id})`)
                   .join('、');
                 throw buildUnavailableModelError(matched, suggestions || undefined);
               }
-              if (
-                !openDesignModelSupportsRequest(matched, fallbackModality, {
-                  ...context,
-                  allowUnadvertisedImageModes: true,
-                })
-              ) {
+              if (!supportsMode) {
                 const modeLabel = context?.mode || context?.audioTrackKind || fallbackModality;
-                const compatible = odCatalog
+                const compatible = modalityCatalog
                   .filter(
                     (m) =>
                       m.modality === fallbackModality &&
@@ -1405,10 +1464,23 @@ export class ProviderService {
               }
               return { model: matched, provider };
             }
-            if (!warnings.some(w => w.code === 'media_catalog_failed') &&
-                !odCatalog.some(m => m.modality === fallbackModality && isModelAvailable(m))) {
+            if (isModelAvailable(matched) && supportsMode) {
+              return { model: matched, provider };
+            }
+          }
+          if (!mediaCatalogFailed) {
+            const availableInModality = modalityCatalog.filter(
+              (m) => m.modality === fallbackModality && isModelAvailable(m),
+            );
+            if (availableInModality.length === 0) {
               throw new NoAccountModelError(fallbackModality);
             }
+            throw buildMissingWorkspaceModelError(
+              resolvedId,
+              fallbackModality,
+              availableInModality,
+              context,
+            );
           }
         }
         return {
@@ -2577,16 +2649,68 @@ export function getProviderService(): ProviderService {
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
     listModels: service.listModels.bind(service),
-    async validateMediaBindings(nodes: CanvasNode[]) {
+    async validateMediaBindings(
+      nodes: CanvasNode[],
+      signal?: AbortSignal,
+      contexts?: ReadonlyMap<string, ResolveModelContext>,
+    ) {
       const providers = await service.listProviders();
+      const atlasHasKey = providers.some(
+        (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey),
+      );
+      const odEnabled = providers.some((p) => p.kind === 'opendesign-account' && p.enabled);
+      let accountRouted: boolean | undefined;
+      const isAccountRouted = async () => {
+        if (accountRouted !== undefined) return accountRouted;
+        accountRouted = !atlasHasKey && odEnabled && (await service.getAccountStatus()).signedIn;
+        return accountRouted;
+      };
       const checked = new Set<string>();
-      for (const { type, data } of nodes) {
-        if (type !== 'audio' && type !== 'video' && type !== 'image') continue;
-        const request = mediaRequest(providers, type, data.model, data.providerId);
-        if (!request || (type !== 'audio' && !missingArkKey(providers, type, request.model, request.providerId ?? request.prefix))) continue;
-        const key = JSON.stringify([type, request.providerId, request.model]);
-        if (!checked.has(key)) await service.resolveModel(request.model, type, request.providerId);
-        checked.add(key);
+      for (const { id, type, data } of nodes) {
+        const modality = modalityForNodeType(type);
+        if (!modality) continue;
+        const modeLower = (data.mode ?? '').trim().toLowerCase();
+        if (type === 'text' && !data.model?.trim() && modeLower !== 'llm') continue;
+        if (type === 'script' && modeLower === 'manual' && data.scriptShots?.length) continue;
+
+        const context: ResolveModelContext = contexts?.get(id) ?? {
+          mode: data.mode,
+          audioTrackKind: data.audioTrackKind,
+        };
+        const rawModel = data.model?.trim() || '';
+        if (rawModel.startsWith('opendesign:') || data.providerId === 'opendesign-account') {
+          const key = JSON.stringify([modality, data.providerId ?? 'opendesign-account', rawModel, context]);
+          if (!checked.has(key)) {
+            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            checked.add(key);
+          }
+          continue;
+        }
+
+        if (type === 'audio' || type === 'video' || type === 'image') {
+          const request = mediaRequest(providers, type, data.model, data.providerId);
+          if (request) {
+            if (
+              type === 'audio' ||
+              missingArkKey(providers, type, request.model, request.providerId ?? request.prefix)
+            ) {
+              const key = JSON.stringify([type, request.providerId, request.model]);
+              if (!checked.has(key)) {
+                await service.resolveModel(request.model, type, request.providerId, signal, context);
+                checked.add(key);
+              }
+            }
+            continue;
+          }
+        }
+
+        if (accountModality(type, data) && (await isAccountRouted())) {
+          const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
+          if (!checked.has(key)) {
+            await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+            checked.add(key);
+          }
+        }
       }
     },
     resolveNodeModelBinding(input: NodeModelBindingInput) {

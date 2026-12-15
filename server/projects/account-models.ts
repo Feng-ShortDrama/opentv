@@ -57,12 +57,21 @@ export async function normalizeCanvasMedia(service: ProviderService, nodes: Canv
 // Take one snapshot before entering a canvas mutation. Never run or change existing nodes.
 export async function loadGraphModels(service: ProviderService, inputs: Partial<CanvasNodeData>[] = []) {
   const providers = await service.listProviders();
-  const account = !providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey) &&
-    providers.some(p => p.kind === 'opendesign-account' && p.enabled) && (await service.getAccountStatus()).signedIn;
-  if (!account && !inputs.length) return;
-  const { models, warnings } = account ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
+  const hasOpenDesignProvider = providers.some(p => p.kind === 'opendesign-account' && p.enabled);
+  const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const wantsOpenDesignPin = inputs.some(
+    data => typeof data?.model === 'string' && data.model.trim().startsWith('opendesign:'),
+  );
+  const signedIn =
+    hasOpenDesignProvider && (!atlasHasKey || wantsOpenDesignPin)
+      ? (await service.getAccountStatus()).signedIn
+      : false;
+  const account = !atlasHasKey && hasOpenDesignProvider && signedIn;
+  const loadAccountCatalog = account || (hasOpenDesignProvider && signedIn && wantsOpenDesignPin);
+  if (!loadAccountCatalog && !inputs.length) return;
+  const { models, warnings } = loadAccountCatalog ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
     : { models: [], warnings: [] };
-  const select = await loadMedia(service, providers, inputs, account ? models : undefined);
+  const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
@@ -112,9 +121,59 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
         }
         continue;
       }
-      if (!account) continue;
       const modality = accountModality(type, data);
       if (!modality) continue;
+      const requestedModel = data.model?.trim() ?? '';
+      if (requestedModel.startsWith('opendesign:') && loadAccountCatalog) {
+        const warning = warnings.find(w =>
+          modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed',
+        );
+        if (warning) continue;
+        const exact = models.find(
+          m =>
+            m.providerKind === 'opendesign-account' &&
+            (m.id === requestedModel ||
+              m.aliases?.some(alias => alias.toLowerCase() === requestedModel.toLowerCase())),
+        );
+        if (!exact || exact.modality !== modality || !isModelAvailable(exact)) {
+          const candidates = accountCandidates(models, modality, data);
+          if (!candidates.length) {
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: missingAccountModelMessage(modality, false),
+            });
+          } else {
+            const suggestionsEn = candidates.slice(0, 3).map(m => `${m.displayName} (${m.id})`).join(', ');
+            const suggestionsZh = candidates.slice(0, 3).map(m => `${m.displayName} (${m.id})`).join('、');
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: `Model "${requestedModel}" is not available in the current OpenDesign workspace catalog (available: ${suggestionsEn}). Switch to an available model or switch workspaces. 当前 OpenDesign 工作区目录不含模型「${requestedModel}」，请改选可用模型（如 ${suggestionsZh}）或切换有权限的工作区。`,
+            });
+          }
+          continue;
+        }
+        if (
+          modality !== 'text' &&
+          !openDesignModelSupportsRequest(exact, modality, {
+            mode: data.mode,
+            audioTrackKind: data.audioTrackKind,
+            allowUnadvertisedImageModes: true,
+          })
+        ) {
+          blockedNodes.push({
+            nodeId: id,
+            label: data.label,
+            modality,
+            reason: missingAccountModelMessage('specialized', false),
+          });
+        }
+        continue;
+      }
+      if (!account) continue;
       const missing = missingAccountRequirement(modality, data, models, providers);
       if (!missing) continue;
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');

@@ -52,8 +52,22 @@ export interface GeneratedMediaOutput {
   url?: string;
 }
 
+export interface NodeModelValidationContext {
+  mode?: string;
+  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  hasFirstFrame?: boolean;
+  hasLastFrame?: boolean;
+  hasReferenceImages?: boolean;
+  hasVideoInput?: boolean;
+  hasAudioInput?: boolean;
+}
+
 export interface ProviderGatewayLike extends AudioModelSource {
-  validateMediaBindings?(nodes: CanvasNode[]): Promise<void>;
+  validateMediaBindings?(
+    nodes: CanvasNode[],
+    signal?: AbortSignal,
+    contexts?: ReadonlyMap<string, NodeModelValidationContext>,
+  ): Promise<void>;
   resolveNodeModelBinding?(input: {
     nodeType: CanvasNode['type'];
     model?: string;
@@ -1055,6 +1069,54 @@ export class WorkflowExecutor {
     };
   }
 
+  private buildModelValidationContext(
+    node: CanvasNode,
+    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
+    videoMode?: string,
+    firstFramePath?: string,
+    lastFramePath?: string,
+  ): NodeModelValidationContext {
+    if (node.type === 'image') {
+      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      const imagePaths =
+        imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
+      return {
+        mode: node.data.mode || imageMode,
+        hasReferenceImages: imagePaths.length > 0,
+      };
+    }
+    if (node.type === 'video') {
+      const isTextToVideo = videoMode === 'text-to-video';
+      const isLipsync = videoMode === 'lipsync';
+      const isUpscale = videoMode === 'upscale';
+      const isExtend = videoMode === 'video-extend';
+      const usesVideoInput =
+        isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      return {
+        mode: videoMode,
+        hasFirstFrame: Boolean(firstFramePath),
+        hasLastFrame: Boolean(lastFramePath),
+        hasReferenceImages:
+          !(isTextToVideo || isLipsync || isUpscale || isExtend) &&
+          upstream.referenceImagePaths.length > 0,
+        hasVideoInput: usesVideoInput && upstream.videoClipPaths.length > 0,
+        hasAudioInput: isLipsync && upstream.audioTracks.length > 0,
+      };
+    }
+    if (node.type === 'audio') {
+      const audioMode = normalizeAudioMode(
+        node.data.mode,
+        node.data.audioTrackKind,
+        node.data.model,
+      );
+      return {
+        mode: node.data.mode || audioMode,
+        audioTrackKind: node.data.audioTrackKind,
+      };
+    }
+    return { mode: node.data.mode };
+  }
+
   private async prepareAndValidateNodeInputs(
     project: ProjectMetadata,
     canvas: CanvasDocument,
@@ -1132,6 +1194,18 @@ export class WorkflowExecutor {
       project,
       canvas,
       effectiveNode,
+    );
+    const validationContext = this.buildModelValidationContext(
+      effectiveNode,
+      upstream,
+      videoMode,
+      firstFramePath,
+      lastFramePath,
+    );
+    await this.providers.validateMediaBindings?.(
+      [effectiveNode],
+      options.signal,
+      new Map([[effectiveNode.id, validationContext]]),
     );
 
     if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
@@ -2018,16 +2092,23 @@ export class WorkflowExecutor {
 
     if (totalNodes > 0 && (options.stopOnError ?? true)) {
       const planned = new Set<string>();
+      const validatedNodes: CanvasNode[] = [];
+      const validationContexts = new Map<string, NodeModelValidationContext>();
       const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const node of batch) {
           try {
-            await this.prepareAndValidateNodeInputs(
+            const { upstream, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
               project,
               initialCanvas,
               node,
               planned,
+            );
+            validatedNodes.push(node);
+            validationContexts.set(
+              node.id,
+              this.buildModelValidationContext(node, upstream, videoMode, firstFramePath, lastFramePath),
             );
           } catch (error) {
             if (error instanceof NodeValidationError) {
@@ -2048,7 +2129,7 @@ export class WorkflowExecutor {
         }
         for (const node of batch) planned.add(node.id);
       }
-      await this.providers.validateMediaBindings?.(levels.flat());
+      await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
     }
 
     if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');

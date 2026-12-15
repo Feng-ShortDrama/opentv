@@ -2863,24 +2863,31 @@ function createAppStore(
           ? (err.body as { code?: string; modality?: ModelDescriptor['modality']; providerId?: string })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
-      if (missing) void get().refreshModels({ refresh: true });
+      const isModelUnavailable =
+        detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality';
+      if (isModelUnavailable) void get().refreshModels({ refresh: true });
       const msg = missing
         ? (await import('@shared/account-models')).missingAccountModelMessage(missing, locale === 'zh-CN')
         : err instanceof Error ? err.message : 'Node execution failed';
       if (detail?.code === 'account_changed') void get().refreshAccount(true);
-      const isValidationError = detail?.code === 'node_validation_error' || detail?.code === 'account_changed';
+      const isValidationError =
+        detail?.code === 'node_validation_error' ||
+        detail?.code === 'account_changed' ||
+        isModelUnavailable;
       if (isValidationError) {
-        get().updateNode(
-          nodeId,
-          {
-            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
-            errorMessage: prevErrorMessage,
-            stale: prevStale,
-            staleReason: prevStaleReason,
-            staleSince: prevStaleSince,
-          },
-          false,
-        );
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(
+            nodeId,
+            {
+              status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+              errorMessage: prevErrorMessage,
+              stale: prevStale,
+              staleReason: prevStaleReason,
+              staleSince: prevStaleSince,
+            },
+            false,
+          );
+        }
         get().pushToast(msg, 'warning');
         return;
       }
@@ -3010,6 +3017,11 @@ function createAppStore(
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as { code?: unknown; providerId?: string })
           : undefined;
+      if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
+        void get().refreshModels({ refresh: true });
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (detail?.code === 'missing_provider_credentials') {
         trackUiClick('overlay', 'open_modal', {
           modal_kind: 'provider-setup',
