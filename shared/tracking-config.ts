@@ -56,6 +56,11 @@ export const OPENTV_HOOK_IDS = [
   'sidebar_signin',
   'canvas_avatar_signin',
   'model_manager_signin',
+  'node_402_topup',
+  'node_403_upgrade',
+  'model_picker_upgrade',
+  'export_first_upgrade',
+  'session_expired_401',
 ] as const;
 export type OpenTvHookId = (typeof OPENTV_HOOK_IDS)[number];
 
@@ -88,6 +93,8 @@ export interface OutboundAttributionInput {
   readonly locale?: string;
   readonly medium?: string;
   readonly campaign?: string;
+  readonly placementId?: string;
+  readonly recommendedPlan?: string;
   readonly occurredAt?: Date | string;
   readonly telemetryEnabled?: boolean;
 }
@@ -763,6 +770,14 @@ export function buildOpenDesignOutboundUrl(
   parsed.searchParams.set('utm_medium', utmMedium);
   parsed.searchParams.set('utm_campaign', utmCampaign);
   parsed.searchParams.set('utm_content', input.hookId);
+  const safePlacement = (input.placementId ?? '').trim().slice(0, 128);
+  if (safePlacement && /^[A-Za-z0-9_.:-]{1,128}$/.test(safePlacement)) {
+    parsed.searchParams.set('od_placement_id', safePlacement);
+  }
+  const safePlan = (input.recommendedPlan ?? '').trim().toLowerCase();
+  if (safePlan && /^(free|go|plus|pro|max|ultra)$/.test(safePlan)) {
+    parsed.searchParams.set('plan', safePlan);
+  }
 
   return Object.freeze({
     url: parsed.toString(),

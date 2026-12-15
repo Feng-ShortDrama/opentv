@@ -1,8 +1,10 @@
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, KeyRound, Loader2, LogIn } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { NodeActions } from './NodeActions';
 
@@ -32,6 +34,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = React.useState(false);
   const active = useAppStore(s => s.selectedNodeId === id);
   const isZh = locale === 'zh-CN';
@@ -90,8 +94,84 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
       {isError && (
         <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
-          <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
-          <span>{data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
+              <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
+              <span>
+                {data.errorCode === 'insufficient_balance'
+                  ? isZh
+                    ? 'OpenDesign 额度不足，本次未扣费'
+                    : 'OpenDesign credits exhausted (not charged)'
+                  : data.errorCode === 'tier_limit_exceeded'
+                    ? isZh
+                      ? '当前套餐不含该多模态权益（Go Plus 起解锁图/视/音）'
+                      : 'Current plan does not include this multimodal tier (Go Plus+)'
+                    : data.errorCode === 'auth_expired'
+                      ? isZh
+                        ? 'OpenDesign 登录已过期，提示词已保留'
+                        : 'OpenDesign session expired (prompt preserved)'
+                      : data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
+              </span>
+            </div>
+            {(data.errorCode === 'insufficient_balance' ||
+              data.errorCode === 'tier_limit_exceeded' ||
+              data.errorCode === 'auth_expired') && (
+              <div
+                style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
+                data-testid={`node-error-cta-${data.errorCode}`}
+              >
+                {data.errorCode === 'insufficient_balance' && (
+                  <AttributedOutboundLink
+                    targetKind="billing_recharge"
+                    hookId="node_402_topup"
+                    area="canvas_node_error"
+                    element="node_402_topup"
+                    variant="primary"
+                    size="sm"
+                    icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                  >
+                    <span>{isZh ? '充值 / 升级' : 'Top up / Upgrade'}</span>
+                  </AttributedOutboundLink>
+                )}
+                {data.errorCode === 'tier_limit_exceeded' && (
+                  <AttributedOutboundLink
+                    targetKind="billing_plan"
+                    hookId="node_403_upgrade"
+                    area="canvas_node_error"
+                    element="node_403_upgrade"
+                    recommendedPlan="plus"
+                    variant="primary"
+                    size="sm"
+                    icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                  >
+                    <span>{isZh ? '升级 Plus 解锁' : 'Upgrade to Plus'}</span>
+                  </AttributedOutboundLink>
+                )}
+                {data.errorCode === 'auth_expired' && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    icon={<LogIn size={11} aria-hidden="true" />}
+                    onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
+                  >
+                    <span>{isZh ? '重新登录' : 'Sign in again'}</span>
+                  </Button>
+                )}
+                {data.errorCode !== 'auth_expired' && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={<KeyRound size={11} aria-hidden="true" />}
+                    onClick={() => openSettings('providers')}
+                  >
+                    <span>{isZh ? '切 BYOK' : 'Use BYOK'}</span>
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
+import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
   parseTrackingUuid,
@@ -793,6 +794,31 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+export class OpenDesignMediaError extends Error {
+  readonly status: number;
+  readonly billing?: LinkBilling;
+  readonly authExpired?: boolean;
+
+  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
+    const summary = errText.slice(0, 300);
+    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    this.status = status;
+    if (status === 402) {
+      this.billing = {
+        code: 'insufficient_balance',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge',
+      };
+    } else if (status === 403) {
+      this.billing = {
+        code: 'tier_limit_exceeded',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=plan',
+      };
+    } else if (status === 401) {
+      this.authExpired = true;
+    }
+  }
+}
+
 function stripProviderPrefix(modelId: string): string {
   return modelId.startsWith('opendesign:') ? modelId.slice('opendesign:'.length) : modelId;
 }
@@ -902,7 +928,7 @@ export async function generateOpenDesignImage(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign image submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('image', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -995,7 +1021,7 @@ export async function generateOpenDesignVideo(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign video submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1061,7 +1087,7 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign audio submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('audio', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

@@ -73,7 +73,7 @@ export function PricingModal() {
               </div>
               <Button
                 type="button"
-                variant="primary"
+                variant="secondary"
                 size="lg"
                 onClick={() => openModal('settings', 'models')}
               >
@@ -81,20 +81,46 @@ export function PricingModal() {
               </Button>
             </div>
 
-            <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
+            <div
+              className="otv-card otv-card-pad"
+              style={{
+                background: 'var(--otv-grad-banner)',
+                borderColor: 'var(--otv-accent)',
+                gap: 'var(--od-space-10)',
+              }}
+              data-testid="pricing-opendesign-card"
+            >
               <div className="otv-form-row">
-                <strong style={{ fontSize: 14 }}>OpenDesign Cloud</strong>
-                <span className="otv-badge otv-badge-gold">Cloud</span>
+                <strong style={{ fontSize: 'var(--od-text-md)' }}>OpenDesign Cloud · Plus+</strong>
+                <span className="otv-badge otv-badge-gold">
+                  {locale === 'zh-CN' ? '推荐 · 含多模态' : 'Multimodal'}
+                </span>
               </div>
-              <div className="otv-muted" style={{ fontSize: 12 }}>
+              <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
                 {locale === 'zh-CN'
-                  ? '一键登录 OpenDesign 账号，免配 API Key 直接调用官方云端媒体模型与团队积分。'
-                  : 'Sign in with OpenDesign to access hosted media models without managing API keys.'}
+                  ? '一键登录免配多家密钥，托管生图 / 生视频 / 生音频与高并发批量出片需 Go Plus 及以上（Go 套餐仅含文本/代码模型）。'
+                  : 'Sign in with zero API keys. Hosted image, video, audio & higher batch concurrency require Go Plus or above (Go covers text/code only).'}
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> vela CLI 一键登录与实时目录同步</div>
-                <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 与本地 BYOK 模型混合工作流编排</div>
-                <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 随时切回本地密钥模式</div>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 'var(--od-space-6)',
+                  fontSize: 'var(--od-text-xs)',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 'var(--od-space-6)' }}>
+                  <Check size={14} aria-hidden="true" />
+                  <span>{locale === 'zh-CN' ? 'Go Plus 起解锁全套托管图/视/音多模态模型' : 'Go Plus+ unlocks hosted image, video & audio models'}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 'var(--od-space-6)' }}>
+                  <Check size={14} aria-hidden="true" />
+                  <span>{locale === 'zh-CN' ? '更高并发队列，适合多镜头短漫剧批量连跑' : 'Higher concurrency for multi-shot short drama batches'}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 'var(--od-space-6)' }}>
+                  <Check size={14} aria-hidden="true" />
+                  <span>{locale === 'zh-CN' ? '与本地 BYOK 密钥随时混编，无锁定' : 'Mix freely with your local BYOK keys anytime'}</span>
+                </div>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
                 {accountStatus?.signedIn ? (
@@ -104,12 +130,13 @@ export function PricingModal() {
                       hookId="pricing_modal_upgrade"
                       area="pricing_modal"
                       element="open_upgrade"
+                      recommendedPlan="plus"
                       variant="primary"
                       size="lg"
                       testId="pricing-modal-upgrade-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
-                      <span>{locale === 'zh-CN' ? '升级 / 管理订阅' : 'Upgrade / Manage Plan'}</span>
+                      <span>{locale === 'zh-CN' ? '升级 Plus / 管理订阅' : 'Upgrade to Plus'}</span>
                     </AttributedOutboundLink>
                     <AttributedOutboundLink
                       targetKind="billing_recharge"
@@ -141,12 +168,13 @@ export function PricingModal() {
                       hookId="pricing_modal_plans"
                       area="pricing_modal"
                       element="open_pricing"
+                      recommendedPlan="plus"
                       variant="secondary"
                       size="lg"
                       testId="pricing-modal-plans-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
-                      <span>{locale === 'zh-CN' ? '查看官方套餐' : 'View OpenDesign Pricing'}</span>
+                      <span>{locale === 'zh-CN' ? '查看 Plus+ 套餐' : 'View Plus+ Plans'}</span>
                     </AttributedOutboundLink>
                   </>
                 )}
