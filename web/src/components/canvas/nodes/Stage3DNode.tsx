@@ -931,6 +931,18 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         transcodeToMp4: !isMp4,
       });
 
+      const videoRef: AssetRef = {
+        id: asset.id,
+        kind: 'video',
+        category: 'video',
+        role: 'reference',
+        relativePath: asset.relativePath,
+        url: asset.url,
+        name: asset.name,
+        mimeType: asset.mimeType,
+        createdAt: asset.createdAt || new Date().toISOString(),
+      };
+
       const originPos = getStageNodePosition();
       addNode('video', {
         connectFromId: id,
@@ -940,9 +952,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             ? `3D 运镜白模 · ${startCamera.label} → ${endCamera.label}`
             : `3D Blocking Move · ${startCamera.label} → ${endCamera.label}`,
           status: 'completed',
+          aspectRatio: '16:9',
           durationSec: 3,
-          outputAssetPath: asset.relativePath,
-          outputUrl: asset.url,
+          outputAssets: [videoRef],
           prompt: isZh
             ? `3D 白模实拍运镜参考：${startCamera.label} → ${endCamera.label}`
             : `3D blocking camera move reference: ${startCamera.label} -> ${endCamera.label}`,
