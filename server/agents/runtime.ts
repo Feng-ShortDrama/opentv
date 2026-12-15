@@ -212,6 +212,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
         type: 'object',
         properties: {
           modality: { type: 'string', enum: ['text', 'image', 'video', 'audio'] },
+          providerId: { type: 'string' },
           query: { type: 'string' },
         },
       },
@@ -1493,6 +1494,7 @@ ${channelModelGuidance}
 
 可用 MCP / 原生工作流建议:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
+- 配音只能使用指定渠道可用的 TEXT-TO-SPEECH 模型。若没有，保留 providerId 和台词，留空 model 并告诉用户缺少 TTS 能力，不要自行改用其他渠道。
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
 - 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
 ${choiceHint}
@@ -1725,7 +1727,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
           if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
         }
-        if (type === 'audio' && binding.model) routing?.bind(type, nodeData, false);
+        if (type === 'audio' && (binding.model || binding.providerId)) routing?.bind(type, nodeData, false);
         const modeLower = (typeof nodeData.mode === 'string' ? nodeData.mode : '').trim().toLowerCase();
         const hasNonDefaultSubMode =
           nodeData.audioTrackKind === 'bgm' ||
@@ -1743,7 +1745,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             modeLower !== 'text-to-image' &&
             modeLower !== 't2i');
         // Let account defaults win and leave dedicated/non-default sub-modes to the executor.
-        if (!nodeData.model && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
+        if (!nodeData.model && !(type === 'audio' && nodeData.providerId) && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
@@ -2006,12 +2008,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return { result: { files } };
       }
       case 'list_models': {
+        const providerId = typeof args.providerId === 'string' ? args.providerId : undefined;
         const models = (
           await this.providers.listModels({
+            providerId,
             modality: args.modality as any,
             query: typeof args.query === 'string' ? args.query : undefined,
           })
         ).filter(isModelAvailable);
+        if (providerId && args.modality === 'audio' && !models.length && !args.query) {
+          return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
+        }
         return {
           result: models.filter(isModelAvailable).slice(0, 30).map((m) => ({
             id: m.id,
@@ -2076,7 +2083,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
           if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
         }
-        if (nodeType === 'audio' && binding.model) routing?.bind(nodeType, nodeData, false);
+        if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, nodeData, false);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
@@ -2249,7 +2256,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
                 if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               }
-              if (nodeType === 'audio' && binding?.model) routing?.bind(nodeType, nodeData, false);
+              if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
               const node: CanvasNode = {
                 id: nodeId,
                 type: nodeType,

@@ -1,6 +1,6 @@
 import type { ModelModality, ProviderConfig } from './types.ts';
 
-export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
+export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
 
 export function isSeedanceModel(model: string): boolean {
   return /^(?:doubao-)?seedance(?:[-.]|$)/i.test(model);
@@ -10,6 +10,26 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
   const endpoint = URL.parse(baseUrl);
   return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
     Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
+}
+
+export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl);
+}
+
+export function isArkMediaModel(type: string, model: string): boolean {
+  return (type === 'video' && /^doubao-seedance-/i.test(model)) ||
+    (type === 'image' && /^doubao-seedream-/i.test(model));
+}
+
+export function missingArkKey(
+  providers: readonly ProviderConfig[], type: string, model: string, providerId?: string,
+): boolean {
+  const pinned = providers.find(provider => provider.id === providerId);
+  if (providerId && !isArkProvider(providerId, pinned?.baseUrl ?? '')) return false;
+  if (!isArkMediaModel(type, model) && !(providerId && (type === 'image' || type === 'video'))) return false;
+  return !providers.some(provider => provider.kind === 'openai-compatible' && provider.enabled &&
+    (!providerId || provider.id === providerId) && provider.baseUrl?.trim() &&
+    isArkProvider(provider.id, provider.baseUrl) && (provider.hasApiKey || provider.apiKey?.trim()));
 }
 
 export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
@@ -27,7 +47,8 @@ export function compatibleMediaFallback(
   if (model?.startsWith('opendesign:') || (providerId && providerId !== 'atlascloud')) return;
   return providers.find(p => {
     if (p.kind !== 'openai-compatible' || !p.enabled || !p.baseUrl?.trim()) return false;
-    if (KEY_REQUIRED_PRESETS.has(p.id) && !p.hasApiKey && !p.apiKey?.trim()) return false;
+    if (requiresCompatibleKey(p.id, p.baseUrl) && !p.hasApiKey && !p.apiKey?.trim()) return false;
+    if (modality === 'audio' && isArkProvider(p.id, p.baseUrl)) return false;
     return Boolean((modality === 'image' ? p.defaultImageModel : p.defaultAudioModel)?.trim());
   });
 }

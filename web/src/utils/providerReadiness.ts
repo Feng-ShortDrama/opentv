@@ -1,5 +1,5 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
-import { isArkVideoModel, KEY_REQUIRED_PRESETS } from '../../../shared/compatible-provider.ts';
+import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -38,7 +38,7 @@ function isRemoteByokReady(provider: ProviderConfig): boolean {
   if (!provider.enabled) return false;
   if (provider.kind === 'opendesign-account') return false;
   if (provider.kind === 'local-video') return false;
-  if (provider.kind === 'openai-compatible' && !KEY_REQUIRED_PRESETS.has(provider.id)) {
+  if (provider.kind === 'openai-compatible' && !requiresCompatibleKey(provider.id, provider.baseUrl)) {
     return Boolean(provider.baseUrl?.trim());
   }
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
@@ -104,13 +104,33 @@ export function hasConfiguredRemoteProvider(
   return providers.some(isRemoteByokReady);
 }
 
+export function setupProvider(node: CanvasNode | undefined, providers: readonly ProviderConfig[]) {
+  if (!node) return;
+  const model = node.data.model?.trim() ?? '';
+  const prefix = model.split('/')[0];
+  const providerId = node.data.providerId?.trim() || (model.includes('/') && isArkProvider(prefix, '') ? prefix : undefined);
+  if (missingArkKey(providers, node.type, model, providerId)) return 'Volcengine Ark';
+  if (model.startsWith('fal:')) return 'fal.ai';
+  if (model.startsWith('wavespeed:')) return 'WaveSpeed';
+  if (node.type === 'video' && /^minimax\/h3/.test(model) && (!providerId || providerId === 'atlascloud')) return 'AtlasCloud';
+}
+
 function isCoveredByRemoteProviderForNode(
   node: CanvasNode,
   accountStatus: AccountStatus | null | undefined,
   providers: readonly ProviderConfig[],
   models?: readonly ModelDescriptor[],
 ): boolean {
-  if (isOpenDesignAccountEnabled(accountStatus, providers)) return true;
+  const signedIn = isOpenDesignAccountEnabled(accountStatus, providers);
+  if (setupProvider(node, providers) === 'Volcengine Ark') {
+    const { model, providerId } = node.data;
+    const useAccount = signedIn && !providerId && !providers.some(provider => provider.kind === 'atlascloud' && isRemoteByokReady(provider));
+    return Boolean(models?.some(entry => entry.modality === node.type && entry.available !== false &&
+      (!providerId || entry.providerId === providerId) &&
+      (entry.providerKind === 'opendesign-account' ? useAccount && entry.id === `opendesign:${model}` :
+        entry.id === model && providers.some(provider => provider.id === entry.providerId && isRemoteByokReady(provider)))));
+  }
+  if (signedIn) return true;
   return providers.some((provider) => providerCoversNodeType(node.type, provider, node, models));
 }
 
@@ -157,6 +177,7 @@ export function needsProviderSetupForWorkflow(
   providers: readonly ProviderConfig[],
   bootstrapped: boolean,
   models?: readonly ModelDescriptor[],
+  onBlocked?: (node: CanvasNode) => void,
 ): boolean {
   if (!bootstrapped) return false;
   if (providers.length === 0 || !accountStatus) return false;
@@ -166,11 +187,13 @@ export function needsProviderSetupForWorkflow(
   const aiNodes = targetNodes.filter((node) => !isLocalOnlyNode(node));
   if (aiNodes.length === 0) return false;
 
-  return aiNodes.some(
+  const blocked = aiNodes.find(
     (node) =>
       !isCoveredByRemoteProviderForNode(node, accountStatus, providers, models) &&
       !isCoveredByLocalVideoProvider(node, providers),
   );
+  if (blocked) onBlocked?.(blocked);
+  return Boolean(blocked);
 }
 
 export function needsProviderSetupForAgent(

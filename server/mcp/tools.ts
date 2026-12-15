@@ -1323,7 +1323,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
         if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
       }
-      if (nodeType === 'audio' && binding.model) routing?.bind(nodeType, dataPatch, false);
+      if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1913,7 +1913,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               }
             }
-            if (nodeType === 'audio' && binding?.model) routing?.bind(nodeType, nodeData, false);
+            if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,
@@ -2139,6 +2139,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         totalCount,
         availableCount,
         unavailableCount,
+        ...(args.providerId && args.modality === 'audio' && !args.query && !availableCount &&
+          { reason: `Provider "${args.providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` }),
       };
     },
   },
