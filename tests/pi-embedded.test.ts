@@ -66,7 +66,13 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       pending.resolve();
       return;
     }
-    if (input === 'blocked') {
+    if (input === 'scene preset' || input === 'show preview') {
+      const stage = input === 'scene preset';
+      send({ tool_calls: [{ id: 'scene', index: 0, type: 'function', function: {
+        name: stage ? 'opentv_stage_update' : 'opentv_get_node',
+        arguments: JSON.stringify(stage ? { presetId: 'cyber-street-lamp' } : { nodeId: 'one' }),
+      } }] }, 'tool_calls');
+    } else if (input === 'blocked') {
       send({ tool_calls: [{ id: 'blocked', index: 0, type: 'function', function: {
         name: 'opentv_run_node', arguments: JSON.stringify({ nodeId: 'one' }),
       } }] }, 'tool_calls');
@@ -263,6 +269,39 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     }
   });
 
+  await t.test('canvas-only rejects indirect scene builds before requesting confirmation', async (t) => {
+    const offset = events.length;
+    // Deny any unexpected request immediately so regressions fail without a two-minute wait.
+    t.after(eventBus.subscribe((event) => {
+      if (event.type === 'agent:confirm') {
+        handle.agentRuntime.confirm(project.id, session.id, String(event.payload?.requestId), false);
+      }
+    }));
+    const response = await post('messages?wait=1', { content: 'scene preset', mode: 'canvas-only' });
+    assert.equal(response.status, 200);
+    const call = (await response.json()).session.messages.at(-1).toolCalls[0];
+    assert.equal(call.name, 'opentv_stage_update');
+    assert.equal(call.status, 'error');
+    assert.ok(requests.at(-1)!.tools.some((tool) => tool.function.name === 'opentv_stage_update'));
+    assert.ok(!events.slice(offset).some((event) => event.type === 'agent:confirm'));
+  });
+
+  await t.test('tool summary only contains the text part of an image preview', async (t) => {
+    const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
+    const { relativePath } = await handle.store.saveAssetBuffer(project.id, {
+      filename: 'preview.png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    });
+    const data = { previewAsset: { relativePath } };
+    t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_get_node')!, 'handler', async () => data);
+    const response = await post('messages?wait=1', { content: 'show preview', modelId: 'director' });
+    assert.equal(response.status, 200);
+    const call = (await response.json()).session.messages.at(-1).toolCalls[0];
+    assert.equal(call.status, 'completed');
+    assert.match(JSON.stringify(requests.at(-1)!.messages), /data:image\/png;base64,/);
+    assert.equal(call.resultSummary, JSON.stringify(data));
+  });
+
   await t.test('202 outlives the POST signal, abort cancels pending approval only in its project', async () => {
     const { project: other } = await handle.store.createProject({ name: 'other' });
     await handle.agentRuntime.createSession(other.id, { id: session.id });
@@ -329,6 +368,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   await t.test('402 allows only OpenDesign recharge destinations and never retries', async () => {
     for (const [value, valid] of [
       ['https://go.open-design.ai/recharge', true], ['https://open-design.ai/', true],
+      ['https://billing.open-design.ai:8443/recharge', false], ['https://go.open-design.ai/', true],
       ['https://example.org/recharge', false], ['https://open-design.ai.evil.com/', false],
       ['https://user@open-design.ai/', false], ['http://go.open-design.ai/', false], ['invalid', false],
     ] as const) {

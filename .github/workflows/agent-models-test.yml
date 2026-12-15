@@ -2,6 +2,29 @@ name: Agent models
 
 on:
   pull_request:
+    paths:
+      - 'server/agent-models/**'
+      - 'server/agents/**'
+      - 'server/index.ts'
+      - 'server/mcp/**'
+      - 'server/providers/**'
+      - 'server/media/**'
+      - 'server/projects/**'
+      - 'server/workflows/**'
+      - 'shared/**'
+      - 'skills/opentv-director/**'
+      - 'web/src/components/settings/**'
+      - 'web/src/components/agent/**'
+      - 'web/src/components/home/**'
+      - 'web/src/api/**'
+      - 'web/src/store/**'
+      - 'tests/agent-models/**'
+      - 'tests/agents/**'
+      - 'tests/pi-embedded.test.ts'
+      - 'tests/pi-agent-browser.test.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/agent-models-test.yml'
   workflow_dispatch:
 
 concurrency:
@@ -29,13 +52,13 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck
-      - name: Build settings UI for the browser test
+      - name: Build the UI for browser tests
         if: runner.os == 'Linux'
         run: |
           npm run build
           chrome="$(command -v google-chrome)"
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
-      - name: Test agent models and tools with a temporary home
+      - name: Test agent models, tools and embedded sessions with a temporary home
         env:
           HOME: ${{ runner.temp }}/opentv-home
           USERPROFILE: ${{ runner.temp }}/opentv-home
@@ -61,4 +84,4 @@ jobs:
           NO_PROXY: localhost,127.0.0.1,[::1]
         run: |
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
-          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts" "tests/agents/*.test.ts"
+          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts" "tests/agents/*.test.ts" tests/pi-embedded.test.ts tests/pi-agent-browser.test.ts

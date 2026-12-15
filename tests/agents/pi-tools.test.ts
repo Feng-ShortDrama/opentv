@@ -131,6 +131,22 @@ test('all 29 project tools execute in process against a session project', async 
   assert.deepEqual(passed, new Set(tools.map(tool => tool.name)));
 });
 
+test('doctor retains boolean provider readiness without returning credentials', async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  t.mock.method(deps.providers, 'listProviders', async () => [
+    { id: 'ready', kind: 'atlascloud', enabled: true, hasApiKey: true },
+    { id: 'empty', kind: 'openai-compatible', enabled: true, hasApiKey: false },
+  ]);
+  t.mock.method(deps.providers, 'getAccountStatus', async () => null);
+  t.mock.method(ffmpegMedia, 'getMediaToolStatus', async () => ({}));
+  const doctor = JSON.parse(text(await tool('doctor').execute({}, ctx)));
+  assert.deepEqual(doctor.providers, [
+    { id: 'ready', kind: 'atlascloud', enabled: true, hasApiKey: true },
+    { id: 'empty', kind: 'openai-compatible', enabled: true, hasApiKey: false },
+  ]);
+  assert.equal(doctor.readyProviderCount, 1);
+});
+
 test('schemas hide session IDs, retain native capabilities and leave MCP frozen', async t => {
   const { tools, tool } = await fixture(t);
   assert.equal(NATIVE_AGENT_TOOLS.length, 21);
@@ -146,6 +162,8 @@ test('schemas hide session IDs, retain native capabilities and leave MCP frozen'
     }
   }
   assert.ok(Object.hasOwn(tool('get_canvas').parameters.properties as object, 'canvasId'));
+  assert.ok(!Object.hasOwn(tool('import_asset').parameters.properties as object, 'filename'));
+  assert.deepEqual(tool('import_asset').parameters.required, ['assetRelativePath']);
   assert.deepEqual(tool('stitch_video').parameters.required, []);
   assert.deepEqual(listMcpToolSchemas().find(t => t.name === 'opentv_stitch_video')!.inputSchema.required,
     ['projectId', 'clipPaths']);
@@ -202,6 +220,34 @@ test('writes serialize across factories, cancelled waiters never start, reads an
   assert.ok((await first).isError);
   assert.ok((await last).canvasChanged);
   assert.deepEqual(seen, ['first', 'parallel', 'last']);
+});
+
+test('cancel_job reaches a running node while it holds the project write lock', async t => {
+  const { ctx, tool, deps } = await fixture(t);
+  const { node } = await deps.projectStore.addNode(ctx.projectId, ctx.canvasId, {
+    type: 'text', data: { mode: 'llm', prompt: 'test' },
+  });
+  const started = Promise.withResolvers<AbortSignal>();
+  t.mock.method(deps.providers, 'generateText', async ({ signal }: { signal: AbortSignal }) => {
+    started.resolve(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw new Error('cancelled');
+  });
+  const controller = new AbortController();
+  const run = tool('run_node').execute({ nodeId: node.id }, { ...ctx, signal: controller.signal });
+  try {
+    const signal = await started.promise;
+    const jobId = deps.executor.listJobs(ctx.projectId)[0].id;
+    const result = await tool('cancel_job').execute({ jobId }, { ...ctx, signal: AbortSignal.timeout(3000) });
+    assert.ok(!result.isError, text(result));
+    assert.equal(JSON.parse(text(result)).cancelled, true);
+    assert.ok(signal.aborted);
+    await run;
+    assert.equal(deps.executor.getJob(jobId)?.status, 'cancelled');
+  } finally {
+    controller.abort();
+    await run;
+  }
 });
 
 test('abort propagates to the active node and workflow, and never starts a pre-aborted call', async t => {

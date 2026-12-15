@@ -4,6 +4,7 @@ import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
+import { safeRechargeUrl } from '../../shared/link-billing.ts';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
@@ -32,9 +33,13 @@ const blockedCanvasTools = new Set([
   'opentv_export_project', 'opentv_build_3d_sculta', 'opentv_render_3d_views', 'opentv_extract_entities',
 ]);
 
-function modeAllows(mode: OpenTvToolContext['mode'], name: string): boolean {
+function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Record<string, unknown>): boolean {
   if (mode === 'plan') return planTools.has(name);
-  if (mode === 'canvas-only') return !blockedCanvasTools.has(name);
+  if (mode === 'canvas-only') {
+    // Stage edits are allowed, but building a scene from a preset runs Sculta.
+    if (name === 'opentv_stage_update' && input?.presetId && !input.glbRelativePath) return false;
+    return !blockedCanvasTools.has(name);
+  }
   return mode === 'auto';
 }
 
@@ -42,9 +47,9 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string): boolean {
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   const beforeTool = async (raw: unknown) => {
-    const { toolName } = raw as ToolCallEvent;
+    const { toolName, input } = raw as ToolCallEvent;
     const tool = tools.find((item) => item.name === toolName);
-    if (!tool || !modeAllows(ctx.mode, toolName) || ctx.signal?.aborted) {
+    if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
     if (!tool.needsConfirm) return;
@@ -129,24 +134,13 @@ function history(turn: PiTurn, provider: string, model: string) {
   return manager;
 }
 
-function rechargeUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password) return;
-    if (url.hostname === 'open-design.ai' || url.hostname.endsWith('.open-design.ai')) return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
 async function responseError(response: Response): Promise<AgentTurnError> {
   if (response.status === 402) {
     const body = await response.clone().json().catch(() => null);
     const { reset_at, recharge_url } = body?.error?.details ?? {};
     return new AgentTurnError('insufficient_balance', '余额不足或套餐额度已用完。', {
       resetAt: typeof reset_at === 'string' || typeof reset_at === 'number' ? reset_at : undefined,
-      rechargeUrl: rechargeUrl(recharge_url),
+      rechargeUrl: safeRechargeUrl(recharge_url, '') || undefined,
     });
   }
   if (response.status === 429 || response.status === 503) {

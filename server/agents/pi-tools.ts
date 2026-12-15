@@ -101,7 +101,10 @@ function parametersFor(name: string, schema: Args) {
   delete properties.sourcePath;
   const required = (schema.required as string[] | undefined)?.filter(key =>
     key !== 'projectId' && !(name === 'opentv_stitch_video' && key === 'clipPaths')) ?? [];
-  if (name === 'opentv_import_asset') required.push('assetRelativePath');
+  if (name === 'opentv_import_asset') {
+    delete properties.filename;
+    required.push('assetRelativePath');
+  }
   if (name === 'opentv_stitch_video') {
     properties.aspectRatio = { type: 'string', enum: ['9:16', '16:9', '1:1', '4:3', '3:4'] };
     const audio = properties.audioPaths as Args;
@@ -222,7 +225,7 @@ async function toResult(
   const text = payload.isError
     ? sanitize(payload.content.map(part => part.text).join('\n'))
     : JSON.stringify(data, (key, value) => {
-        if (secretField.test(key)) return '[redacted]';
+        if (typeof value !== 'boolean' && secretField.test(key)) return '[redacted]';
         return typeof value === 'string' ? sanitize(value, key) : value;
       });
   const result: OpenTvToolResult = {
@@ -330,7 +333,8 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
           }
         };
         if (signal?.aborted) return failure('Tool call aborted.');
-        const lock = !readOnly && name !== 'opentv_export_project';
+        // Cancellation must reach the job that may currently hold the project write lock.
+        const lock = !readOnly && name !== 'opentv_export_project' && name !== 'opentv_cancel_job';
         try {
           return await waitForResult(lock ? serializeWrite(projectId, run) : run(), signal);
         } catch {

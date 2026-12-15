@@ -4,8 +4,7 @@ export interface LinkBilling {
   rechargeUrl: string;
 }
 
-export function safeRechargeUrl(value: unknown): string {
-  const fallback = 'https://go.open-design.ai/';
+export function safeRechargeUrl(value: unknown, fallback = 'https://go.open-design.ai/'): string {
   if (typeof value !== 'string' || value.length > 2048) return fallback;
   try {
     const url = new URL(value);
