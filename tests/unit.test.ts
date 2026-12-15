@@ -9,10 +9,12 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import {
   computeEstimatedCostUsd,
+  findCuratedModel,
   getCostSavingsBadge,
   resolveModelAlias,
 } from '../shared/model-presets.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   getMediaToolStatus,
@@ -36,6 +38,37 @@ describe('OpenTV Stage B Unit Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('returns a stable 400 for a default image run without AtlasCloud credentials', async (t) => {
+    const root = await makeTempDir('opentv-unit-no-key-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+      enableWatcher: false,
+    });
+    t.after(() => handle.close());
+    const model = findCuratedModel('google/nano-banana-3/text-to-image');
+    assert.ok(model);
+    // Isolate this request from any account or environment credentials on the test host.
+    t.mock.method(handle.providers, 'resolveModel', async () => ({
+      model,
+      provider: { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true },
+    }));
+    const { project, canvas } = await handle.store.createProject({ name: 'No key' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [{
+        id: 'image', type: 'image', position: { x: 0, y: 0 },
+        data: { label: 'Image', nodeType: 'image', status: 'idle', model: model.id, prompt: 'Lake' },
+      }],
+    });
+    const response = await handle.app.request(
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run`,
+      { method: 'POST' },
+    );
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, 'missing_provider_credentials');
   });
 
   it('performs local-folder project & multi-canvas JSON CRUD', async () => {
