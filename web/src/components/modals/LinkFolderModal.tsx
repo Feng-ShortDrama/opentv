@@ -5,7 +5,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
 
 export function LinkFolderModal() {
   const t = useI18n();
@@ -39,7 +39,7 @@ export function LinkFolderModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rootDir.trim()) return;
+    if (!rootDir.trim() || !await confirmCanvasLeave()) return;
     setLoading(true);
     try {
       const linked = await linkLocalFolder(rootDir.trim(), name.trim() || undefined);

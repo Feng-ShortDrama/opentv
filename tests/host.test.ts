@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
   appInfo, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
-  nativeTheme, projectShortcuts, titleBar, windowControls,
+  nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
 test('web exposes no desktop capabilities, even with a misleading UA', async () => {
@@ -37,7 +38,7 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
   });
   assert.equal(host.surface, 'desktop');
   const sdk = await connectShell(host);
-  for (const id of [folder, nativeTheme, external, titleBar, appInfo, localPath, windowControls] as const) {
+  for (const id of [folder, nativeCanvasFlush, nativeTheme, external, titleBar, appInfo, localPath, windowControls] as const) {
     assert.ok(host.available(id) && sdk.available(id));
   }
   assert.equal(sdk.available('opentv.folder@2'), false);
@@ -73,6 +74,29 @@ test('legacy picker, cancellation, partial preloads and IPC failures degrade ind
   assert.equal((await partial.invoke(folder, 'selectFolder')).ok, false);
   const linux = createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', insetLeft: 0 } });
   assert.deepEqual(linux.insets, { paddingLeft: 0 });
+});
+
+test('beforeunload skips a second canvas write only when the host flushes before discard', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const host of [
+    createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'darwin' } }),
+    createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } }),
+  ]) {
+    const release = bindHost(host);
+    try {
+      const saves = createCanvasSaves();
+      let writes = 0;
+      saves.enqueue('p:a', async () => { writes++; });
+      const event = new Event('beforeunload', { cancelable: true });
+      saves.beforeUnload(event as BeforeUnloadEvent);
+      assert.ok(event.defaultPrevented);
+      assert.equal(writes, host.surface === 'desktop' ? 0 : 1);
+      await saves.flushAll();
+      assert.equal(writes, 1);
+    } finally {
+      release();
+    }
+  }
 });
 
 test('only Windows and Linux preloads delegate project shortcuts, independently of menu IPC', async () => {

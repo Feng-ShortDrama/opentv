@@ -33,6 +33,7 @@ export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
 export const nativeTheme = 'opentv.theme@1';
 export const menu = 'opentv.menu@1';
+export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const appInfo = 'opentv.appInfo@1';
 export const localPath = 'opentv.path@1';
@@ -72,6 +73,8 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     : undefined;
 
   const providers: Provider[] = [];
+  // Electron calls flushCanvasSaves before showing its native discard dialog.
+  if (desktop) providers.push({ id: nativeCanvasFlush, methods: {} });
   // These shells delegate Ctrl+N/O to the renderer so it can check focus and overlays.
   if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
     providers.push({ id: projectShortcuts, methods: {} });
