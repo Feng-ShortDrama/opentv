@@ -196,3 +196,154 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.otv-recovery-header')?.textContent?.includes('请先登录'));
 });
+
+test('first stage messages and setup replay persist the actual session destination', { timeout: 60_000 }, async t => {
+  const chrome = process.env.CHROME_PATH;
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!chrome || !existsSync(chrome) || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires CHROME_PATH and a built web UI');
+  }
+  const home = await mkdtemp(path.join(tmpdir(), 'opentv-first-stage-'));
+  const env = { ...process.env };
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
+    AMR_HOME: path.join(home, '.amr'), OPENTV_HOME: path.join(home, '.opentv'), OPENTV_TELEMETRY: '0',
+  });
+  const { createServer } = await import('../server/index.ts');
+  const handle = await createServer({
+    projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
+  });
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(async () => {
+    await browser.close();
+    await handle.close();
+    process.env = env;
+    await rm(home, { recursive: true, force: true });
+  });
+  const { project } = await handle.store.createProject({ name: 'Stage' });
+  const runtime = handle.agentRuntime;
+  const sent: { sessionId: string; modelId?: string; canvasId?: string }[] = [];
+  // The API, disk-backed runtime.createSession, submission checks and polling
+  // are real. Stop at inference so this matrix needs no provider credentials.
+  t.mock.method(runtime, 'sendMessage', async (...args: Parameters<typeof runtime.sendMessage>) => {
+    const [projectId, sessionId, input] = args;
+    sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
+    return runtime.getSession(projectId, sessionId);
+  });
+  const account = { id: 'opendesign-account', kind: 'opendesign-account', name: 'Cloud', enabled: true };
+  const atlas = { id: 'atlascloud', kind: 'atlascloud', name: 'Atlas', enabled: true };
+  const mini = { id: 'Mini-A', kind: 'openai-compatible', name: 'Mini', enabled: true, baseUrl: url };
+  const preset = 'deepseek-ai/deepseek-v4.1-flash';
+  for (const [scenario, modelId] of [
+    ['account', 'opendesign:director'], ['compatible', 'byok:Mini-A:gpt-4o'],
+    ['atlas', 'byok:atlascloud:' + preset], ['setup', 'opendesign:director'], ['empty', ''],
+    ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
+  ] as const) {
+    await t.test(scenario, async () => {
+      const canvas = await handle.store.createCanvas(project.id, { activate: true, nodes: [{
+        id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
+        data: { nodeType: 'stage3d', label: 'Stage', status: 'idle' },
+      }] });
+      const sessions = () => runtime.listSessions(project.id, { canvasId: canvas.id });
+      const existing = scenario === 'setup-default'
+        ? await runtime.createSession(project.id, { canvasId: canvas.id, modelId: 'default' }) : undefined;
+      const checkUnchanged = async () => {
+        assert.deepEqual((await sessions()).map(s => s.id), existing ? [existing.id] : []);
+      };
+      const before = sent.length;
+      let signedIn = scenario === 'account' || scenario === 'empty';
+      const compatible = scenario.endsWith('compatible');
+      let configured = !scenario.startsWith('setup');
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.setDefaultTimeout(10000);
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const { origin, pathname } = new URL(request.url());
+        if (origin !== url) return request.abort();
+        const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+        if (pathname === '/api/account/login') signedIn = true;
+        if (pathname.startsWith('/api/account/')) return reply({ account: { signedIn, connectorInstalled: true } });
+        if (pathname === '/api/providers' && request.method() === 'POST') {
+          configured = true;
+          return reply({ provider: { ...(compatible ? mini : atlas), hasApiKey: true } });
+        }
+        if (pathname === '/api/providers') return reply({ providers: [
+          account, { ...atlas, hasApiKey: scenario === 'atlas' }, ...(compatible ? [{ ...mini, enabled: configured }] : []),
+        ] });
+        if (pathname === '/api/models') {
+          const source = signedIn ? account : compatible && configured ? mini : atlas;
+          const id = signedIn ? 'opendesign:director' : compatible && configured ? 'gpt-4o' : preset;
+          return reply({ models: scenario === 'empty' ? [] : [{
+            id, name: id, displayName: id, modality: 'text', providerId: source.id, providerKind: source.kind,
+            available: configured || signedIn, categories: [],
+          }] });
+        }
+        return request.continue();
+      });
+      try {
+        await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+        await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
+        const stage = '[data-testid="stage3d-ai-prompt-input"]';
+        await page.waitForSelector(stage + ':enabled');
+        if (scenario === 'setup') {
+          const composer = '.otv-agent-composer textarea';
+          await page.type(composer, 'draft');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('[data-testid="provider-setup-modal"]');
+          assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'draft');
+          await checkUnchanged();
+          await page.click('[data-testid="provider-setup-modal"] .otv-modal-header button');
+          await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
+        }
+        const poll = () => page.waitForResponse(res => res.url().includes('/jobs/') && res.ok());
+        await page.type(stage, 'Build stage');
+        if (scenario === 'empty' || scenario.startsWith('setup')) await page.keyboard.press('Enter');
+        else await Promise.all([poll(), page.keyboard.press('Enter')]);
+        if (scenario === 'empty') {
+          await page.waitForFunction(() => document.body.innerText.includes('This model is unavailable'));
+          await checkUnchanged();
+          assert.equal(sent.length, before);
+          assert.equal(await page.$eval(stage, el => (el as HTMLInputElement).value), 'Build stage');
+          return;
+        }
+        if (scenario.startsWith('setup')) {
+          const login = '[data-testid="provider-setup-signin-btn"]';
+          await page.waitForSelector(login);
+          await checkUnchanged();
+          assert.equal(sent.length, before);
+          if (scenario === 'setup' || scenario === 'setup-default') {
+            const ready = page.waitForResponse(res => res.url().includes('/models?refresh=true'));
+            await page.click(login);
+            await ready;
+          } else {
+            await page.click('[data-testid="provider-setup-byok-btn"]');
+            await page.waitForSelector('[data-testid="settings-providers-panel"] .otv-sc-list-item');
+            await page.evaluate(name => {
+              const rows = document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item');
+              Array.from(rows).find(row => row.textContent?.includes(name))!.click();
+            }, compatible ? mini.name : atlas.name);
+            const ready = page.waitForResponse(res => configured && res.url().includes('/api/models'));
+            await page.locator('::-p-aria([name="Save"][role="button"])').click();
+            await ready;
+            await page.keyboard.press('Escape');
+          }
+          await checkUnchanged();
+          await Promise.all([poll(), page.locator('[data-testid="provider-setup-continue-btn"]').click()]);
+        }
+        const saved = await sessions();
+        assert.equal(saved.length, 1);
+        assert.equal(saved[0].agentId, 'opentv-native');
+        // Inference is stubbed. A pre-existing default session is reused,
+        // and only a newly created session has a persisted destination yet.
+        if (existing) assert.equal(saved[0].id, existing.id);
+        else assert.equal(saved[0].modelId, modelId);
+        assert.deepEqual(sent.slice(before), [{ sessionId: saved[0].id, canvasId: canvas.id, modelId }]);
+      } finally {
+        await page.close();
+      }
+    });
+  }
+});

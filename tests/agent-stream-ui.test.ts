@@ -37,7 +37,6 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const secondSession = { ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o' };
   const stagePosts: { session: string; canvasId: string; modelId: string }[] = [];
   let stageMode = false;
-  let secondCreated = false;
   let holdSelection: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const sessions = '/api/projects/' + projectId + '/agent/sessions';
   let stream: ServerResponse | undefined;
@@ -88,12 +87,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             case '/api/projects/' + projectId + '/canvases/' + canvas.id: return json({ canvas });
             case '/api/projects/' + projectId + '/canvases/' + second.id: return json({ canvas: second });
             case sessions:
-              if (req.method === 'POST') {
-                if (body.canvasId === second.id) secondCreated = true;
-                return json({ session: body.canvasId === second.id ? secondSession : session });
-              }
+              if (req.method === 'POST') return json({ session });
               reads++;
-              if (req.url?.includes(second.id)) return json({ sessions: secondCreated ? [secondSession] : [] });
+              if (req.url?.includes(second.id)) return json({ sessions: [secondSession] });
               return json({ sessions: [session, otherSession] });
             case sessions + '/' + sessionId: {
               if (req.method === 'PATCH') {
@@ -343,7 +339,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   assert.equal(sent.length, beforeFailure);
   assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), 'Rapid switch');
   // The inline stage must wait for the same selection as the sidebar, even
-  // before the PATCH reaches the server or a session exists for this canvas.
+  // before the PATCH reaches the server. A second canvas has its own selection.
   stageMode = true;
   project.canvases.push(second);
   for (const item of project.canvases) {
@@ -395,7 +391,6 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await page.type(input, 'Different stage');
   await page.keyboard.press('Enter');
   await until(() => stagePosts.length === 3);
-  assert.ok(secondCreated);
   assert.deepEqual(stagePosts.at(-1), { session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId });
   assert.deepEqual(errors, []);
 });

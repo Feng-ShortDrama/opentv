@@ -37,7 +37,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
   const link = httpServer(async (req, res) => {
-    if (req.url === '/api/v1/media/models?include_audio=true') {
+    if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
       authorized &&= req.headers.authorization === 'Bearer fixture-only';
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ models: [] }));

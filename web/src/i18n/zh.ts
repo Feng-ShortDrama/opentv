@@ -1,5 +1,7 @@
 export const zh = {
   agentFeedback: {
+    providerReady: '模型服务已就绪',
+    sendFailed: '发送消息失败',
     chooseModel: '请重新选择模型',
     toolTitles: {
       opentv_write_canvas_file: '写入或覆盖画布脚本',

@@ -28,6 +28,7 @@ import type {
   AgentFollowUpMode,
   AgentPermissionMode,
 } from '@shared/agent-types';
+import { defaultAgentId } from '@shared/agent-selection';
 import { isAgentAssetPath } from '@shared/agent-import';
 import {
   resolveLegacyCanvasId,
@@ -37,7 +38,8 @@ import {
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { canvasKey, hasPendingSelection, saveAgentSelection, resolveAgentSend, useAppStore } from '@/store/useAppStore';
+import { hasPendingSelection, saveAgentSelection, resolveAgentSend } from '@/store/agentSend';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -114,12 +116,9 @@ export const AgentPanel: React.FC = () => {
   );
 
   // Draft agent/model/reasoning before a session exists
-  const rawDefId = userSettings.defaultAgent?.agentId;
-  const defaultAgentId =
-    !rawDefId || rawDefId === 'builtin' || rawDefId === 'native' ? 'opentv-native' : rawDefId;
   const defaultReasoning = userSettings.defaultAgent?.reasoning;
 
-  const rawActiveId = activeSession?.agentId ?? defaultAgentId;
+  const rawActiveId = activeSession?.agentId ?? defaultAgentId(userSettings.defaultAgent?.agentId);
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
   const selection = useAgentTextModels(
@@ -301,19 +300,6 @@ export const AgentPanel: React.FC = () => {
     [isZh],
   );
 
-  const ensureSession = async (targetCanvasId?: string) => {
-    if (!activeProjectId) return null;
-    if (activeSession) return activeSession;
-    return createSession(activeProjectId, {
-      agentId: defaultAgentId,
-      modelId: currentModelId,
-      reasoning: defaultReasoning,
-      mode: currentMode,
-      permissionMode: currentPermissionMode,
-      canvasId: targetCanvasId ?? activeCanvasId ?? undefined,
-    });
-  };
-
   const handleModelPickerSelect = async (next: {
     agentId: string;
     modelId: string;
@@ -337,15 +323,17 @@ export const AgentPanel: React.FC = () => {
     const targetCanvasId = activeCanvasId;
     const key = canvasKey(activeProjectId, targetCanvasId);
     const pending = hasPendingSelection(key);
-    if (!pending && !currentModelId) {
+    if (!pending && activeSession && !currentModelId) {
       const signIn = signedIn === false && activeSession?.modelId?.startsWith('opendesign:');
       pushToast(signIn ? feedback.auth : needsSelection ? feedback.model :
         (isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.'), 'warning');
       return;
     }
-    if (!pending && !selection.canUseModel()) return;
+    if (!pending && activeSession && !selection.canUseModel()) return;
     const target = await resolveAgentSend(
-      activeProjectId, targetCanvasId, activeSession, () => ensureSession(targetCanvasId), currentModelId,
+      activeProjectId, targetCanvasId, activeSession, {
+        content: trimmed, reasoning: currentReasoning, mode: currentMode, permissionMode: currentPermissionMode,
+      }, currentModelId,
     );
     if (!target) return;
     const { session: sess, modelId } = target;
@@ -361,7 +349,7 @@ export const AgentPanel: React.FC = () => {
     const accepted = await startAgentTurn(activeProjectId, sess.id, {
       content: trimmed,
       agentId: sess.agentId,
-      modelId: modelId || currentModelId,
+      modelId,
       reasoning: pending ? sess.reasoning : currentReasoning,
       mode: currentMode,
       permissionMode: currentPermissionMode,

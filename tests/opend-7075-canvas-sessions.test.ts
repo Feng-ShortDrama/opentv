@@ -411,6 +411,11 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       providerKind: 'openai-compatible' as const,
       available: true,
     };
+    // A catalog entry alone does not configure a destination for a new canvas.
+    await handle.providers.upsertProvider({
+      id: 'mock', name: 'Offline', kind: 'openai-compatible', enabled: true,
+      baseUrl: baseUrl + '/mock', defaultTextModel: offlineTextFallback.id,
+    });
     const mockModels = [offlineTextFallback, ...CURATED_MODELS];
     handle.agentRuntime.providers.listModels = (async () =>
       mockModels) as typeof handle.agentRuntime.providers.listModels;

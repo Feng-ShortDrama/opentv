@@ -1,5 +1,7 @@
 export const en = {
   agentFeedback: {
+    providerReady: 'Model provider ready',
+    sendFailed: 'Could not send the message.',
     chooseModel: 'Choose a model',
     toolTitles: {
       opentv_write_canvas_file: 'Write or replace a canvas script',
