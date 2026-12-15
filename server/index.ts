@@ -1073,8 +1073,17 @@ export async function createServer(
 
   app.on('POST', ['/api/projects/:id/canvases/:cid/nodes/:nid/run', '/api/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
-    if (expected && expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
-      return c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
     }
     await next();
   });

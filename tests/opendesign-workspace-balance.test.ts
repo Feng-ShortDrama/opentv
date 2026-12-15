@@ -1027,6 +1027,43 @@ printf '%s' "$TEST_SUMMARY"
   assert.equal((await providers.getAccountStatus()).userId, 'rotated-user');
 });
 
+test('OPEND-7175: account scope guards return account_changed when credentials rotate during status refresh', async (t) => {
+  const { home, providers, state, signInAs } = await createWorkspaceFixture(t);
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { url } = await studio.listen(0, '127.0.0.1');
+
+  for (const action of ['run', 'nodes/stale/run']) {
+    await signInAs('amy');
+    const status = await providers.getAccountStatus(true);
+    assert.ok(status.accountScope);
+    clearOpenDesignCaches();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.beforeWorkspaces = async () => {
+      state.beforeWorkspaces = undefined;
+      started.resolve();
+      await release.promise;
+    };
+    const pending = fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
+      method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
+    });
+    await started.promise;
+    await signInAs('bob', false);
+    release.resolve();
+    const response = await pending;
+    assert.equal(response.status, 409, action);
+    assert.deepEqual(await response.json(), {
+      code: 'account_changed',
+      error: 'OpenDesign account changed. Check the account before running again.',
+    });
+  }
+});
+
 test('OPEND-7175: returning to home synchronizes the account, plan and balance without reloading', async (t) => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
