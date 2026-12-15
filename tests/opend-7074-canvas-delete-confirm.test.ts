@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
@@ -254,6 +254,18 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       await page.click('.react-flow__node');
       await page.waitForSelector('.react-flow__node.selected', { timeout: 5_000 });
 
+      const waitDialogClosed = async (targetPage: Page = page) => {
+        await targetPage.waitForFunction(
+          () =>
+            !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]') &&
+            !document.querySelector('.otv-confirm-backdrop'),
+          { timeout: 5_000 },
+        );
+        await targetPage.evaluate(
+          () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+        );
+      };
+
       const openSwitcher = async () => {
         await page.click('[data-testid="canvas-switcher-btn"]');
         await page.waitForSelector('[data-testid="canvas-switcher-popover"]', { timeout: 5_000 });
@@ -325,10 +337,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       assert.equal(dialogState.text.includes(c2Empty.id), false, 'Must not expose raw canvas ID in dialog copy');
 
       await page.click('[data-testid="delete-canvas-confirm-dialog-cancel"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
-        { timeout: 5_000 },
-      );
+      await waitDialogClosed();
       const focusAfterCancel = await page.evaluate(
         () => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') ?? null,
       );
@@ -348,10 +357,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       assert.ok(dupNodesText.includes('第 3 个标签页'));
       assert.ok(dupNodesText.includes('项目资产库中已生成的素材文件会保留'));
       await page.click('[data-testid="delete-canvas-confirm-dialog-close"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
-        { timeout: 5_000 },
-      );
+      await waitDialogClosed();
       assert.equal(deleteRequests.length, 0);
 
       // 4. Escape dismissal on active non-empty canvas -> 0 DELETE requests
@@ -365,10 +371,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       assert.ok(activeText.includes('2 个节点'));
       assert.ok(activeText.includes('自动切换至其他画布'));
       await page.keyboard.press('Escape');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
-        { timeout: 5_000 },
-      );
+      await waitDialogClosed();
       assert.equal(deleteRequests.length, 0);
 
       // 5. Backdrop click dismissal -> 0 DELETE requests
@@ -376,10 +379,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       await page.click(`[data-testid="delete-canvas-btn-${c3Empty.id}"]`);
       await page.waitForSelector('[data-testid="delete-canvas-confirm-dialog"]', { timeout: 5_000 });
       await page.mouse.click(16, 16);
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="delete-canvas-confirm-dialog"]'),
-        { timeout: 5_000 },
-      );
+      await waitDialogClosed();
       assert.equal(deleteRequests.length, 0);
       assert.equal(await page.evaluate(() => document.querySelectorAll('.otv-canvas-tab').length), 4);
       assert.equal(await page.evaluate(() => document.querySelectorAll('.react-flow__node.selected').length), 1);
@@ -506,6 +506,14 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         { timeout: 10_000 },
       );
 
+      // Select a node on the active canvas so we can verify in-flight Delete/Backspace does not mutate it
+      await enPage.waitForSelector('.react-flow__node', { timeout: 10_000 });
+      await enPage.click('.react-flow__node');
+      await enPage.waitForSelector('.react-flow__node.selected', { timeout: 5_000 });
+      const nodeCountBeforeDelete = await enPage.evaluate(
+        () => document.querySelectorAll('.react-flow__node').length,
+      );
+
       interceptMode = 'fail500';
       const countBeforeFail = deleteRequests.length;
       await enPage.click('[data-testid="canvas-switcher-btn"]');
@@ -569,10 +577,17 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
       assert.equal(inFlightState.confirmText, 'Deleting…');
 
       await enPage.keyboard.press('Escape');
+      await enPage.keyboard.press('Delete');
+      await enPage.keyboard.press('Backspace');
       await enPage.mouse.click(16, 16);
       assert.ok(
         await enPage.$('[data-testid="delete-canvas-confirm-dialog"]'),
         'Dialog must stay open when Esc/backdrop triggered mid-flight',
+      );
+      assert.equal(
+        await enPage.evaluate(() => document.querySelectorAll('.react-flow__node').length),
+        nodeCountBeforeDelete,
+        'Canvas shortcuts (Delete/Backspace) must stay blocked while delete is in flight',
       );
 
       // Release in-flight DELETE and verify exactly 1 request completed cleanly

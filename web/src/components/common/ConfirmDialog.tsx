@@ -67,14 +67,22 @@ export function ConfirmDialog({
     };
   }, [open]);
 
-  // Guard against dismissing an in-flight destructive action via Escape even if
-  // disabling the focused control moves focus back to the document.
+  // Guard against dismissing or mutating the canvas behind the modal when
+  // disabling the focused control moves focus back to document.body.
   useEffect(() => {
     if (!open || !loading) return;
     const guard = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        return;
+      }
+      const target = e.target as Node | null;
+      if (!popupRef.current || !target || !popupRef.current.contains(target)) {
+        if (e.key !== 'Tab') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }
     };
     window.addEventListener('keydown', guard, true);
