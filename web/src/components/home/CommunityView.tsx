@@ -195,6 +195,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const projectsLoaded = useAppStore(s => s.projectsLoaded);
   const templates = useAppStore((s) => s.templates);
   const refreshTemplates = useAppStore((s) => s.refreshTemplates);
   const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
@@ -242,7 +243,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       const created = await createProjectFromTemplate(tpl.id, tpl.name);
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid), { state: { remixedTemplateId: tpl.id } });
       pushToast(
         locale === 'zh-CN' ? `已复用模板「${tpl.name}」并创建本地项目` : `Created project from template "${tpl.name}"`,
         'success',
@@ -396,6 +397,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                   type="button"
                   variant="primary"
                   size="lg"
+                  disabled={!projectsLoaded || openingId !== null}
                   loading={openingId === tpl.id}
                   icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                   onClick={() => void handleRemixServerTemplate(tpl)}
@@ -448,6 +450,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                   type="button"
                   variant="primary"
                   size="lg"
+                  disabled={!projectsLoaded || openingId !== null}
                   loading={openingId === tpl.id}
                   icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                   onClick={() => void handleOpenTemplate(tpl)}

@@ -179,7 +179,7 @@ async function main() {
     // Featured Templates Remix -> opens real multi-node template project
     await page.click('[data-testid="nav-featured"]');
     await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
-    const remixBtn = await page.waitForSelector('[data-testid^="remix-template-"]', {
+    const remixBtn = await page.waitForSelector('[data-testid="remix-template-tpl-comic-changan-16x9"]:enabled', {
       timeout: 10_000,
     });
     await remixBtn.click();
@@ -188,6 +188,19 @@ async function main() {
       () => document.querySelectorAll('.react-flow__node').length,
     );
     assert.ok(tplNodesCount >= 4, `Expected >=4 template nodes on canvas, got ${tplNodesCount}`);
+
+    // Pick a specific remapped shot without starting a generation job.
+    await page.click('[data-testid="quick-edit-video"]');
+    await page.waitForSelector('[data-testid^="quick-target-"]');
+    const shotOptions = await page.$$('[data-testid^="quick-target-"]');
+    assert.equal(shotOptions.length, 2);
+    const shotId = await shotOptions[1].evaluate(el => el.dataset.testid.slice('quick-target-'.length));
+    await shotOptions[1].click();
+    await page.waitForSelector(`.react-flow__node.selected[data-id="${shotId}"]`);
+    await page.waitForSelector('.otv-param-dock-wrap textarea');
+    await page.click('[data-testid="dismiss-quick-edit"]');
+    await page.waitForSelector('[data-testid="template-quick-edit"]', { hidden: true });
+    assert.ok(await page.$('.otv-param-dock-wrap textarea'), 'Dismissal keeps the current editor open');
 
     // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
     await page.click('[data-testid="add-canvas-btn"]');

@@ -361,7 +361,10 @@ export const AllToolsDrawer: React.FC = () => {
                       onClick={async () => {
                         const created = await createCanvasFromTemplate(tpl.id, tpl.name);
                         if (created && activeProjectId) {
-                          void navigate(buildWorkspacePath(activeProjectId, viewMode, created.id));
+                          if (tpl.id === 'tpl-comic-changan-16x9' && viewMode === 'canvas') setActiveDrawer(null);
+                          void navigate(buildWorkspacePath(activeProjectId, viewMode, created.id), {
+                            state: { remixedTemplateId: tpl.id },
+                          });
                         }
                       }}
                     >
