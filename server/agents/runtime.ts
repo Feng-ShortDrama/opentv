@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDocument } from 'yaml';
 import type {
   AgentApproval,
   AgentChoiceCardResponse,
@@ -60,6 +61,7 @@ import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { LinkError } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -655,7 +657,7 @@ export async function readSwitchedAgentModel(
   home = process.env.HOME || process.env.USERPROFILE || homedir(),
 ): Promise<string | undefined> {
   const id = agentId === 'agy' ? 'antigravity' : agentId;
-  if (id !== 'codex' && id !== 'claude' && id !== 'antigravity') return;
+  if (id !== 'codex' && id !== 'claude' && id !== 'antigravity' && id !== 'hermes') return;
   const model = await readCommittedModel(home, id);
   if (model && id === 'antigravity') {
     try {
@@ -666,6 +668,44 @@ export async function readSwitchedAgentModel(
     }
   }
   return model;
+}
+
+async function writeDshModelPatch(args: string[], projectDir: string, patch: string, modelId: string) {
+  const [provider, ...rest] = modelId.split('/');
+  const config = rest.length ? { provider, model: rest.join('/') } : { model: modelId };
+  const flag = args.indexOf('--patch');
+  try {
+    // A configured Cordis overlay can also contain plugin registrations.
+    // Preserve its operations and never modify the user's original file.
+    const source = flag < 0 ? '[]' : await readFile(path.resolve(projectDir, args[flag + 1]), 'utf8');
+    const document = parseDocument(source, { logLevel: 'silent' });
+    if (document.errors.length) throw new Error();
+    const entries: unknown = document.toJS();
+    if (!Array.isArray(entries)) throw new Error();
+    const id = 'agent-default-model';
+    const existing = entries.findLast(entry => entry?.id === id);
+    if (existing) existing.config = { ...existing.config, ...config };
+    else entries.push({ id, config });
+    await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
+  } catch {
+    // YAML diagnostics can include configuration values and absolute paths.
+    throw new Error('无法生成 DSH 模型配置，请检查 OPENTV_DSH_PATCH 和临时目录。');
+  }
+  if (flag < 0) args.splice(-1, 0, '--patch', patch);
+  else args[flag + 1] = patch;
+}
+
+function cliFailureSummary(agentId: string, diagnostic: string): string {
+  if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
+    return 'DeepSeek Harness 缺少凭据。请在启动 OpenTV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenTV 后重试。';
+  }
+  if (agentId === 'hermes' && /--toolsets/i.test(diagnostic)) {
+    return '请在 Hermes 的 config.yaml 中配置并启用 mcp_servers.opentv 后重试。';
+  }
+  if (agentId === 'hermes') {
+    return 'Hermes 执行失败。请在终端运行 hermes setup 检查模型和登录配置，再用 hermes -z "hello" 验证。';
+  }
+  return '本地 Agent 执行失败。请在终端检查 CLI 版本、登录状态和模型配置后重试。';
 }
 
 export function buildLocalCliInvocation(options: {
@@ -813,11 +853,12 @@ export function buildLocalCliInvocation(options: {
     const dshModel =
       requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
         ? requestedModel
-        : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+        : undefined;
     return {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
+        env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -1077,7 +1118,7 @@ export class AgentRuntime {
       canvasId: input.canvasId,
       title: input.title || '新导演对话',
       agentId,
-      modelId: input.modelId || DEFAULT_MODEL_BY_MODALITY.text,
+      modelId: input.modelId || (agentId === NATIVE_AGENT_ID ? DEFAULT_MODEL_BY_MODALITY.text : 'default'),
       reasoning: input.reasoning,
       mode: input.mode || 'auto',
       permissionMode: input.permissionMode || 'auto',
@@ -2229,13 +2270,21 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
     const conversation: ChatMessage[] = [{ role: 'system', content: systemPrompt }, ...recentHistory];
     let finalAssistantText = '';
-    const msgId = `msg-native-${randomUUID().slice(0, 8)}`;
+    let msgId = `msg-native-${randomUUID().slice(0, 8)}`;
 
     for (let step = 0; step < 8; step++) {
       abortSignal.throwIfAborted();
       await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
 
       const response = await this.providers.generateText({
+        stream: true,
+        onDelta: (delta) => {
+          emitEvent({
+            type: 'agent:delta', projectId: session.projectId, canvasId: session.canvasId,
+            sessionId: session.id, payload: { messageId: msgId, delta },
+          });
+          void callbacks.onMessageDelta(msgId, delta);
+        },
         model: modelId,
         messages: conversation,
         tools: NATIVE_AGENT_TOOLS,
@@ -2244,6 +2293,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         signal: abortSignal,
       });
 
+      modelId = response.modelId;
+      session.modelId = modelId;
       if (response.usage) {
         await callbacks.onUsageUpdate({
           inputTokens: response.usage.promptTokens,
@@ -2254,8 +2305,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
       if (response.toolCalls && response.toolCalls.length > 0) {
         if (response.content?.trim()) {
-          const commentaryId = `msg-commentary-${randomUUID().slice(0, 6)}`;
-          await callbacks.onMessageComplete(commentaryId, response.content.trim(), 'commentary');
+          await callbacks.onMessageComplete(msgId, response.content.trim(), 'commentary');
+          msgId = `msg-native-${randomUUID().slice(0, 8)}`;
         }
 
         conversation.push({
@@ -2449,84 +2500,119 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       return;
     }
 
-    if (canonicalAgentId === 'dsh') {
-      const fullPrompt = instructions ? `${instructions}\n\n${effectivePrompt}` : effectivePrompt;
-      const dshArgs = buildDshHeadlessArgs({
-        prompt: fullPrompt,
-        model: effectiveNonDefaultModel,
-        mode: session.mode,
+    // Hermes' one-shot interface works without an ACP server. DSH reads the
+    // selected model from a Cordis patch, not the prompt's context header.
+    if (canonicalAgentId === 'hermes' || canonicalAgentId === 'dsh') {
+      const switchedModel = await readSwitchedAgentModel(canonicalAgentId);
+      const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
+      if (switchedModel) {
+        session.modelId = switchedModel;
+      } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
+          !agentInfo.models.includes(effectiveNonDefaultModel)) {
+        throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
+      }
+      // Neither one-shot CLI resumes a thread. effectivePrompt already contains the current request.
+      const history = summarizeConversationDigest(session.messages.slice(0, -1));
+      const { args, env } = buildLocalCliInvocation({
+        agentId: canonicalAgentId, mode: session.mode, modelId: effectiveNonDefaultModel,
+        switchedModel, agentInfo, projectRootDir: projectDir,
+        instructions: history ? `${instructions}\n\nPrevious conversation:\n${history}` : instructions,
+        latestUserMsg: effectivePrompt, mcpUrl: effectiveMcpUrl,
       });
-      await callbacks.onStatus('connecting', 'DeepSeek Harness');
-      const msgId = randomUUID();
-      let fullText = '';
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(bin, dshArgs, {
-          cwd: projectDir,
-          env: {
-            ...process.env,
-            ...(effectiveMcpUrl ? { OPENTV_MCP_URL: effectiveMcpUrl } : {}),
-          },
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-        });
-        let buf = '';
-        let stderr = '';
-        let lastErr = '';
-        let settled = false;
-        const onAbort = () => {
+      await callbacks.onStatus('connecting', agentInfo?.label ?? canonicalAgentId);
+      let patchDir: string | undefined;
+      try {
+        if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
+          patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
+          const patch = path.join(patchDir, 'model.patch.yml');
+          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel);
+        }
+        abortSignal.throwIfAborted();
+        const msgId = randomUUID();
+        let fullText = '';
+        await new Promise<void>((resolve, reject) => {
+          const failure = (diagnostic: string) => new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          let child;
           try {
-            child.kill('SIGTERM');
-          } catch {
-            // ignore
-          }
-          if (!settled) {
-            settled = true;
-            reject(new Error('Agent conversation stopped'));
-          }
-        };
-        abortSignal.addEventListener('abort', onAbort, { once: true });
-        const handleLine = (line: string) => {
-          const parsed = parseDshOutputLine(line);
-          if (parsed.kind === 'delta' && parsed.text) {
-            fullText += parsed.text;
-            void callbacks.onStatus('streaming');
-            void callbacks.onMessageDelta(msgId, parsed.text);
-          } else if (parsed.kind === 'error' && parsed.text) {
-            lastErr = parsed.text;
-          }
-        };
-        child.stdout.setEncoding('utf8');
-        child.stdout.on('data', (chunk: string) => {
-          buf += chunk;
-          const lines = buf.split(/\r?\n/);
-          buf = lines.pop() ?? '';
-          for (const line of lines) handleLine(line);
-        });
-        child.stderr.setEncoding('utf8');
-        child.stderr.on('data', (chunk: string) => {
-          stderr = (stderr + chunk).slice(-8000);
-        });
-        child.once('error', (err) => {
-          abortSignal.removeEventListener('abort', onAbort);
-          if (!settled) {
-            settled = true;
-            reject(err);
-          }
-        });
-        child.once('close', (code) => {
-          abortSignal.removeEventListener('abort', onAbort);
-          if (buf.trim()) handleLine(buf);
-          if (settled) return;
-          settled = true;
-          if (code && code !== 0 && !fullText.trim()) {
-            reject(new Error(lastErr || stderr.trim() || `dsh exited with code ${code}`));
+            child = spawn(bin, args, {
+              cwd: projectDir,
+              env,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+          } catch (error) {
+            reject(failure(error instanceof Error ? error.message : ''));
             return;
           }
-          void Promise.resolve(
-            fullText.trim() ? callbacks.onMessageComplete(msgId, fullText.trim(), 'final_answer') : undefined,
-          ).then(() => resolve(), reject);
+          let buf = '';
+          let stderr = '';
+          let lastErr = '';
+          let missingCredential = false;
+          let settled = false;
+          const onAbort = () => {
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            if (!settled) {
+              settled = true;
+              reject(new Error('Agent conversation stopped'));
+            }
+          };
+          abortSignal.addEventListener('abort', onAbort, { once: true });
+          const handleLine = (line: string) => {
+            if (canonicalAgentId === 'hermes') {
+              fullText += line + '\n';
+              return;
+            }
+            const parsed = parseDshOutputLine(line);
+            if (parsed.kind === 'delta' && parsed.text) {
+              fullText += parsed.text;
+              void callbacks.onStatus('streaming');
+              void callbacks.onMessageDelta(msgId, parsed.text);
+            } else if (parsed.kind === 'error' && parsed.text) {
+              lastErr = parsed.text;
+              missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(lastErr);
+            }
+          };
+          child.stdout.setEncoding('utf8');
+          child.stdout.on('data', (chunk: string) => {
+            buf += chunk;
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() ?? '';
+            for (const line of lines) handleLine(line);
+          });
+          child.stderr.setEncoding('utf8');
+          child.stderr.on('data', (chunk: string) => {
+            const diagnostic = stderr + chunk;
+            missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic);
+            stderr = diagnostic.slice(-8000);
+          });
+          child.once('error', (err) => {
+            abortSignal.removeEventListener('abort', onAbort);
+            if (!settled) {
+              settled = true;
+              reject(failure(err.message));
+            }
+          });
+          child.once('close', (code) => {
+            abortSignal.removeEventListener('abort', onAbort);
+            if (buf.trim()) handleLine(buf);
+            if (settled) return;
+            settled = true;
+            if (code !== 0 || (lastErr && !fullText.trim())) {
+              reject(failure(missingCredential ? 'MISSING_CREDENTIAL' : `${lastErr}\n${stderr}`));
+              return;
+            }
+            void Promise.resolve(
+              fullText.trim() ? callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
+            ).then(() => resolve(), reject);
+          });
         });
-      });
+      } finally {
+        if (patchDir) await rm(patchDir, { recursive: true, force: true });
+      }
       return;
     }
 
@@ -2972,7 +3058,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             content: cleanText,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
             agentId: session.agentId,
-            modelId: chosenModel,
+            modelId: session.modelId,
             status: 'streaming',
             streaming: true,
             phase: phase ?? existing?.phase,
@@ -2990,15 +3076,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           content: extracted ? extracted.text : text,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
           agentId: session.agentId,
-          modelId: chosenModel,
+          modelId: session.modelId,
           status: 'completed',
           streaming: false,
           phase: phase ?? existing?.phase ?? 'final_answer',
           choiceCardStreaming: false,
           ...(extracted?.choiceCard ? { choiceCard: extracted.choiceCard } : {}),
         };
-        lastAssistantMessage = msg;
         await upsertMessage(msg, true);
+        lastAssistantMessage = session.messages.find(m => m.id === id);
       },
       onToolStarted: async (ev) => {
         await upsertMessage(
@@ -3119,7 +3205,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           content: '已完成执行。',
           createdAt: new Date().toISOString(),
           agentId: session.agentId,
-          modelId: chosenModel,
+          modelId: session.modelId,
           status: 'completed',
           phase: 'final_answer',
         };
@@ -3148,6 +3234,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
+      emitEvent({
+        type: 'agent:done', projectId, sessionId, canvasId: session.canvasId,
+        payload: { messageId: lastAssistantMessage.id, message: lastAssistantMessage },
+      });
     } catch (error) {
       const activeRun = this.activeRuns.get(sessionId);
       if (activeRun?.stopped || abortController.signal.aborted) {
@@ -3165,8 +3255,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         m.status === 'streaming' ? { ...m, status: 'completed', streaming: false } : m,
       );
       session.updatedAt = new Date().toISOString();
+      const billing = error instanceof LinkError ? error.billing : undefined;
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
+      emitEvent({
+        type: 'agent:error',
+        projectId,
+        sessionId,
+        canvasId: session.canvasId,
+        payload: { error: message, ...(billing ? { billing } : {}) },
+      });
+      // startTurn observes the promise without blocking. sendMessage must still reject.
+      throw error;
     } finally {
       this.activeRuns.delete(sessionId);
       if (session.state === 'idle' && session.queuedMessages?.length) {

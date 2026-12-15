@@ -7,7 +7,9 @@ import './styles/global.css';
 import { App } from './App';
 import { initializeStore } from './store/useAppStore';
 import { localPreferences } from './store/preferences';
+import { installVitePreloadErrorHandler } from './utils/lazyWithRetry';
 
+installVitePreloadErrorHandler();
 initializeStore(localPreferences());
 
 createRoot(document.getElementById('root')!).render(

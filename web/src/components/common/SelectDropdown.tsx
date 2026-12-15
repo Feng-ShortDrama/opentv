@@ -16,11 +16,12 @@ export interface SelectDropdownOption {
   value: string;
   label: string;
   shortLabel?: string;
+  provider?: string;
   disabled?: boolean;
 }
 
 export interface SelectDropdownProps {
-  searchableModel?: boolean;
+  searchableModel?: { defaultId: string; historyKey: string };
   onOpen?: () => void;
   value: string;
   options: ReadonlyArray<SelectDropdownOption>;
@@ -77,7 +78,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
     </Button>
   );
 
-  if (props.searchableModel) return <ModelPicker {...props} trigger={trigger} />;
+  if (props.searchableModel) return <ModelPicker key={props.searchableModel.historyKey} {...props} {...props.searchableModel} trigger={trigger} />;
 
   return (
     <Dropdown onOpenChange={open => { if (open) props.onOpen?.(); }}>

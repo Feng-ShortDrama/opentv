@@ -388,9 +388,9 @@ export const api = {
     });
   },
 
-  async listAssets(projectId?: string): Promise<AssetItem[]> {
+  async listAssets(projectId?: string, kind?: AssetItem['kind']): Promise<AssetItem[]> {
     const url = projectId ? `/projects/${encodeURIComponent(projectId)}/assets` : '/assets';
-    const data = await request<unknown>(url);
+    const data = await request<unknown>(kind ? `${url}?kind=${kind}` : url);
     return unwrap<AssetItem[]>(data, 'assets');
   },
 
@@ -637,6 +637,14 @@ export const api = {
     const data = await request<unknown>('/account/logout', {
       method: 'POST',
       body: JSON.stringify({}),
+    });
+    return unwrap<AccountStatus>(data, 'account');
+  },
+
+  async selectAccountWorkspace(workspaceId: string): Promise<AccountStatus> {
+    const data = await request<unknown>('/account/workspace', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId }),
     });
     return unwrap<AccountStatus>(data, 'account');
   },
