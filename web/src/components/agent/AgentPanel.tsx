@@ -384,7 +384,7 @@ export const AgentPanel: React.FC = () => {
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || !activeProjectId || sending) return;
+    if (!text || !activeProjectId || !canvas || sending) return;
     if (!selectedModelId) return pushToast(noModels, 'warning');
     if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
       pushToast(nativeModelCheck.reason, 'warning');
@@ -393,6 +393,11 @@ export const AgentPanel: React.FC = () => {
     const prevInput = input;
     const currentMentions = mentions;
     const currentAttachments = attachments;
+    const restoreDraft = () => {
+      if (!overrideText) setInput(prevInput);
+      setMentions(currentMentions);
+      setAttachments(currentAttachments);
+    };
     setSending(true);
     try {
       let sid = activeSession?.id;
@@ -407,7 +412,8 @@ export const AgentPanel: React.FC = () => {
       if (!overrideText) setInput('');
       setMentions([]);
       setAttachments([]);
-      await sendAgentMessage(activeProjectId, sid, {
+      const sent = await sendAgentMessage(activeProjectId, sid, {
+        canvasId: canvas.id,
         content: text,
         agentId: selectedAgentId,
         modelId: selectedModelId,
@@ -416,10 +422,9 @@ export const AgentPanel: React.FC = () => {
         attachments: currentAttachments,
         selectedNodeIds,
       });
+      if (!sent) restoreDraft();
     } catch {
-      if (!overrideText) setInput(prevInput);
-      setMentions(currentMentions);
-      setAttachments(currentAttachments);
+      restoreDraft();
     } finally {
       setSending(false);
     }

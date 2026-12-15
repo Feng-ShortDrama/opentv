@@ -21,6 +21,7 @@ import type {
   LocalAgentInfo,
   MentionItem,
   NodeType,
+  ProjectMetadata,
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
@@ -37,6 +38,7 @@ import {
 } from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import { discoverLocalAgents, resolveCliBinary, resolveDiscoveredAgentBinary } from './discovery.ts';
+import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
@@ -62,12 +64,15 @@ export interface AgentRuntimeDeps {
   mcpUrl?: string;
 }
 
+export class StaleAgentSelectionError extends Error {}
+
 export interface SendAgentMessageInput {
   content: string;
   canvasId?: string;
   agentId?: string;
   modelId?: string;
   mode?: AgentExecutionMode;
+  selectedNodeIds?: string[];
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   mcpUrl?: string;
@@ -75,6 +80,7 @@ export interface SendAgentMessageInput {
 }
 
 interface ResolvedMentions {
+  project: ProjectMetadata;
   contextLines: string[];
   textModelOverride?: string;
   preferredMediaModels: string[];
@@ -856,13 +862,14 @@ export class AgentRuntime {
     content: string,
     explicitMentions: MentionItem[] = [],
     attachments: AssetRef[] = [],
+    snapshot?: CanvasDocument,
   ): Promise<ResolvedMentions> {
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
     let textModelOverride: string | undefined;
 
     const project = await this.projectStore.getProject(projectId);
-    const canvas = await this.projectStore.getCanvas(projectId, canvasId).catch(() => null);
+    const canvas = snapshot ?? await this.projectStore.getCanvas(projectId, canvasId).catch(() => null);
     const assets = await this.projectStore.listProjectAssets(projectId).catch(() => []);
     const models = await this.providers.listModels().catch(() => []);
 
@@ -937,7 +944,7 @@ export class AgentRuntime {
       );
     }
 
-    return { contextLines, textModelOverride, preferredMediaModels };
+    return { project, contextLines, textModelOverride, preferredMediaModels };
   }
 
   async sendMessage(
@@ -956,14 +963,34 @@ export class AgentRuntime {
       });
     }
 
+    const lastUser = session.messages.at(-2);
+    const previousAgent = session.agentId;
+    const previousCanvas = session.canvasId;
     session.agentId = normalizeAgentId(input.agentId || session.agentId);
     if (input.modelId) session.modelId = input.modelId;
     if (input.mode) session.mode = input.mode;
     if (input.canvasId) session.canvasId = input.canvasId;
 
+    // Keep the selection, @node references and graph on one snapshot. Do not store a
+    // stale request as conversation history if the user has deleted its target.
+    const { agentId } = session;
+    const native = agentId === NATIVE_AGENT_ID;
+    const useStdin = agentId === 'codex' || agentId === 'agy';
+    const canvas = native || useStdin
+      ? await this.projectStore.getCanvas(projectId, session.canvasId)
+      : undefined;
+    if (canvas && input.selectedNodeIds?.length) {
+      const ids = new Set(canvas.nodes.map(n => n.id));
+      if (input.selectedNodeIds.some(id => !ids.has(id))) {
+        throw new StaleAgentSelectionError('Selection changed. Refresh the canvas and reselect the target nodes.');
+      }
+    }
+
     const userMsg: AgentMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
       role: 'user',
+      agentId: session.agentId,
+      canvasId: session.canvasId,
       content: input.content,
       createdAt: new Date().toISOString(),
       mentions: input.mentions,
@@ -994,15 +1021,34 @@ export class AgentRuntime {
         input.content,
         input.mentions,
         input.attachments,
+        canvas,
       );
 
-      if (session.agentId === NATIVE_AGENT_ID) {
-        await this.runNativeTurn(session, assistantMsg, resolved, input.signal);
+      // Keep previous messages out of process arguments on argv-only hosts.
+      const turn = canvas && buildTurnContext({
+        project: resolved.project,
+        canvas,
+        mode: session.mode,
+        selectedNodeIds: input.selectedNodeIds,
+        previousMessages: useStdin ? session.messages.slice(-16, -2).filter(msg => {
+          // Only the last legacy turn has a known origin from the saved session.
+          const last = msg === lastUser;
+          return msg.role === 'user'
+            && (msg.agentId ?? (last ? previousAgent : undefined)) === agentId
+            && (msg.canvasId ?? (last ? previousCanvas : undefined)) === canvas.id;
+        }) : undefined,
+        references: resolved.contextLines,
+        query: userMsg.content,
+      });
+
+      if (native && turn) {
+        await this.runNativeTurn(session, assistantMsg, turn, resolved.textModelOverride, input.signal);
       } else {
         await this.runLocalCliTurn(
           session,
           assistantMsg,
           resolved,
+          turn,
           input.mcpUrl ?? this.defaultMcpUrl,
           input.signal,
         );
@@ -1565,35 +1611,27 @@ export class AgentRuntime {
   private async runNativeTurn(
     session: AgentSession,
     assistantMsg: AgentMessage,
-    resolved: ResolvedMentions,
+    turn: string,
+    textModelOverride?: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const project = await this.projectStore.getProject(session.projectId);
-    const canvas = await this.projectStore.getCanvas(session.projectId, session.canvasId);
-    let targetModel = resolved.textModelOverride || session.modelId;
+    let targetModel = textModelOverride || session.modelId;
 
     const systemPrompt = [
       'You are OpenTV Studio Agent, an AI film/short-drama/motion-comic director and workflow architect.',
-      `Active Project: "${project.name}" (id=${project.id}, kind=${project.kind}, aspectRatio=${project.aspectRatio}, rootDir=${project.rootDir}).`,
-      `Active Canvas: "${canvas.name}" (id=${canvas.id}, nodes=${canvas.nodes.length}, edges=${canvas.edges.length}).`,
-      `Execution Mode: ${session.mode}.`,
-      'Default low-cost high-efficiency models: Text=`deepseek-ai/deepseek-v4.1-flash`, Image=`google/nano-banana-3/text-to-image` (or `openai/gpt-image-2.5-flare/text-to-image`), Video=`minimax/h3-developer/image-to-video` ($0.015/s) or `alibaba/happywan/image-to-video`, Audio=`google/gemini-2.5-flash-tts`.',
-      resolved.preferredMediaModels.length
-        ? `User @mentioned media models (prefer using these): ${resolved.preferredMediaModels.join(', ')}`
-        : '',
-      resolved.contextLines.length ? `Referenced Context:\n${resolved.contextLines.join('\n')}` : '',
+      TURN_GUIDANCE,
+      'Use list_models to check available models and prices when needed.',
       'When asked to create or modify workflows, call the provided canvas tools (`batch_build_workflow`, `add_node`, `connect_nodes`, `run_node`, `run_workflow`, `stitch_video`, etc.) directly, then report concise results in the user language.',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    ].join('\n\n');
 
     const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-    const recent = session.messages.slice(-16, -1);
-    for (const msg of recent) {
+    // Keep native roles intact. Replace only the current user message on the wire.
+    for (const msg of session.messages.slice(-16, -2)) {
       if (msg.role === 'user' || msg.role === 'assistant') {
         history.push({ role: msg.role, content: msg.content });
       }
     }
+    history.push({ role: 'user', content: turn });
 
     const maxSteps = 10;
     for (let step = 0; step < maxSteps; step++) {
@@ -1620,7 +1658,7 @@ export class AgentRuntime {
       // Keep subsequent tool steps on the model that actually served this turn.
       targetModel = llmRes.modelId;
       assistantMsg.modelId = targetModel;
-      if (!resolved.textModelOverride) session.modelId = targetModel;
+      if (!textModelOverride) session.modelId = targetModel;
 
       if (!stepText && llmRes.content) {
         assistantMsg.content += llmRes.content;
@@ -1701,10 +1739,11 @@ export class AgentRuntime {
     session: AgentSession,
     assistantMsg: AgentMessage,
     resolved: ResolvedMentions,
+    turn: string | undefined,
     mcpUrl: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const project = await this.projectStore.getProject(session.projectId);
+    const { project } = resolved;
     const agents = await discoverLocalAgents({ refresh: false });
     const agentInfo = agents.find((a) => a.id === session.agentId);
     const bin =
@@ -1715,17 +1754,17 @@ export class AgentRuntime {
       throw new Error(`Local CLI agent "${session.agentId}" is not installed on this machine.`);
     }
 
-    const latestUserMsg = session.messages[session.messages.length - 2]?.content ?? '';
+    const latestUserMsg = turn ?? session.messages[session.messages.length - 2]?.content ?? '';
     const instructions = [
-      `You are operating inside OpenTV project "${project.name}" (id=${project.id}, rootDir=${project.rootDir}, activeCanvasId=${session.canvasId ?? project.activeCanvasId}).`,
+      turn ? TURN_GUIDANCE : `You are operating inside OpenTV project "${project.name}" (id=${project.id}, rootDir=${project.rootDir}, activeCanvasId=${session.canvasId ?? project.activeCanvasId}).`,
       `Project files: project.json, canvases/*.canvas.json, assets/{characters,images,videos,audio,scripts}/*, sessions/*.json.`,
       session.mode === 'plan'
         ? 'Plan only. Do not modify files or call mutating tools.'
         : `OpenTV MCP Server URL: ${mcpUrl} (you can inspect or mutate canvases, run nodes, and stitch video via OpenTV MCP tools or directly edit the project files cleanly).`,
-      resolved.preferredMediaModels.length
+      !turn && resolved.preferredMediaModels.length
         ? `Preferred @mentioned models: ${resolved.preferredMediaModels.join(', ')}`
         : '',
-      resolved.contextLines.length ? `Context:\n${resolved.contextLines.join('\n')}` : '',
+      !turn && resolved.contextLines.length ? `Context:\n${resolved.contextLines.join('\n')}` : '',
     ]
       .filter(Boolean)
       .join('\n');

@@ -358,12 +358,12 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async saveCanvas(projectId: string, canvas: CanvasDocument): Promise<CanvasDocument> {
+  async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
-        body: JSON.stringify(canvas),
+        body: JSON.stringify({ ...canvas, clientSaveId }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');

@@ -32,7 +32,7 @@ import {
   discoverLocalAgents,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
+import { AgentRuntime, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -286,6 +286,9 @@ export async function createServer(
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof StaleAgentSelectionError) {
+      return c.json({ error: err.message, code: 'stale_agent_selection' }, 409);
     }
     if (err instanceof CanvasRevisionConflictError) {
       return c.json(
@@ -716,7 +719,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string };
+    > & { expectedRevision?: string; clientSaveId?: string };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -747,7 +750,11 @@ export async function createServer(
       type: 'canvas:updated',
       projectId,
       canvasId,
-      payload: { canvas },
+      payload: {
+        canvas,
+        ...(typeof body.clientSaveId === 'string' && /^[\w-]{1,64}$/.test(body.clientSaveId)
+          ? { clientSaveId: body.clientSaveId } : {}),
+      },
     });
     return c.json({ canvas });
   });
@@ -1984,9 +1991,14 @@ export async function createServer(
         label: string;
         value: string;
       }>;
+      selectedNodeIds?: string[];
       attachments?: AssetRef[];
       canvasId?: string;
     };
+    if (body.selectedNodeIds !== undefined && (!Array.isArray(body.selectedNodeIds)
+      || body.selectedNodeIds.some(id => typeof id !== 'string' || !id.trim()))) {
+      return c.json({ error: 'selectedNodeIds must be an array of non-empty node IDs.' }, 400);
+    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
@@ -1997,6 +2009,7 @@ export async function createServer(
         modelId: body.modelId,
         mode: body.mode,
         mentions: body.mentions,
+        selectedNodeIds: body.selectedNodeIds,
         attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
         canvasId: body.canvasId,
         mcpUrl: `${origin}/mcp`,

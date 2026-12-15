@@ -488,6 +488,7 @@ export interface AgentMessage {
   content: string;
   createdAt: string;
   agentId?: string;
+  canvasId?: string;
   modelId?: string;
   mentions?: MentionItem[];
   attachments?: AssetRef[];

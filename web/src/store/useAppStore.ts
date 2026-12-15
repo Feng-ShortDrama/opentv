@@ -303,7 +303,52 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
+// Debounce and serialize writes per canvas. An Agent send can flush just its target.
+interface CanvasSave {
+  timer?: number;
+  writing?: Promise<boolean>;
+}
+const canvasSaves = new Map<string, CanvasSave>();
+const clientSaveId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+const unsavedCanvases = new WeakSet<CanvasDocument>();
+
+function flushCanvasSave(projectId: string, canvasId: string): Promise<boolean> {
+  const key = canvasKey(projectId, canvasId);
+  const previous = canvasSaves.get(key);
+  if (previous?.timer !== undefined) window.clearTimeout(previous.timer);
+  const save: CanvasSave = {};
+  canvasSaves.set(key, save);
+  const persistNow = async () => {
+    if (previous?.writing) await previous.writing;
+    const doc = useAppStore.getState().canvases[key];
+    let ok = false;
+    if (doc) {
+      try {
+        const updated = await api.saveCanvas(projectId, doc, clientSaveId);
+        const { canvases } = useAppStore.getState();
+        if (canvasSaves.get(key) === save && canvases[key] === doc) {
+          useAppStore.setState({ canvases: { ...canvases, [key]: updated } });
+        }
+        unsavedCanvases.delete(doc);
+        ok = true;
+      } catch {
+        // A later send can retry this edit, but never write it over a reloaded canvas.
+        unsavedCanvases.add(doc);
+      }
+    }
+    if (canvasSaves.get(key) === save) {
+      canvasSaves.delete(key);
+      const state = useAppStore.getState();
+      if (state.activeProjectId === projectId && state.activeCanvasId === canvasId) {
+        useAppStore.setState({ syncState: ok ? 'synced' : 'error' });
+      }
+    }
+    return ok;
+  };
+  save.writing = persistNow();
+  return save.writing;
+}
+
 let modelRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: (() => void) | undefined;
@@ -525,8 +570,9 @@ export interface AppState {
       mentions?: MentionItem[];
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
+      canvasId: string;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   setActiveDrawer: (drawer: DrawerKind) => void;
   toggleDrawer: (drawer: Exclude<DrawerKind, null>) => void;
@@ -947,6 +993,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           modelId: input.modelId,
         }));
       void get().sendAgentMessage(project.id, session.id, {
+        canvasId: targetCanvasId,
         content: input.initialPrompt.trim(),
         agentId: input.agentId,
         modelId: input.modelId,
@@ -1476,31 +1523,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
-    if (!targetProjectId || !targetCanvasId) return;
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-    }
+    const { activeProjectId: projectId, activeCanvasId: canvasId } = get();
+    if (!projectId || !canvasId) return;
     set({ syncState: 'syncing' });
-    const persistNow = async () => {
-      const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
-      if (!doc) return;
-      try {
-        await api.saveCanvas(targetProjectId, doc);
-        set({ syncState: 'synced' });
-      } catch {
-        set({ syncState: 'error' });
-      }
-    };
     if (immediate) {
-      await persistNow();
+      await flushCanvasSave(projectId, canvasId);
       return;
     }
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
-      void persistNow();
-    }, 250);
+    const key = canvasKey(projectId, canvasId);
+    const previous = canvasSaves.get(key);
+    if (previous?.timer !== undefined) window.clearTimeout(previous.timer);
+    canvasSaves.set(key, {
+      writing: previous?.writing,
+      timer: window.setTimeout(() => void flushCanvasSave(projectId, canvasId), 250),
+    });
   },
 
   runNode: async (nodeId, overrides) => {
@@ -2252,6 +2288,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   sendAgentMessage: async (projectId, sessionId, payload) => {
+    const targetCanvasId = payload.canvasId;
+    const key = canvasKey(projectId, targetCanvasId);
+    const save = canvasSaves.get(key);
+    const writing = save?.timer !== undefined || (!save && unsavedCanvases.has(get().canvases[key]))
+      ? flushCanvasSave(projectId, targetCanvasId)
+      : save?.writing;
+    if (writing && !(await writing)) {
+      get().pushToast(get().locale === 'zh-CN'
+        ? '画布保存失败，消息未发送。请重试。'
+        : 'Canvas save failed. Please try sending again.', 'error');
+      return false;
+    }
+
     const now = new Date().toISOString();
     const tempUserId = `msg-u-${Date.now()}`;
     const tempAssistantId = `msg-a-${Date.now() + 1}`;
@@ -2291,17 +2340,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { sessions: { ...state.sessions, [projectId]: updated } };
     });
 
-    const targetCanvasId =
-      (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
-      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
-      get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
-      undefined;
-
     try {
-      const res = await api.sendAgentMessage(projectId, sessionId, {
-        ...payload,
-        canvasId: targetCanvasId,
-      });
+      const res = await api.sendAgentMessage(projectId, sessionId, payload);
       if (res.session) {
         set((state) => ({
           sessions: {
@@ -2329,13 +2369,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       // Discovery may have replaced the startup catalog while the picker was open.
       // Read its cached result without re-running probes or replaying the user's turn.
-      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
-      const msg = err instanceof Error ? err.message : 'Agent request failed';
+      const stale = err instanceof ApiError && err.status === 409 &&
+        (err.body as { code?: string } | undefined)?.code === 'stale_agent_selection';
+      if (!stale && payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
+      const msg = stale
+        ? (get().locale === 'zh-CN' ? '选中节点已失效。请重新选择后发送。' : 'Select the nodes again before sending.')
+        : err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
           if (s.id !== sessionId) return s;
+          if (stale) {
+            return { ...s, messages: s.messages.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId) };
+          }
           return {
             ...s,
             messages: s.messages.map((m) =>
@@ -2345,7 +2392,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...state.sessions, [projectId]: updated } };
       });
+      if (stale) return false;
     }
+    return true;
   },
 
   setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
@@ -2412,6 +2461,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'canvas:updated' && event.projectId && event.canvasId) {
+      // Our own PUT response is applied above only if no newer draft has replaced it.
+      if (event.payload?.clientSaveId === clientSaveId) return;
       const payloadCanvas = event.payload?.canvas as CanvasDocument | undefined;
       if (payloadCanvas) {
         set((s) => ({
