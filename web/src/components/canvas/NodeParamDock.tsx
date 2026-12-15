@@ -21,6 +21,13 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import { computeEstimatedCostUsd, getCostSavingsBadge } from '@shared/model-presets';
+import {
+  getAllowedAspectRatios,
+  getAllowedDurations,
+  getAllowedResolutions,
+  matchOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '@shared/model-capabilities';
 import type {
   AspectRatio,
   CanvasNode,
@@ -33,6 +40,7 @@ import type {
 import { api } from '@/api/client';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 type DockPopover =
   | null
@@ -61,6 +69,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
@@ -118,16 +129,117 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
-  const modelId = getModalityForNode(node.type) === 'text' ? selectedModelId : node.data.model;
+  const nodeModality = getModalityForNode(node.type);
+  const modelId = nodeModality === 'text' ? selectedModelId : node.data.model;
   const currentModel = useMemo(
     () => models.find((m) => m.id === modelId),
     [models, modelId],
   );
+  const atlasHasApiKey = useMemo(
+    () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
+    [providers],
+  );
+  const odModelsForModality = useMemo(
+    () => models.filter((m) => m.providerKind === 'opendesign-account' && m.modality === nodeModality),
+    [models, nodeModality],
+  );
+  const mappedOpenDesignModel = useMemo(() => {
+    if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
+    if (modelId.startsWith('opendesign:')) return currentModel;
+    return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
+  }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
+
+  const effectiveModel = mappedOpenDesignModel ?? currentModel;
+  const allowedAspectRatios = useMemo(
+    () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
+    [node.type, effectiveModel, node.data.mode],
+  );
+  const allowedResolutions = useMemo(
+    () => getAllowedResolutions(node.type, effectiveModel, node.data.aspectRatio, node.data.mode),
+    [node.type, effectiveModel, node.data.aspectRatio, node.data.mode],
+  );
+  const allowedDurations = useMemo(
+    () => getAllowedDurations(effectiveModel),
+    [effectiveModel],
+  );
+
+  useEffect(() => {
+    if (node.type !== 'image' && node.type !== 'video') return;
+    const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
+    if (Object.keys(patch).length > 0) {
+      updateNode(node.id, patch);
+    }
+  }, [
+    node.id,
+    node.type,
+    node.data.model,
+    node.data.mode,
+    node.data.aspectRatio,
+    node.data.resolution,
+    node.data.durationSec,
+    effectiveModel,
+    updateNode,
+  ]);
+
+  const nodeModelCheck = useMemo(() => {
+    if (node.type === 'editor' || node.type === 'stage3d' || !modelId) {
+      return { ready: true as const };
+    }
+    if (modelId.startsWith('local/')) return { ready: true as const };
+    if (modelId.startsWith('opendesign:')) {
+      if (accountStatus?.signedIn) return { ready: true as const };
+      return {
+        ready: false as const,
+        reason: isZh
+          ? `当前模型「${currentModel?.displayName ?? modelId}」需要登录 OpenDesign 账号后才能运行。`
+          : `Model "${currentModel?.displayName ?? modelId}" requires signing in to OpenDesign first.`,
+      };
+    }
+    const providerId = node.data.providerId || currentModel?.providerId || 'atlascloud';
+    const provider = providers.find((p) => p.id === providerId);
+    if (!provider || provider.kind === 'local-video' || provider.kind === 'openai-compatible') {
+      return { ready: true as const };
+    }
+    const missingKey =
+      ['atlascloud', 'fal', 'wavespeed'].includes(provider.kind) &&
+      (!provider.enabled || !provider.hasApiKey);
+    if (!missingKey) return { ready: true as const };
+    if (accountStatus?.signedIn) {
+      if (nodeModality === 'text' && odModelsForModality.length > 0) {
+        return { ready: true as const };
+      }
+      if (mappedOpenDesignModel) {
+        return { ready: true as const };
+      }
+      const suggested = odModelsForModality[0];
+      const modelLabel = currentModel?.displayName ?? modelId;
+      return {
+        ready: false as const,
+        suggestedModel: suggested,
+        reason: isZh
+          ? `当前模型「${modelLabel}」不在已登录的 OpenDesign 目录中，且尚未配置 ${provider.name} API Key。`
+          : `Model "${modelLabel}" is not available in your OpenDesign catalog and ${provider.name} has no API key configured.`,
+      };
+    }
+    return { ready: true as const };
+  }, [
+    node.type,
+    node.data.providerId,
+    modelId,
+    currentModel,
+    providers,
+    accountStatus?.signedIn,
+    nodeModality,
+    odModelsForModality,
+    mappedOpenDesignModel,
+    isZh,
+  ]);
+
   const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    return (modelTab === 'text' ? textModels : models).filter((m) => {
+    const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
       if (!q) return true;
       return (
@@ -136,7 +248,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-  }, [models, textModels, modelTab, modelSearch]);
+    if (accountStatus?.signedIn && !atlasHasApiKey) {
+      return [...list].sort((a, b) => {
+        const aOd = a.providerKind === 'opendesign-account' ? 0 : 1;
+        const bOd = b.providerKind === 'opendesign-account' ? 0 : 1;
+        return aOd - bOd;
+      });
+    }
+    return list;
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {
@@ -715,6 +835,67 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           />
         )}
 
+        {!nodeModelCheck.ready && (
+          <div
+            data-testid="dock-model-unavailable-banner"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-6)',
+              padding: 'var(--od-space-8) var(--od-space-10)',
+              borderRadius: 'var(--od-radius-md)',
+              background: 'var(--otv-surface-2)',
+              border: '1px solid var(--otv-border)',
+              fontSize: 'var(--od-text-xs)',
+              lineHeight: 1.45,
+            }}
+          >
+            <div className="otv-muted">{nodeModelCheck.reason}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
+              {nodeModelCheck.suggestedModel ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const target = nodeModelCheck.suggestedModel!;
+                    const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
+                    updateNode(node.id, {
+                      model: target.id,
+                      providerId: target.providerId,
+                      ...reconciled,
+                    });
+                  }}
+                >
+                  {isZh
+                    ? `切换为 ${nodeModelCheck.suggestedModel.displayName}`
+                    : `Switch to ${nodeModelCheck.suggestedModel.displayName}`}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setModelTab(nodeModality);
+                    setOpenPop({ kind: 'models' });
+                  }}
+                >
+                  {isZh ? '切换可用模型' : 'Switch Model'}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => openSettings('providers')}
+              >
+                {isZh ? '配置供应商密钥' : 'Configure API Key'}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Row 3: LibTV-style Single-Line Compact Footer (Model | Mode | Params + Generate CTA) */}
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
@@ -788,6 +969,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                               if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
                               else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
                               else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                            }
+                            if (node.type === 'image' || node.type === 'video') {
+                              Object.assign(
+                                nextPatch,
+                                reconcileNodeParamsForModel(node.type, { ...node.data, ...nextPatch }, m),
+                              );
                             }
                             updateNode(node.id, nextPatch);
                             setOpenPop(null);
@@ -893,7 +1080,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     ? supportsTtsVoice
                       ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
-                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? '720p').toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? 5}s` : ''}`}
+                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
                 </span>
               </Button>
 
@@ -932,13 +1119,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {(['auto', '9:16', '16:9', '1:1'] as AspectRatio[]).map((ar) => (
+                          {allowedAspectRatios.map((ar) => (
                             <Button
                               key={ar}
                               type="button"
                               variant="plain"
                               className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
-                              onClick={() => updateNode(node.id, { aspectRatio: ar })}
+                              onClick={() => {
+                                const nextAspect = ar as AspectRatio;
+                                const reconciled = reconcileNodeParamsForModel(
+                                  node.type,
+                                  { ...node.data, aspectRatio: nextAspect },
+                                  effectiveModel,
+                                );
+                                updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                              }}
                             >
                               {ar === 'auto' ? (isZh ? '自适应' : 'Auto') : ar}
                             </Button>
@@ -947,18 +1142,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       </div>
                     )}
 
-                    {(node.type === 'image' || node.type === 'video') && (
+                    {(node.type === 'image' || node.type === 'video') && allowedResolutions.length > 0 && (
                       <div>
-                        <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
+                        <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                           {isZh ? '输出分辨率' : 'Resolution'}
                         </div>
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          {(['720p', '1080p', '2k'] as const).map((res) => (
+                        <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                          {allowedResolutions.map((res) => (
                             <Button
                               key={res}
                               type="button"
                               variant="plain"
-                              className={cn('otv-chip', node.data.resolution === res && 'active')}
+                              className={cn(
+                                'otv-chip',
+                                (node.data.resolution ?? '').toLowerCase() === res.toLowerCase() && 'active',
+                              )}
                               onClick={() => updateNode(node.id, { resolution: res })}
                             >
                               {res.toUpperCase()}
@@ -971,22 +1169,32 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     {node.type === 'video' && (
                       <>
                         <div>
-                          <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
+                          <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                             {isZh ? '片段时长' : 'Duration'}
                           </div>
-                          <div style={{ display: 'flex', gap: 4 }}>
-                            {[4, 5, 8, 10].map((sec) => (
-                              <Button
-                                key={sec}
-                                type="button"
-                                variant="plain"
-                                className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
-                                onClick={() => updateNode(node.id, { durationSec: sec })}
-                              >
-                                {sec}s
-                              </Button>
-                            ))}
-                          </div>
+                          {allowedDurations.length <= 8 ? (
+                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                              {allowedDurations.map((sec) => (
+                                <Button
+                                  key={sec}
+                                  type="button"
+                                  variant="plain"
+                                  className={cn('otv-chip', (node.data.durationSec ?? allowedDurations[0] ?? 5) === sec && 'active')}
+                                  onClick={() => updateNode(node.id, { durationSec: sec })}
+                                >
+                                  {sec}s
+                                </Button>
+                              ))}
+                            </div>
+                          ) : (
+                            <SelectDropdown
+                              size="md"
+                              value={String(node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? allowedDurations[0])}
+                              onValueChange={(val) => updateNode(node.id, { durationSec: Number(val) })}
+                              ariaLabel={isZh ? '片段时长' : 'Duration'}
+                              options={allowedDurations.map((sec) => ({ value: String(sec), label: `${sec}s` }))}
+                            />
+                          )}
                         </div>
 
                         <div className="otv-form-row">

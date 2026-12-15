@@ -1,6 +1,7 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -252,7 +253,12 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     label: labels[nodeType],
     nodeType,
     status: 'idle',
-    ...(nodeType === 'audio' ? {} : { aspectRatio, resolution: '720p' }),
+    ...(nodeType === 'audio'
+      ? {}
+      : {
+          aspectRatio,
+          resolution: nodeType === 'image' ? '1K' : '720p',
+        }),
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
@@ -260,15 +266,29 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.image;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-image';
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.video;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'image-to-video';
     base.durationSec = 5;
     base.generateAudio = false;
+    Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.audio;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-speech';
   }
   return base;
@@ -2492,6 +2512,45 @@ function selectTextModels(
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
     ?? account ?? textModels[0];
   return { textModels, selectedModelId: model?.id ?? '' };
+}
+
+function selectMediaModel(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn: boolean | undefined,
+  modality: 'image' | 'video' | 'audio',
+  preferred?: string,
+): ModelDescriptor | undefined {
+  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const pool = models.filter((m) => m.modality === modality);
+  if (signedIn && !atlasHasKey) {
+    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
+    if (odModels.length > 0) {
+      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
+      if (fromPreferred) return fromPreferred;
+      const matched = matchOpenDesignModel(
+        preferred ?? '',
+        DEFAULT_MODEL_BY_MODALITY[modality],
+        modality,
+        odModels,
+      );
+      if (matched) return matched;
+      if (modality === 'video') {
+        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
+        if (happywan) return happywan;
+      }
+      if (modality === 'audio') {
+        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+        if (tts) return tts;
+      }
+      return odModels.find((m) => m.isDefault) ?? odModels[0];
+    }
+  }
+  if (preferred) {
+    const found = pool.find((m) => m.id === preferred);
+    if (found) return found;
+  }
+  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
 }
 
 export function useI18n(): TranslationDict {

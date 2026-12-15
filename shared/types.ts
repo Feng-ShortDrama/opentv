@@ -191,7 +191,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   providerId?: string;
   mode?: string;
   aspectRatio?: AspectRatio;
-  resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
+  resolution?: string;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -372,6 +372,24 @@ export interface ModelParamSpec {
   description?: string;
 }
 
+export interface ModelOutputProfile {
+  aspectRatio: string;
+  resolution: string;
+}
+
+export interface ModelCapabilities {
+  durations?: number[];
+  defaultDuration?: number;
+  resolutions?: string[];
+  defaultResolution?: string;
+  aspectRatios?: string[];
+  defaultAspectRatio?: string;
+  imageProfiles?: ModelOutputProfile[];
+  imageEditProfiles?: ModelOutputProfile[];
+  defaultImageProfile?: ModelOutputProfile;
+  defaultImageEditProfile?: ModelOutputProfile;
+}
+
 export interface ModelDescriptor {
   id: string;
   name: string;
@@ -388,6 +406,7 @@ export interface ModelDescriptor {
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
   paramSpecs?: ModelParamSpec[];
+  capabilities?: ModelCapabilities;
   aliases?: string[];
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;

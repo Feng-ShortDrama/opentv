@@ -64,6 +64,7 @@ export interface ProviderGatewayLike {
   }): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
+    providerId?: string;
     costUsd?: number;
   }>;
 
@@ -87,6 +88,7 @@ export interface ProviderGatewayLike {
   }): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
+    providerId?: string;
     costUsd?: number;
   }>;
 
@@ -102,6 +104,7 @@ export interface ProviderGatewayLike {
   }): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
+    providerId?: string;
     costUsd?: number;
   }>;
 }
@@ -1022,6 +1025,8 @@ export class WorkflowExecutor {
           mode: effectiveNode.data.mode,
           signal: controller.signal,
         });
+        usedModel = res.model || model;
+        usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
         for (let i = 0; i < res.outputs.length; i++) {
@@ -1116,6 +1121,8 @@ export class WorkflowExecutor {
           seed: effectiveNode.data.seed,
           signal: controller.signal,
         });
+        usedModel = res.model || model;
+        usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
         for (let i = 0; i < res.outputs.length; i++) {
@@ -1187,6 +1194,8 @@ export class WorkflowExecutor {
           durationSec: effectiveNode.data.durationSec,
           signal: controller.signal,
         });
+        usedModel = res.model || model;
+        usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
         for (let i = 0; i < res.outputs.length; i++) {

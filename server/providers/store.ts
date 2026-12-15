@@ -9,6 +9,7 @@ import {
   findCuratedModel,
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
+import { matchOpenDesignModel } from '../../shared/model-capabilities.ts';
 import type {
   AccountStatus,
   ModelDescriptor,
@@ -821,10 +822,11 @@ export class ProviderService {
     if (text && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
-    if (text && pinned && needsKey(pinned)) explicitProviderId = undefined;
+    if (pinned && needsKey(pinned)) explicitProviderId = undefined;
     const candidates = enabled.filter((p) =>
       (!explicitProviderId || p.id === explicitProviderId) &&
-      (!text || (!needsKey(p) && p.kind !== 'opendesign-account')),
+      !needsKey(p) &&
+      (!text || p.kind !== 'opendesign-account'),
     );
     const allModels = text && resolvedId.startsWith('opendesign:')
       ? []
@@ -837,7 +839,7 @@ export class ProviderService {
 
     if (exact) {
       const provider = pickProvider(exact.providerId, exact.providerKind);
-      if (provider) return { model: exact, provider };
+      if (provider && !needsKey(provider)) return { model: exact, provider };
     }
 
     // Explicit provider prefix routing (e.g. `fal:...`, `wavespeed:...`, `opendesign:...`).
@@ -963,11 +965,37 @@ export class ProviderService {
           ? await listOpenDesignTextModels(false, signal)
           : allModels.filter((m) => m.providerId === opendesign.id);
         if (odModels.length > 0) {
-          const preferred = text ? (await this.getUserSettings()).defaultModels?.text : undefined;
-          const model = odModels.find((m) => m.id === preferred)
-            ?? odModels.find((m) => m.modality === 'text' && m.isDefault)
-            ?? odModels[0];
-          return { model, provider: opendesign };
+          if (text) {
+            const preferred = (await this.getUserSettings()).defaultModels?.text;
+            const model = odModels.find((m) => m.id === preferred)
+              ?? odModels.find((m) => m.modality === 'text' && m.isDefault)
+              ?? odModels[0];
+            return { model, provider: opendesign };
+          }
+          if (!rawId) {
+            const userDefaults = (await this.getUserSettings()).defaultModels;
+            const preferred = userDefaults?.[fallbackModality];
+            const model =
+              odModels.find((m) => m.id === preferred) ??
+              matchOpenDesignModel('', DEFAULT_MODEL_BY_MODALITY[fallbackModality], fallbackModality, odModels) ??
+              odModels.find((m) => m.isDefault) ??
+              odModels[0];
+            return { model, provider: opendesign };
+          }
+          const matched = matchOpenDesignModel(rawId, resolvedId, fallbackModality, odModels);
+          if (matched) {
+            return { model: matched, provider: opendesign };
+          }
+          const label = curated?.displayName && curated.id === resolvedId
+            ? `${curated.displayName} (${resolvedId})`
+            : resolvedId;
+          const suggestions = odModels
+            .slice(0, 3)
+            .map((m) => `${m.displayName} (${m.id})`)
+            .join('、');
+          throw new Error(
+            `当前已登录 OpenDesign 账号目录不含模型「${label}」，且尚未配置 AtlasCloud API Key。请点击该节点切换为 OpenDesign 可用模型（如 ${suggestions}），或前往「设置 → 模型供应商」配置 AtlasCloud 密钥。`,
+          );
         }
         if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
       }
@@ -1542,6 +1570,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },
@@ -1590,6 +1619,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },
@@ -1620,6 +1650,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },

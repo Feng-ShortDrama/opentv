@@ -12,7 +12,22 @@ import {
   parseTrackingUuid,
   type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
-import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import type {
+  AccountStatus,
+  ModelCapabilities,
+  ModelDescriptor,
+  ModelModality,
+  ModelOutputProfile,
+} from '../../shared/types.ts';
+import {
+  findResolutionMatch,
+  getActiveImageProfiles,
+  getAllowedDurations,
+  getAllowedResolutions,
+  isVideoResolution,
+  normalizeImageResolution,
+  pickClosestDuration,
+} from '../../shared/model-capabilities.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import { createLinkCatalog, LinkError, linkRoot } from './link.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
@@ -453,7 +468,137 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
   return getAccountStatus(true);
 }
 
-function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
+function parseProfileGroup(group: unknown): {
+  profiles: ModelOutputProfile[];
+  defaultProfile?: ModelOutputProfile;
+} {
+  if (!group || typeof group !== 'object') return { profiles: [] };
+  const obj = group as Record<string, unknown>;
+  const rawList = Array.isArray(obj.profiles) ? obj.profiles : [];
+  const profiles: ModelOutputProfile[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const aspectRatio = typeof rec.aspect_ratio === 'string' ? rec.aspect_ratio.trim() : '';
+    const resolution = typeof rec.resolution === 'string' ? rec.resolution.trim() : '';
+    if (aspectRatio && resolution) {
+      profiles.push({ aspectRatio, resolution });
+    }
+  }
+  let defaultProfile: ModelOutputProfile | undefined;
+  if (obj.default && typeof obj.default === 'object') {
+    const def = obj.default as Record<string, unknown>;
+    const aspectRatio = typeof def.aspect_ratio === 'string' ? def.aspect_ratio.trim() : '';
+    const resolution = typeof def.resolution === 'string' ? def.resolution.trim() : '';
+    if (aspectRatio && resolution) {
+      defaultProfile = { aspectRatio, resolution };
+    }
+  }
+  return { profiles, defaultProfile };
+}
+
+function parseOpenDesignCapabilities(
+  caps: Record<string, unknown>,
+  modality: ModelModality,
+): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
+  const result: ModelCapabilities = {};
+  const defaults: Record<string, string | number | boolean> = {};
+
+  if (caps.durations && typeof caps.durations === 'object') {
+    const d = caps.durations as Record<string, unknown>;
+    const values = Array.isArray(d.values)
+      ? Array.from(
+          new Set(
+            d.values
+              .map((v) => (typeof v === 'number' ? v : Number(v)))
+              .filter((v) => Number.isFinite(v) && v > 0),
+          ),
+        ).sort((a, b) => a - b)
+      : [];
+    if (values.length > 0) {
+      result.durations = values;
+      const def = typeof d.default === 'number' && values.includes(d.default) ? d.default : values[0];
+      result.defaultDuration = def;
+      defaults.durationSec = def;
+    }
+  }
+
+  if (caps.resolutions && typeof caps.resolutions === 'object') {
+    const r = caps.resolutions as Record<string, unknown>;
+    const values = Array.isArray(r.values)
+      ? Array.from(new Set(r.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+      : [];
+    if (values.length > 0) {
+      result.resolutions = values;
+      const def = typeof r.default === 'string' && values.includes(r.default.trim()) ? r.default.trim() : values[0];
+      result.defaultResolution = def;
+      defaults.resolution = def;
+    }
+  }
+
+  if (caps.ratios && typeof caps.ratios === 'object') {
+    const r = caps.ratios as Record<string, unknown>;
+    const values = Array.isArray(r.values)
+      ? Array.from(new Set(r.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+      : [];
+    if (values.length > 0) {
+      result.aspectRatios = values;
+      const def = typeof r.default === 'string' && values.includes(r.default.trim()) ? r.default.trim() : values[0];
+      result.defaultAspectRatio = def;
+      defaults.aspectRatio = def === 'adaptive' ? 'auto' : def;
+    }
+  }
+
+  if (modality === 'image') {
+    if (caps.sizes && typeof caps.sizes === 'object') {
+      const s = caps.sizes as Record<string, unknown>;
+      const values = Array.isArray(s.values)
+        ? Array.from(new Set(s.values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())))
+        : [];
+      if (values.length > 0 && !result.resolutions?.length) {
+        result.resolutions = values;
+        const def = typeof s.default === 'string' && values.includes(s.default.trim()) ? s.default.trim() : values[0];
+        result.defaultResolution = def;
+        defaults.resolution = def;
+      }
+    }
+
+    if (caps.profiles && typeof caps.profiles === 'object') {
+      const p = caps.profiles as Record<string, unknown>;
+      const gen = parseProfileGroup(p.generations);
+      const edit = parseProfileGroup(p.edits);
+      if (gen.profiles.length > 0) {
+        result.imageProfiles = gen.profiles;
+        if (gen.defaultProfile) result.defaultImageProfile = gen.defaultProfile;
+        if (!result.resolutions?.length) {
+          result.resolutions = Array.from(new Set(gen.profiles.map((pr) => pr.resolution)));
+        }
+        if (!result.aspectRatios?.length) {
+          result.aspectRatios = Array.from(new Set(gen.profiles.map((pr) => pr.aspectRatio)));
+        }
+        if (gen.defaultProfile) {
+          result.defaultResolution = gen.defaultProfile.resolution;
+          result.defaultAspectRatio = gen.defaultProfile.aspectRatio;
+          defaults.resolution = gen.defaultProfile.resolution;
+          defaults.aspectRatio = gen.defaultProfile.aspectRatio;
+        }
+      }
+      if (edit.profiles.length > 0) {
+        result.imageEditProfiles = edit.profiles;
+        if (edit.defaultProfile) result.defaultImageEditProfile = edit.defaultProfile;
+      }
+    }
+  }
+
+  const hasCapabilities = Object.keys(result).length > 0;
+  const hasDefaults = Object.keys(defaults).length > 0;
+  return {
+    ...(hasCapabilities ? { capabilities: result } : {}),
+    ...(hasDefaults ? { defaultParams: defaults } : {}),
+  };
+}
+
+export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
   if (row.enabled === false) return null;
   const modelId = typeof row.model === 'string' ? row.model.trim() : '';
   const kind = typeof row.kind === 'string' ? row.kind.trim() : '';
@@ -481,6 +626,7 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
   }
 
   const caps = row.capabilities && typeof row.capabilities === 'object' ? (row.capabilities as Record<string, unknown>) : {};
+  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality);
   const recommended = Array.isArray(row.recommended_capabilities)
     ? row.recommended_capabilities.filter((v): v is string => typeof v === 'string')
     : [];
@@ -503,6 +649,8 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
     ...(description ? { description: description.slice(0, 500) } : {}),
     costTier: 'standard',
     priceLabel: 'OpenDesign Cloud',
+    ...(capabilities ? { capabilities } : {}),
+    ...(defaultParams ? { defaultParams } : {}),
     supportsReferenceImages: caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0),
     supportsFirstLastFrame: modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2,
   };
@@ -694,13 +842,56 @@ export async function generateOpenDesignImage(opts: {
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
+  const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
+
+  let output: { aspect_ratio: string; resolution: string } | undefined;
+  const requestedAspect = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio.trim() : undefined;
+  const requestedRes = normalizeImageResolution(opts.resolution);
+
+  if (profiles.length > 0) {
+    if (requestedAspect) {
+      const byAspect = profiles.filter((p) => p.aspectRatio === requestedAspect);
+      if (byAspect.length > 0) {
+        const exact = requestedRes
+          ? byAspect.find((p) => p.resolution.toLowerCase() === requestedRes.toLowerCase())
+          : undefined;
+        const picked =
+          exact ??
+          (defaultProfile ? byAspect.find((p) => p.resolution === defaultProfile.resolution) : undefined) ??
+          byAspect[0];
+        output = { aspect_ratio: picked.aspectRatio, resolution: picked.resolution };
+      } else {
+        const fallback = defaultProfile ?? profiles[0];
+        output = { aspect_ratio: fallback.aspectRatio, resolution: fallback.resolution };
+      }
+    } else if (requestedRes) {
+      const byRes = profiles.filter((p) => p.resolution.toLowerCase() === requestedRes.toLowerCase());
+      if (byRes.length > 0) {
+        const picked =
+          (defaultProfile ? byRes.find((p) => p.aspectRatio === defaultProfile.aspectRatio) : undefined) ??
+          byRes[0];
+        output = { aspect_ratio: picked.aspectRatio, resolution: picked.resolution };
+      }
+    }
+  } else if (requestedAspect) {
+    const allowedRes = getAllowedResolutions('image', modelDesc, requestedAspect, modeHint);
+    const safeRes =
+      findResolutionMatch(allowedRes, requestedRes) ??
+      (modelDesc?.capabilities?.defaultResolution && !isVideoResolution(modelDesc.capabilities.defaultResolution)
+        ? modelDesc.capabilities.defaultResolution
+        : undefined) ??
+      (allowedRes[0] && !isVideoResolution(allowedRes[0]) ? allowedRes[0] : '1K');
+    output = { aspect_ratio: requestedAspect, resolution: safeRes };
+  }
+
   const payload: Record<string, unknown> = {
     model: modelId,
     prompt: opts.prompt,
     ...(uploaded.length ? { images: uploaded } : {}),
-    ...(opts.aspectRatio && opts.aspectRatio !== 'auto'
-      ? { output: { aspect_ratio: opts.aspectRatio, resolution: opts.resolution || '1k' } }
-      : {}),
+    ...(output ? { output } : {}),
   };
 
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
@@ -755,13 +946,44 @@ export async function generateOpenDesignVideo(opts: {
     images.push({ asset_id: id, role: 'last_frame' });
   }
 
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const caps = modelDesc?.capabilities;
+
+  let effectiveDuration = opts.duration;
+  if (caps?.durations?.length) {
+    const allowedDurations = getAllowedDurations(modelDesc);
+    if (effectiveDuration !== undefined && !allowedDurations.includes(effectiveDuration)) {
+      effectiveDuration = pickClosestDuration(allowedDurations, effectiveDuration, caps.defaultDuration);
+    }
+  }
+
+  let effectiveResolution = opts.resolution;
+  if (caps?.resolutions?.length) {
+    const allowedRes = getAllowedResolutions('video', modelDesc);
+    if (effectiveResolution) {
+      effectiveResolution =
+        findResolutionMatch(allowedRes, effectiveResolution) ??
+        findResolutionMatch(allowedRes, caps.defaultResolution) ??
+        allowedRes[0];
+    }
+  }
+
+  let effectiveAspect = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio : undefined;
+  if (effectiveAspect && caps?.aspectRatios?.length && !caps.aspectRatios.includes(effectiveAspect)) {
+    effectiveAspect =
+      caps.defaultAspectRatio && caps.defaultAspectRatio !== 'adaptive'
+        ? caps.defaultAspectRatio
+        : undefined;
+  }
+
   const payload: Record<string, unknown> = {
     model: modelId,
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
-    ...(opts.duration ? { duration: opts.duration } : {}),
-    ...(opts.resolution ? { resolution: opts.resolution } : {}),
-    ...(opts.aspectRatio && opts.aspectRatio !== 'auto' ? { aspect_ratio: opts.aspectRatio } : {}),
+    ...(effectiveDuration ? { duration: effectiveDuration } : {}),
+    ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
+    ...(effectiveAspect ? { aspect_ratio: effectiveAspect } : {}),
     ...(opts.generateAudio !== undefined ? { generate_audio: opts.generateAudio } : {}),
   };
 
