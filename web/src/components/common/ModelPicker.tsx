@@ -134,7 +134,9 @@ export function ModelPicker({
                       {term && groups.size > 1 && (
                         <span className="otv-model-source">{item.provider}</span>
                       )}
-                      <Combobox.ItemIndicator><Check size={14} aria-hidden="true" /></Combobox.ItemIndicator>
+                      <Combobox.ItemIndicator>
+                        <Check size={13} aria-hidden="true" className="otv-select-option-check" />
+                      </Combobox.ItemIndicator>
                     </Combobox.Item>
                   </Fragment>
                 )}
