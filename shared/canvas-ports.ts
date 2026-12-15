@@ -837,3 +837,140 @@ export function reconcileEdgesForNodeMode(
     removedCount,
   };
 }
+
+export type ConnectionPlanResult =
+  | { status: 'invalid'; check: ConnectionCheckResult }
+  | {
+      status: 'duplicate';
+      resolvedSourceHandle: string | null;
+      resolvedTargetHandle: string | null;
+    }
+  | {
+      status: 'connect';
+      resolvedSourceHandle: string | null;
+      resolvedTargetHandle: string | null;
+      replaceEdgeIds: string[];
+    };
+
+function resolveEffectiveOutputPort(
+  sourceType: NodeType,
+  sourceHandle: string | null | undefined,
+): PortSpec | undefined {
+  const sourcePorts = getNodeOutputPorts(sourceType);
+  const trimmed = sourceHandle?.trim();
+  if (!trimmed || trimmed === 'out') return sourcePorts[0];
+  return sourcePorts.find((p) => p.id === trimmed) ?? sourcePorts[0];
+}
+
+function resolveEffectiveTargetPort(
+  targetPorts: PortSpec[],
+  sourceChannel: PortChannel | undefined,
+  targetHandle: string | null | undefined,
+): PortSpec | undefined {
+  const trimmed = targetHandle?.trim();
+  if (!trimmed || trimmed === 'in') {
+    return sourceChannel ? targetPorts.find((p) => p.channel === sourceChannel) : undefined;
+  }
+  return targetPorts.find((p) => p.id === trimmed);
+}
+
+export function resolveConnectionPlan(
+  edges: CanvasEdge[],
+  srcNode: CanvasNode,
+  tgtNode: CanvasNode,
+  sourceHandle?: string | null,
+  targetHandle?: string | null,
+  nodesById?: Map<string, CanvasNode>,
+): ConnectionPlanResult {
+  const check = canConnectPorts(
+    srcNode.type,
+    sourceHandle,
+    tgtNode.type,
+    targetHandle,
+    tgtNode.data.mode,
+  );
+  if (!check.valid) {
+    return { status: 'invalid', check };
+  }
+
+  const resolvedSourceHandle = check.resolvedSourceHandle ?? sourceHandle ?? null;
+  let resolvedTargetHandle = check.resolvedTargetHandle ?? targetHandle ?? null;
+  const tgtInputPorts = getNodeInputPorts(tgtNode.type, tgtNode.data.mode);
+  const hasExplicitTargetHandle = Boolean(targetHandle?.trim() && targetHandle.trim() !== 'in');
+
+  const effectiveTargetHandleForEdge = (edge: CanvasEdge): string | null => {
+    const raw = edge.targetHandle?.trim();
+    if (raw && raw !== 'in') return raw;
+    const edgeSrc = edge.source === srcNode.id ? srcNode : nodesById?.get(edge.source);
+    const edgeSrcPort = edgeSrc ? resolveEffectiveOutputPort(edgeSrc.type, edge.sourceHandle) : undefined;
+    return (
+      resolveEffectiveTargetPort(tgtInputPorts, edgeSrcPort?.channel, edge.targetHandle)?.id ?? null
+    );
+  };
+
+  if (!hasExplicitTargetHandle && resolvedTargetHandle && check.channel) {
+    const alreadyConnectedSameChannel = edges.some((e) => {
+      if (e.source !== srcNode.id || e.target !== tgtNode.id) return false;
+      const existingSrcPort = resolveEffectiveOutputPort(srcNode.type, e.sourceHandle);
+      if ((existingSrcPort?.id ?? null) !== resolvedSourceHandle) return false;
+      const existingTgtPort = resolveEffectiveTargetPort(
+        tgtInputPorts,
+        existingSrcPort?.channel,
+        e.targetHandle,
+      );
+      return existingTgtPort?.channel === check.channel;
+    });
+    if (alreadyConnectedSameChannel) {
+      return { status: 'duplicate', resolvedSourceHandle, resolvedTargetHandle };
+    }
+
+    const initialPort = tgtInputPorts.find((p) => p.id === resolvedTargetHandle);
+    const isInitialOccupied =
+      initialPort &&
+      !initialPort.multiple &&
+      edges.some(
+        (e) => e.target === tgtNode.id && effectiveTargetHandleForEdge(e) === resolvedTargetHandle,
+      );
+    if (isInitialOccupied) {
+      const freeSameChannel = tgtInputPorts.find(
+        (p) =>
+          p.channel === check.channel &&
+          p.id !== resolvedTargetHandle &&
+          (p.multiple ||
+            !edges.some((e) => e.target === tgtNode.id && effectiveTargetHandleForEdge(e) === p.id)),
+      );
+      if (freeSameChannel) {
+        resolvedTargetHandle = freeSameChannel.id;
+      }
+    }
+  }
+
+  const exists = edges.some((e) => {
+    if (e.source !== srcNode.id || e.target !== tgtNode.id) return false;
+    const existingSrcId = resolveEffectiveOutputPort(srcNode.type, e.sourceHandle)?.id ?? null;
+    const existingTgtId = effectiveTargetHandleForEdge(e);
+    return existingSrcId === resolvedSourceHandle && existingTgtId === resolvedTargetHandle;
+  });
+  if (exists) {
+    return { status: 'duplicate', resolvedSourceHandle, resolvedTargetHandle };
+  }
+
+  const tgtPort = resolvedTargetHandle
+    ? tgtInputPorts.find((p) => p.id === resolvedTargetHandle)
+    : undefined;
+  const replaceEdgeIds =
+    tgtPort && !tgtPort.multiple
+      ? edges
+          .filter(
+            (e) => e.target === tgtNode.id && effectiveTargetHandleForEdge(e) === resolvedTargetHandle,
+          )
+          .map((e) => e.id)
+      : [];
+
+  return {
+    status: 'connect',
+    resolvedSourceHandle,
+    resolvedTargetHandle,
+    replaceEdgeIds,
+  };
+}

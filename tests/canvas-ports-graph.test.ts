@@ -17,6 +17,7 @@ import {
   getNodeOutputPorts,
   getQuickSpawnOptions,
   reconcileEdgesForNodeMode,
+  resolveConnectionPlan,
 } from '../shared/canvas-ports.ts';
 import {
   computeVisiblePromptLength,
@@ -233,6 +234,101 @@ describe('shared/canvas-ports', () => {
     // Port unavailable in target mode
     const lastFrameInI2V = canConnectPorts('image', 'out_image', 'video', 'last_frame', 'image-to-video');
     assert.equal(lastFrameInI2V.valid, false);
+  });
+
+  it('deduplicates legacy null/"out"/"in" handles and avoids auto-assigning a second slot for the same source', () => {
+    const txt = makeNode('txt-1', 'text');
+    const img1 = makeNode('img-1', 'image');
+    const img2 = makeNode('img-2', 'image');
+    const vid = makeNode('vid-1', 'video', { mode: 'first-last-frame' });
+    const nodesById = new Map<string, CanvasNode>([
+      [txt.id, txt],
+      [img1.id, img1],
+      [img2.id, img2],
+      [vid.id, vid],
+    ]);
+
+    // Legacy text -> video edge with sourceHandle 'out' / null must count as already connected
+    const legacyTextOut = resolveConnectionPlan(
+      [makeEdge('e-txt-legacy-out', txt.id, vid.id, 'out', 'in')],
+      txt,
+      vid,
+      undefined,
+      undefined,
+      nodesById,
+    );
+    assert.equal(legacyTextOut.status, 'duplicate');
+
+    const legacyTextNull = resolveConnectionPlan(
+      [makeEdge('e-txt-legacy-null', txt.id, vid.id, null, null)],
+      txt,
+      vid,
+      undefined,
+      undefined,
+      nodesById,
+    );
+    assert.equal(legacyTextNull.status, 'duplicate');
+
+    // Re-picking an already-connected image (even with legacy 'out'/'in' or semantic first_frame)
+    // without an explicit targetHandle must NOT silently auto-assign last_frame
+    const legacyImgDup = resolveConnectionPlan(
+      [makeEdge('e-img1-legacy', img1.id, vid.id, 'out', 'in')],
+      img1,
+      vid,
+      undefined,
+      undefined,
+      nodesById,
+    );
+    assert.equal(legacyImgDup.status, 'duplicate');
+
+    const semanticImgDup = resolveConnectionPlan(
+      [makeEdge('e-img1-first', img1.id, vid.id, 'out_image', 'first_frame')],
+      img1,
+      vid,
+      undefined,
+      undefined,
+      nodesById,
+    );
+    assert.equal(semanticImgDup.status, 'duplicate');
+
+    // A DIFFERENT image connected without an explicit targetHandle auto-assigns free last_frame
+    // even when first_frame is occupied by a legacy 'out'/'in' edge
+    const secondImgAutoSlot = resolveConnectionPlan(
+      [makeEdge('e-img1-legacy', img1.id, vid.id, 'out', 'in')],
+      img2,
+      vid,
+      undefined,
+      undefined,
+      nodesById,
+    );
+    assert.equal(secondImgAutoSlot.status, 'connect');
+    assert.equal(secondImgAutoSlot.resolvedSourceHandle, 'out_image');
+    assert.equal(secondImgAutoSlot.resolvedTargetHandle, 'last_frame');
+    assert.deepEqual(secondImgAutoSlot.replaceEdgeIds, []);
+
+    // Explicit targetHandle='last_frame' from the same image still succeeds when user intentionally wires it
+    const explicitLastFrame = resolveConnectionPlan(
+      [makeEdge('e-img1-first', img1.id, vid.id, 'out_image', 'first_frame')],
+      img1,
+      vid,
+      'out_image',
+      'last_frame',
+      nodesById,
+    );
+    assert.equal(explicitLastFrame.status, 'connect');
+    assert.equal(explicitLastFrame.resolvedTargetHandle, 'last_frame');
+
+    // Replacing a single-slot target occupied by a legacy 'in' edge reports it in replaceEdgeIds
+    const replaceLegacyFirst = resolveConnectionPlan(
+      [makeEdge('e-img1-legacy', img1.id, vid.id, 'out', 'in')],
+      img2,
+      vid,
+      'out_image',
+      'first_frame',
+      nodesById,
+    );
+    assert.equal(replaceLegacyFirst.status, 'connect');
+    assert.deepEqual(replaceLegacyFirst.replaceEdgeIds, ['e-img1-legacy']);
   });
 
   it('produces curated quick-spawn options that are always port-compatible', () => {

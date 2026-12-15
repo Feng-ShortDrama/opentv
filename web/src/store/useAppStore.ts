@@ -13,6 +13,7 @@ import {
   canConnectPorts,
   getNodeInputPorts,
   reconcileEdgesForNodeMode,
+  resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
@@ -1821,85 +1822,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tgtNode = current.nodes.find((n) => n.id === target);
     if (!srcNode || !tgtNode) return;
 
-    const check = canConnectPorts(
-      srcNode.type,
+    const nodesById = new Map(current.nodes.map((n) => [n.id, n]));
+    const plan = resolveConnectionPlan(
+      current.edges,
+      srcNode,
+      tgtNode,
       sourceHandle,
-      tgtNode.type,
       targetHandle,
-      tgtNode.data.mode,
+      nodesById,
     );
-    if (!check.valid) {
+    if (plan.status === 'invalid') {
       get().pushToast(
-        (locale === 'zh-CN' ? check.reasonZh : check.reasonEn) ??
+        (locale === 'zh-CN' ? plan.check.reasonZh : plan.check.reasonEn) ??
           (locale === 'zh-CN' ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
         'warning',
       );
       return;
     }
-
-    const resolvedSourceHandle = check.resolvedSourceHandle ?? sourceHandle ?? null;
-    let resolvedTargetHandle = check.resolvedTargetHandle ?? targetHandle ?? null;
-
-    const tgtInputPorts = getNodeInputPorts(tgtNode.type, tgtNode.data.mode);
-    const hasExplicitTargetHandle = Boolean(targetHandle?.trim() && targetHandle.trim() !== 'in');
-    if (!hasExplicitTargetHandle && resolvedTargetHandle && check.channel) {
-      const alreadyConnectedSameChannel = current.edges.some((e) => {
-        if (e.source !== source || e.target !== target) return false;
-        if ((e.sourceHandle ?? null) !== resolvedSourceHandle) return false;
-        const handle = e.targetHandle ?? null;
-        if (!handle || handle === 'in') return true;
-        const existingPort = tgtInputPorts.find((p) => p.id === handle);
-        return existingPort?.channel === check.channel;
-      });
-      if (alreadyConnectedSameChannel) return;
-
-      const initialPort = tgtInputPorts.find((p) => p.id === resolvedTargetHandle);
-      const isInitialOccupied =
-        initialPort &&
-        !initialPort.multiple &&
-        current.edges.some(
-          (e) => e.target === target && (e.targetHandle ?? null) === resolvedTargetHandle,
-        );
-      if (isInitialOccupied) {
-        const freeSameChannel = tgtInputPorts.find(
-          (p) =>
-            p.channel === check.channel &&
-            p.id !== resolvedTargetHandle &&
-            (p.multiple ||
-              !current.edges.some((e) => e.target === target && (e.targetHandle ?? null) === p.id)),
-        );
-        if (freeSameChannel) {
-          resolvedTargetHandle = freeSameChannel.id;
-        }
-      }
-    }
-
-    const exists = current.edges.some(
-      (e) =>
-        e.source === source &&
-        e.target === target &&
-        (e.sourceHandle ?? null) === resolvedSourceHandle &&
-        (e.targetHandle ?? null) === resolvedTargetHandle,
-    );
-    if (exists) return;
+    if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
       target,
-      sourceHandle: resolvedSourceHandle,
-      targetHandle: resolvedTargetHandle,
+      sourceHandle: plan.resolvedSourceHandle,
+      targetHandle: plan.resolvedTargetHandle,
     };
 
-    const tgtPort = resolvedTargetHandle
-      ? tgtInputPorts.find((p) => p.id === resolvedTargetHandle)
-      : undefined;
+    const replaceSet = new Set(plan.replaceEdgeIds);
     const baseEdges =
-      tgtPort && !tgtPort.multiple
-        ? current.edges.filter(
-            (e) => !(e.target === target && (e.targetHandle ?? null) === resolvedTargetHandle),
-          )
+      replaceSet.size > 0
+        ? current.edges.filter((e) => !replaceSet.has(e.id))
         : current.edges;
     const nextEdges = [...baseEdges, newEdge];
 
