@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, normalizePath } from 'vite';
+import { storagePrefix } from './src/store/preferences.ts';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -15,9 +16,19 @@ const apiOrigin = `http://127.0.0.1:${apiPort}`;
 export default defineConfig({
   root: rootDir,
   base: '/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'opentv:theme-storage',
+      transformIndexHtml: (html) => html.replace('__OPENTV_STORAGE_PREFIX__', storagePrefix),
+    },
+  ],
   resolve: {
     alias: {
+      '@/data/examplePreviews': path.resolve(rootDir, 'src/data/standaloneExamplePreviews.ts'),
+      // Standalone retains synchronous registration for the stage and project menu.
+      '@/components/chrome/ProjectSwitcherEntry': path.resolve(rootDir, 'src/components/chrome/ProjectSwitcher.tsx'),
+      '@/components/canvas/nodes/Stage3DEntry': path.resolve(rootDir, 'src/components/canvas/nodes/Stage3DNode.tsx'),
       '@shared': sharedDir,
       '@': path.resolve(rootDir, 'src'),
     },
@@ -53,6 +64,9 @@ export default defineConfig({
           // with internal dynamic imports (such as @powerformer/lens) never get eagerly preloaded.
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
+          }
+          if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
+            return 'model-catalog';
           }
           // Keep the store's framework-independent canvas code out of the entry bundle.
           if (

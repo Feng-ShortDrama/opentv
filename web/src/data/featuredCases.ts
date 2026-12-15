@@ -1,4 +1,5 @@
 import type { AspectRatio, CanvasEdge, CanvasNode, ProjectMetadata } from '@shared/types';
+import { cyberChangan, neonRain } from '@/data/examplePreviews';
 
 export type FeaturedCategory = 'recommended' | 'short-drama' | 'comic-drama' | 'workflow';
 
@@ -29,10 +30,7 @@ export interface FeaturedCanvasCase {
 export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   {
     id: 'case-neon-rain',
-    sample: {
-      poster: new URL('../../../examples/short-drama-neon-rain/thumb-2.png', import.meta.url).href,
-      video: new URL('../../../examples/short-drama-neon-rain/assets/videos/final-1797276721489.mp4', import.meta.url).href,
-    },
+    sample: neonRain,
     serverTemplateId: 'tpl-short-drama-9x16',
     category: 'short-drama',
     kind: 'short-drama',
@@ -54,10 +52,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   },
   {
     id: 'case-cyber-changan',
-    sample: {
-      poster: new URL('../../../examples/comic-drama-cyber-changan/thumb-2.png', import.meta.url).href,
-      video: new URL('../../../examples/comic-drama-cyber-changan/assets/videos/final-1797277420113.mp4', import.meta.url).href,
-    },
+    sample: cyberChangan,
     serverTemplateId: 'tpl-comic-changan-16x9',
     category: 'comic-drama',
     kind: 'comic-drama',

@@ -13,7 +13,8 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 

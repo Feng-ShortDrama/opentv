@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import puppeteer, { type HTTPRequest } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -96,7 +97,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     });
     const canvas2 = await serverA.store.createCanvas(project.id, { name: '画布 2' });
 
-    const exportRes = await serverA.app.request(`/api/projects/${project.id}/export`);
+    const exportRes = await serverA.app.request(`/api/projects/${project.id}/export?wait=1`);
     assert.equal(exportRes.status, 200);
     assert.equal(exportRes.headers.get('content-type'), 'application/zip');
 
@@ -130,7 +131,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     // Import into isolated Server B via HTTP multipart form upload and delete source on Server A.
     const form = new FormData();
     form.set('file', new File([zipBytes], decodedUtf8Filename, { type: 'application/zip' }));
-    const importRes = await serverB.app.request('/api/projects/import', {
+    const importRes = await serverB.app.request('/api/projects/import?wait=1', {
       method: 'POST',
       body: form,
     });
@@ -157,7 +158,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     const { project: emojiProject } = await serverB.store.createProject({
       name: `${'a'.repeat(47)}🎬尾缀`,
     });
-    const emojiExportRes = await serverB.app.request(`/api/projects/${emojiProject.id}/export`);
+    const emojiExportRes = await serverB.app.request(`/api/projects/${emojiProject.id}/export?wait=1`);
     assert.equal(emojiExportRes.status, 200);
     const emojiDisposition = emojiExportRes.headers.get('content-disposition') ?? '';
     const emojiMatch = emojiDisposition.match(/filename\*=UTF-8''([^;\s]+)/);
@@ -213,7 +214,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     const { url: urlB } = await serverB.listen(0, '127.0.0.1');
 
     const { project, canvas } = await serverA.store.createProject({
-      name: 'QA-41730 · 雨夜追踪 / Cut',
+      name: 'QA-41730 / 雨夜追踪 · Cut',
       kind: 'short-drama',
       aspectRatio: '9:16',
     });
@@ -263,10 +264,10 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
 
     // 1. English UI check with denied clipboard
     await page.goto(urlA, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-    await page.evaluate(() => {
-      localStorage.setItem('opentv.locale', 'en-US');
-      localStorage.setItem('opentv.theme', 'dark');
-    });
+    await page.evaluate((prefix) => {
+      localStorage.setItem(prefix + 'locale', 'en-US');
+      localStorage.setItem(prefix + 'theme', 'dark');
+    }, storagePrefix);
     await page.goto(`${urlA}/projects/${project.id}/canvas/${canvas.id}`, {
       waitUntil: 'networkidle2',
       timeout: 20_000,
@@ -288,15 +289,15 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.waitForSelector('[data-testid="export-bundle-panel"]', { visible: true, timeout: 10_000 });
 
     const enModal = await page.evaluate((rootDir: string) => {
-      const dl = document.querySelector<HTMLAnchorElement>('[data-testid="export-bundle-download"]');
+      const dl = document.querySelector<HTMLButtonElement>('[data-testid="export-bundle-download"]');
       return {
         clipboardWrites: (window as unknown as { __clipboardWrites?: number }).__clipboardWrites ?? -1,
         title: document.querySelector('#export-title')?.textContent?.trim(),
         bundleSelected: document.querySelector('[data-testid="export-tab-bundle"]')?.getAttribute('aria-selected'),
         videoSelected: document.querySelector('[data-testid="export-tab-video"]')?.getAttribute('aria-selected'),
         hasVideoConfirm: Boolean(document.querySelector('[data-testid="export-confirm"]')),
-        downloadHref: dl?.getAttribute('href') ?? '',
-        downloadName: dl?.getAttribute('download') ?? '',
+        downloadEnabled: dl?.disabled === false,
+        downloadName: document.querySelector('.otv-export-bundle-filename')?.textContent ?? '',
         downloadText: dl?.textContent?.trim() ?? '',
         modalText: document.querySelector('[data-testid="export-modal"]')?.textContent ?? '',
         bodyLeaksRootDir: document.body.innerText.includes(rootDir),
@@ -308,7 +309,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.equal(enModal.bundleSelected, 'true');
     assert.equal(enModal.videoSelected, 'false');
     assert.equal(enModal.hasVideoConfirm, false, 'Video stitch confirm button must be hidden on bundle tab');
-    assert.equal(enModal.downloadHref, `/api/projects/${project.id}/export`);
+    assert.equal(enModal.downloadEnabled, true);
     assert.ok(enModal.downloadName.endsWith('.opentv.zip'));
     assert.equal(enModal.downloadName.includes('/'), false, 'Download filename must sanitize path separators');
     assert.equal(enModal.downloadText, 'Download .opentv.zip');
@@ -370,7 +371,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     if (releaseSave) (releaseSave as () => void)();
-    await page.waitForSelector('a[data-testid="export-bundle-download"][href]', { visible: true, timeout: 10_000 });
+    await page.waitForSelector('button[data-testid="export-bundle-download"]:enabled', { visible: true, timeout: 10_000 });
     page.off('request', onInterceptedRequest);
     await page.setRequestInterception(false);
     await page.keyboard.press('Escape');
@@ -394,9 +395,9 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 
     // 2. Chinese UI verification
-    await page.evaluate(() => {
-      localStorage.setItem('opentv.locale', 'zh-CN');
-    });
+    await page.evaluate((prefix) => {
+      localStorage.setItem(prefix + 'locale', 'zh-CN');
+    }, storagePrefix);
     await page.goto(`${urlA}/projects/${project.id}/canvas/${canvas.id}`, {
       waitUntil: 'networkidle2',
       timeout: 20_000,
@@ -418,8 +419,6 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     const zhModal = await page.evaluate((rootDir: string) => ({
       clipboardWrites: (window as unknown as { __clipboardWrites?: number }).__clipboardWrites ?? -1,
       title: document.querySelector('#export-title')?.textContent?.trim(),
-      downloadHref: document.querySelector<HTMLAnchorElement>('[data-testid="export-bundle-download"]')?.getAttribute('href') ?? '',
-      downloadName: document.querySelector<HTMLAnchorElement>('[data-testid="export-bundle-download"]')?.getAttribute('download') ?? '',
       downloadText: document.querySelector('[data-testid="export-bundle-download"]')?.textContent?.trim() ?? '',
       modalText: document.querySelector('[data-testid="export-modal"]')?.textContent ?? '',
       bodyLeaksRootDir: document.body.innerText.includes(rootDir),
@@ -434,14 +433,27 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.doesNotMatch(zhModal.modalText, /Agent 会话/);
     assert.equal(zhModal.bodyLeaksRootDir, false);
 
-    // 3. Follow the actual UI download link href, import .opentv.zip into isolated Server B, and open in browser
-    const downloadRes = await fetch(`${urlA}${zhModal.downloadHref}`);
-    assert.equal(downloadRes.status, 200);
-    const downloadedBuf = Buffer.from(await downloadRes.arrayBuffer());
+    // 3. Import the actual archive downloaded by the browser into isolated Server B.
+    const downloadPath = await mkdtemp(path.join(tmpRoot, 'download-'));
+    const client = await page.createCDPSession();
+    await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    const submitted = page.waitForResponse(res =>
+      res.url() === `${urlA}/api/projects/${project.id}/export` && res.request().method() === 'POST',
+    );
+    await page.click('[data-testid="export-bundle-download"]');
+    assert.equal((await submitted).status(), 202);
+    const findDownload = async () => (await readdir(downloadPath)).find(name => name.endsWith('.opentv.zip'));
+    let filename = await findDownload();
+    for (let i = 0; !filename && i < 200; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      filename = await findDownload();
+    }
+    assert.ok(filename && filename.includes('雨夜追踪'), `Expected Unicode archive name, got ${filename}`);
+    const downloadedBuf = await readFile(path.join(downloadPath, filename));
 
     const form = new FormData();
-    form.set('file', new File([downloadedBuf], zhModal.downloadName, { type: 'application/zip' }));
-    const importRes = await fetch(`${urlB}/api/projects/import`, { method: 'POST', body: form });
+    form.set('file', new File([downloadedBuf], filename, { type: 'application/zip' }));
+    const importRes = await fetch(`${urlB}/api/projects/import?wait=1`, { method: 'POST', body: form });
     assert.equal(importRes.status, 201);
     const importedData = (await importRes.json()) as { project: ProjectMetadata };
 

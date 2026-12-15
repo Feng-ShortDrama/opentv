@@ -9,6 +9,8 @@ import {
   type ReactElement,
 } from 'react';
 
+declare const __OPENTV_MOUNTED__: boolean;
+
 export const CHUNK_RELOAD_STORAGE_KEY = 'opentv:chunk-reload-guard';
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [200, 500];
 export const DEFAULT_RELOAD_COOLDOWN_MS = 30_000;
@@ -241,6 +243,9 @@ export function tryRecoverFromChunkError(
   error: unknown,
   options: ChunkRecoveryOptions = {},
 ): boolean {
+  // The shell owns navigation. Mounted imports can retry but must never
+  // read the standalone reload guard or reload the host document.
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return false;
   if (!isChunkLoadError(error)) {
     return false;
   }

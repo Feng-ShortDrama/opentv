@@ -5,7 +5,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled } from '../../utils/providerReadiness';
 
 export type ProviderSetupPendingAction =
@@ -47,6 +48,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const standalone = useAppStore(s => s.standalone);
+  const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -98,6 +101,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     setSigningIn(true);
     try {
       await loginOpenDesign();
+      if (!standalone) return;
       const latest = useAppStore.getState().accountStatus;
       if (latest?.error || !latest?.connectorInstalled) {
         pushToast(
@@ -351,6 +355,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     variant="primary"
                     size="md"
                     className="w-full"
+                    disabled={!canLogin}
+                    title={canLogin ? undefined : t.app.hostSignInUnavailable}
                     loading={signingIn}
                     onClick={() => void handleOpenDesignSignIn()}
                     data-testid="provider-setup-signin-btn"

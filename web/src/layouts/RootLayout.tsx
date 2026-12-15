@@ -1,18 +1,22 @@
+import { PortalContainer } from '../productRoot';
+import { use, useCallback, useEffect } from 'react';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
-import { useEffect } from 'react';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
+import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
-import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
+import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -38,6 +42,8 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
@@ -56,7 +62,57 @@ export function RootLayout() {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
 
-  const hostChrome = isHostChromeMode();
+  const hosted = Boolean(use(PortalContainer));
+  const hostChrome = !hosted && isHostChromeMode();
+
+  useEffect(() => abortJobRequests, []);
+  const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
+    if (targetProjectId) {
+      const res = await openProject(targetProjectId).catch(() => null);
+      if (res?.stale) return;
+      void navigate(
+        buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+        { replace: true },
+      );
+      return;
+    }
+    const state = useAppStore.getState();
+    if (state.activeProjectId) {
+      void navigate(
+        buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
+        { replace: true },
+      );
+    } else if (state.projects.length > 0) {
+      const first = state.projects[0];
+      void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
+    } else {
+      const created = await createProject({
+        name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      }).catch(() => null);
+      if (created) {
+        void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
+          replace: true,
+        });
+      }
+    }
+  }, [openProject, navigate, createProject]);
+
+  useEffect(() => subscribeEvents((evt) => {
+      handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
+    }, activeProjectId), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -64,47 +120,16 @@ export function RootLayout() {
   }, [navigate]);
 
   useEffect(() => {
+    let disposed = false;
     const initialParams =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
       setTheme(initialTheme);
     }
 
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
-      if (targetProjectId) {
-        const res = await openProject(targetProjectId).catch(() => null);
-        if (res?.stale) return;
-        void navigate(
-          buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
-          { replace: true },
-        );
-        return;
-      }
-      const state = useAppStore.getState();
-      if (state.activeProjectId) {
-        void navigate(
-          buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
-          { replace: true },
-        );
-      } else if (state.projects.length > 0) {
-        const first = state.projects[0];
-        void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
-      } else {
-        const created = await createProject({
-          name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
-          kind: 'short-drama',
-          aspectRatio: '9:16',
-        }).catch(() => null);
-        if (created) {
-          void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
-            replace: true,
-          });
-        }
-      }
-    };
-
     void bootstrap().then(async () => {
+      if (disposed) return;
       const pid = initialParams?.get('projectId');
       const cid = initialParams?.get('canvasId') ?? undefined;
       const tplId = initialParams?.get('templateId');
@@ -128,21 +153,6 @@ export function RootLayout() {
           openSettings('providers');
         } else if (location.pathname === '/') {
           await openOrCreateDefaultCanvas();
-        }
-      }
-    });
-
-    const unsub = subscribeEvents((evt) => {
-      handleAppEvent(evt);
-      if (evt.type === 'studio:open') {
-        const targetView =
-          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
-        if (evt.projectId) {
-          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
-        } else if (targetView === 'settings') {
-          openSettings('providers');
-        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
-          void navigate(homeTabToPath(targetView as HomeTab));
         }
       }
     });
@@ -189,17 +199,18 @@ export function RootLayout() {
         }
       }
     };
-    window.addEventListener('message', onHostMessage);
+    if (!hosted) window.addEventListener('message', onHostMessage);
     return () => {
-      unsub();
+      disposed = true;
       window.removeEventListener('message', onHostMessage);
     };
   }, [
+    openOrCreateDefaultCanvas,
     bootstrap,
     createProject,
     createProjectFromTemplate,
-    handleAppEvent,
     hostChrome,
+    hosted,
     navigate,
     openModal,
     openProject,
@@ -286,7 +297,7 @@ export function RootLayout() {
       void syncAccountOnReturn(true);
     };
     window.addEventListener('focus', onFocusOrVisible);
-    window.addEventListener('storage', onStorage);
+    if (!hosted) window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearTimeout(scheduled);
@@ -294,7 +305,7 @@ export function RootLayout() {
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [syncAccountOnReturn]);
+  }, [hosted, syncAccountOnReturn]);
 
   return (
     <div className="otv-app">
@@ -329,6 +340,8 @@ export function RootLayout() {
                 type="button"
                 variant="primary"
                 size="sm"
+                disabled={!canLogin}
+                title={canLogin ? undefined : t.app.hostSignInUnavailable}
                 icon={<LogIn size={12} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
@@ -367,7 +380,9 @@ export function RootLayout() {
             <Alert
               key={toast.id}
               variant={toast.kind}
-              description={toast.message}
+              description={toast.billing
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />
+                : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
               onClose={() => dismissToast(toast.id)}

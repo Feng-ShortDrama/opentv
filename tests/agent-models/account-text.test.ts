@@ -1,3 +1,5 @@
+import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { ApiError, pollJob } from '../../web/src/api/job-poll.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
 import { ModelUnavailableError, NoAccountModelError } from '../../server/providers/store.ts';
 import assert from 'node:assert/strict';
@@ -11,6 +13,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
+import { apiUrl } from '../../web/src/api/transport.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { LinkError, storedLinkBilling } from '../../server/providers/link.ts';
@@ -394,10 +397,17 @@ test('blocking agent messages preserve Link error classification and billing on 
   });
   t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const endpoint = `${url}/api/projects/${project.id}/agent/sessions/${session.id}`;
-  const send = () => fetch(`${endpoint}/messages`, {
+  const sessionPath = `/projects/${project.id}/agent/sessions/${session.id}`;
+  const endpoint = url + standaloneApiPrefix + sessionPath;
+  const init = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Hello' }),
-  });
+  };
+  const send = () => fetch(`${endpoint}/messages?wait=1`, init);
+  const sendAsync = () => pollJob(async (path, options) => {
+    const response = await fetch(url + standaloneApiPrefix + path, options);
+    assert.equal(response.status, options.method === 'POST' ? 202 : 200);
+    return response.json();
+  }, sessionPath + '/messages', init);
   for (const [upstream, classification] of [
     [400, undefined], [401, 'auth_expired'], [429, 'rate_limited'], [503, undefined], [403, undefined],
   ] as const) {
@@ -409,6 +419,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.doesNotMatch(body.error, /private upstream/);
     assert.equal(classifyNodeError(Object.assign(new Error(body.error), { body, status: response.status })), classification);
   }
+  await assert.rejects(sendAsync(), { status: 403, body: { status: 403, code: 'link_forbidden' } });
   for (const [status, code] of [[402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [400, 'tier_limit_exceeded']] as const) {
     state.status = status;
     state.error = { code, details: { reset_at: resetAt, recharge_url: rechargeUrl } };
@@ -416,6 +427,12 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.equal(response.status, status);
     const { billing } = await response.json();
     assert.deepEqual(billing, { code, resetAt, rechargeUrl });
+    await assert.rejects(sendAsync(), error => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, status);
+      assert.deepEqual(error.body, { status, billing });
+      return true;
+    });
     const events = await fetch(`${endpoint}/events`, { signal: AbortSignal.timeout(5000) });
     let frame = '';
     for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) {
@@ -426,7 +443,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.deepEqual(JSON.parse(frame.split('\n')[1].slice(6)).session.billing, billing);
     t.diagnostic(`POST /messages ${status} and GET /events snapshot ${JSON.stringify(billing)}`);
   }
-  assert.equal(state.chats, 8);
+  assert.equal(state.chats, 12);
 });
 
 test('account pins reject unprefixed IDs and a configured compatible provider stays on BYOK', async t => {
@@ -483,8 +500,10 @@ test('Link billing details survive extraction while invalid fields and oversized
   });
 });
 
+const chromePath = process.env.CHROME_PATH;
+
 test('browser login selects Link for the agent and canvas and both billing errors offer plans', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   const screenshots = process.env.OPENTV_SCREENSHOTS;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
@@ -682,8 +701,99 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.equal(state.chats, 2);
 });
 
+async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean) {
+  const executablePath = chromePath;
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const { home, providers, store } = await fixture(t);
+  const studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => {
+    await browser.close();
+    await studio.close();
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const local = {
+    id: 'studio-text', displayName: 'Studio Text', name: 'Studio Text', providerId: 'studio',
+    modality: 'text', providerKind: 'openai-compatible', categories: [], costTier: 'standard',
+  };
+  const cloud = {
+    ...local, id: 'opendesign:one', displayName: 'Model One', isDefault: true,
+    providerId: 'opendesign-account', providerKind: 'opendesign-account',
+  };
+  let signedIn = initiallySignedIn;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (target.origin !== new URL(url).origin) return request.abort();
+    const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.pathname === apiUrl('/models')) return reply({ models: signedIn ? [cloud, local] : [local] });
+    if (target.pathname === apiUrl('/providers')) {
+      return reply({ providers: [{ id: 'studio', enabled: true, kind: 'openai-compatible', baseUrl: url }] });
+    }
+    if (target.pathname.endsWith('/turn')) return request.abort();
+    if (target.pathname === apiUrl('/account/login')) signedIn = true;
+    if (target.pathname === apiUrl('/account/logout')) signedIn = false;
+    if (target.pathname.startsWith(apiUrl('/account/'))) {
+      return reply({ account: { signedIn, connectorInstalled: true } });
+    }
+    return request.continue();
+  });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  return page;
+}
+
+test('a live BYOK choice stays selected when login adds an account default', async t => {
+  if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const page = await accountPickerFixture(t, false);
+  const selected = '[data-testid="home-model"][data-value="studio-text"]';
+  await page.waitForSelector(selected);
+  const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
+  await page.click('[data-testid="sidebar-user-btn"]');
+  await page.waitForFunction(() => {
+    const login = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]
+      .find(button => /登录 OpenDesign|Sign in with OpenDesign/.test(button.innerText));
+    login?.click();
+    return !!login;
+  });
+  await refreshed;
+  await page.click('[data-testid="home-model"]');
+  const option = '[data-testid="home-model-option-opendesign:one"]';
+  await page.waitForSelector(option);
+  assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
+  await page.click(option);
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+});
+
+test('signing out releases the implicit cloud default and sends with the available BYOK model', async t => {
+  if (!chromePath || !existsSync(chromePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const page = await accountPickerFixture(t, true);
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await page.click('[data-testid="sidebar-user-btn"]');
+  const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models')));
+  await page.waitForFunction(() => {
+    const logout = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]
+      .find(button => /退出登录|Sign out/.test(button.innerText));
+    logout?.click();
+    return !!logout;
+  });
+  await refreshed;
+  await page.waitForSelector('[data-testid="home-model"]:enabled[data-value="studio-text"]');
+  await page.type('[data-testid="home-composer-input"]', 'Test');
+  const turn = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
+  await page.keyboard.press('Enter');
+  assert.equal(JSON.parse((await turn).postData()!).modelId, 'studio-text');
+});
+
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -788,7 +898,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
 });
 
 test('model picker keeps search visible and restores the selected model in a long list', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -1137,6 +1247,39 @@ test('Super Agent leaves an omitted audio model open for a music-only account', 
   assert.equal(result.blockedNodes, undefined);
 });
 
+test('OPEND-7178 account pins reject missing speech and cross-modality aliases', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  state.media = [{ model: 'byteplus-tts-2', kind: 'audio_speech' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  for (const model of ['audio-tts', 'seedance']) {
+    const data = { model, providerId: 'opendesign-account', prompt: 'Rain' };
+    const result = await runtime.executeNativeTool(session, 'create_canvas_node', { type: 'audio', ...data });
+    assert.match(JSON.stringify(result), /blockedNodes.*可用模型/);
+    await assert.rejects(providers.generateAudio(data), /可用模型/);
+  }
+});
+
+test('OPEND-7178 account IDs and historical speech presets bind consistently on creation, edit and run', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  const video = 'doubao-seedance-2-5-flash-261115';
+  state.media = [{ model: 'byteplus-tts-2', kind: 'audio_speech' }, { model: 'seedream-5.5', kind: 'image' }, { model: video, kind: 'video' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  for (const providerId of [undefined, 'atlascloud']) {
+    for (const [type, model, expected = model] of [['audio', 'byteplus-tts-2'], ['image', 'seedream-5.5'],
+      ['video', video], ['audio', 'elevenlabs/v3/text-to-speech', 'byteplus-tts-2']] as const) {
+      const created = await runtime.executeNativeTool(session, 'create_canvas_node', { type, model, providerId, prompt: 'Rain' }) as
+        { model: string; nodeId: string; blockedNodes?: unknown };
+      assert.equal(created.model, `opendesign:${expected}`);
+      assert.equal(created.blockedNodes, undefined);
+      const edited = await runtime.executeNativeTool(session, 'update_canvas_node', { nodeId: created.nodeId, model, providerId }) as { model: string };
+      assert.equal(edited.model, created.model);
+      assert.equal((await providers.resolveModel(model, type, providerId)).model.id, created.model);
+    }
+  }
+});
+
 test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
   const { runtime, project, store, providers, state, signIn, apiUrl, configureAtlas } = await fixture(t);
   state.media = [magi, { model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'minimax-tts', kind: 'audio_speech' }];
@@ -1218,7 +1361,7 @@ test('MCP graph creation binds account models, reports blocked nodes and never s
 });
 
 test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and Cyber Changan', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   const screenshots = process.env.OPENTV_SCREENSHOTS;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
@@ -1252,7 +1395,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   };
   await page.goto(url);
   const instantiate = (id: string) => page.evaluate(async templateId => {
-    const response = await fetch('/api/projects/from-template', {
+    const response = await fetch('/api/projects/from-template?wait=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId }),
     });
     return response.json();
@@ -1265,7 +1408,17 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
       page.waitForResponse(res => res.url().endsWith('/run')),
       page.keyboard.press('Enter'),
     ]);
-    return response;
+    assert.equal(response.status(), 202);
+    const { jobId, job } = await response.json();
+    return page.evaluate(async ({ jobId, projectId }) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(projectId)}`);
+        const snapshot = await res.json();
+        if (['completed', 'error', 'cancelled'].includes(snapshot.job.status)) return snapshot;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('Timed out waiting for node job');
+    }, { jobId, projectId: job.projectId });
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
@@ -1278,8 +1431,9 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
   const response = await run();
-  assert.equal(response.status(), 400);
-  const error = await response.json();
+  assert.equal(response.job.status, 'error');
+  const error = response.result;
+  assert.equal(error.status, 400);
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
   assert.equal(error.billing, undefined);
@@ -1302,7 +1456,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     // The initial fit-to-canvas animation can also move the node under the pointer.
     await page.$eval(selector, node => (node as HTMLElement).click());
     await page.waitForSelector('[data-testid="dock-run-btn"]');
-    const result = await (await run()).json();
+    const { result } = await run();
     assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
     await capture('7088-' + type);
   }

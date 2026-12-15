@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { AlertCircle, ArrowUpRight, KeyRound, Loader2, LogIn, RefreshCw } from 'lucide-react';
@@ -11,6 +12,7 @@ import {
 } from '@shared/canvas-ports';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
@@ -43,6 +45,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 }) => {
   const locale = useAppStore((s) => s.locale);
   const openSettings = useAppStore((s) => s.openSettings);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
@@ -172,7 +176,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isRunning ? <Loader2 ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={data.label}>
             {data.label}
@@ -246,7 +250,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         {isRunning && (
           <div className="otv-node-running-veil">
             <div role="status" className="otv-node-running-pill">
-              <Loader2 size={13} className="otv-spin" />
+              <Loader2 ref={animateSpinner} size={13} className="otv-spin" />
               <span>{data.status === 'queued' ? (isZh ? '排队中…' : 'Queued…') : isZh ? '生成中…' : 'Generating…'}</span>
             </div>
           </div>
@@ -313,6 +317,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     type="button"
                     variant="primary"
                     size="sm"
+                    disabled={!canLogin}
+                    title={canLogin ? undefined : t.app.hostSignInUnavailable}
                     icon={<LogIn size={11} aria-hidden="true" />}
                     onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
                   >

@@ -1,9 +1,10 @@
-import { Fragment, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, use, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '../../store/useAppStore';
+import { PortalContainer } from '../../productRoot';
+import { useI18n } from '../../store/useI18n';
 import type { SelectDropdownOption, SelectDropdownProps } from './SelectDropdown';
 
 interface ModelPickerProps extends SelectDropdownProps {
@@ -11,6 +12,10 @@ interface ModelPickerProps extends SelectDropdownProps {
   defaultId: string;
   historyKey: string;
 }
+
+// Each mount owns a fresh portal. Keep history across page changes without
+// persisting account-specific choices or sharing them with another mount.
+const hostedHistory = new WeakMap<HTMLElement, Map<string, string[]>>();
 
 function readRecent(key: string): string[] {
   try {
@@ -25,8 +30,11 @@ export function ModelPicker({
   trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey,
 }: ModelPickerProps) {
   const t = useI18n().home;
+  const portal = use(PortalContainer);
   const input = useRef<HTMLInputElement>(null);
-  const [recent, setRecent] = useState(() => readRecent(historyKey));
+  const [recent, setRecent] = useState<string[]>(() => portal
+    ? hostedHistory.get(portal)?.get(historyKey) ?? []
+    : readRecent(historyKey));
   const [provider, setProvider] = useState<string>();
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
@@ -66,7 +74,13 @@ export function ModelPicker({
     if (item.value !== defaultId) {
       const next = [item.value, ...recent.filter(id => id !== item.value)].slice(0, 3);
       setRecent(next);
-      try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      if (portal) {
+        const history = hostedHistory.get(portal) ?? new Map<string, string[]>();
+        history.set(historyKey, next);
+        hostedHistory.set(portal, history);
+      } else {
+        try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      }
     }
     onValueChange(item.value);
   }
@@ -91,7 +105,7 @@ export function ModelPicker({
       onValueChange={select}
     >
       <Combobox.Trigger render={trigger} />
-      <Combobox.Portal>
+      <Combobox.Portal container={portal}>
         <Combobox.Positioner
           className="otv-od-positioner" sideOffset={6} collisionPadding={8}
           align={placement === 'bottom-end' ? 'end' : 'start'}

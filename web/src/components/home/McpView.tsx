@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,7 +29,8 @@ import {
   type McpClientConfig,
   type McpToolCategory,
 } from '../../api/client';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import './mcp-hub.css';
 
 type ToolFilterCategory = 'all' | McpToolCategory;
@@ -250,6 +252,7 @@ export function McpView() {
   const refreshMcpConfig = useAppStore((s) => s.refreshMcpConfig);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [checkingMcp, setCheckingMcp] = useState(false);
   const [mcpCheck, setMcpCheck] = useState<McpCheckResponse | null>(null);
@@ -326,7 +329,7 @@ export function McpView() {
 
     if (copied) {
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+      schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
       pushToast(
         isZh ? '自动复制失败，请手动选中文本复制' : 'Clipboard unavailable — please select and copy manually',

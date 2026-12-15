@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import {
+  Button,
   buttonClasses,
   buttonSizes,
   type ButtonSize,
   type ButtonVariant,
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
-import { useAppStore } from '../../store/useAppStore';
+import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
   buildAttributedOutboundUrl,
@@ -135,6 +136,27 @@ export function AttributedOutboundLink({
     }, 0);
   };
 
+  const standalone = useAppStore(s => s.standalone);
+  const canCheckout = useAppStore(showPricing);
+  const openModal = useAppStore(s => s.openModal);
+  if (!standalone && targetKind !== 'go') {
+    if (!canCheckout) return null;
+    return (
+      <Button
+        type="button"
+        variant={variant}
+        size={size}
+        data-hook-id={hookId}
+        data-testid={testId}
+        className={className}
+        style={style}
+        onClick={() => openModal('pricing', undefined, hookId)}
+      >
+        {icon}
+        {children}
+      </Button>
+    );
+  }
   return (
     <a
       href={renderedLink.url}

@@ -174,7 +174,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       }],
     });
     const response = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run?wait=1`,
       { method: 'POST' },
     );
     assert.equal(response.status, 400);
