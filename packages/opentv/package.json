@@ -4,15 +4,16 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
+  "sideEffects": ["**/*.css"],
   "files": ["dist", "open-design.json"],
   "exports": {
     "./App": "./dist/App.js",
     "./open-design.json": "./open-design.json"
   },
   "scripts": {
-    "build": "tsc --noEmit && vite build --manifest && node ../../scripts/product-size.mjs dist --check",
-    "check": "od-app check --manifest open-design.json --tier L2",
-    "test": "node --test product.test.mjs"
+    "build": "tsc --noEmit && vite build --manifest && node build/link-css.mjs && node ../../scripts/product-size.mjs dist --check",
+    "check": "node --import ./build/css-loader.mjs node_modules/.bin/od-app check --manifest open-design.json --tier L2",
+    "test": "node --import ./build/css-loader.mjs --test product.test.mjs"
   },
   "peerDependencies": {
     "@opendesignai/contracts": "0.1.0-alpha.4",

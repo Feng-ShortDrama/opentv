@@ -15,7 +15,7 @@ function setupWindow(t, path) {
   t.after(() => window.happyDOM.close());
   for (const key of [
     'window', 'document', 'location', 'history', 'HTMLElement', 'Element', 'Node',
-    'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
+    'MutationObserver', 'ResizeObserver', 'EventTarget', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
   // The mounted renderer must use the supplied bridge even inside Electron.
@@ -175,6 +175,8 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   const dist = new URL('./dist/', import.meta.url);
   const styles = (await readdir(dist)).filter((name) => /^opentv-[\w-]+\.css$/.test(name));
   assert.equal(styles.length, 1);
+  const entry = await readFile(new URL('App.js', dist), 'utf8');
+  assert.ok(entry.includes(`import "./${styles[0]}"`));
   const css = await readFile(new URL(styles[0], dist), 'utf8');
   assert.match(css, /\.otv-stage3d-wrap/);
   assert.match(css, /\.otv-stage3d-ai-input/);
@@ -185,8 +187,36 @@ test('home previews use the product API and ship no media files', async (t) => {
   const { window } = setupWindow(t, basePath + '/');
   const { mount } = await import('@opendesignai/opentv/App');
   const el = window.document.body.appendChild(window.document.createElement('div'));
-  const handle = await mount(el, createFakeHost({ product: manifest.name, basePath }).context());
+  const host = createFakeHost({
+    product: manifest.name, basePath,
+    state: {
+      account: { state: 'signed-out', guestMode: true },
+      billing: { available: true, plan: 'free' },
+      storage: { local: new Map(), session: new Map([[`od.${manifest.name}.v${manifest.od.storage.schemaVersion}.homeDraft`, 'Saved draft']]) },
+    },
+  });
+  const handle = await mount(el, host.context());
   try {
+    const input = await waitFor(() => el.querySelector('[data-testid="home-composer-input"]'));
+    assert.equal(input.value, 'Saved draft');
+    assert.equal(el.querySelectorAll(`img[src^="${prefix}/covers/"]`).length, 8);
+    const signIn = await waitFor(() => el.querySelector('[data-testid="sidebar-quick-signin-btn"]:not(:disabled)'));
+    signIn.click();
+    await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
+    host.state.account = { state: 'signed-in', user: { id: 'test', name: 'Test account' } };
+    host.emit('session@1', 'accountChanged', host.state.account);
+    await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test account'));
+    host.state.billing = { available: true, plan: 'pro', balance: '$17' };
+    host.emit('billing@1', 'summaryChanged', host.state.billing);
+    await waitFor(() => el.querySelector('[data-testid="account-usage"]')?.textContent.includes('$17'));
+    el.querySelector('[data-testid="sidebar-pricing-btn"]').click();
+    await waitFor(() => host.state.billingFlows.some(call => call.method === 'openCheckout'));
+    host.emit('billing@1', 'summaryChanged', { available: false });
+    const disabled = await waitFor(() => el.querySelector('[data-testid="sidebar-pricing-btn"]:disabled'));
+    assert.ok(disabled.title);
+    const banner = el.querySelector('.otv-announcement-content button');
+    assert.equal(banner.disabled, true);
+    assert.equal(banner.title, disabled.title);
     // The home module constructs the URLs at runtime. Check what the player receives.
     for (const [card, id] of [
       ['case-neon-rain', 'short-drama-neon-rain'],
@@ -205,5 +235,105 @@ test('home previews use the product API and ship no media files', async (t) => {
   }
 
   const files = await readdir(new URL('./dist/', import.meta.url), { recursive: true });
-  assert.deepEqual(files.filter((name) => /\.(?:mp4|png)$/i.test(name)), []);
+  assert.deepEqual(files.filter((name) => /\.(?:mp4|png|jpe?g|webp)$/i.test(name)), []);
+});
+
+test('leave guard serializes bridge calls, retries failures and clears on disposal', async () => {
+  const { canvasGuard } = await import('./src/host.ts');
+  const first = Promise.withResolvers();
+  const calls = [];
+  const guard = canvasGuard({
+    available: () => true,
+    chrome: {
+      async setLeaveGuard({ guard }) {
+        calls.push(!!guard);
+        if (calls.length === 1) return first.promise;
+        if (calls.length === 2) throw new Error('transport');
+        if (calls.length === 4) return { ok: false };
+        return { ok: true };
+      },
+    },
+  }, 'en-US');
+  void guard.set(true);
+  await Promise.resolve();
+  const clearing = guard.set(false);
+  assert.deepEqual(calls, [true]);
+  first.resolve({ ok: true });
+  await clearing;
+  await guard.set(true);
+  await guard.set(false);
+  await guard.dispose();
+  assert.deepEqual(calls, [true, false, false, true, true, false, false]);
+});
+
+test('a host without chrome or billing access explains unavailable actions without local login', async t => {
+  const basePath = '/studios/test-tv';
+  const { window, requests } = setupWindow(t, basePath + '/settings/account');
+  const { mount } = await import('@opendesignai/opentv/App');
+  const host = createFakeHost({
+    product: manifest.name, basePath, capabilities: manifest.od.capabilities,
+    state: { locale: 'en-US', account: { state: 'signed-out' }, billing: { available: false } },
+  });
+  const el = window.document.body.appendChild(window.document.createElement('div'));
+  const handle = await mount(el, host.context());
+  try {
+    const login = await waitFor(() => el.querySelector('[data-testid="opendesign-login"]'));
+    assert.equal(login.disabled, true);
+    assert.match(login.title, /host sign-in unavailable/i);
+    login.click();
+    host.emit('session@1', 'accountChanged', { state: 'signed-in', user: { id: 'fixture' } });
+    await waitFor(() => el.querySelector('button[title="Host sign-out unavailable"]:disabled'));
+    assert.ok(!requests.some(r => r.url.startsWith(prefix + '/account/')));
+    assert.equal(host.state.billingFlows.length, 0);
+  } finally {
+    await handle.unmount();
+  }
+});
+
+test('resuming a guest home launch clears the mounted draft only after project creation succeeds', async t => {
+  const basePath = '/studios/test-tv';
+  const { window } = setupWindow(t, basePath + '/');
+  const key = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.homeDraft`;
+  const host = createFakeHost({
+    product: manifest.name, basePath,
+    state: {
+      account: { state: 'signed-out', guestMode: true },
+      storage: { local: new Map(), session: new Map([[key, 'Guest draft']]) },
+    },
+  });
+  const fetch = window.fetch;
+  const canvas = { id: 'canvas-1', projectId: 'test', nodes: [], edges: [] };
+  const project = { id: 'test', name: 'Guest draft', activeCanvasId: canvas.id, canvases: [canvas] };
+  const session = { id: 's1', projectId: project.id, canvasId: canvas.id, messages: [] };
+  let attempts = 0;
+  globalThis.fetch = window.fetch = async (url, init) => {
+    if (url === prefix + '/providers') return Response.json([{ kind: 'opendesign-account', enabled: true }]);
+    if (url === prefix + '/projects' && init.method === 'POST') {
+      if (++attempts === 1) return Response.json({ error: 'offline' }, { status: 503 });
+      return Response.json({ project, canvas });
+    }
+    if (url.endsWith('/agent/sessions') && init.method === 'POST') return Response.json({ session });
+    if (url.endsWith('/turn')) return Response.json({ session, queued: false });
+    return fetch(url, init);
+  };
+  const { mount } = await import('@opendesignai/opentv/App');
+  const el = window.document.body.appendChild(window.document.createElement('div'));
+  const handle = await mount(el, host.context());
+  const button = id => waitFor(() => el.querySelector(`[data-testid="${id}"]:not(:disabled)`));
+  try {
+    (await button('home-composer-launch')).click();
+    (await button('provider-setup-signin-btn')).click();
+    await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
+    host.state.account = { state: 'signed-in', user: { id: 'test' } };
+    host.emit('session@1', 'accountChanged', host.state.account);
+    (await button('provider-setup-continue-btn')).click();
+    await waitFor(() => attempts === 1);
+    const retry = await button('provider-setup-continue-btn');
+    assert.equal(host.state.storage.session.get(key), 'Guest draft');
+    retry.click();
+    await waitFor(() => window.location.pathname.includes('/projects/test/canvas/'));
+    assert.equal(host.state.storage.session.has(key), false);
+  } finally {
+    await handle.unmount();
+  }
 });

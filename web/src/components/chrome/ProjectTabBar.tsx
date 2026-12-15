@@ -17,7 +17,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { useProjectActions } from './ProjectActions';
 
@@ -88,6 +88,7 @@ export function ProjectTabBar() {
   const openProjectIds = useAppStore((s) => s.openProjectIds);
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
@@ -232,7 +233,14 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={!pricing}
+              title={pricing ? undefined : t.app.hostBillingUnavailable}
+              onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
+            >
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>

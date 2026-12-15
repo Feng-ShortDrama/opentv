@@ -50,6 +50,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
+  const preferences = useAppStore(s => s.preferences);
   const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -154,6 +155,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           agentId: pendingAction.agentId,
           modelId: pendingAction.modelId,
         });
+        if (!standalone) preferences.set('homeDraft', '');
         const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
         closeModal();
         navigateApp(buildWorkspacePath(created.id, 'canvas', cid));

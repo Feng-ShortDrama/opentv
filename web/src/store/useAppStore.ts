@@ -1006,6 +1006,7 @@ export function initializeStore(preferences: Preferences, host?: StoreHost) {
   activeStore = store;
   applyThemeToDom(store.getState().theme, host?.root);
   return {
+    canvasSaves: saves,
     setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });

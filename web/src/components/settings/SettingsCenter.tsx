@@ -382,12 +382,13 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountAction && (accountStatus?.signedIn ? (
+                  {accountStatus?.signedIn ? (
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
-                      disabled={accountBusy}
+                      disabled={!accountAction || accountBusy}
+                      title={accountAction ? undefined : t.app.hostSignOutUnavailable}
                       icon={<LogOut size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
                     >
@@ -398,6 +399,8 @@ export function SettingsCenter() {
                       type="button"
                       variant="primary"
                       size="sm"
+                      disabled={!accountAction}
+                      title={accountAction ? undefined : t.app.hostSignInUnavailable}
                       loading={accountBusy}
                       data-testid="opendesign-login"
                       icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
@@ -405,7 +408,7 @@ export function SettingsCenter() {
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
                     </Button>
-                  ))}
+                  )}
                 </div>
               </div>
 

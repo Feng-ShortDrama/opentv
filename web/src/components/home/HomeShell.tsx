@@ -177,11 +177,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          {pricing && (
           <Button
             type="button"
             variant="plain"
             className="otv-nav-item otv-nav-item--member"
+            disabled={!pricing}
+            title={pricing ? undefined : t.app.hostBillingUnavailable}
             data-testid="sidebar-pricing-btn"
             onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
@@ -195,7 +196,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 : '1/10' : plan}
             </span>
           </Button>
-          )}
 
           {!accountStatus?.signedIn && (
             <Button

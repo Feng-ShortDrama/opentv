@@ -64,3 +64,42 @@ test('unmount waits for the latest canvas edit and cancels failed retries', asyn
   assert.equal(calls, 2);
   assert.ok(offline.hasUnsavedChanges());
 });
+
+test('a failed or superseded save keeps leave protection until every canvas is saved', async () => {
+  const changes: boolean[] = [];
+  const saves = createCanvasSaves();
+  saves.subscribe(() => changes.push(saves.hasUnsavedChanges()));
+  const pending = Promise.withResolvers<void>();
+  saves.enqueue('one', () => pending.promise);
+  const older = saves.flush('one');
+  saves.enqueue('one', async () => { throw new Error('failed'); });
+  pending.resolve();
+  await older;
+  saves.enqueue('two', async () => {});
+  await saves.flush('two');
+  assert.ok(changes.length && changes.every(Boolean));
+  saves.enqueue('one', async () => {});
+  await saves.flush('one');
+  assert.equal(changes.at(-1), false);
+});
+
+test('teardown saves both canvases and waits for a write already started by its timer', async () => {
+  const dirty: boolean[] = [];
+  const saves = createCanvasSaves();
+  saves.subscribe(() => dirty.push(saves.hasUnsavedChanges()));
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  saves.enqueue('A', async () => { started.resolve(); await finish.promise; });
+  let second = 0;
+  saves.enqueue('B', async () => { second++; });
+  await started.promise;
+  let done = false;
+  const disposing = saves.dispose().then(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(second, 1);
+  assert.equal(done, false);
+  assert.equal(dirty.at(-1), true);
+  finish.resolve();
+  await disposing;
+  assert.equal(dirty.at(-1), false);
+});

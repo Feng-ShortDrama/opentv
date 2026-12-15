@@ -664,7 +664,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
-        {pricing && (
         <Button
           type="button"
           variant="secondary"
@@ -672,13 +671,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
-          title={t.workspace.openMembership}
+          disabled={!pricing}
+          title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
           aria-label={t.workspace.openMembership}
           data-testid="open-pricing-btn"
         >
           <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
-        )}
 
         <Button
           type="button"

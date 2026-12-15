@@ -39,7 +39,12 @@ export function HomeView() {
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [prompt, setPrompt] = useState('');
+  const drafts = useAppStore(s => s.standalone ? undefined : s.preferences);
+  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
+  const setPrompt = (value: string) => {
+    updatePrompt(value);
+    drafts?.set('homeDraft', value);
+  };
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';

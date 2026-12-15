@@ -7,6 +7,7 @@ import {
   type ButtonVariant,
 } from 'open-design-ui/button';
 import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
+import { getTranslations } from '../../i18n';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
 import {
@@ -151,11 +152,12 @@ export function AttributedOutboundLink({
   const canCheckout = useAppStore(showPricing);
   const openModal = useAppStore(s => s.openModal);
   if (!standalone && targetKind !== 'go') {
-    if (!canCheckout) return null;
     return (
       <Button
         type="button"
         variant={variant}
+        disabled={!canCheckout}
+        title={canCheckout ? undefined : getTranslations(locale).app.hostBillingUnavailable}
         size={size}
         data-hook-id={hookId}
         data-testid={testId}
