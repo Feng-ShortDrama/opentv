@@ -621,6 +621,10 @@ async function saveOutputIfRequested(
   return saved;
 }
 
+function validPermissionMode(value: unknown) {
+  return value === 'auto' || value === 'on-request' ? value : undefined;
+}
+
 function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
   const agentId = defaultAgentId(agent?.agentId);
   return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
@@ -808,6 +812,7 @@ export class ProviderService {
         video: s.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
         audio: s.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
       },
+      permissionMode: validPermissionMode(s.permissionMode) ?? 'auto',
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
       telemetryEnabled,
@@ -847,6 +852,7 @@ export class ProviderService {
           video: patch.defaultModels?.video ?? prev.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
           audio: patch.defaultModels?.audio ?? prev.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
         },
+        permissionMode: validPermissionMode(patch.permissionMode) ?? validPermissionMode(prev.permissionMode) ?? 'auto',
         followUpBehavior: patch.followUpBehavior ?? prev.followUpBehavior ?? 'steer',
         autoGenerateMultimodal:
           patch.autoGenerateMultimodal !== undefined
