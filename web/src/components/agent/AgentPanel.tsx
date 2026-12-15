@@ -578,7 +578,8 @@ export const AgentPanel: React.FC = () => {
               size="md"
               placement="bottom-end"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
-              disabled={!textModels.some(isModelAvailable)} placeholder={noModels}
+              disabled={!textModels.some(isModelAvailable)}
+              placeholder={noModels}
               searchableModel
               testId="agent-model"
               value={selectedModelId}

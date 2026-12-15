@@ -11,6 +11,7 @@ import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
+import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -1376,6 +1377,9 @@ export async function createServer(
         data: {
           status: 'completed',
           outputAssets: [assetRef],
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
         },
       });
       canvas = updated.canvas;
@@ -1386,6 +1390,41 @@ export async function createServer(
         nodeId: body.nodeId,
         payload: { node: updated.node },
       });
+      const editorNodeId = body.nodeId;
+      const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
+      const stalePreview = markDownstreamStale(
+        canvas.nodes,
+        canvas.edges,
+        [editorNodeId],
+        staleReason,
+      );
+      if (stalePreview.staleIds.length > 0) {
+        const mutated = await store.mutateCanvas(projectId, canvasId, (latest) => {
+          const marked = markDownstreamStale(
+            latest.nodes,
+            latest.edges,
+            [editorNodeId],
+            staleReason,
+          );
+          return {
+            patch: marked.staleIds.length > 0 ? { nodes: marked.nodes } : {},
+            meta: marked.staleIds,
+          };
+        });
+        canvas = mutated.canvas;
+        for (const sid of mutated.meta) {
+          const sn = canvas.nodes.find((n) => n.id === sid);
+          if (sn) {
+            emitEvent({
+              type: 'node:updated',
+              projectId,
+              canvasId,
+              nodeId: sid,
+              payload: { node: sn },
+            });
+          }
+        }
+      }
       emitEvent({
         type: 'canvas:updated',
         projectId,
