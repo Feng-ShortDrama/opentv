@@ -20,10 +20,10 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
-import { AgentModelPicker } from './AgentModelPicker';
 import '../canvas/workspace-panels.css';
 
 const QUICK_AGENT_PROMPTS_ZH = [
@@ -191,10 +191,34 @@ export const AgentPanel: React.FC = () => {
     if (selectedAgentId !== 'opentv-native') {
       return { ready: true as const };
     }
-    const effectiveModelId = selectedModelId || textModels[0]?.id || '';
+    const effectiveModelId = selectedModelId || textModels.find(isModelAvailable)?.id || '';
+    if (!effectiveModelId) {
+      return {
+        ready: false as const,
+        modelName: '',
+        providerName: accountStatus?.signedIn ? 'OpenDesign' : 'AtlasCloud',
+        reason: accountStatus?.signedIn
+          ? isZh
+            ? '当前 OpenDesign 账号暂无可用文本模型，请前往「设置 → 模型供应商」检查同步状态，或配置其他 BYOK 供应商。'
+            : 'No available OpenDesign text models found. Check Model Providers in Settings or configure a BYOK provider.'
+          : isZh
+            ? '暂无可用文本模型，请登录 OpenDesign 账号或配置供应商 API Key。'
+            : 'No available text models. Sign in to OpenDesign or configure a provider API key.',
+      };
+    }
     const modelObj =
       textModels.find((m) => m.id === effectiveModelId) ??
       models.find((m) => m.id === effectiveModelId);
+    if (modelObj && !isModelAvailable(modelObj)) {
+      return {
+        ready: false as const,
+        modelName: modelObj.displayName,
+        providerName: modelObj.providerId ?? 'OpenDesign',
+        reason: isZh
+          ? `当前文本模型「${modelObj.displayName}」暂不可用${modelObj.disabledReason ? `（${modelObj.disabledReason}）` : ''}，请切换其他可用模型。`
+          : `Text model "${modelObj.displayName}" is currently unavailable${modelObj.disabledReason ? ` (${modelObj.disabledReason})` : ''}. Switch to another available model.`,
+      };
+    }
     if (modelObj?.providerKind === 'opendesign-account') {
       if (accountStatus?.signedIn) return { ready: true as const };
       return {
@@ -259,6 +283,7 @@ export const AgentPanel: React.FC = () => {
   const mentionCandidates: MentionItem[] = useMemo(() => {
     const items: MentionItem[] = [];
     for (const m of models) {
+      if (!isModelAvailable(m)) continue;
       if (m.modality === 'video' || m.modality === 'image' || m.modality === 'audio' || m.featured) {
         items.push({
           kind: 'model',
@@ -544,15 +569,27 @@ export const AgentPanel: React.FC = () => {
               ]}
             />
 
-            <AgentModelPicker
-              disabled={!textModels.length}
+            <SelectDropdown
+              size="md"
+              placement="bottom-end"
+              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
+              disabled={!textModels.some(isModelAvailable)}
               placeholder={noModels}
+              searchableModel
+              testId="agent-model"
               value={selectedModelId}
-              models={textModels}
               onValueChange={setSelectedModelId}
-              isZh={isZh}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-              style={{ flex: '1 1 0' }}
+              options={textModels.map((m) => {
+                const available = isModelAvailable(m);
+                const baseLabel =
+                  m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName;
+                return {
+                  value: m.id,
+                  disabled: !available,
+                  label: available ? baseLabel : `${baseLabel}${isZh ? ' · 不可用' : ' · Unavailable'}`,
+                };
+              })}
             />
           </div>
         )}
@@ -726,7 +763,7 @@ export const AgentPanel: React.FC = () => {
                   type="button"
                   variant="plain"
                   style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
-                  aria-label="Detach node"
+                  aria-label={isZh ? '移除节点引用' : 'Detach node'}
                   onClick={() => selectNode(null)}
                 >
                   <X size={11} aria-hidden="true" />

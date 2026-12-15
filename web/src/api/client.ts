@@ -12,6 +12,7 @@ import type {
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProjectMetadata,
@@ -383,12 +384,13 @@ export const api = {
   async uploadAsset(
     projectId: string,
     file: File,
-    opts?: { category?: AssetRef['category']; role?: AssetRef['role'] },
+    opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
   ): Promise<AssetItem> {
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
+    if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
     const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
@@ -568,7 +570,12 @@ export const api = {
     });
   },
 
-  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+  async listModelsWithWarnings(opts?: {
+    modality?: ModelModality;
+    providerId?: string;
+    q?: string;
+    refresh?: boolean;
+  }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
     if (opts?.providerId) params.set('providerId', opts.providerId);
@@ -576,7 +583,17 @@ export const api = {
     if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
     const data = await request<unknown>(`/api/models${qs ? `?${qs}` : ''}`);
-    return unwrap<ModelDescriptor[]>(data, 'models');
+    const models = unwrap<ModelDescriptor[]>(data, 'models');
+    const rawWarnings =
+      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
+        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
+        : [];
+    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+  },
+
+  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+    const { models } = await this.listModelsWithWarnings(opts);
+    return models;
   },
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {

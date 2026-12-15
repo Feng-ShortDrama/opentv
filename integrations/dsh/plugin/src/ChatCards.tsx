@@ -275,7 +275,11 @@ export function OpenTvMediaResultCard({
 
   const res = parsed.result ?? {};
   const nodeData = res.node?.data ?? {};
-  const asset = res.asset ?? res.finalAsset ?? {};
+  const firstOutput =
+    (Array.isArray(nodeData.outputAssets) ? nodeData.outputAssets[0] : undefined) ??
+    (Array.isArray(res.outputAssets) ? res.outputAssets[0] : undefined) ??
+    (Array.isArray(res.job?.outputAssets) ? res.job.outputAssets[0] : undefined);
+  const asset = firstOutput ?? res.asset ?? res.finalAsset ?? {};
   const relativePath: string | undefined =
     asset.relativePath || nodeData.outputAssetPath || res.outputAssetPath || res.finalVideoPath;
   const mediaUrl = resolveMediaUrl(
@@ -300,12 +304,12 @@ export function OpenTvMediaResultCard({
           : 'text';
 
   const label = nodeData.label || res.label || (isStitch ? '合成成片 MP4' : '生成结果');
-  const model = nodeData.model || res.model || asset.model;
+  const model = nodeData.model || res.model || asset.model || res.job?.model;
   const durationSec = res.durationSec ?? asset.durationSec ?? nodeData.durationSec;
   const width = res.width ?? asset.width;
   const height = res.height ?? asset.height;
   const resolution = width && height ? `${width}×${height}` : null;
-  const costLabel = formatCost(res.costUsd ?? nodeData.costUsd ?? res.estimatedCostUsd);
+  const costLabel = formatCost(res.job?.costUsd ?? res.costUsd ?? nodeData.costUsd ?? res.estimatedCostUsd);
   const promptText = nodeData.prompt || res.prompt || '';
   const takeCount = Array.isArray(nodeData.takeHistory) ? nodeData.takeHistory.length : 0;
 

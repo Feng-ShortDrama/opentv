@@ -130,6 +130,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       enableWatcher: false,
     });
 
+    // Exercise the configured Generate path. The run request is intercepted below.
+    t.mock.method(handle.providers, 'listProviders', async () => [
+      { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+    ]);
+
     const { project, canvas } = await handle.store.createProject({ name: 'Dock Popover Regression' });
     await handle.store.updateCanvas(project.id, canvas.id, {
       nodes: [

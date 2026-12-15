@@ -16,7 +16,7 @@ import {
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -34,6 +34,7 @@ import type {
   LocalAgentInfo,
   MaterialPreset,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   NodeType,
@@ -61,6 +62,11 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import {
+  needsProviderSetupForNode,
+  needsProviderSetupForWorkflow,
+} from '../utils/providerReadiness';
+import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -134,7 +140,8 @@ export type ModalState =
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
-  | { kind: 'sculta-3d'; initialAssetPath?: string };
+  | { kind: 'sculta-3d'; initialAssetPath?: string }
+  | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface ToastItem {
   id: string;
@@ -406,6 +413,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
@@ -577,7 +585,7 @@ export interface AppState {
   saveProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
+  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
@@ -586,8 +594,8 @@ export interface AppState {
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
-  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
+  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
+  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
@@ -680,6 +688,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelWarnings: [],
   accountStatus: null,
   localAgents: [],
   customAgents: [],
@@ -1990,7 +1999,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -2036,6 +2045,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
+    const requestedNode = targetNode && overrides
+      ? { ...targetNode, data: { ...targetNode.data, ...overrides } }
+      : targetNode;
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-node',
+            nodeId,
+            overrides,
+            nodeType: targetNode?.type,
+            nodeTitle:
+              typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
+                ? targetNode.data.title
+                : targetNode?.data.label,
+          },
+        },
+      });
+      return;
+    }
+
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
     get().updateNode(
@@ -2074,8 +2106,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId } = get();
+    const { activeProjectId, activeCanvasId, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    const activeNodes = get().getActiveCanvas()?.nodes ?? [];
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-workflow',
+            nodeIds,
+          },
+        },
+      });
+      return;
+    }
     await get().saveActiveCanvas(true);
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
@@ -2454,12 +2500,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshModels: async (opts) => {
     const request = ++modelRequest;
     try {
-      const models = await api.listModels(opts);
+      const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models });
+        set({ models, modelWarnings: warnings });
       }
+      return true;
     } catch {
       // keep existing catalog
+      return false;
     }
   },
 
@@ -2516,7 +2564,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
-      set({ accountStatus });
+      set((state) => ({
+        accountStatus,
+        modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
+      }));
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
@@ -2577,15 +2628,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
+      return true;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
     }
   },
 
   setDefaultModel: async (modality, modelId) => {
-    const prev = get().userSettings.defaultModels ?? {};
-    await get().updateUserSettings({
-      defaultModels: { ...prev, [modality]: modelId },
+    const target =
+      get().models.find((m) => m.id === modelId && m.modality === modality) ??
+      get().models.find((m) => m.id === modelId);
+    if (target && !isModelAvailable(target)) {
+      const isZh = get().locale === 'zh-CN';
+      get().pushToast(
+        target.disabledReason
+          || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
+        'warning',
+      );
+      return false;
+    }
+    return get().updateUserSettings({
+      defaultModels: { [modality]: modelId },
     });
   },
 
@@ -3038,14 +3102,17 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const model = textModels.find((m) => m.id === selected)
-    ?? textModels.find((m) => m.id === preferred)
-    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
-    ?? account ?? textModels[0];
+  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const available = scoped.filter(isModelAvailable);
+  const unavailable = scoped.filter((m) => !isModelAvailable(m));
+  const textModels = [...available, ...unavailable];
+  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? available.find((m) => m.providerKind === 'opendesign-account');
+  const model = available.find((m) => m.id === selected)
+    ?? available.find((m) => m.id === preferred)
+    ?? (atlas && available.find((m) => m.providerId === atlas.id))
+    ?? account ?? available[0];
   return { textModels, selectedModelId: model?.id ?? '' };
 }
 
@@ -3057,7 +3124,7 @@ function selectMediaModel(
   preferred?: string,
 ): ModelDescriptor | undefined {
   const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const pool = models.filter((m) => m.modality === modality);
+  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
   if (signedIn && !atlasHasKey) {
     const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
     if (odModels.length > 0) {

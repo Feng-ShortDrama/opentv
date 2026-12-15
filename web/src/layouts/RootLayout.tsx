@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { subscribeEvents } from '../api/sse';
+import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
@@ -264,15 +265,17 @@ export function RootLayout() {
 
   return (
     <div className="otv-app">
-      {!hostChrome && <ProjectTabBar />}
+      <ProjectActionsProvider>
+        {!hostChrome && <ProjectTabBar />}
 
-      <LazyBoundary
-        variant="page"
-        resetKey={location.pathname}
-        onGoHome={() => void navigate('/')}
-      >
-        <Outlet />
-      </LazyBoundary>
+        <LazyBoundary
+          variant="page"
+          resetKey={location.pathname}
+          onGoHome={() => void navigate('/')}
+        >
+          <Outlet />
+        </LazyBoundary>
+      </ProjectActionsProvider>
 
       <LazyModalHost />
 

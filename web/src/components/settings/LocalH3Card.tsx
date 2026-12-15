@@ -292,7 +292,11 @@ export function LocalH3Card() {
                 : 'Probing local GPU, memory, and inference services...'
               : error
                 ? error
-                : report?.summary}
+                : isReadyRunning && localProvider
+                  ? isZh
+                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenTV，可直接回画布免费生成视频。'
+                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenTV — generate locally at $0.'
+                  : report?.summary}
           </div>
         </div>
 
@@ -316,22 +320,28 @@ export function LocalH3Card() {
           {report && isReadyRunning && (
             <Button
               type="button"
-              variant="primary"
+              variant={localProvider ? 'secondary' : 'primary'}
               size="md"
               disabled={connecting}
-              icon={<Plug size={13} aria-hidden="true" />}
+              icon={
+                localProvider ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : (
+                  <Plug size={13} aria-hidden="true" />
+                )
+              }
               onClick={() => void handleConnect()}
               data-testid="local-h3-connect-btn"
             >
               <span>
                 {connecting
                   ? isZh
-                    ? '接入中...'
-                    : 'Connecting...'
+                    ? '同步中...'
+                    : 'Syncing...'
                   : localProvider
                     ? isZh
-                      ? '重新同步本地模型'
-                      : 'Re-sync Local Models'
+                      ? '已就绪 · 刷新模型'
+                      : 'Ready · Refresh'
                     : isZh
                       ? '一键接入本地服务'
                       : 'Connect Local Service'}

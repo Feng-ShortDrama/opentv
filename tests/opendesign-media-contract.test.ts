@@ -7,6 +7,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import {
   buildOpenDesignImagePayload,
   buildOpenDesignVideoPayload,
+  dedupeOpenDesignVideoReferenceImages,
   deriveOpenDesignUploadKeys,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
@@ -386,5 +387,92 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('deduplicates first_frame and last_frame out of referenceImages to avoid exceeding max_input_images', () => {
+    const bufA = Buffer.from([1, 2, 3]);
+    const bufB = Buffer.from([4, 5, 6]);
+    const bufExtra = Buffer.from([7, 8, 9]);
+
+    assert.deepEqual(
+      dedupeOpenDesignVideoReferenceImages({
+        image: '/tmp/frame-a.png',
+        lastImage: '/tmp/frame-b.png',
+        referenceImages: ['/tmp/frame-a.png', '/tmp/frame-b.png'],
+      }),
+      [],
+    );
+
+    assert.deepEqual(
+      dedupeOpenDesignVideoReferenceImages({
+        image: bufA,
+        lastImage: bufB,
+        referenceImages: [Buffer.from([1, 2, 3]), bufExtra, Buffer.from([7, 8, 9]), Buffer.from([4, 5, 6])],
+      }),
+      [bufExtra],
+    );
+  });
+
+  it('omits generate_audio for video models without audio controls (e.g. kling-4.5-preview)', () => {
+    const klingDesc = normalizeOpenDesignRow({
+      model: 'kling-4.5-preview',
+      kind: 'video',
+      display_name: 'Kling 4.5 Preview',
+      capabilities: {
+        max_input_images: 2,
+        durations: { values: [5, 10], default: 10 },
+        resolutions: { values: ['1080p', '480p'], default: '1080p' },
+        ratios: { values: ['16:9', 'adaptive'], default: '16:9' },
+      },
+    })!;
+    assert.equal(klingDesc.supportsAudioOutput, undefined);
+    const klingPayload = buildOpenDesignVideoPayload(
+      {
+        modelId: 'kling-4.5-preview',
+        prompt: 'Smooth 3D dolly push-in',
+        images: [
+          { asset_id: 'a1', role: 'first_frame' },
+          { asset_id: 'a2', role: 'last_frame' },
+        ],
+        duration: 5,
+        aspectRatio: '16:9',
+        generateAudio: false,
+      },
+      klingDesc,
+    );
+    assert.equal('generate_audio' in klingPayload, false);
+    assert.equal(klingPayload.ratio, 'adaptive');
+  });
+
+  it('exposes video-to-video mode and forwards videos array for AMR video-input models (e.g. happywan)', () => {
+    const happywanDesc = normalizeOpenDesignRow({
+      model: 'happywan',
+      kind: 'video',
+      display_name: 'HappyWan',
+      capabilities: {
+        max_input_images: 50,
+        max_input_videos: 10,
+        durations: { values: [2, 3, 4, 5], default: 5 },
+        resolutions: { values: ['480p', '720p', '1080p'], default: '480p' },
+        ratios: { values: ['adaptive', '16:9'], default: 'adaptive' },
+      },
+    })!;
+    assert.ok(happywanDesc.supportedModes?.includes('video-to-video'));
+    assert.ok(happywanDesc.supportedModes?.includes('reference-to-video'));
+
+    const payload = buildOpenDesignVideoPayload(
+      {
+        modelId: 'happywan',
+        prompt: 'Restyle 3D whitebox push-in into rainy cyberpunk cinema',
+        images: [{ asset_id: 'img-style-1', role: 'reference' }],
+        videos: [{ asset_id: 'vid-block-1', role: 'reference' }],
+        duration: 5,
+        resolution: '720p',
+        aspectRatio: '16:9',
+      },
+      happywanDesc,
+    );
+    assert.deepEqual(payload.videos, [{ asset_id: 'vid-block-1', role: 'reference' }]);
+    assert.deepEqual(payload.images, [{ asset_id: 'img-style-1', role: 'reference' }]);
   });
 });
