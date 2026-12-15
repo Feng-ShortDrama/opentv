@@ -234,10 +234,11 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
     DMG_PART="${DMG_PATH}.part"
     DMG_URL="https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg"
 
-    # Migrate any interrupted legacy partial DMG into .part so curl -C - can resume seamlessly
+    # Verify any existing DMG with full checksum verification (imageinfo only checks headers);
+    # move truncated/corrupt DMGs into .part so curl -C - can resume seamlessly.
     if [[ -f "$DMG_PATH" && ! -f "$DMG_PART" ]]; then
-      if ! hdiutil imageinfo "$DMG_PATH" >/dev/null 2>&1; then
-        log "Detected partial DMG at ${DMG_PATH}; moving to ${DMG_PART} for resumable download..."
+      if ! hdiutil verify "$DMG_PATH" >/dev/null 2>&1; then
+        log "Detected incomplete DMG at ${DMG_PATH}; moving to ${DMG_PART} to resume download..."
         mv "$DMG_PATH" "$DMG_PART"
       fi
     fi
@@ -253,8 +254,12 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
         log "Downloading FreeVideo for macOS Apple Silicon from GitHub Releases (resumable)..."
       fi
       if curl -fL -C - --retry 5 --retry-delay 2 --connect-timeout 15 --speed-time 30 --speed-limit 10240 -o "$DMG_PART" "$DMG_URL"; then
-        mv "$DMG_PART" "$DMG_PATH"
-        DOWNLOAD_OK=1
+        if hdiutil verify "$DMG_PART" >/dev/null 2>&1; then
+          mv "$DMG_PART" "$DMG_PATH"
+          DOWNLOAD_OK=1
+        else
+          log "Downloaded DMG failed integrity verification; keeping partial file at ${DMG_PART} for retry."
+        fi
       fi
     fi
 
