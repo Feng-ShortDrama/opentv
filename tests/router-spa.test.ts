@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
+import { eventBus } from '../server/events.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -424,22 +425,37 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  it('stops the sidecar with project and session event streams still open', async () => {
+  async function eventServer() {
     const dir = await makeTempDir('opentv-sse-shutdown-');
-    const handle = await createServer({
+    return createServer({
       port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
       enableWatcher: false, writeRuntimeState: false,
     });
+  }
+
+  it('immediately releases an event subscription if the client already aborted', async () => {
+    const handle = await eventServer();
+    const initial = eventBus.subscriberCount;
+    const response = await handle.app.request('/api/events', { signal: AbortSignal.abort() });
+    try {
+      assert.equal(response.status, 200);
+      assert.equal(eventBus.subscriberCount, initial);
+      assert.match(await response.text(), /event: connected/);
+    } finally {
+      if (!response.bodyUsed) await response.body?.cancel();
+      await handle.close();
+    }
+  });
+
+  async function assertShutdownWithStreams(
+    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
+  ) {
     const clients = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
-      const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
       const { url } = await handle.listen();
-      const readers = await Promise.all([
-        '/api/events', `/api/projects/${project.id}/agent/sessions/${session.id}/events`,
-      ].map(async endpoint => {
+      const readers = await Promise.all(endpoints.map(async endpoint => {
         const response = await fetch(url + endpoint, { signal: clients.signal });
         assert.equal(response.status, 200);
         const reader = response.body!.getReader();
@@ -462,6 +478,19 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       clients.abort();
       if (handle.server.listening) await handle.close();
     }
+  }
+
+  it('stops the sidecar with project and session event streams still open', async () => {
+    const handle = await eventServer();
+    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+    await assertShutdownWithStreams(handle, [
+      '/api/events', `/api/projects/${project.id}/agent/sessions/${session.id}/events`,
+    ]);
+  });
+
+  it('stops the sidecar with an external MCP event stream still open', async () => {
+    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
   });
 
   it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
@@ -544,6 +573,18 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.$eval(input, e => (e as HTMLTextAreaElement).select());
       await page.keyboard.type('QA CHANGED');
       await page.waitForSelector(retry);
+      // Cancelling the save prompt after confirming deletion must leave
+      // the active canvas and its pending edit intact.
+      await page.click('[data-testid="canvas-switcher-btn"]');
+      const deleteButton = `[data-testid="delete-canvas-btn-${canvas.id}"]`;
+      await page.waitForSelector(deleteButton);
+      await page.click(deleteButton);
+      const confirmDelete = '[data-testid="delete-canvas-confirm-dialog-confirm"]';
+      await page.waitForSelector(confirmDelete);
+      await expectPrompt(() => page.click(confirmDelete));
+      await page.waitForSelector(confirmDelete, { hidden: true });
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      assert.equal((await handle.store.getCanvas(project.id, canvas.id)).id, canvas.id);
       await expectPrompt(switchTab);
       await expectPrompt(async () => {
         await page.keyboard.down('Control');
@@ -565,7 +606,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         prompts.push(dialog.type());
         void (discard ? dialog.accept() : dialog.dismiss());
       });
-      assert.deepEqual(prompts, [...Array(5).fill('confirm'), 'beforeunload', 'beforeunload']);
+      assert.deepEqual(prompts, [...Array(6).fill('confirm'), 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
       offline = false;
       await page.click(retry);
@@ -584,7 +625,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector(input, { hidden: true });
       const persisted = await handle.store.getCanvas(project.id, canvas.id);
       assert.equal(persisted.nodes[0].data.prompt, 'final');
-      assert.equal(prompts.length, 7);
+      assert.equal(prompts.length, 8);
 
       // Closing the newly created project reactivates the old tab from cache.
       await switchTab();
@@ -612,7 +653,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForFunction(id => location.pathname.includes('/' + id + '/'), {}, project.id);
       await page.waitForSelector(input);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
-      assert.deepEqual(prompts.slice(7), ['confirm', 'confirm']);
+      assert.deepEqual(prompts.slice(8), ['confirm', 'confirm']);
 
       // Settings keeps the same active ids. A failed discard GET must not
       // resurrect the rejected edit on back navigation.

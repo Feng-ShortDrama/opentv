@@ -41,7 +41,7 @@ import {
   saveCustomAgent,
 } from './agents/discovery.ts';
 import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
-import { emitEvent, eventBus } from './events.ts';
+import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
   inspectMcpHostStatuses,
@@ -374,18 +374,6 @@ export async function createServer(
   // Electron keeps the renderer alive until its sidecar has stopped. End
   // subscriptions ourselves so HTTP shutdown never waits for pagehide.
   let eventsShutdown = new AbortController();
-  function closeEventStreamOnAbort(
-    signal: AbortSignal, controller: ReadableStreamDefaultController<Uint8Array>, cleanup: () => void,
-  ) {
-    AbortSignal.any([signal, eventsShutdown.signal]).addEventListener('abort', () => {
-      cleanup();
-      try {
-        controller.close();
-      } catch {
-        // The HTTP client may have already cancelled the stream.
-      }
-    }, { once: true });
-  }
 
   app.get('/api/events', (c) => {
     if (eventsShutdown.signal.aborted) return c.body(null, 204);
@@ -437,7 +425,7 @@ export async function createServer(
           }
         }, 15_000);
 
-        closeEventStreamOnAbort(c.req.raw.signal, controller, cleanup);
+        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
       cancel() {
         cleanup();
@@ -2273,10 +2261,10 @@ export async function createServer(
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
           } catch {
-            if (heartbeat) clearInterval(heartbeat);
+            cleanup();
           }
         }, 15_000);
-        closeEventStreamOnAbort(c.req.raw.signal, controller, cleanup);
+        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
       cancel: cleanup,
     });
@@ -2491,6 +2479,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      eventsShutdown: eventsShutdown.signal,
       store,
       executor,
       providers,
