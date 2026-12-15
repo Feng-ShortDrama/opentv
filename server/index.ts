@@ -103,7 +103,7 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { getAccountBalanceUsd, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
+import { cancelPendingLogin, getAccountBalanceUsd, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -1949,13 +1949,16 @@ export async function createServer(
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 
+  async function withSwitchedModel(agent: LocalAgentInfo): Promise<LocalAgentInfo> {
+    const model = await readSwitchedAgentModel(agent.id);
+    if (!model) return agent;
+    return { ...agent, models: [model], modelItems: [{ id: model, label: model, source: 'cli' }] };
+  }
+
   app.get('/api/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
-    return c.json({ agents: await Promise.all(agents.map(async agent => {
-      const model = await readSwitchedAgentModel(agent.id);
-      return model ? { ...agent, models: [model] } : agent;
-    })) });
+    return c.json({ agents: await Promise.all(agents.map(withSwitchedModel)) });
   });
 
   app.post('/api/agents/custom', async (c) => {
@@ -1982,7 +1985,7 @@ export async function createServer(
 
   app.post('/api/agents/:id/inspect', async (c) => {
     const agent = await inspectLocalAgent(c.req.param('id'));
-    return c.json({ agent });
+    return c.json({ agent: await withSwitchedModel(agent) });
   });
 
   app.get('/api/agent/tasks', async (c) => {
@@ -2610,6 +2613,7 @@ export async function createServer(
   };
 
   const close = async (): Promise<void> => {
+    cancelPendingLogin();
     watcher.closeAll();
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);

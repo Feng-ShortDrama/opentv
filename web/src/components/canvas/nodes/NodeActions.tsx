@@ -18,26 +18,33 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
   const remove = useAppStore(s => s.deleteNode);
 
   // The title scales with the canvas. Keep the controls at screen size above it.
+  // When the node is near the top edge of the viewport so clamping pushes the toolbar
+  // down into the eyebrow band, right-align it away from the left eyebrow title.
   const offset = useStore(s => {
     const [, y, zoom] = s.transform;
     const node = s.nodeLookup.get(id);
     if (!node) return null;
     const top = node.internals.positionAbsolute.y * zoom + y;
     if (top + (node.measured.height ?? 0) * zoom < 0 || top > s.height) return null;
-    return Math.min(28 * zoom + 6, top - 44);
+    return Math.min(28 * zoom + 8, top - 44);
   });
 
   const shift = useStore(s => {
     const node = s.nodeLookup.get(id);
     if (!node) return null;
-    const [x, , zoom] = s.transform;
+    const [x, y, zoom] = s.transform;
     const left = node.internals.positionAbsolute.x * zoom + x;
     const width = (node.measured.width ?? 0) * zoom;
     if (left + width < 0 || left > s.width) return null;
+    const top = node.internals.positionAbsolute.y * zoom + y;
+    const idealOffset = 28 * zoom + 8;
+    const clampedOffset = Math.min(idealOffset, top - 44);
+    const overlapsEyebrow = clampedOffset < idealOffset - 2;
     const center = left + width / 2;
     // Keep the full five-button bar reachable at the viewport edges.
     const inset = 86;
-    return Math.max(inset, Math.min(s.width - inset, center)) - center;
+    const desiredX = overlapsEyebrow ? left + width - inset : center;
+    return Math.max(inset, Math.min(s.width - inset, desiredX)) - center;
   });
   if (offset === null || shift === null) return null;
 

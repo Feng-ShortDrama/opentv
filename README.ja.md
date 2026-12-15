@@ -32,7 +32,7 @@
 
 **OpenTV** は、**オープンソースかつローカルファーストの Higgsfield & LibTV 代替デスクトップアプリ**です。**GPT 6.3 Astra**、**Codex**、**Claude Code**、**DeepSeek** など 22 種類のローカルコーディングエージェントを、フルスタックの AI 映画・ショートドラマ（縦型ドラマ）・モーションコミック制作スタジオへと変えます。小説や一行のプロットから、**100 万再生クラスのバズ動画**や **$100K 規模の連続ショートドラマ**を**従来の 1/10 の制作コスト**で生み出せます。
 
-- 🚀 **手元のエージェント（BYOA）でドラマ全編・3D ブロッキング・AI 映画を演出。** 脚本分解、キャラクターキャスティング、8 ノードの無限キャンバス DAG（純 Rust 製 **Sculta 3D** ホワイトボックス `stage3d` ブロッキングを含む）、ローカル素材インポート、動画生成、リップシンク、FFmpeg マスタリングまで、**Codex**、**Claude Code**、**DeepSeek (DSH)**、**Antigravity**、**WorkBuddy**、**GPT 6.3 Astra** から **32 個のヘッドレス MCP ツール**経由で一気通貫制御（OAuth QR 不要・ローカル並列実行数無制限・1200 秒長時間レンダリング対応）。
+- 🚀 **手元のエージェント（BYOA）でドラマ全編・3D ブロッキング・AI 映画を演出。** 脚本分解、キャラクターキャスティング、8 ノードの無限キャンバス DAG（純 Rust 製 **Sculta 3D** ホワイトボックス `stage3d` ブロッキングを含む）、ローカル素材インポート、動画生成、リップシンク、FFmpeg マスタリングまで、**Codex**、**Claude Code**、**DeepSeek (DSH)**、**Antigravity**、**WorkBuddy**、**GPT 6.3 Astra** から **ヘッドレス MCP ツール**経由で一気通貫制御（OAuth QR 不要・ローカル並列実行数無制限・1200 秒長時間レンダリング対応）。
 - 🎬 **あらゆるドラマワークフローをワンクリックでリミックス＆スタイル変更。** 組み込みの**ショートドラマ、モーションコミック、AI プレゼンターリップシンク、Video Arena 比較テンプレート**（**100 以上のバイラルドラマ＆広告テンプレート**へ拡充中）から即開始でき、実績あるカット割りのテンポを保ったままキャスト・世界観・声・画風を数分で差し替え可能。
 - 💰 **`$0` ローカル H3 または 1/10 コストのクラウドで 100 万再生ヒット＆ $100K ドラマを量産。** ワンコマンドで **Local MiniMax H3**（[`scripts/local-h3/`](scripts/local-h3/README.md)）を導入すれば **`$0/秒` で GPU 無制限生成**が可能。クラウドの **MiniMax H3**（`$0.015/秒`）、**HappyWan**（`$0.045/秒`）、**MAGI-2**（`$0.080/秒`）、**Nano Banana 3**（`$0.017/枚`）と組み合わせれば、60 秒エピソードの制作費を `$15–$50+` から **`~$1.50–$3.50`** まで削減できます。
 - 💻 **ローカルファーストのデスクトップアプリ、内蔵エージェントモデル切替＆ネイティブ DSH プラグイン。** プロジェクトはそのまま見通せるローカルフォルダとして保存され、`.opentv.zip` での可搬性、ローカル並列 DAG 実行（クラウド特有の単一並列 `429` 待ち行列なし）、ネイティブ **Electron デスクトップアプリ**、**DeepSeek Harness (`DSH`)** ネイティブ分割ペインプラグイン（[`integrations/dsh/`](integrations/dsh/README.md)）を備えています。**ログイン不要の 100% BYOK**（`631+` モデル）で動作し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** にサインインすれば、内蔵 `cc-switch` 風 **Agent Model Switcher** で **Codex・Claude Code・Antigravity・Hermes・OpenCode** へ最新 LLM 設定をアトミック同期できます。
@@ -204,7 +204,7 @@ OpenTV には **2 本の完全なエンドツーエンド実制作サンプル**
 | **エンドツーエンド実制作サンプル** | **2 フルプロジェクト** | [`examples/`](examples/) | 完全な `canvas-1.canvas.json`、キーフレーム、動画クリップ、TTS 音声、`final.mp4`、`final.srt`、明細付き `cost-report.json` |
 | **ワンクリックリミックステンプレート** | **8 ワークフロー** | [`featuredCases.ts`](web/src/data/featuredCases.ts) · [`templates/`](templates/) | サーバー / R2 テンプレート 4 種 + 追加ジャンルテンプレート 4 種（ショートドラマ、仙侠、メカ、スリラー、リップシンク、A/B 比較） |
 | **監督＆ 3D スキル** | **4 `SKILL.md` プレイブック** | [`skills/`](skills/) | `opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`（MCP リソースとして自動公開） |
-| **ヘッドレス MCP インターフェース** | **32 ツール + 5 リソース** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | プロジェクト、エンティティ、Sculta 3D、キャンバス DAG、非同期生成、FFmpeg 書き出し、Local H3 状態確認を完全制御 |
+| **ヘッドレス MCP インターフェース** | **ツール + 5 リソース** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | プロジェクト、エンティティ、Sculta 3D、キャンバス DAG、非同期生成、FFmpeg 書き出し、Local H3 状態確認を完全制御 |
 | **エージェント＆ IDE 連携** | **22 エージェント + DSH プラグイン** | [`scripts/setup-mcp.ts`](scripts/setup-mcp.ts) · [`integrations/dsh/`](integrations/dsh/README.md) | 22 CLI エージェント向け 1 コマンド MCP セットアップ、実験的 `cc-switch` モデル同期、ネイティブ DeepSeek Harness 分割ペイン |
 | **動画＆マルチモーダルモデル** | **Local H3 (`$0/秒`) + 631+ クラウド** | [`scripts/local-h3/`](scripts/local-h3/README.md) · [`server/providers/`](server/providers/) | ワンクリック Local MiniMax H3（`FreeVideo`/`h3.c`/`ComfyUI`）+ ログイン不要 BYOK（`AtlasCloud`、`Fal`、`WaveSpeed`）または OpenDesign Go |
 
@@ -278,7 +278,7 @@ OpenTV には **2 本の完全なエンドツーエンド実制作サンプル**
 ## ✨ OpenTV が選ばれる理由
 
 <p align="center">
-  <img src="docs/assets/readme/architecture-flow.webp" width="100%" alt="OpenTV Code-to-Everything アーキテクチャ — 1 プランで 22 ローカルエージェント、32 ヘッドレス MCP ツール、Rust Sculta 3D 搭載無限キャンバス DAG、Local H3 ($0/s)、631+ の 1/10 コストモデル、ローカル FFmpeg マスタリングを統合。">
+  <img src="docs/assets/readme/architecture-flow.webp" width="100%" alt="OpenTV Code-to-Everything アーキテクチャ — 1 プランで 22 ローカルエージェント、ヘッドレス MCP ツール、Rust Sculta 3D 搭載無限キャンバス DAG、Local H3 ($0/s)、631+ の 1/10 コストモデル、ローカル FFmpeg マスタリングを統合。">
 </p>
 
 ### 🧠 1. 1 プランで全ローカルエージェント＋無限キャンバス制御（Video-as-Code）
@@ -286,12 +286,12 @@ OpenTV には **2 本の完全なエンドツーエンド実制作サンプル**
 OpenTV は**再現可能な制作グラフとロック済みエンティティシート**を**ストーリー・キャスト・画風**から分離し、単一ノード単位の緻密な手動調整とヘッドレス自動制作を両立します：
 
 - 📁 **すべての作品が透明で検査可能なローカルフォルダ**：`project.json`（メタデータ + `StoryEntity[]`）、`canvases/*.canvas.json`（`stage3d` を含む 8 ノード種別、エッジ、`takeHistory`、`consistencyLock`、SHA-256 `canvasRevision`）、`assets/{3d,characters,images,videos,audio,scripts}/`、`sessions/*.json`。
-- 🎛️ **単一ノード精密操作＋32 ツール MCP ヘッドレス自動化**：コーディングエージェントに 3D ホワイトボックスセット構築・12 カット構成の足場作り・クラウド `429` 制限なしの並列 DAG 実行を任せつつ、気になる 1 カットだけフローティング Parameter Dock で微調整可能。
+- 🎛️ **単一ノード精密操作＋MCP ヘッドレス自動化**：コーディングエージェントに 3D ホワイトボックスセット構築・12 カット構成の足場作り・クラウド `429` 制限なしの並列 DAG 実行を任せつつ、気になる 1 カットだけフローティング Parameter Dock で微調整可能。
 - 🔀 **`cc-switch` 風エージェントモデル切替を内蔵（`server/agent-models/`）**：**OpenDesign Go** に一度サインインするだけでキャンバス上の 1/10 コストマルチモーダルモデルが使え、**Settings** から **Codex CLI・Claude Code・Antigravity・Hermes・OpenCode** へ最新 LLM 設定をアトミック同期できます（ログイン不要の **100% BYOK** 運用も可）。
 
 | 比較軸 | クローズド動画 SaaS（LibTV / Higgsfield / OpenArt） | OpenTV |
 | --- | --- | --- |
-| **エージェント構造** | クローズドな内蔵チャットのみ | **BYOA + 32 ヘッドレス MCP** — GPT 6.3 Astra、Codex、Claude Code、ネイティブ **DSH** プラグイン＆WorkBuddy |
+| **エージェント構造** | クローズドな内蔵チャットのみ | **BYOA + ヘッドレス MCP** — GPT 6.3 Astra、Codex、Claude Code、ネイティブ **DSH** プラグイン＆WorkBuddy |
 | **並列数＆バッチ処理** | 厳格なクラウド単一ジョブ待ち行列（`HTTP 429`） | **無制限ローカル並列スケジューリング** + BYOK マルチプロバイダルーティング＆`canvasRevision` ロック |
 | **モデル＆料金** | 独自クレジット上乗せ（`~$15–$50+/話`） | **Local MiniMax H3（`$0/秒`）** + **BYOK**（631+ モデル）+ **OpenDesign Go**（**`~$1.50–$3.50/話`**） |
 | **エージェント＋動画プラン同期** | コーディングエージェントと動画クレジットが別契約 | **内蔵 Agent Model Switcher**：Codex・Claude Code・Antigravity・Hermes・OpenCode へ一括同期 |
@@ -405,17 +405,17 @@ OpenTV は単発の AI 生成を、最終書き出し前に検証・デバッグ
 | --- | --- | --- |
 | **バイラルドラマ＆広告テンプレート（100+ ライブラリ）** | 4 つの組み込みワンクリックリミックステンプレート（`Short Drama`、`Motion Comic`、`AI Presenter Lip-Sync`、`Video Arena A/B`）+ **任意キャンバスをテンプレート保存** + `.opentv.zip` 可搬アーカイブ | ジャンル・冒頭フック別に厳選した **Top 100 バイラルショートドラマ・モーションコミック・UGC 広告テンプレート**（サスペンス、恋愛、転生・逆転劇、武侠、商品広告）を 1 クリックでリミックス |
 | **グローバルショート動画＆ドラマ配信** | ローカル FFmpeg による `9:16` / `16:9` `1080p` マスタリング（`mov_text` 内蔵 SRT & 外部 `.srt` 字幕 + 話数別コスト台帳） | **TikTok、YouTube Shorts、Instagram Reels、Douyin (抖音)、Xiaohongshu (小红书)、Bilibili、ReelShort、DramaBox** 向けワンクリック多拠点配信＆ローカライズ（自動リフレーム、多言語吹き替え / 字幕、バズるサムネ＆タイトル生成） |
-| **1 プランエージェント同期＆ネイティブ DSH** | **内蔵 `cc-switch` 風 Agent Model Switcher**（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）+ **ネイティブ DeepSeek Harness (`DSH`) Cordis プラグイン**（[`integrations/dsh/`](integrations/dsh/README.md)）+ SHA-256 `canvasRevision` ロック付き 32 ツール MCP | 対応エージェントプリセット拡充、**WorkBuddy** & **ChatGPT** クラウドコネクタ、チームワークスペース認証プロファイル |
+| **1 プランエージェント同期＆ネイティブ DSH** | **内蔵 `cc-switch` 風 Agent Model Switcher**（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）+ **ネイティブ DeepSeek Harness (`DSH`) Cordis プラグイン**（[`integrations/dsh/`](integrations/dsh/README.md)）+ SHA-256 `canvasRevision` ロック付き MCP | 対応エージェントプリセット拡充、**WorkBuddy** & **ChatGPT** クラウドコネクタ、チームワークスペース認証プロファイル |
 | **3D ホワイトボックスプリビズ（純 Rust Sculta）** | **稼働中 `Stage3DNode` + Sculta 3D MCP ツール**（`opentv_build_3d_sculta`、`opentv_render_3d_views`、`opentv_stage_update`）+ インタラクティブ **3D Studio**（`front`/`iso`/`quad` → Nano Banana 3 → HappyWan/MAGI-2/H3）+ [`opentv-3d-sculta`](skills/opentv-3d-sculta/SKILL.md) スキル | **Blender Computer-Use ブリッジ**、アニメーション 3D カメラパスキーフレーム、ドラマ向け 3D セットライブラリ |
 | **ローカル GPU 動画ランタイム（`$0/秒` 推論）** | **稼働中ワンクリック Local MiniMax H3**（[`scripts/local-h3/`](scripts/local-h3/README.md)）：ハードウェア診断、macOS/Win/Linux セットアップ（`FreeVideo`、純 C `h3.c`、ミラー `--mirror cn`、オフライン重み）+ 既存 **ComfyUI / SGLang** 自動登録（`local/minimax-h3-fl2va`、`local/minimax-h3-ref2va`） | デスクトップ GUI 内蔵ダウンローダー、マルチ GPU ワーカープール、追加オープンウェイト動画モデル |
 | **パフォーマンス広告＆OpenGame 連携** | `tpl-digital-human-lipsync` トーキングヘッドワークフロー（`VEED Lip-Sync $0.013`）+ 1 キャンバス内での A/B カット量産 | **OpenTV × [OpenGame](https://github.com/nexu-io/opengame) グロースループ** — 1 つのアイデアから 9:16 集客ドラマ＆UGC クリエイティブ群とプレイアブルゲームを同時生成し、**TikTok Ads・Meta Reels・YouTube Ads・AppLovin** へ展開 |
 | **高度マルチモーダル LLM / VLM ノード** | 脚本執筆・カット分解・エンティティ抽出・キャスティング専用の `text`、`script`、`director` LLM ノード | **GPT 6.3 Astra & VLM 動画読解ノード** — フレーム単位の連続性 QA、ビート / 字幕自動同期、スマートカット検出＆自動撮り直しループ |
-| **スキルマーケット＆映画制作ハンドブック** | 32 ヘッドレス MCP ツール + 5 MCP リソース公開の 4 制作スキル（`opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`） | **OpenTV スキルマーケット＆20 以上の映像演出ハンドブック** — キャスティング監督、微表情演技、カメラ文法、カラーグレーディング、アクション振付、冒頭 3 秒フック構成 |
+| **スキルマーケット＆映画制作ハンドブック** | ヘッドレス MCP ツール + 5 MCP リソース公開の 4 制作スキル（`opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`） | **OpenTV スキルマーケット＆20 以上の映像演出ハンドブック** — キャスティング監督、微表情演技、カメラ文法、カラーグレーディング、アクション振付、冒頭 3 秒フック構成 |
 | **ライブ Video Arena＆チームドキュメント連携** | キャンバス並列 A/B 分岐、利用量＆コスト分析、ローカルフォルダマウント＆リアルタイム `fs.watch` 同期 | **マルチモデルライブ Video Arena**（ブラインド品質対コストランキング）+ **Feishu / Lark Docs・Notion・小説プラットフォームプラグイン**で脚本や設定資料をキャンバスへ直接取り込み |
 
 <a id="technical-guide"></a>
 
-## 🛠️ ヘッドレスセットアップ＆32 種類の動画 / 3D MCP ツール
+## 🛠️ ヘッドレスセットアップ＆動画 / 3D MCP ツール
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -423,7 +423,7 @@ OpenTV は単発の AI 生成を、最終書き出し前に検証・デバッグ
 
 OpenTV はローカル Stdio（`~/.opentv/run-mcp.mjs`）または Streamable HTTP（`http://127.0.0.1:41730/mcp`）経由で **100% ヘッドレス制御可能な動画＆3D スタジオ**として動作します。**QR ログイン不要**、**クラウド審査待ちなし**、**人為的なローカル並列制限なし**、**64 文字 SHA-256 キャンバス楽観ロック**、**1200 秒（20 分）長時間レンダリング対応**です。
 
-ワンコマンドセットアップ（`npm run setup -- --host codex|claude|agy|cursor|opencode|workbuddy|deepseek`、詳細は [`install.md`](install.md)）を実行するか、Studio 内の専用 **MCP** ページ（`/mcp-hub`）からワンクリック導入・疎通テスト（`npm run mcp:check`）・32 ツール一覧の確認ができます：
+ワンコマンドセットアップ（`npm run setup -- --host codex|claude|agy|cursor|opencode|workbuddy|deepseek`、詳細は [`install.md`](install.md)）を実行するか、Studio 内の専用 **MCP** ページ（`/mcp-hub`）からワンクリック導入・疎通テスト（`npm run mcp:check`）・ツール一覧の確認ができます：
 
 <p>
   <a href="#codex-setup"><img src="docs/assets/readme/agents/codex-badge.svg" width="144" height="34" alt="Codex CLI" /></a>
@@ -451,7 +451,7 @@ OpenTV はローカル Stdio（`~/.opentv/run-mcp.mjs`）または Streamable HT
 </p>
 
 - <a id="codex-setup"></a>**Codex CLI（`~/.codex/config.toml`）** · `npm run setup -- --host codex` を実行するか、`[mcp_servers.opentv]` に `url = "http://127.0.0.1:41730/mcp"` と `tool_timeout_sec = 1200` を追加します。
-- <a id="claude-setup"></a>**Claude Code（`.mcp.json`）** · `npm run setup -- --host claude` を実行するか、`{"mcpServers":{"opentv":{"type":"http","url":"http://127.0.0.1:41730/mcp"}}}` を追加し、`/mcp` で全 32 ツールが有効か確認します。
+- <a id="claude-setup"></a>**Claude Code（`.mcp.json`）** · `npm run setup -- --host claude` を実行するか、`{"mcpServers":{"opentv":{"type":"http","url":"http://127.0.0.1:41730/mcp"}}}` を追加し、`/mcp` で全ツールが有効か確認します。
 - <a id="antigravity-setup"></a>**Antigravity（`~/.gemini/config/mcp_config.json`）** · `npm run setup -- --host agy` を実行するか、`{"mcpServers":{"opentv":{"url":"http://127.0.0.1:41730/mcp","timeoutSeconds":1200}}}` を追加します。
 - <a id="deepseek-setup"></a>**WorkBuddy、DeepSeek (DSH)、ChatGPT およびその他の MCP クライアント** · `npm run setup -- --host workbuddy`（または `deepseek` / `chatgpt`）で `~/.opentv/run-mcp.mjs` を生成するか、Studio の **MCP** ページ（`/mcp-hub` / `GET /api/mcp/config`）から設定をコピーします。
 
@@ -473,15 +473,16 @@ OpenTV はローカル Stdio（`~/.opentv/run-mcp.mjs`）または Streamable HT
 ### 🔗 安定インターフェース
 
 - Studio の既定ポートは `41730` です。`PORT` で上書きでき、`OPENTV_PORT` が最優先されます。デスクトップアプリは優先ポートを試行し、使用中なら空きポートを自動選択します。
-- 公開済み MCP ツール名と必須パラメータは安定仕様です。拡張はオプション引数または新ツール追加のみで行い、[コントラクトスナップショット](tests/mcp-agent.test.ts)で stdio・HTTP 両方の 32 ツールを検証します。
+- 公開済み MCP ツール名と必須パラメータは安定仕様です。拡張はオプション引数または新ツール追加のみで行い、[コントラクトスナップショット](tests/mcp-agent.test.ts)で stdio・HTTP 両方の全ツールを検証します。
 - ローカル MCP 呼び出しはクライアント視点で同期完結します。たとえば `opentv_run_node` や `opentv_run_workflow` は同一呼び出し内で実行結果を返します。
 
-### 🧰 32 種類のヘッドレス動画・ドラマ・3D MCP ツール
+### 🧰 ヘッドレス動画・ドラマ・3D MCP ツール
 
 OpenTV はプロジェクト管理、8 ノードキャンバスグラフ、純 Rust Sculta 3D ブロッキング、Local MiniMax H3 状態確認、ローカル素材管理、ジョブ制御、FFprobe 検証、FFmpeg マスタリングのすべてを Streamable HTTP（`/mcp`）および Stdio（`~/.opentv/run-mcp.mjs`）で公開しています：
 
 | カテゴリ | MCP ツール | 用途 |
 | --- | --- | --- |
+| **アカウント (2)** | `opentv_account_login`, `opentv_account_status` | [ブラウザで OpenDesign にログイン](docs/MCP.md)し、ログイン状況と API キーの設定を確認 |
 | **プロジェクト＆診断 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | ワークスペース・FFmpeg・プロバイダの準備状況診断、ローカル / リンクフォルダ管理、Studio プレビュー起動、複数キャンバスタブ管理 |
 | **キャンバスグラフ編集 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | グラフ全体や単一ノード（`takeHistory` 含む）の取得、テイク切替、SHA-256 楽観ロック付き 8 ノード DAG（`stage3d` 含む）一括構築 |
 | **素材・エンティティ・メディア QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | ローカルファイルを `assets/` へ取り込みノードへ 1 ステップ接続、キャラ / ボイス抽出、FFprobe による再生品質検証 |
@@ -509,7 +510,7 @@ OpenTV はプロジェクト管理、8 ノードキャンバスグラフ、純 R
 | **バックエンド＆FFmpeg エンジン** | Node.js 22.18+, Hono 5, SSE EventBus, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/workflows/executor.ts`](server/workflows/executor.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
 | **マルチモーダル＆Local H3 ゲートウェイ** | OpenDesign Go (`vela`) + AtlasCloud (`631+`) + Fal + WaveSpeed + Local H3 (`FreeVideo`/`h3.c`/`ComfyUI`) | [`server/providers/`](server/providers/) · [`scripts/local-h3/`](scripts/local-h3/README.md) · [`shared/model-presets.ts`](shared/model-presets.ts) |
 | **エージェントモデル切替＆DSH** | トランザクション設定アダプタ（`codex`/`claude`/`agy`/`hermes`/`opencode`）+ DSH Cordis プラグイン | [`server/agent-models/`](server/agent-models/) · [`integrations/dsh/`](integrations/dsh/README.md) |
-| **32 ツール MCP＆ローカルエージェント** | `@modelcontextprotocol/sdk` (Stdio + `/mcp`) + Rust Sculta サブプロセスブリッジ + CLI 自動検出 | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
+| **MCP＆ローカルエージェント** | `@modelcontextprotocol/sdk` (Stdio + `/mcp`) + Rust Sculta サブプロセスブリッジ + CLI 自動検出 | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
 | **デスクトップシェル** | Electron + Loopback サイドカー + ネイティブフォルダ選択 + 自動アップデート | [`desktop/src/main.ts`](desktop/src/main.ts) · [`desktop/electron-builder.yml`](desktop/electron-builder.yml) |
 
 <details>
