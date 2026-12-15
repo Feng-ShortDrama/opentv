@@ -66,13 +66,11 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     source = null;
   };
 
-  window.addEventListener('beforeunload', cleanup);
   window.addEventListener('pagehide', cleanup);
 
   connect();
 
   return () => {
-    window.removeEventListener('beforeunload', cleanup);
     window.removeEventListener('pagehide', cleanup);
     cleanup();
   };

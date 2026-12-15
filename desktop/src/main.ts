@@ -57,6 +57,37 @@ const shutdown = createShutdown(
     : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
 );
 
+// Ask the renderer while the local HTTP sidecar is still serving writes.
+// Serialize native close, menu reload and application quit requests.
+let checkingLeave = false;
+async function afterCanvasSave(win: BrowserWindow, proceed: () => void) {
+  if (checkingLeave || shutdown.active) return;
+  checkingLeave = true;
+  try {
+    let allowed: boolean;
+    try {
+      allowed = await win.webContents.executeJavaScript(
+        'window.confirmCanvasLeave?.() ?? true',
+      );
+    } catch {
+      if (win.isDestroyed()) return;
+      const zh = app.getLocale().startsWith('zh');
+      const result = await dialog.showMessageBox(win, {
+        type: 'info',
+        message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
+        detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
+        buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      allowed = result.response === 1;
+    }
+    if (allowed && !win.isDestroyed()) proceed();
+  } finally {
+    checkingLeave = false;
+  }
+}
+
 function resolveDesktopIconPath(): string | undefined {
   const candidates = [
     path.resolve(srcDir, '..', 'build', 'icon.png'),
@@ -111,7 +142,8 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.reload();
+    const win = mainWindow;
+    void afterCanvasSave(win, () => win.webContents.reload());
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -280,6 +312,17 @@ async function openMainWindow(): Promise<void> {
     }
   });
 
+  let closing = false;
+  win.on('close', event => {
+    if (closing || shutdown.active) return;
+    event.preventDefault();
+    void afterCanvasSave(win, () => {
+      closing = true;
+      win.close();
+      closing = false;
+    });
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -318,7 +361,15 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', shutdown.beforeQuit);
+app.on('before-quit', event => {
+  if (!mainWindow || shutdown.active) return shutdown.beforeQuit(event);
+  event.preventDefault();
+  const win = mainWindow;
+  void afterCanvasSave(win, () => {
+    win.hide();
+    shutdown.beforeQuit(event);
+  });
+});
 
 void app.whenReady().then(async () => {
   registerIpc();
@@ -354,7 +405,14 @@ void app.whenReady().then(async () => {
       });
       return result.response === 0 && !shutdown.active;
     },
-    restartAndInstall: shutdown.restartAndInstall,
+    async restartAndInstall(updater) {
+      const win = mainWindow;
+      if (!win) return shutdown.restartAndInstall(updater);
+      await afterCanvasSave(win, () => {
+        win.hide();
+        void shutdown.restartAndInstall(updater);
+      });
+    },
   });
 }).catch(error => {
   dialog.showErrorBox('OpenTV', String(error));

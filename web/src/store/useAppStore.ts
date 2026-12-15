@@ -1,5 +1,6 @@
-import { createElement, type ReactNode, useMemo } from 'react';
+import { createElement, type ReactNode, useMemo, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
+import { canvasSaves, hasUnsavedChanges } from './canvasSaves';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
@@ -388,7 +389,19 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
+export function useCanvasSaveStatus() {
+  return useSyncExternalStore(canvasSaves.subscribe, canvasSaves.status);
+}
+
+let leaving: Promise<boolean> | undefined;
+export function confirmCanvasLeave() {
+  return leaving ??= canvasSaves.canLeave(() => window.confirm(
+    useAppStore.getState().locale === 'zh-CN'
+      ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
+      : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.',
+  )).finally(() => { leaving = undefined; });
+}
+
 let modelRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: (() => void) | undefined;
@@ -982,6 +995,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openProject: async (projectId, canvasId) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return { ok: false, stale: true };
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1229,6 +1243,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openCanvas: async (projectId, canvasId) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return { ok: false, stale: true };
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1266,6 +1281,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createCanvas: async (projectId, name) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     workspaceNavSeq += 1;
     try {
       const canvas = await api.createCanvas(projectId, name);
@@ -1286,6 +1302,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteCanvas: async (projectId, canvasId) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return null;
     try {
       await api.deleteCanvas(projectId, canvasId);
       const { project } = await api.getProject(projectId);
@@ -2087,31 +2104,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
-    if (!targetProjectId || !targetCanvasId) return;
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-    }
-    set({ syncState: 'syncing' });
-    const persistNow = async () => {
-      const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
-      if (!doc) return;
-      try {
-        await api.saveCanvas(targetProjectId, doc);
-        set({ syncState: 'synced' });
-      } catch {
-        set({ syncState: 'error' });
+    const { activeProjectId, activeCanvasId, canvases } = get();
+    if (!activeProjectId || !activeCanvasId) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const doc = canvases[key];
+    if (!doc) return;
+    canvasSaves.enqueue(key, async () => {
+      const saved = await api.saveCanvas(activeProjectId, doc);
+      // SSE may arrive before the response. Apply the canonical document only
+      // if no local edit or job update has replaced this snapshot.
+      if (get().canvases[key] === doc) {
+        set(state => ({ canvases: { ...state.canvases, [key]: saved } }));
       }
-    };
-    if (immediate) {
-      await persistNow();
-      return;
-    }
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
-      void persistNow();
-    }, 250);
+    });
+    if (immediate) await canvasSaves.flush(key);
   },
 
   runNode: async (nodeId, overrides) => {
@@ -2164,6 +2170,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
+    if (hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId)) ||
+        get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
     get().updateNode(
       nodeId,
       {
@@ -2244,6 +2252,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     await get().saveActiveCanvas(true);
+    if (hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId)) ||
+        get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
@@ -2490,6 +2500,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createCanvasFromTemplate: async (templateId, name) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     const projectId = get().activeProjectId;
     if (!projectId) return undefined;
     workspaceNavSeq += 1;
@@ -3119,7 +3130,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openAgentTask: async (projectId, sessionId) => {
     if (get().activeProjectId !== projectId || get().route !== 'workspace') {
-      await get().openProject(projectId);
+      if (!(await get().openProject(projectId)).ok) return;
     }
     await get().loadSessions(projectId);
     set((state) => ({
@@ -3296,8 +3307,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'canvas:updated' && event.projectId && event.canvasId) {
+      const key = canvasKey(event.projectId, event.canvasId);
+      const original = state.canvases[key];
+      if (hasUnsavedChanges(key)) return;
       const payloadCanvas = event.payload?.canvas as CanvasDocument | undefined;
       if (payloadCanvas) {
+        if (original && payloadCanvas.updatedAt < original.updatedAt) return;
         set((s) => ({
           canvases: {
             ...s.canvases,
@@ -3309,6 +3324,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         void api
           .getCanvas(event.projectId, event.canvasId)
           .then((c) => {
+            if (hasUnsavedChanges(key) || get().canvases[key] !== original) return;
             set((s) => ({
               canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
               syncState: 'synced',

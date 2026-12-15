@@ -1,3 +1,4 @@
+import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import { useEffect } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
@@ -26,6 +27,7 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
 
 export function RootLayout() {
   useDocumentMeta();
+  useCanvasLeaveGuard();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -66,6 +68,7 @@ export function RootLayout() {
     const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
       if (targetProjectId) {
         const res = await openProject(targetProjectId).catch(() => null);
+        if (res?.stale) return;
         void navigate(
           buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
           { replace: true },

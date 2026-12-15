@@ -13,7 +13,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
 import { ProjectSwitcher, useProjectActions } from './ProjectSwitcher';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -99,7 +99,8 @@ export function ProjectTabBar() {
       : { paddingLeft: desktop?.insetLeft ?? 76 }
     : undefined;
 
-  const handleCloseTab = (pid: string) => {
+  const handleCloseTab = async (pid: string) => {
+    if (useAppStore.getState().activeProjectId === pid && !await confirmCanvasLeave()) return;
     const result = closeProjectTab(pid);
     if (!result.wasActive) return;
     if (result.nextProjectId) {

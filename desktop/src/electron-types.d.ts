@@ -35,6 +35,7 @@ declare module 'electron' {
     readonly webContents: {
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
@@ -58,6 +59,7 @@ declare module 'electron' {
     setBackgroundColor(backgroundColor: string): void;
     setWindowButtonPosition?(position: { x: number; y: number }): void;
     setTitleBarOverlay(options: { color?: string; symbolColor?: string; height?: number }): void;
+    on(event: 'close', listener: (event: { preventDefault(): void }) => void): this;
     on(event: string, listener: (...args: unknown[]) => void): this;
     once(event: string, listener: (...args: unknown[]) => void): this;
   }

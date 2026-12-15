@@ -34,7 +34,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { flushCanvasSaves } from '../../store/canvasSaves';
+import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
@@ -43,12 +44,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
-  const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
-  const syncState = useAppStore((s) => s.syncState);
+  const saveStatus = useCanvasSaveStatus();
+  const projectSync = useAppStore((s) => s.syncState);
+  const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
+  const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
   const jobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
@@ -164,9 +167,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               value={project.id}
               ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
               onValueChange={(nextId) => {
-                void openProject(nextId).then((res) => {
-                  void navigate(buildWorkspacePath(nextId, viewMode, res?.canvasId));
-                });
+                void navigate(buildWorkspacePath(nextId, viewMode));
               }}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
@@ -178,6 +179,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
               icon={<Plus size={13} aria-hidden="true" />}
               onClick={async () => {
+                if (!await confirmCanvasLeave()) return;
                 const created = await createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
                   kind: 'short-drama',
@@ -353,19 +355,31 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           data-testid="redo-btn"
         />
 
-        <span
-          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
-          title={project.rootDir}
-        >
-          <Badge
-            dot
-            size="sm"
-            variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
-          />
-          <span className="otv-hide-label-md">
-            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+        {saveStatus === 'error' ? (
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-badge otv-badge-danger otv-subbar-sync-pill"
+            data-testid="retry-canvas-save"
+            onClick={() => void flushCanvasSaves()}
+          >
+            {saveFailed} · {locale === 'zh-CN' ? '重试' : 'Retry'}
+          </Button>
+        ) : (
+          <span
+            className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+            title={project.rootDir}
+          >
+            <Badge
+              dot
+              size="sm"
+              variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+            />
+            <span className="otv-hide-label-md">
+              {syncState === 'synced' ? t.workspace.synced : syncState === 'error' ? saveFailed : t.workspace.syncing}
+            </span>
           </span>
-        </span>
+        )}
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
           <PopoverTrigger

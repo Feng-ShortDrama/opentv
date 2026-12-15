@@ -12,7 +12,7 @@ import {
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
 
 function useProjectActionState() {
   const navigate = useNavigate();
@@ -32,7 +32,7 @@ function useProjectActionState() {
   };
 
   const handleQuickNew = async () => {
-    if (busy) return;
+    if (busy || !await confirmCanvasLeave()) return;
     setCreating(true);
     try {
       const num = projects.length + 1;
