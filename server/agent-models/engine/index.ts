@@ -113,12 +113,17 @@ export function restore(home: string, agent: AgentId | 'all') {
         const existing = changes.get(file);
         const before = existing ? existing.before : await readBytes(file);
         if (!existing && baseline !== undefined && digest(before) === saved.written) {
-          changes.set(file, { file, before, after: baseline === null ? null : await tx.snapshot(baseline) });
-          continue;
+          try {
+            changes.set(file, { file, before, after: baseline === null ? null : await tx.snapshot(baseline) });
+            continue;
+          } catch {
+            // A missing byte snapshot may still allow field restore from state.
+          }
         }
         let after = existing ? existing.after?.toString() ?? '' : decode(before);
         const parsed = parseConfig(format, after);
         const fields: Entry[] = [];
+        let unavailable = false;
         const parents: Entry['path'][] = [];
         for (const field of saved.fields) {
           const current = lookup(parsed, field.path);
@@ -127,8 +132,22 @@ export function restore(home: string, agent: AgentId | 'all') {
             fields.push(field);
             continue;
           }
-          after = patch(format, after, [{ path: field.path, value: await original(tx, saved, field) }]);
+          let value: unknown;
+          try {
+            value = await original(tx, saved, field);
+          } catch {
+            // Never restore routing without its original credentials. Keep this
+            // entire file and its state intact so the user can retry later.
+            conflicts.push({ agent: id, file, field: field.path.join('.') });
+            unavailable = true;
+            continue;
+          }
+          after = patch(format, after, [{ path: field.path, value }]);
           parents.push(...field.createdParents);
+        }
+        if (unavailable) {
+          remaining.push(saved);
+          continue;
         }
         for (const parent of parents.sort((a, b) => b.length - a.length)) {
           const value = lookup(parseConfig(format, after), parent);
@@ -136,7 +155,7 @@ export function restore(home: string, agent: AgentId | 'all') {
             after = patch(format, after, [{ path: parent, value: undefined }]);
           }
         }
-        if (fields.length) remaining.push({ ...saved, fields, baseline: undefined });
+        if (fields.length) remaining.push({ ...saved, fields, partial: true, baseline: undefined });
         if (fields.length < saved.fields.length) changes.set(file, { file, before, after });
       }
       if (remaining.length) next[id] = { ...state, files: remaining };
@@ -149,7 +168,9 @@ export function restore(home: string, agent: AgentId | 'all') {
 
 export async function drifted(files: SavedFile[]) {
   try {
-    for (const { file, format, fields } of files) {
+    if (!Array.isArray(files) || !files.length) return true;
+    for (const { file, format, fields, partial } of files) {
+      if (partial || !Array.isArray(fields) || !fields.length) return true;
       const parsed = parseConfig(format, decode(await readBytes(file)));
       if (fields.some(f => fingerprint(lookup(parsed, f.path)) !== f.written)) return true;
     }
@@ -165,7 +186,7 @@ export async function readCommittedModel(home: string, id: AgentId): Promise<str
     const state = await new Transaction(home).readState();
     const saved = state.agents[id];
     if (state.pending || !saved?.files?.length || typeof saved.model !== 'string' || !saved.model.trim()) return;
-    if (!await drifted(saved.files)) return saved.model;
+    if (!await drifted(saved.files)) return saved.model.trim();
   } catch {
     // Missing or malformed state must not block ordinary local CLI use.
     return;

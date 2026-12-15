@@ -19,6 +19,7 @@ export interface SavedFile {
   file: string;
   format: FileFormat;
   fields: Entry[];
+  partial?: boolean;
   // Missing baseline disables whole-file restore after an intervening user edit.
   baseline?: string | null;
   written: string;
