@@ -1,0 +1,94 @@
+name: UI Lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base git ref to diff against (defaults to HEAD~1; ignored when all is true)
+        type: string
+        default: ''
+      all:
+        description: Audit all UI files under web/src instead of only changed lines
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opentv-ui-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ui-lint:
+    name: OpenDesign UI lint (diff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci --include=optional
+
+      - name: Run OpenDesign UI lint
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          INPUT_ALL: ${{ inputs.all }}
+        run: |
+          set -euo pipefail
+
+          report_dir="${RUNNER_TEMP}/odui-lint"
+          set +e
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_ALL" = "true" ]; then
+            npx --no-install odui-lint \
+              --all \
+              --github-annotations \
+              --out "$report_dir"
+            lint_exit=$?
+          else
+            ZERO_SHA="0000000000000000000000000000000000000000"
+            BASE_REF=""
+
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              BASE_REF="$PR_BASE_SHA"
+            elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+              BASE_REF="$PUSH_BEFORE_SHA"
+            elif [ -n "$INPUT_BASE_REF" ]; then
+              BASE_REF="$INPUT_BASE_REF"
+            fi
+
+            if [ -z "$BASE_REF" ] || [[ "$BASE_REF" == -* ]] || ! git rev-parse --verify --end-of-options "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+              BASE_REF="HEAD~1"
+            fi
+
+            npx --no-install odui-lint \
+              --base "$BASE_REF" \
+              --head HEAD \
+              --github-annotations \
+              --out "$report_dir"
+            lint_exit=$?
+          fi
+          set -e
+
+          if [ -f "$report_dir/report.md" ]; then
+            cat "$report_dir/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit "$lint_exit"
