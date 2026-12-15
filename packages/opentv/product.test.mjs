@@ -48,7 +48,7 @@ test('the built product mounts twice below the supplied basename and releases it
     },
     settle: () => delay(100),
     async exercise({ element, host }) {
-      const projects = element.querySelector('[data-testid="nav-projects"]');
+      const projects = await waitFor(() => element.querySelector('[data-testid="nav-projects"]'));
       assert.equal(projects?.getAttribute('href'), basePath + '/projects');
       assert.equal(projects.getAttribute('aria-current'), 'page');
       assert.equal(streams.size, 1);

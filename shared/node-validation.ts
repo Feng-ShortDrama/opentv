@@ -1,3 +1,4 @@
+import { getFrameReferenceConflictModel } from './model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
 import type {
   AssetRef,
@@ -5,6 +6,7 @@ import type {
   CanvasDocument,
   CanvasNode,
   CanvasNodeData,
+  ModelDescriptor,
   NodeType,
   StoryEntity,
 } from './types.ts';
@@ -37,6 +39,7 @@ export type NodeValidationReasonCode =
   | 'image_upscale_missing_source'
   | 'video_t2v_missing_prompt'
   | 'video_i2v_missing_first_frame'
+  | 'video_frame_reference_conflict'
   | 'video_flf_missing_frames'
   | 'video_flf_missing_first_frame'
   | 'video_flf_missing_last_frame'
@@ -66,6 +69,7 @@ export interface ResolvedNodeValidationInput {
   directImageCount: number;
   hasDirectFirstFrame: boolean;
   hasDirectLastFrame: boolean;
+  hasExtraReference?: boolean;
   directVideoCount: number;
   directAudioCount: number;
 }
@@ -105,6 +109,10 @@ const VALIDATION_MESSAGES: Record<
   video_i2v_missing_first_frame: {
     zh: '首帧生视频需要连接上游图片节点或上传首帧图片。',
     en: 'Image-to-video requires an upstream image node or an uploaded first-frame image.',
+  },
+  video_frame_reference_conflict: {
+    zh: '图生视频不支持首帧或尾帧与参考图混用。请移除多余参考图、关闭角色一致性参考，或切换到多参考图模式（如 Magi-2 的全能参考）。',
+    en: 'cannot mix first or last frames with reference images. Remove extra images, disable character references, or use reference-to-video (e.g. Magi-2).',
   },
   video_flf_missing_frames: {
     zh: '首尾帧模式需要提供首帧和尾帧图片，请连接上游图片节点或上传首尾帧。',
@@ -170,6 +178,15 @@ function validationMessage(
 ): string {
   const entry = VALIDATION_MESSAGES[code];
   return locale === 'en-US' ? entry.en : entry.zh;
+}
+
+export function videoFrameReferenceError(
+  modelId?: string,
+  model?: ModelDescriptor,
+  locale: NodeValidationLocale = 'zh-CN',
+): string | undefined {
+  const name = getFrameReferenceConflictModel(resolveModelAlias(modelId ?? ''), model);
+  if (name) return `${name} ${validationMessage('video_frame_reference_conflict', locale)}`;
 }
 
 function parseExplicitImageMode(mode?: string): NormalizedImageMode | undefined {
@@ -543,6 +560,13 @@ export function validateResolvedNodeInputs(
         }
         return null;
       }
+      if (
+        (videoMode === 'image-to-video' || videoMode === 'first-last-frame') &&
+        input.hasDirectFirstFrame && input.hasExtraReference
+      ) {
+        const message = videoFrameReferenceError(node.data.model, undefined, locale);
+        if (message) return { ...makeIssue('video_frame_reference_conflict', videoMode), message };
+      }
       if (videoMode === 'image-to-video') {
         if (!input.hasDirectFirstFrame) {
           return makeIssue('video_i2v_missing_first_frame', videoMode);
@@ -821,6 +845,8 @@ export function validateCanvasNodeInputs(
   }
 
   const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
+  const isFramePair = effectiveNode.type === 'video' &&
+    normalizeVideoMode(effectiveNode.data.mode, effectiveNode.data.model, imageEntries.length > 0) === 'first-last-frame';
 
   return validateResolvedNodeInputs(
     {
@@ -829,6 +855,8 @@ export function validateCanvasNodeInputs(
       directImageCount: imageEntries.length,
       hasDirectFirstFrame: Boolean(firstFrame),
       hasDirectLastFrame: Boolean(lastFrame),
+      hasExtraReference: imageEntries.some(({ key }) =>
+        key !== firstFrame?.key && (!isFramePair || key !== lastFrame?.key)),
       directVideoCount,
       directAudioCount,
     },

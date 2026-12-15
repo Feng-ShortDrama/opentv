@@ -454,6 +454,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     const cases: Array<{ file: string; expectedContent: string }> = [
       { file: 'README.md', expectedContent: 'readme_en' },
       { file: 'README.zh-CN.md', expectedContent: 'readme_zh' },
+      { file: 'README.ja.md', expectedContent: 'readme_ja' },
+      { file: 'README.ko.md', expectedContent: 'readme_ko' },
       { file: 'install.md', expectedContent: 'install_md' },
     ];
 
