@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AspectRatio, CanvasNode } from '../../shared/types.ts';
+import { storedAsset } from '../projects/asset-paths.ts';
 import { createLocalPathRedactor } from '../projects/archive.ts';
 import {
   callOpenTvMcpTool,
@@ -247,6 +248,9 @@ async function toResult(
   const text = payload.isError
     ? sanitize(payload.content.map(part => part.text).join('\n'))
     : JSON.stringify(data, (key, value) => {
+        // Tool previews live in session history, shared across both API mounts.
+        if (value && typeof value === 'object' && typeof value.relativePath === 'string' &&
+            typeof value.url === 'string' && value.url.startsWith('/')) return storedAsset(value, projectId);
         if (typeof value !== 'boolean' && secretField.test(key)) return '[redacted]';
         return typeof value === 'string' ? sanitize(value, key) : value;
       });

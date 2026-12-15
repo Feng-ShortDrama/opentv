@@ -122,6 +122,10 @@ test('all 29 project tools execute in process against a session project', async 
     assert.ok(!result.isError, name + ' ' + text(result));
     assert.equal(Boolean(result.canvasChanged), changed, name);
     assert.ok(!text(result).includes(root));
+    if (name === 'import_asset') {
+      assert.doesNotMatch(text(result), /\/api\//);
+      assert.equal(JSON.parse(text(result)).asset.relativePath, image.relativePath);
+    }
     if (name === 'import_asset' || name.endsWith('3d_views') || name === 'build_3d_sculta') {
       assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: Buffer.from('fixture').toString('base64') });
     }

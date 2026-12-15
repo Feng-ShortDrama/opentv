@@ -150,6 +150,10 @@ test('standalone and mounted clients share routes and receive their own asset UR
       assert.deepEqual(events, ['connected']);
     } else {
       assert.equal(sources.at(-1)!.url, prefix + '/events');
+      for (const type of ['agent:thinking', 'agent:confirm']) {
+        sources.at(-1)!.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ type }) }));
+      }
+      assert.deepEqual(events.slice(-2), ['agent:thinking', 'agent:confirm']);
       for (let i = 0; i < 4; i++) {
         sources.at(-1)!.dispatchEvent(new Event('error'));
         assert.equal(tick(), 2500);
