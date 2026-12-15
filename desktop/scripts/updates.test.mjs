@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
-import { checkDesktopUpdate } from '../src/updates.ts';
+import { checkDesktopUpdate, createShutdown } from '../src/updates.ts';
 
 async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
   signed = true, choice = 'open', accept = true, failure, version = '1.2.3', userData }) {
@@ -30,22 +30,36 @@ async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE:
         downloadPromise: this.autoDownload ? this.downloadUpdate() : null,
       };
     },
-    quitAndInstall() { calls.push('install'); },
+    quitAndInstall() {
+      calls.push('install');
+      if (failure === 'install') throw new Error('install failed');
+      if (failure === 'async') setImmediate(() => this.emit('error', new Error('install failed')));
+      if (failure === 'both') {
+        this.emit('error', new Error('install failed'));
+        throw new Error('install failed');
+      }
+    },
   });
+  const shutdown = createShutdown(
+    async () => {
+      calls.push('shutdown');
+      await new Promise(resolve => setImmediate(resolve));
+      if (failure === 'stop') throw new Error('sidecar not stopped');
+      calls.push('stopped');
+    },
+    () => calls.push('quit'),
+    () => calls.push('show error'),
+  );
   await checkDesktopUpdate({
     packaged, platform, env, userData,
     signed: async () => signed,
     load: async () => { calls.push('load'); return updater; },
     promptRelease: async v => { calls.push('prompt ' + v); return choice; },
     openExternal: async url => { calls.push(url); },
-    confirmRestart: async () => { calls.push('confirm'); return accept; },
-    prepareRestart: async () => {
-      calls.push('shutdown');
-      await new Promise(resolve => setImmediate(resolve));
-      if (failure === 'stop') throw new Error('sidecar not stopped');
-      calls.push('stopped');
-    },
+    confirmRestart: async v => { calls.push('confirm ' + v); return accept; },
+    restartAndInstall: shutdown.restartAndInstall,
   });
+  await new Promise(resolve => setImmediate(resolve));
   if (calls.includes('check')) {
     assert.equal(updater.autoDownload, platform === 'darwin');
     assert.equal(updater.autoInstallOnAppQuit, false);
@@ -78,10 +92,48 @@ for (const platform of ['linux', 'win32']) {
 
 test('signed Mac waits for download, consent and sidecar shutdown before install', async () => {
   const options = { platform: 'darwin' };
-  const ready = ['load', 'check', 'download', 'confirm'];
+  const ready = ['load', 'check', 'download', 'confirm 1.2.3'];
   assert.deepEqual(await simulate(options), [...ready, 'shutdown', 'stopped', 'install']);
   assert.deepEqual(await simulate({ ...options, accept: false }), ready);
-  assert.deepEqual(await simulate({ ...options, failure: 'stop' }), [...ready, 'shutdown']);
+  assert.deepEqual(await simulate({ ...options, failure: 'stop' }), [...ready, 'shutdown', 'show error', 'quit']);
+  for (const failure of ['install', 'async', 'both']) {
+    assert.deepEqual(await simulate({ ...options, failure }),
+      [...ready, 'shutdown', 'stopped', 'install', 'show error', 'quit']);
+  }
+});
+
+test('repeated quits wait for the same stop and allow the final quit through', async () => {
+  const calls = [];
+  const event = { preventDefault: () => calls.push('prevent') };
+  const shutdown = createShutdown(async () => {
+    calls.push('stop');
+    await new Promise(resolve => setImmediate(resolve));
+    calls.push('stopped');
+  }, () => {
+    calls.push('quit');
+    shutdown.beforeQuit(event);
+  }, () => assert.fail('unexpected install error'));
+  shutdown.beforeQuit(event);
+  shutdown.beforeQuit(event);
+  assert.deepEqual(calls, ['prevent', 'stop', 'prevent']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['prevent', 'stop', 'prevent', 'stopped', 'quit']);
+});
+
+test('both prompts only display bounded version labels', async t => {
+  const userData = await mkdtemp(path.join(os.tmpdir(), 'opentv-updates-'));
+  t.after(() => rm(userData, { recursive: true, force: true }));
+  for (const platform of ['linux', 'darwin']) {
+    const options = { platform, userData, accept: false, choice: 'later' };
+    const checked = platform === 'darwin' ? ['load', 'check', 'download'] : ['load', 'check'];
+    const prompt = platform === 'darwin' ? 'confirm ' : 'prompt ';
+    for (const version of ['1.2.3-rc.1+build-2', '1.2.3-' + 'a'.repeat(58)]) {
+      assert.deepEqual(await simulate({ ...options, version }), [...checked, prompt + version]);
+    }
+    for (const version of [null, '', 'Click-here', '1.2.3\nInstall now', '1.2.3-\u202eabc', '1.2.3-' + 'a'.repeat(59)]) {
+      assert.deepEqual(await simulate({ ...options, version }), checked);
+    }
+  }
 });
 
 test('private feed and failed downloads stay silent', async () => {

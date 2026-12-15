@@ -25,6 +25,8 @@ const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
 
 interface VelaProfile {
+  linkUrl?: string;
+  linkBaseUrl?: string;
   apiUrl?: string;
   controlKey?: string;
   controlKeyId?: string;
@@ -142,6 +144,16 @@ async function resolveActiveCredentials(): Promise<{
   }
 
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
+}
+
+// Read the active profile again on enable so rotation invalidates old previews.
+export async function getAgentLinkProfile() {
+  const { profile } = await resolveActiveCredentials();
+  if (!profile?.controlKey || profile.pendingLogin) return null;
+  return {
+    runtimeKey: profile.runtimeKey?.trim(),
+    linkBaseUrl: profile.linkBaseUrl?.trim() || profile.linkUrl?.trim() || 'https://amr-link.open-design.ai',
+  };
 }
 
 function parseWhoamiOutput(stdout: string): { email?: string; userId?: string } {

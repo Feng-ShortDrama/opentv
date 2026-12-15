@@ -85,6 +85,8 @@ cp .env.example .env.local   # Add ATLASCLOUD_API_KEY (or sign in via OpenDesign
 npm run build && npm start   # Open http://127.0.0.1:41730 (or `npm run dev` for HMR)
 ```
 
+During `npm run dev`, use the local Vite URL for agent model changes. Its proxy preserves the browser's Host and Origin headers for same-origin checks.
+
 <a id="agent-wall"></a>
 
 **Works with 22 local agents (BYOA)** · [Choose your agent](#choose-agent)
@@ -391,6 +393,12 @@ Run one-command setup (`npm run setup -- --host codex|claude|agy|cursor|opencode
   }
 }
 ```
+
+### Stable interfaces
+
+- Studio's published default port is `41730`. Set `PORT` to override it. `OPENTV_PORT` takes precedence. Desktop tries the preferred port and selects a free port if it is busy.
+- Published MCP tool names and required parameters are stable. Extend the interface only with optional parameters or new tools. The [contract snapshot](tests/mcp-agent.test.ts) checks all 32 tools over both stdio and HTTP.
+- Local MCP calls remain synchronous from the client's perspective. For example, `opentv_run_node` and `opentv_run_workflow` return the execution result in the same call.
 
 ### 28 Headless Video & Drama MCP Tools
 

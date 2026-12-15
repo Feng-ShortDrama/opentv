@@ -22,6 +22,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
 const QUICK_AGENT_PROMPTS_ZH = [
@@ -287,6 +288,9 @@ export const AgentPanel: React.FC = () => {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || !activeProjectId || sending) return;
+    const prevInput = input;
+    const currentMentions = mentions;
+    const currentAttachments = attachments;
     setSending(true);
     try {
       let sid = activeSession?.id;
@@ -299,8 +303,6 @@ export const AgentPanel: React.FC = () => {
         sid = created.id;
       }
       if (!overrideText) setInput('');
-      const currentMentions = mentions;
-      const currentAttachments = attachments;
       setMentions([]);
       setAttachments([]);
       await sendAgentMessage(activeProjectId, sid, {
@@ -312,6 +314,10 @@ export const AgentPanel: React.FC = () => {
         attachments: currentAttachments,
         selectedNodeIds,
       });
+    } catch {
+      if (!overrideText) setInput(prevInput);
+      setMentions(currentMentions);
+      setAttachments(currentAttachments);
     } finally {
       setSending(false);
     }
@@ -362,29 +368,27 @@ export const AgentPanel: React.FC = () => {
       >
         <div className="otv-agent-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 auto' }}>
-            <select
-              className="otv-select"
+            <SelectDropdown
+              variant="ghost"
+              size="md"
               style={{
                 flex: '1 1 auto',
                 minWidth: 0,
                 fontWeight: 600,
-                background: 'transparent',
-                paddingLeft: 4,
+                paddingLeft: 'var(--od-space-6)',
+                paddingRight: 'var(--od-space-6)',
               }}
               value={activeSession?.id ?? ''}
-              onChange={(e) => activeProjectId && setActiveSession(activeProjectId, e.target.value)}
-              aria-label={isZh ? '切换对话' : 'Switch session'}
-            >
-              {sessions.length === 0 ? (
-                <option value="">{isZh ? '新对话' : 'New Chat'}</option>
-              ) : (
-                sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))
-              )}
-            </select>
+              onValueChange={(val) => {
+                if (activeProjectId && val) setActiveSession(activeProjectId, val);
+              }}
+              ariaLabel={isZh ? '切换对话' : 'Switch session'}
+              options={
+                sessions.length === 0
+                  ? [{ value: '', label: isZh ? '新对话' : 'New Chat' }]
+                  : sessions.map((s) => ({ value: s.id, label: s.title }))
+              }
+            />
             <span className="otv-badge" style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}>
               {isZh ? '本地' : 'Local'}
             </span>
@@ -444,34 +448,37 @@ export const AgentPanel: React.FC = () => {
 
         {configOpen && (
           <div className="otv-agent-header-row" style={{ paddingTop: 4 }}>
-            <select
-              className="otv-select"
-              style={{ flex: '1 1 0', height: 28, fontSize: 11.5 }}
+            <SelectDropdown
+              size="md"
+              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               value={selectedAgentId}
-              onChange={(e) => setSelectedAgentId(e.target.value)}
-              aria-label={isZh ? '选择 Agent' : 'Select Agent'}
-            >
-              <option value="opentv-native">{isZh ? 'OpenTV 内置 Agent' : 'OpenTV Native Agent'}</option>
-              {localAgents.map((a) => (
-                <option key={a.id} value={a.id} disabled={!a.installed}>
-                  {a.label} {a.installed ? '' : isZh ? '(未安装)' : '(Not Installed)'}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedAgentId}
+              ariaLabel={isZh ? '选择 Agent' : 'Select Agent'}
+              options={[
+                {
+                  value: 'opentv-native',
+                  label: isZh ? 'OpenTV 内置 Agent' : 'OpenTV Native Agent',
+                },
+                ...localAgents.map((a) => ({
+                  value: a.id,
+                  label: a.installed ? a.label : `${a.label} ${isZh ? '(未安装)' : '(Not Installed)'}`,
+                  disabled: !a.installed,
+                })),
+              ]}
+            />
 
-            <select
-              className="otv-select"
-              style={{ flex: '1 1 0', height: 28, fontSize: 11.5 }}
+            <SelectDropdown
+              size="md"
+              placement="bottom-end"
+              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-            >
-              {textModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedModelId}
+              ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
+              options={textModels.map((m) => ({
+                value: m.id,
+                label: m.displayName,
+              }))}
+            />
           </div>
         )}
       </div>
@@ -522,7 +529,7 @@ export const AgentPanel: React.FC = () => {
                         <summary>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             {tc.status === 'running' ? (
-                              <Loader2 size={12} />
+                              <Loader2 size={12} className="otv-spin" />
                             ) : tc.status === 'error' ? (
                               <AlertCircle size={12} style={{ color: 'var(--otv-danger)' }} />
                             ) : (
@@ -694,7 +701,7 @@ export const AgentPanel: React.FC = () => {
           />
 
           <div className="otv-agent-header-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)', flex: '1 1 0', minWidth: 0, overflow: 'hidden' }}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -705,7 +712,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 aria-label={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 icon={<Upload size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -714,7 +722,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 aria-label={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 icon={<AtSign size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -726,7 +735,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 aria-label={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 icon={<Slash size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -739,7 +749,7 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ maxWidth: 112 }}
+                style={{ height: 25, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', minWidth: 0, maxWidth: 108, overflow: 'hidden' }}
                 onClick={() => setConfigOpen((v) => !v)}
                 title={`${activeAgentLabel} · ${activeModelLabel}`}
               >
@@ -747,23 +757,26 @@ export const AgentPanel: React.FC = () => {
               </Button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <select
-                className="otv-select"
-                style={{ height: 28, fontSize: 11.5, background: 'transparent' }}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
+              <SelectDropdown
+                variant="ghost"
+                size="sm"
+                placement="top-end"
+                style={{ fontSize: 'var(--od-text-sm)' }}
                 value={execMode}
-                onChange={(e) => setExecMode(e.target.value as AgentExecutionMode)}
-                aria-label={isZh ? '执行模式' : 'Execution Mode'}
-              >
-                <option value="auto">{isZh ? '自动' : 'Auto'}</option>
-                <option value="plan">{isZh ? '仅规划' : 'Plan'}</option>
-                <option value="canvas-only">{isZh ? '仅改画布' : 'Canvas Only'}</option>
-              </select>
+                onValueChange={(val) => setExecMode(val as AgentExecutionMode)}
+                ariaLabel={isZh ? '执行模式' : 'Execution Mode'}
+                options={[
+                  { value: 'auto', label: isZh ? '自动' : 'Auto' },
+                  { value: 'plan', label: isZh ? '仅规划' : 'Plan' },
+                  { value: 'canvas-only', label: isZh ? '仅改画布' : 'Canvas Only' },
+                ]}
+              />
 
               <Button
                 type="button"
                 variant="primary"
-                size="md"
+                size="sm"
                 className="otv-btn-primary"
                 loading={sending}
                 disabled={!input.trim() || !activeProjectId}

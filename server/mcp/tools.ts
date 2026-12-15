@@ -25,6 +25,12 @@ import type {
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import {
+  buildScultaAsset,
+  getScultaStatus,
+  renderScultaGlbView,
+  SCULTA_PRESETS,
+} from '../media/sculta.ts';
 import { exportProjectZip } from '../projects/archive.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import {
@@ -35,6 +41,7 @@ import {
   sanitizeId,
 } from '../projects/store.ts';
 import { TemplateStore } from '../projects/templates.ts';
+import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -126,6 +133,7 @@ const NODE_TYPE_ENUM = z.enum([
   'director',
   'editor',
   'audio',
+  'stage3d',
 ]);
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
@@ -170,6 +178,8 @@ function defaultLabelForType(type: NodeType): string {
       return '音频配音';
     case 'editor':
       return '视频剪辑合成';
+    case 'stage3d':
+      return '3D 虚拟片场';
   }
 }
 
@@ -224,6 +234,14 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     description: 'End-to-end motion comic (漫剧) production playbook (novel -> character sheet -> panels -> motion video -> FFmpeg).',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-comic-drama'),
+  },
+  {
+    uri: 'opentv://skills/sculta-3d',
+    name: 'opentv-3d-sculta',
+    title: 'OpenTV 3D Blocking with Sculta (Pure-Rust 3D Engine)',
+    description: 'How to model parametric 3D scenes & props with Sculta-Pipe and wire multi-view renders into HappyWan/Magi2/H3 workflows.',
+    mimeType: 'text/markdown',
+    read: () => readSkillMarkdown('opentv-3d-sculta'),
   },
   {
     uri: 'opentv://project/current/canvas',
@@ -2187,6 +2205,237 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         cancelled,
         job,
       };
+    },
+  },
+  {
+    name: 'opentv_build_3d_sculta',
+    title: 'Build 3D Scene/Prop with Sculta',
+    description:
+      'Compile a Sculta-Pipe 3D script (or built-in presetId) via external Sculta engine into a watertight .glb and zero-GPU studio preview PNG registered in project assets.',
+    inputShape: {
+      projectId: z.string().optional().describe('Target project ID (defaults to active MCP project).'),
+      canvasId: z.string().optional(),
+      name: z.string().optional().describe('Asset filename stem (e.g. "cyber-street-lamp").'),
+      presetId: z
+        .string()
+        .optional()
+        .describe(
+          'Optional built-in preset ID (cyber-street-lamp, tang-pavilion-base, scifi-airlock-door, interior-stage-room, hero-prop-pedestal).',
+        ),
+      code: z.string().optional().describe('Sculta-Pipe source code. Required if presetId is omitted.'),
+      unit: z.enum(['m', 'mm']).optional(),
+      views: z.enum(['quad', 'front', 'back', 'right', 'left', 'top', 'iso']).optional(),
+      strict: z.boolean().optional(),
+      drawBlueprint: z.boolean().optional(),
+    },
+    handler: async (args, deps) => {
+      const projectId = args.projectId || deps.state?.currentProjectId;
+      if (!projectId) {
+        throw new Error('projectId is required (or open/create a project first).');
+      }
+      const preset = args.presetId
+        ? SCULTA_PRESETS.find((p) => p.id === args.presetId)
+        : undefined;
+      if (args.presetId && !preset) {
+        throw new Error(
+          `Unknown Sculta presetId "${args.presetId}". Available: ${SCULTA_PRESETS.map((p) => p.id).join(', ')}`,
+        );
+      }
+      const code = (args.code || preset?.code || '').trim();
+      if (!code) {
+        throw new Error('Either "code" or "presetId" is required.');
+      }
+      const result = await buildScultaAsset(deps.projectStore, projectId, {
+        name: args.name || preset?.id || 'sculta-model',
+        code,
+        unit: args.unit ?? preset?.unit ?? 'm',
+        views: args.views ?? 'quad',
+        strict: args.strict ?? true,
+        drawBlueprint: args.drawBlueprint ?? false,
+        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+      });
+      return {
+        glbAsset: result.glbAsset,
+        previewAsset: result.previewAsset,
+        blueprintAsset: result.blueprintAsset,
+        durationMs: result.durationMs,
+        lintSummary: result.lintSummary,
+      };
+    },
+  },
+  {
+    name: 'opentv_render_3d_views',
+    title: 'Render 3D GLB Studio Views',
+    description:
+      'Render a zero-GPU studio PNG camera view (quad, front, back, right, left, top, iso) from an existing project .glb asset for use as a video/image reference frame.',
+    inputShape: {
+      projectId: z.string().optional(),
+      canvasId: z.string().optional(),
+      glbRelativePath: z.string().describe('Project-relative path to the .glb asset (e.g. "assets/3d/scene.glb").'),
+      views: z.enum(['quad', 'front', 'back', 'right', 'left', 'top', 'iso']).optional(),
+      outputName: z.string().optional(),
+    },
+    handler: async (args, deps) => {
+      const projectId = args.projectId || deps.state?.currentProjectId;
+      if (!projectId) {
+        throw new Error('projectId is required (or open/create a project first).');
+      }
+      const result = await renderScultaGlbView(deps.projectStore, projectId, {
+        glbRelativePath: args.glbRelativePath,
+        views: args.views ?? 'iso',
+        outputName: args.outputName,
+        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+      });
+      return {
+        previewAsset: result.previewAsset,
+        durationMs: result.durationMs,
+      };
+    },
+  },
+  {
+    name: 'opentv_local_h3_status',
+    title: 'Check Local MiniMax H3 & Sculta Readiness',
+    description:
+      'Inspect local GPU/Apple Silicon hardware readiness, running FreeVideo/ComfyUI/SGLang/h3.c MiniMax H3 endpoints, and Sculta 3D engine availability.',
+    readOnlyHint: true,
+    inputShape: {
+      refresh: z.boolean().optional(),
+    },
+    handler: async (args) => {
+      const [localH3, sculta] = await Promise.all([
+        runLocalH3Doctor(REPO_ROOT, { refresh: Boolean(args.refresh) }),
+        getScultaStatus(),
+      ]);
+      return { localH3, sculta };
+    },
+  },
+  {
+    name: 'opentv_stage_update',
+    title: 'Direct 3D Stage Node (Camera / Actors / Sculta Scene)',
+    description:
+      'Live-update a stage3d canvas node: switch or rebuild its Sculta 3D scene, place/move actor blocking pawns, and add or focus saved camera pins so the live 3D viewport on canvas glides immediately via SSE.',
+    inputShape: {
+      projectId: z.string().optional(),
+      canvasId: z.string().optional(),
+      nodeId: z.string().optional().describe('Existing stage3d node ID; if omitted, creates a new stage3d node on the canvas.'),
+      label: z.string().optional(),
+      glbRelativePath: z.string().optional(),
+      presetId: z.string().optional(),
+      lightingPreset: z.enum(['studio', 'cyber', 'golden']).optional(),
+      activeCameraId: z.string().optional(),
+      cameras: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            position: z.tuple([z.number(), z.number(), z.number()]),
+            target: z.tuple([z.number(), z.number(), z.number()]),
+            fov: z.number().optional(),
+          }),
+        )
+        .optional(),
+      actors: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            color: z.string(),
+            position: z.tuple([z.number(), z.number(), z.number()]),
+            rotationY: z.number().optional(),
+            height: z.number().optional(),
+          }),
+        )
+        .optional(),
+    },
+    handler: async (args, deps) => {
+      const projectId = args.projectId || deps.state?.currentProjectId;
+      if (!projectId) {
+        throw new Error('projectId is required (or open/create a project first).');
+      }
+      const canvasId = args.canvasId ?? deps.state?.currentCanvasId;
+      const canvas = await deps.projectStore.getCanvas(projectId, canvasId);
+
+      let glbRelativePath = args.glbRelativePath as string | undefined;
+      if (!glbRelativePath && args.presetId) {
+        const preset = SCULTA_PRESETS.find((p) => p.id === args.presetId);
+        if (preset) {
+          const built = await buildScultaAsset(deps.projectStore, projectId, {
+            name: preset.id,
+            code: preset.code,
+            unit: preset.unit ?? 'm',
+            views: 'quad',
+            canvasId: canvas.id,
+          });
+          glbRelativePath = built.glbAsset.relativePath;
+        }
+      }
+
+      const defaultStage = {
+        lightingPreset: 'studio' as const,
+        showGrid: true,
+        activeCameraId: 'cam-1',
+        startCameraId: 'cam-1',
+        endCameraId: 'cam-2',
+        cameras: [
+          { id: 'cam-1', label: 'Cam 1 全景', position: [3.8, 2.4, 4.2] as [number, number, number], target: [0, 1.0, 0] as [number, number, number], fov: 45 },
+          { id: 'cam-2', label: 'Cam 2 过肩', position: [-1.8, 1.65, 2.2] as [number, number, number], target: [0.6, 1.25, -0.3] as [number, number, number], fov: 40 },
+          { id: 'cam-3', label: 'Cam 3 低仰拍', position: [1.6, 0.55, 2.6] as [number, number, number], target: [0, 1.6, 0] as [number, number, number], fov: 42 },
+          { id: 'cam-4', label: 'Cam 4 俯拍', position: [0.2, 5.2, 1.8] as [number, number, number], target: [0, 0.5, 0] as [number, number, number], fov: 48 },
+        ],
+        actors: [
+          { id: 'actor-a', label: '主角 A', color: '#22d3ee', position: [-0.8, 0, 0.3] as [number, number, number], rotationY: 0.4, height: 1.72 },
+          { id: 'actor-b', label: '角色 B', color: '#fb7185', position: [0.8, 0, -0.3] as [number, number, number], rotationY: -2.6, height: 1.70 },
+        ],
+      };
+
+      let targetNode = args.nodeId
+        ? canvas.nodes.find((n) => n.id === args.nodeId)
+        : canvas.nodes.find((n) => n.type === 'stage3d');
+
+      const prevStage = targetNode?.data.stage3d ?? defaultStage;
+      const nextStage = {
+        ...prevStage,
+        ...(glbRelativePath !== undefined ? { glbRelativePath } : {}),
+        ...(args.presetId !== undefined ? { presetId: args.presetId } : {}),
+        ...(args.lightingPreset !== undefined ? { lightingPreset: args.lightingPreset } : {}),
+        ...(args.cameras !== undefined ? { cameras: args.cameras } : {}),
+        ...(args.actors !== undefined ? { actors: args.actors } : {}),
+        ...(args.activeCameraId !== undefined ? { activeCameraId: args.activeCameraId } : {}),
+      };
+
+      if (!targetNode) {
+        const added = await deps.projectStore.addNode(projectId, canvas.id, {
+          type: 'stage3d',
+          position: { x: 140, y: 120 },
+          data: {
+            label: args.label || '3D 虚拟片场',
+            status: 'completed',
+            stage3d: nextStage,
+          },
+        });
+        emitEvent({
+          type: 'canvas:updated',
+          projectId,
+          canvasId: added.canvas.id,
+          payload: { canvas: added.canvas },
+        });
+        return { node: added.node, stage3d: nextStage, created: true };
+      }
+
+      const updated = await deps.projectStore.updateNode(projectId, canvas.id, targetNode.id, {
+        data: {
+          ...(args.label ? { label: args.label } : {}),
+          status: 'completed',
+          stage3d: nextStage,
+        },
+      });
+      emitEvent({
+        type: 'canvas:updated',
+        projectId,
+        canvasId: updated.canvas.id,
+        payload: { canvas: updated.canvas },
+      });
+      return { node: updated.node, stage3d: nextStage, created: false };
     },
   },
 ];

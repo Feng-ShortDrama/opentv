@@ -6,16 +6,22 @@ import {
   Clapperboard,
   Clock,
   FolderOpen,
+  GitBranch,
+  Loader2,
   Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
+import { api } from '../../api/client';
+import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 export function HomeView() {
   const t = useI18n();
@@ -28,6 +34,9 @@ export function HomeView() {
   const announcementDismissed = useAppStore((s) => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const createProject = useAppStore((s) => s.createProject);
+  const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
+  const setNodes = useAppStore((s) => s.setNodes);
+  const setEdges = useAppStore((s) => s.setEdges);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -40,6 +49,8 @@ export function HomeView() {
     textModels[0]?.id ?? 'deepseek-ai/deepseek-v4.1-flash',
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [featuredCategory, setFeaturedCategory] = useState<FeaturedCategory>('all');
+  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -103,6 +114,44 @@ export function HomeView() {
       pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
     }
   };
+
+  const handleOpenFeaturedCase = async (item: FeaturedCanvasCase) => {
+    if (openingCaseId) return;
+    setOpeningCaseId(item.id);
+    try {
+      const title = locale === 'zh-CN' ? item.titleZh : item.titleEn;
+      let created;
+      if (item.serverTemplateId) {
+        created = await createProjectFromTemplate(item.serverTemplateId, title);
+      } else {
+        created = await createProject({
+          name: title,
+          kind: item.kind,
+          aspectRatio: item.aspectRatio,
+          description: locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn,
+        });
+        if (item.buildGraph) {
+          const graph = item.buildGraph();
+          setNodes(graph.nodes, false);
+          setEdges(graph.edges, true);
+        }
+      }
+      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+      pushToast(
+        locale === 'zh-CN' ? `已打开「${title}」，可直接微调或运行` : `Opened "${title}" in canvas`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to open template', 'error');
+    } finally {
+      setOpeningCaseId(null);
+    }
+  };
+
+  const visibleFeaturedCases = FEATURED_CANVAS_CASES.filter(
+    (c) => featuredCategory === 'all' || c.category === featuredCategory,
+  );
 
   const filteredProjects = projects.filter((p) => {
     if (!searchQuery.trim()) return true;
@@ -287,48 +336,50 @@ export function HomeView() {
           <div className="otv-composer-meta-row">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
               <Bot size={14} className="otv-subtle" style={{ flexShrink: 0 }} />
-              <select
-                className="otv-select otv-composer-select-agent"
+              <SelectDropdown
+                size="lg"
+                className="otv-composer-select-agent"
                 value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value)}
-                aria-label="Select Agent"
-              >
-                <option value="opentv-native">
-                  {locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent'}
-                </option>
-                {localAgents
-                  .filter((a) => a.installed)
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} ({a.version ?? 'CLI'})
-                    </option>
-                  ))}
-              </select>
+                onValueChange={setSelectedAgentId}
+                ariaLabel="Select Agent"
+                options={[
+                  {
+                    value: 'opentv-native',
+                    label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent',
+                  },
+                  ...localAgents
+                    .filter((a) => a.installed)
+                    .map((a) => ({
+                      value: a.id,
+                      label: `${a.label} (${a.version ?? 'CLI'})`,
+                    })),
+                ]}
+              />
             </div>
 
-            <select
-              className="otv-select otv-composer-select-model"
+            <SelectDropdown
+              size="lg"
+              className="otv-composer-select-model"
               value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label="Select Model"
-            >
-              {textModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName} {m.priceLabel ? `(${m.priceLabel})` : ''}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedModelId}
+              ariaLabel="Select Model"
+              options={textModels.map((m) => ({
+                value: m.id,
+                label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
+              }))}
+            />
           </div>
         </div>
       </section>
 
-      {/* Recent Projects Grid (Frameless LibTV Cards) */}
+      {/* Recent Projects Grid (Shown when user has projects or is searching) */}
+      {(projects.length > 0 || searchQuery.trim().length > 0) && (
       <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{t.home.recentProjects}</h2>
             {projectsLoaded && (
-              <span className="otv-subtle" style={{ fontSize: 12 }}>{projects.length}</span>
+              <Badge count={projects.length} showZero variant="neutral" size="sm" />
             )}
           </div>
 
@@ -350,24 +401,13 @@ export function HomeView() {
           </div>
         </div>
 
-        {!projectsLoaded && projects.length === 0 ? (
-          <div className="otv-grid-4" aria-busy="true">
-            {[0, 1].map((idx) => (
-              <div key={idx} className="otv-project-skeleton">
-                <div className="otv-project-skeleton-thumb" />
-                <div className="otv-project-skeleton-line" style={{ width: '64%' }} />
-                <div className="otv-project-skeleton-line" style={{ width: '40%', height: 10 }} />
-              </div>
-            ))}
-          </div>
-        ) : filteredProjects.length === 0 ? (
+        {filteredProjects.length === 0 ? (
           <div
             className="otv-card otv-card-pad"
-            style={{ alignItems: 'center', padding: '36px 20px', textAlign: 'center' }}
+            style={{ alignItems: 'center', padding: 'var(--od-space-24) var(--od-space-16)', textAlign: 'center' }}
           >
-            <Clapperboard size={28} className="otv-subtle" />
-            <p className="otv-muted" style={{ margin: '10px 0 0' }}>
-              {t.home.noProjects}
+            <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-sm)' }}>
+              {locale === 'zh-CN' ? '没有匹配的本地项目' : 'No matching local projects'}
             </p>
           </div>
         ) : (
@@ -387,7 +427,7 @@ export function HomeView() {
                 <div className="otv-project-thumb">
                   {p.coverAssetPath ? (
                     <img
-                      src={`/api/projects/${encodeURIComponent(p.id)}/assets/file?path=${encodeURIComponent(p.coverAssetPath)}`}
+                      src={api.getAssetFileUrl(p.id, p.coverAssetPath)}
                       alt={p.name}
                     />
                   ) : (
@@ -447,6 +487,101 @@ export function HomeView() {
             ))}
           </div>
         )}
+      </section>
+      )}
+
+      {/* LibTV-style Featured Short-Drama & Motion-Comic Canvas Wall */}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-12)' }} data-testid="home-featured-wall">
+        <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-14)', flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0, fontSize: 'var(--od-text-body)', fontWeight: 600 }}>
+              {locale === 'zh-CN' ? '创作精选 · 一键试跑短漫剧画布' : 'Featured · One-Click Short Drama & Comic Canvases'}
+            </h2>
+            <div className="otv-featured-tabs">
+              {(
+                [
+                  { id: 'all', zh: '全部 (8)', en: 'All (8)' },
+                  { id: 'short-drama', zh: '竖屏短剧', en: 'Short Drama' },
+                  { id: 'comic-drama', zh: '国风漫剧', en: 'Motion Comic' },
+                  { id: 'workflow', zh: '进阶工作流', en: 'Workflows' },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.id}
+                  type="button"
+                  variant="plain"
+                  className={`otv-featured-tab ${featuredCategory === tab.id ? 'active' : ''}`}
+                  onClick={() => setFeaturedCategory(tab.id)}
+                >
+                  {locale === 'zh-CN' ? tab.zh : tab.en}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void navigate('/featured')}
+          >
+            <span>{locale === 'zh-CN' ? '全部模板' : 'All Templates'}</span>
+            <ArrowRight size={13} aria-hidden="true" />
+          </Button>
+        </div>
+
+        <div className="otv-grid-4">
+          {visibleFeaturedCases.map((item) => {
+            const isOpening = openingCaseId === item.id;
+            const title = locale === 'zh-CN' ? item.titleZh : item.titleEn;
+            const subtitle = locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn;
+            return (
+              <Button
+                key={item.id}
+                type="button"
+                variant="plain"
+                className="otv-featured-card"
+                disabled={Boolean(openingCaseId)}
+                onClick={() => void handleOpenFeaturedCase(item)}
+                data-testid={`featured-case-${item.id}`}
+              >
+                <div className="otv-featured-poster" style={{ background: item.posterGradient }}>
+                  <div
+                    className="otv-featured-poster-glow"
+                    style={{ background: `radial-gradient(circle at 78% 28%, ${item.posterAccent}55 0%, transparent 62%)` }}
+                  />
+                  <div className="otv-featured-poster-top">
+                    <span className="otv-featured-pill-dark">{item.aspectRatio}</span>
+                    <span className="otv-featured-pill-dark">
+                      {locale === 'zh-CN' ? item.badgeZh : item.badgeEn}
+                    </span>
+                  </div>
+                  <div className="otv-featured-poster-center">
+                    <span className="otv-featured-poster-kicker" style={{ color: item.posterAccent }}>
+                      {locale === 'zh-CN' ? item.posterTagZh : item.posterTagEn}
+                    </span>
+                    <span className="otv-featured-poster-title">{title.split('·')[0].trim()}</span>
+                  </div>
+                  <div className="otv-featured-poster-cta">
+                    {isOpening ? <Loader2 size={13} className="otv-spin" /> : <GitBranch size={13} />}
+                    <span>{isOpening ? (locale === 'zh-CN' ? '创建中…' : 'Opening…') : locale === 'zh-CN' ? '打开画布' : 'Open Canvas'}</span>
+                  </div>
+                </div>
+
+                <div className="otv-featured-meta">
+                  <div className="otv-featured-title">{title}</div>
+                  <div className="otv-featured-sub" title={subtitle}>
+                    <span>{item.nodeCount} {locale === 'zh-CN' ? '节点' : 'nodes'}</span>
+                    <span>·</span>
+                    <span>{item.estCost}</span>
+                    <span>·</span>
+                    <span className="otv-featured-sub-desc">{subtitle}</span>
+                  </div>
+                </div>
+              </Button>
+            );
+          })}
+        </div>
       </section>
     </div>
   );

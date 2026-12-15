@@ -98,7 +98,7 @@ export function ExportModal() {
               <div className="otv-subtle" style={{ fontSize: 12 }}>{t.app.empty}</div>
             ) : (
               finals.slice(0, 6).map((a) => {
-                const url = a.url || api.getAssetFileUrl(project.id, a.relativePath);
+                const url = api.getAssetFileUrl(project.id, a);
                 return (
                   <div
                     key={a.id}

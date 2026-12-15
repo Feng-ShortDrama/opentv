@@ -16,15 +16,18 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import { Badge } from 'open-design-ui/badge';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
 import type { AssetItem, AssetRef, CanvasNode, ScriptShot } from '@shared/types';
 import { api } from '@/api/client';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
 interface StoryboardRow {
@@ -211,7 +214,7 @@ export const StoryboardView: React.FC = () => {
 
   const resolveUrl = (ref?: AssetRef) => {
     if (!ref) return '';
-    return ref.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, ref.relativePath) : '');
+    return api.getAssetFileUrl(activeProjectId, ref);
   };
 
   const updateShotField = (row: StoryboardRow, patch: { scene?: string; dialogue?: string }) => {
@@ -347,29 +350,31 @@ export const StoryboardView: React.FC = () => {
       <aside className="otv-storyboard-sidebar">
         <div className="otv-drawer-header">
           <h3 className="otv-drawer-title">{isZh ? '项目素材' : 'Project Media'}</h3>
-          <span className="otv-badge">{assets.length}</span>
+          <Badge count={assets.length} showZero variant="neutral" size="sm" />
         </div>
 
         <div className="otv-drawer-body">
-          <div className="otv-seg-tabs">
-            {(
-              [
-                { id: 'image', label: isZh ? '图片' : 'Images' },
-                { id: 'video', label: isZh ? '视频' : 'Videos' },
-                { id: 'audio', label: isZh ? '音频' : 'Audio' },
-              ] as const
-            ).map((t) => (
-              <Button
-                key={t.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-seg-tab', assetTab === t.id && 'active')}
-                onClick={() => setAssetTab(t.id)}
-              >
-                {t.label}
-              </Button>
-            ))}
-          </div>
+          <Tabs
+            variant="pill"
+            size="sm"
+            value={assetTab}
+            onValueChange={(value) => setAssetTab(value as 'image' | 'video' | 'audio')}
+          >
+            <TabsList className="w-full" aria-label={isZh ? '项目素材分类' : 'Project media categories'}>
+              <TabsIndicator />
+              {(
+                [
+                  { id: 'image', label: isZh ? '图片' : 'Images' },
+                  { id: 'video', label: isZh ? '视频' : 'Videos' },
+                  { id: 'audio', label: isZh ? '音频' : 'Audio' },
+                ] as const
+              ).map((t) => (
+                <TabsTrigger key={t.id} value={t.id} className="flex-1">
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
 
           {assetTab === 'image' && (
             <div className="otv-chip-rail">
@@ -509,11 +514,13 @@ export const StoryboardView: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <select
-                className="otv-select"
+              <SelectDropdown
+                size="lg"
+                style={{ minWidth: 148, maxWidth: 200 }}
                 value={consistencyLock?.styleId ?? ''}
-                onChange={(e) => {
-                  const styleId = e.target.value || undefined;
+                ariaLabel={isZh ? '锁定画风' : 'Lock Style'}
+                onValueChange={(val) => {
+                  const styleId = val || undefined;
                   const styleObj = stylePresets.find((s) => s.id === styleId);
                   const palObj = palettePresets.find((p) => p.id === consistencyLock?.paletteId);
                   void updateCanvasConsistencyLock({
@@ -521,20 +528,22 @@ export const StoryboardView: React.FC = () => {
                     stylePrompt: [styleObj?.promptSnippet, palObj?.promptSnippet].filter(Boolean).join(', '),
                   });
                 }}
-              >
-                <option value="">{isZh ? '选择锁定画风...' : 'Lock Style...'}</option>
-                {stylePresets.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {isZh ? s.name : s.nameEn}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: isZh ? '选择锁定画风...' : 'Lock Style...' },
+                  ...stylePresets.map((s) => ({
+                    value: s.id,
+                    label: isZh ? s.name : s.nameEn,
+                  })),
+                ]}
+              />
 
-              <select
-                className="otv-select"
+              <SelectDropdown
+                size="lg"
+                style={{ minWidth: 148, maxWidth: 200 }}
                 value={consistencyLock?.paletteId ?? ''}
-                onChange={(e) => {
-                  const paletteId = e.target.value || undefined;
+                ariaLabel={isZh ? '锁定配色' : 'Lock Palette'}
+                onValueChange={(val) => {
+                  const paletteId = val || undefined;
                   const styleObj = stylePresets.find((s) => s.id === consistencyLock?.styleId);
                   const palObj = palettePresets.find((p) => p.id === paletteId);
                   void updateCanvasConsistencyLock({
@@ -542,14 +551,14 @@ export const StoryboardView: React.FC = () => {
                     stylePrompt: [styleObj?.promptSnippet, palObj?.promptSnippet].filter(Boolean).join(', '),
                   });
                 }}
-              >
-                <option value="">{isZh ? '选择锁定配色...' : 'Lock Palette...'}</option>
-                {palettePresets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {isZh ? p.name : p.nameEn}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: isZh ? '选择锁定配色...' : 'Lock Palette...' },
+                  ...palettePresets.map((p) => ({
+                    value: p.id,
+                    label: isZh ? p.name : p.nameEn,
+                  })),
+                ]}
+              />
 
               {entities.length === 0 && (
                 <Button
@@ -862,20 +871,17 @@ export const StoryboardView: React.FC = () => {
                         placeholder={isZh ? '台词 / 旁白（自动生成 TTS & SRT 字幕）...' : 'Dialogue / voiceover...'}
                       />
                       {shot.audioNode && (
-                        <select
-                          className="otv-select"
+                        <SelectDropdown
+                          size="lg"
+                          placement="bottom-end"
+                          style={{ minWidth: 112 }}
                           value={shot.audioNode.data.voiceId ?? shot.audioNode.data.speakerVoice ?? 'Zephyr'}
-                          onChange={(e) =>
-                            updateNode(shot.audioNode!.id, { voiceId: e.target.value, speakerVoice: e.target.value })
+                          onValueChange={(val) =>
+                            updateNode(shot.audioNode!.id, { voiceId: val, speakerVoice: val })
                           }
-                          aria-label={isZh ? '选择音色' : 'Speaker Voice'}
-                        >
-                          {SPEAKER_VOICES.map((v) => (
-                            <option key={v} value={v}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
+                          ariaLabel={isZh ? '选择音色' : 'Speaker Voice'}
+                          options={SPEAKER_VOICES.map((v) => ({ value: v, label: v }))}
+                        />
                       )}
                     </div>
 

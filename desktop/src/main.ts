@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
-import { checkDesktopUpdate } from './updates.ts';
+import { checkDesktopUpdate, createShutdown } from './updates.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,7 +53,13 @@ const sidecar = new DesktopSidecarManager({ appRoot, projectsDir });
 
 let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
-let shuttingDown = false;
+const shutdown = createShutdown(
+  () => sidecar.stop(),
+  () => app.quit(),
+  () => dialog.showErrorBox('OpenTV', app.getLocale().startsWith('zh')
+    ? '更新安装失败。OpenTV 将退出，请重新打开应用后重试。'
+    : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
+);
 
 function resolveDesktopIconPath(): string | undefined {
   const candidates = [
@@ -302,6 +308,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
+  if (shutdown.active) return;
   if (!mainWindow && app.isReady()) {
     void openMainWindow();
   } else if (mainWindow && !mainWindow.isDestroyed()) {
@@ -311,17 +318,7 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', event => {
-  if (shuttingDown) return;
-  event.preventDefault();
-  shuttingDown = true;
-  void sidecar
-    .stop()
-    .catch(() => {})
-    .finally(() => {
-      app.quit();
-    });
-});
+app.on('before-quit', shutdown.beforeQuit);
 
 void app.whenReady().then(async () => {
   registerIpc();
@@ -333,7 +330,7 @@ void app.whenReady().then(async () => {
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
     async promptRelease(version) {
-      if (shuttingDown || !mainWindow) return 'later';
+      if (shutdown.active || !mainWindow) return 'later';
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
@@ -346,7 +343,7 @@ void app.whenReady().then(async () => {
       return response === 2 ? 'skip' : 'later';
     },
     async confirmRestart(version) {
-      if (shuttingDown || !mainWindow) return false;
+      if (shutdown.active || !mainWindow) return false;
       const result = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `OpenTV ${version} 已下载，是否重启安装？` : `Restart to install OpenTV ${version}?`,
@@ -355,13 +352,9 @@ void app.whenReady().then(async () => {
         defaultId: 1,
         cancelId: 1,
       });
-      return result.response === 0 && !shuttingDown;
+      return result.response === 0 && !shutdown.active;
     },
-    async prepareRestart() {
-      // Let Squirrel's before-quit pass through once the sidecar has exited.
-      shuttingDown = true;
-      await sidecar.stop();
-    },
+    restartAndInstall: shutdown.restartAndInstall,
   });
 }).catch(error => {
   dialog.showErrorBox('OpenTV', String(error));

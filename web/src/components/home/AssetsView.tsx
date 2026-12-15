@@ -9,7 +9,7 @@ import {
   Search,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { cn } from 'open-design-ui/cn';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
@@ -84,28 +84,31 @@ export function AssetsView() {
       </div>
 
       <div className="otv-filter-bar">
-        <div className="otv-filter-pills">
-          {(
-            [
-              { id: 'all', label: t.assets.all, count: counts.all },
-              { id: 'image', label: t.assets.images, count: counts.image },
-              { id: 'video', label: t.assets.videos, count: counts.video },
-              { id: 'audio', label: t.assets.audio, count: counts.audio },
-              { id: 'script', label: t.assets.scripts, count: counts.script },
-            ] as const
-          ).map((tab) => (
-            <Button
-              key={tab.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-pill', kindFilter === tab.id && 'active')}
-              onClick={() => setKindFilter(tab.id)}
-            >
-              <span>{tab.label}</span>
-              <span className="otv-pill-count">{tab.count}</span>
-            </Button>
-          ))}
-        </div>
+        <Tabs
+          variant="pill"
+          size="sm"
+          value={kindFilter}
+          onValueChange={(value) => setKindFilter(value as typeof kindFilter)}
+          className="otv-od-tabs-scroll"
+        >
+          <TabsList aria-label={t.app.assets}>
+            <TabsIndicator />
+            {(
+              [
+                { id: 'all', label: t.assets.all, count: counts.all },
+                { id: 'image', label: t.assets.images, count: counts.image },
+                { id: 'video', label: t.assets.videos, count: counts.video },
+                { id: 'audio', label: t.assets.audio, count: counts.audio },
+                { id: 'script', label: t.assets.scripts, count: counts.script },
+              ] as const
+            ).map((tab) => (
+              <TabsTrigger key={tab.id} value={tab.id}>
+                <span>{tab.label}</span>
+                <span className="otv-pill-count">{tab.count}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
         <div className="otv-search-wrap" style={{ width: 240 }}>
           <Search size={14} className="otv-subtle" />
@@ -126,7 +129,7 @@ export function AssetsView() {
       ) : (
         <div className="otv-grid-4">
           {filtered.map((asset) => {
-            const mediaUrl = asset.url || api.getAssetFileUrl(asset.projectId, asset.relativePath);
+            const mediaUrl = api.getAssetFileUrl(asset.projectId, asset);
             return (
               <div key={`${asset.projectId}:${asset.id}`} className="otv-card">
                 <div className="otv-media-stage">

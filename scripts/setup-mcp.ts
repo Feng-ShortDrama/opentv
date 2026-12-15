@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { DEFAULT_MCP_URL } from '../shared/ports.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
 import { setupMcpHost, SUPPORTED_MCP_HOSTS } from '../server/mcp/hosts.ts';
 import { REPO_ROOT } from '../server/paths.ts';
@@ -22,7 +23,7 @@ function printHelp(): void {
       'Options:',
       '  --host <name>          Target Agent host (default: codex)',
       '  --transport <mode>     stdio (default, stable managed launcher) or http',
-      '  --endpoint <url>       HTTP MCP URL when --transport http (default: http://127.0.0.1:41730/mcp)',
+      `  --endpoint <url>       HTTP MCP URL when --transport http (default: ${DEFAULT_MCP_URL})`,
       '  --home <dir>           OpenTV managed launcher/state directory (default: ~/.opentv)',
       '  --projects-dir <dir>   OpenTV projects root directory (default: ~/OpenTVProjects)',
       '  --utm-source <name>    Optional installation utm_source (A-Za-z0-9_.-, 1-64 chars)',

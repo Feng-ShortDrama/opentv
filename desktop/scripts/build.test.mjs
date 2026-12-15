@@ -39,7 +39,7 @@ echo corrupt > "$2"
 `, { mode: 0o755 });
     for (let i = 0; i < 2; i++) {
       const result = spawnSync('bash', ['scripts/media.sh'], {
-        cwd: root, encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH },
+        cwd: root, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', PATH: root + ':' + process.env.PATH },
       });
       assert.notEqual(result.status, 0);
       assert.match(result.stdout + result.stderr, /FAILED/);

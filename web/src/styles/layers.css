@@ -1,5 +1,0 @@
-/* Establish standard CSS cascade layer order before open-design-ui/styles.css loads.
- * open-design-ui@0.1.1 emits @layer base after @layer utilities without an upfront
- * layer-order declaration, which otherwise lets @layer base reset strip utilities.
- */
-@layer properties, theme, base, utilities;

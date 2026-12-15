@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { promisify } from 'node:util';
-import { resolvePreferredPort } from '../desktop/src/sidecar.ts';
+import { DEFAULT_SIDECAR_PORT, resolvePreferredPort } from '../desktop/src/sidecar.ts';
 import {
   AgentRuntime,
   buildLocalCliInvocation,
@@ -30,6 +30,7 @@ import {
 } from '../server/mcp/hosts.ts';
 import {
   clearRuntimeStateIfOwned,
+  DEFAULT_OPENTV_PORT,
   readRuntimeState,
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
@@ -38,6 +39,66 @@ import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.
 import { TemplateStore } from '../server/projects/templates.ts';
 
 const execFileAsync = promisify(execFile);
+
+interface InputSchema {
+  required?: string[];
+  properties?: Record<string, InputSchema>;
+  items?: InputSchema;
+}
+
+// A nested field is required only when its containing object is supplied.
+function requiredFields(schema: InputSchema, parent = ''): string[] {
+  const prefix = parent ? parent + '.' : '';
+  const fields = (schema.required ?? []).map((key) => prefix + key);
+  for (const [key, child] of Object.entries(schema.properties ?? {})) {
+    fields.push(...requiredFields(child, prefix + key));
+  }
+  if (schema.items) fields.push(...requiredFields(schema.items, parent + '[]'));
+  return fields.sort();
+}
+
+function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) {
+  assert.equal(tools.length, Object.keys(publishedTools).length);
+  return Object.fromEntries(tools.map(({ name, inputSchema }) => [name, requiredFields(inputSchema)]));
+}
+
+const publishedTools = {
+  opentv_add_node: ['position.x', 'position.y', 'projectId', 'type'],
+  opentv_batch_build_workflow: ['nodes', 'nodes[].position.x', 'nodes[].position.y', 'nodes[].type', 'projectId'],
+  opentv_build_3d_sculta: [],
+  opentv_cancel_job: ['jobId'],
+  opentv_connect_nodes: ['projectId', 'source', 'target'],
+  opentv_create_canvas: ['projectId'],
+  opentv_create_project: ['name'],
+  opentv_delete_node: ['nodeId', 'projectId'],
+  opentv_disconnect_nodes: ['projectId'],
+  opentv_doctor: [],
+  opentv_export_project: ['projectId'],
+  opentv_extract_entities: ['projectId'],
+  opentv_get_canvas: ['projectId'],
+  opentv_get_job: ['jobId'],
+  opentv_get_node: ['nodeId', 'projectId'],
+  opentv_import_asset: ['position.x', 'position.y', 'projectId'],
+  opentv_inspect_media: [],
+  opentv_instantiate_template: ['templateId'],
+  opentv_list_assets: ['projectId'],
+  opentv_list_canvases: ['projectId'],
+  opentv_list_jobs: [],
+  opentv_list_models: [],
+  opentv_list_projects: [],
+  opentv_list_templates: [],
+  opentv_local_h3_status: [],
+  opentv_open_project: [],
+  opentv_render_3d_views: ['glbRelativePath'],
+  opentv_run_node: ['nodeId', 'projectId'],
+  opentv_run_workflow: ['projectId'],
+  opentv_stage_update: [
+    'actors[].color', 'actors[].id', 'actors[].label', 'actors[].position',
+    'cameras[].id', 'cameras[].label', 'cameras[].position', 'cameras[].target',
+  ],
+  opentv_stitch_video: ['audioPaths[].path', 'clipPaths', 'projectId', 'subtitles[].endSec', 'subtitles[].startSec', 'subtitles[].text'],
+  opentv_update_node: ['nodeId', 'position.x', 'position.y', 'projectId'],
+};
 
 interface JsonRpcResponse {
   jsonrpc: '2.0';
@@ -58,6 +119,35 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
   after(async () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('defaults to port 41730 and accepts a PORT override', async () => {
+    assert.equal(DEFAULT_OPENTV_PORT, 41730);
+    assert.equal(DEFAULT_SIDECAR_PORT, DEFAULT_OPENTV_PORT);
+    const dir = await makeTempDir('opentv-port-');
+    const { OPENTV_PORT, PORT } = process.env;
+    try {
+      delete process.env.OPENTV_PORT;
+      for (const port of [undefined, '45678']) {
+        if (port) process.env.PORT = port;
+        else delete process.env.PORT;
+        const handle = await createServer({
+          projectsDir: dir,
+          configPath: path.join(dir, 'config.json'),
+          enableWatcher: false,
+        });
+        try {
+          assert.equal(handle.port, Number(port ?? DEFAULT_OPENTV_PORT));
+        } finally {
+          await handle.close();
+        }
+      }
+    } finally {
+      if (PORT === undefined) delete process.env.PORT;
+      else process.env.PORT = PORT;
+      if (OPENTV_PORT === undefined) delete process.env.OPENTV_PORT;
+      else process.env.OPENTV_PORT = OPENTV_PORT;
     }
   });
 
@@ -135,12 +225,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       );
 
       const toolsRes = await request(2, 'tools/list');
-      const tools = (toolsRes.result?.tools ?? []) as Array<{ name: string }>;
-      assert.ok(tools.length >= 18, `Expected >= 18 MCP tools, got ${tools.length}`);
-      const toolNames = new Set(tools.map((t) => t.name));
-      assert.ok(toolNames.has('opentv_add_node'));
-      assert.ok(toolNames.has('opentv_connect_nodes'));
-      assert.ok(toolNames.has('opentv_stitch_video'));
+      assert.deepEqual(toolContract(toolsRes.result?.tools ?? []), publishedTools);
 
       const resourcesRes = await request(3, 'resources/list');
       const resources = (resourcesRes.result?.resources ?? []) as Array<{ uri: string }>;
@@ -305,7 +390,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
       });
       const toolsJson = (await toolsRes.json()) as JsonRpcResponse;
-      assert.ok((toolsJson.result?.tools?.length ?? 0) >= 18);
+      assert.deepEqual(toolContract(toolsJson.result?.tools ?? []), publishedTools);
 
       // Verify templateStore passthrough in handleMcpHttp
       const listTplRes = await fetch(`${baseUrl}/mcp`, {
@@ -1069,7 +1154,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     try {
       const { url } = await handle.listen(0, '127.0.0.1');
 
-      // 1. /api/mcp/config returns full 28-tool catalog, 4 resources, and expanded hosts
+      // 1. /api/mcp/config returns full 32-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3), 4 resources, and expanded hosts
       const cfgRes = await fetch(`${url}/api/mcp/config`);
       assert.equal(cfgRes.status, 200);
       const cfg = (await cfgRes.json()) as {
@@ -1079,10 +1164,10 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         resources: Array<{ uri: string }>;
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
-      assert.equal(cfg.tools.length, 28);
-      assert.equal(cfg.resources.length, 4);
+      assert.equal(cfg.tools.length, 32);
+      assert.equal(cfg.resources.length, 5);
       const clientIds = new Set(cfg.clients.map((c) => c.id));
-      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
+      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'dsh', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
       }
 
@@ -1112,8 +1197,8 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
-      assert.equal(doc.mcp.toolCount, 28);
-      assert.equal(doc.mcp.resourceCount, 4);
+      assert.equal(doc.mcp.toolCount, 32);
+      assert.equal(doc.mcp.resourceCount, 5);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
       assert.ok((doc.modelsSummary?.total ?? 0) > 0);

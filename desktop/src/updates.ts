@@ -15,6 +15,57 @@ interface Updater {
   quitAndInstall(): void;
 }
 
+export function createShutdown(stop: () => Promise<void>, quit: () => void, showInstallError: () => void) {
+  let state: 'running' | 'stopping' | 'stopped' = 'running';
+
+  async function shutdown(updater?: Updater) {
+    if (state !== 'running') return;
+    state = 'stopping';
+    try {
+      await stop();
+    } catch {
+      state = 'stopped';
+      if (updater) showInstallError();
+      quit();
+      return;
+    }
+
+    // Allow the final before-quit from Electron or Squirrel through.
+    state = 'stopped';
+    if (!updater) return quit();
+
+    let failed = false;
+    const fail = () => {
+      if (failed) return;
+      failed = true;
+      showInstallError();
+      quit();
+    };
+    try {
+      // Squirrel can report an error after quitAndInstall returns.
+      updater.on('error', fail);
+      await updater.quitAndInstall();
+    } catch {
+      fail();
+    }
+  }
+
+  return {
+    get active() { return state !== 'running'; },
+    beforeQuit(event: { preventDefault(): void }) {
+      if (state === 'stopped') return;
+      event.preventDefault();
+      void shutdown();
+    },
+    restartAndInstall: (updater: Updater) => shutdown(updater),
+  };
+}
+
+function displayVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 64) return;
+  return /^v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/.test(value) ? value : undefined;
+}
+
 async function hasDeveloperId(): Promise<boolean> {
   // Squirrel.Mac needs a real signature. Ad-hoc arm64 signatures do not count.
   const bundle = path.resolve(process.execPath, '../../..');
@@ -37,7 +88,7 @@ interface UpdateOptions {
   promptRelease: (version: string) => Promise<'open' | 'skip' | 'later'>;
   openExternal: (url: string) => Promise<void>;
   confirmRestart: (version: string) => Promise<boolean>;
-  prepareRestart: () => Promise<void>;
+  restartAndInstall: (updater: Updater) => Promise<void>;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   signed?: () => Promise<boolean>;
@@ -45,7 +96,7 @@ interface UpdateOptions {
 }
 
 export async function checkDesktopUpdate({
-  packaged, userData, promptRelease, openExternal, confirmRestart, prepareRestart,
+  packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
   load = async () => (await import('electron-updater')).default.autoUpdater,
 }: UpdateOptions): Promise<void> {
@@ -66,7 +117,12 @@ export async function checkDesktopUpdate({
     updater.autoInstallOnAppQuit = false;
     const result = await updater.checkForUpdates();
     if (!result?.isUpdateAvailable) return;
-    const version = result.updateInfo.version;
+    if (canInstall) {
+      if (!result.downloadPromise) return;
+      await result.downloadPromise;
+    }
+    const version = displayVersion(result.updateInfo.version);
+    if (!version) return;
 
     if (!canInstall) {
       const file = path.join(userData, 'skipped-release.txt');
@@ -77,12 +133,7 @@ export async function checkDesktopUpdate({
       return;
     }
 
-    if (!result.downloadPromise) return;
-    await result.downloadPromise;
-    if (await confirmRestart(version)) {
-      await prepareRestart();
-      updater.quitAndInstall();
-    }
+    if (await confirmRestart(version)) await restartAndInstall(updater);
   } catch {
     // A private repository, missing manifest or offline host must not block work.
   }

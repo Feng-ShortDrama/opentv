@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import JSZip from 'jszip';
 import {
   computeEstimatedCostUsd,
   getCostSavingsBadge,
@@ -184,6 +185,121 @@ describe('OpenTV Stage B Unit Tests', () => {
       asset.relativePath,
     );
     assert.equal((await readFile(absImportedAsset)).toString('utf8'), 'hello-opentv-asset');
+  });
+
+  it('removes local paths from exported metadata and ignores legacy roots on import', async () => {
+    const home = await makeTempDir('opentv-zip-home-');
+    const store = new ProjectStore(path.join(home, 'Projects'));
+    const { project } = await store.createProject({ name: 'Portable', kind: 'video', aspectRatio: '16:9' });
+    const prompt = '/imagine Visit https://example.org/story/1 and use /api/projects/demo';
+    await store.addNode(project.id, 'canvas-1', {
+      type: 'text',
+      data: { label: 'Story', prompt, errorMessage: 'Read failed: ' + project.rootDir },
+    });
+    await store.saveAssetBuffer(project.id, {
+      filename: 'still.png',
+      kind: 'image',
+      buffer: Buffer.from('still'),
+      prompt: 'From ' + path.join(home, 'Downloads', 'still.png'),
+    });
+    await writeFile(path.join(project.rootDir, 'sessions', 'one.json'), JSON.stringify({
+      messages: [{
+        toolCalls: [{
+          arguments: { filePath: 'C:\\Users\\windows-user\\clip.mp4' },
+          resultSummary: JSON.stringify({ rootDir: '/Users/other/project', project: project.rootDir }),
+        }],
+      }],
+    }));
+
+    const previousHome = process.env.HOME;
+    const previousProfile = process.env.USERPROFILE;
+    process.env.HOME = process.env.USERPROFILE = home;
+    const { buffer } = await exportProjectZip(store, project.id).finally(() => {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousProfile;
+    });
+    const zip = await JSZip.loadAsync(buffer);
+    assert.ok(zip.file('portable/sessions/one.json'));
+    assert.ok(zip.file('portable/assets-index.json'));
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue;
+      const contents = await entry.async('string');
+      assert.ok(!contents.includes(home) && !contents.includes(JSON.stringify(home).slice(1, -1)), entry.name);
+      assert.doesNotMatch(contents, /windows-user|\/Users\/other/, entry.name);
+    }
+    const metaPath = 'portable/project.json';
+    const meta = JSON.parse(await zip.file(metaPath)!.async('string'));
+    assert.ok(!('rootDir' in meta));
+    const source = JSON.parse(await readFile(path.join(project.rootDir, 'project.json'), 'utf8'));
+    assert.equal(source.rootDir, project.rootDir);
+
+    zip.file(metaPath, JSON.stringify({ ...meta, rootDir: project.rootDir, linkedExternal: true }));
+    const destination = await makeTempDir('opentv-legacy-import-');
+    const legacy = await zip.generateAsync({ type: 'nodebuffer' });
+    const imported = await importProjectZip(new ProjectStore(destination), legacy);
+    const expected = path.join(destination, project.id);
+    assert.equal(imported.project.rootDir, expected);
+    assert.equal(imported.project.linkedExternal, false);
+    assert.equal(imported.canvas.nodes[0].data.prompt, prompt);
+    assert.equal(JSON.parse(await readFile(path.join(expected, 'project.json'), 'utf8')).rootDir, expected);
+  });
+
+  it('redacts local paths in text and file mentions without rewriting web or markup syntax', async () => {
+    const store = new ProjectStore(await makeTempDir('opentv-zip-paths-'));
+    const { project } = await store.createProject({ name: 'Paths' });
+    const keep = [
+      'See https://example.com/watch?next=/series/ep1 and https://example.com/watch?next=/home/a',
+      '/v1/videos/generations /r/filmmaking /shot-\\d+/g /api/projects/demo',
+      'LaTeX \\\\alpha and Markdown \\\\ or escaped \\\\ words',
+    ];
+    const cases = [
+      ['路径：C:\\Users\\John Doe\\clip.mp4', '路径：[local]'],
+      ['来源（/Users/other/a.mp4）', '来源（[local]）'],
+      ['[c:/Users/John Doe/clip.mp4]', '[[local]]'],
+      ['</Volumes/Alice SSD/a.mp4>', '<[local]>'],
+      ['来源：/Volumes/Alice Shared SSD/a.mp4', '来源：[local]'],
+      ['see,\\\\server\\Alice Share\\a.mp4', 'see,[local]'],
+      ['「/mnt/external/test.png」', '「[local]」'],
+    ];
+    await store.addNode(project.id, 'canvas-1', {
+      type: 'text',
+      data: { label: 'Test', prompt: cases[2][0], errorMessage: cases[0][0] },
+    });
+    await writeFile(path.join(project.rootDir, 'sessions', 'paths.json'), JSON.stringify({
+      messages: [
+        ...keep.map((content) => ({ content })),
+        ...cases.map(([content]) => ({ content })),
+      ],
+      mentions: [{ kind: 'file', id: '/custom/name here.txt', value: '/custom/name here.txt' }],
+      arguments: { cwd: '/custom/dir', src: '/custom/file.jpg', target: 'node-1' },
+    }));
+
+    const { buffer } = await exportProjectZip(store, project.id);
+    const zip = await JSZip.loadAsync(buffer);
+    const session = JSON.parse(await zip.file('paths/sessions/paths.json')!.async('string'));
+    assert.deepEqual(session.messages, [
+      ...keep.map((content) => ({ content })),
+      ...cases.map(([, content]) => ({ content })),
+    ]);
+    assert.deepEqual(session.mentions, [{ kind: 'file', id: '[local]', value: '[local]' }]);
+    assert.deepEqual(session.arguments, { cwd: '[local]', src: '[local]', target: 'node-1' });
+    const canvas = JSON.parse(await zip.file('paths/canvases/canvas-1.canvas.json')!.async('string'));
+    assert.equal(canvas.nodes[0].data.prompt, cases[2][1]);
+    assert.equal(canvas.nodes[0].data.errorMessage, cases[0][1]);
+  });
+
+  it('skips malformed optional JSON without exporting its raw contents', async () => {
+    const store = new ProjectStore(await makeTempDir('opentv-zip-corrupt-'));
+    const { project } = await store.createProject({ name: 'Corrupt' });
+    for (const file of ['sessions/broken.json', 'assets-index.json']) {
+      await writeFile(path.join(project.rootDir, file), '{"path":"/home/someone/file"');
+    }
+    const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id)).buffer);
+    assert.ok(zip.file('corrupt/project.json'));
+    assert.equal(zip.file('corrupt/sessions/broken.json'), null);
+    assert.equal(zip.file('corrupt/assets-index.json'), null);
   });
 
   it('resolves model aliases and 1/10-cost pricing helpers accurately', () => {

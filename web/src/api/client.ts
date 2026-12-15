@@ -1,3 +1,4 @@
+import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -9,11 +10,15 @@ import type {
   CanvasEdge,
   CanvasNode,
   LocalAgentInfo,
+  LocalH3DoctorReport,
   MentionItem,
   ModelDescriptor,
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
+  ScultaBuildResult,
+  ScultaPreset,
+  ScultaStatus,
   StoryEntity,
   UsageAnalyticsSummary,
   UserSettingsConfig,
@@ -21,11 +26,24 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
+import type {
+  AgentId,
+  AgentModelsStatus,
+  AgentStatus,
+  PreviewResult,
+  RestoreResult,
+} from '../../../server/agent-models/types';
 import {
   detectClientSurface,
   getTrackingAttributionHeaders,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  recommended?: boolean;
+}
 
 export interface HealthResponse {
   ok: boolean;
@@ -160,10 +178,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    const msg =
-      typeof parsed === 'object' && parsed !== null && 'error' in parsed
-        ? String((parsed as { error: unknown }).error)
-        : `HTTP ${res.status}`;
+    const error = parsed && typeof parsed === 'object' && 'error' in parsed ? parsed.error : undefined;
+    const detail = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown } : undefined;
+    const msg = [error, detail?.message, detail?.code].find(
+      (item): item is string => typeof item === 'string' && !!item.trim(),
+    ) ?? `HTTP ${res.status}`;
     throw new ApiError(msg, res.status, parsed);
   }
 
@@ -182,8 +201,9 @@ export const api = {
     return request<HealthResponse>('/api/health');
   },
 
-  async listProjects(): Promise<ProjectMetadata[]> {
-    const data = await request<unknown>('/api/projects');
+  async listProjects(onWarning?: (message: string) => void): Promise<ProjectMetadata[]> {
+    const data = await request<{ warnings?: string[] }>('/api/projects');
+    data.warnings?.forEach((message) => onWarning?.(message));
     return unwrap<ProjectMetadata[]>(data, 'projects');
   },
 
@@ -318,9 +338,15 @@ export const api = {
     return unwrap<AssetItem>(data, 'asset');
   },
 
-  getAssetFileUrl(projectId: string, relativePath: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/assets/file?path=${encodeURIComponent(relativePath)}`;
+  async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
+    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+      method: 'POST',
+      body: JSON.stringify({ sourceProjectId, relativePath }),
+    });
+    return unwrap<AssetItem>(data, 'asset');
   },
+
+  getAssetFileUrl: buildAssetUrl,
 
   async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
     job?: WorkflowJob;
@@ -516,6 +542,35 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
+  getAgentModelsStatus() {
+    return request<AgentModelsStatus>('/api/agent-models/status');
+  },
+
+  listAgentModels(agent: AgentId) {
+    return request<{ models: AgentModel[] }>(`/api/agent-models/models?agent=${agent}`);
+  },
+
+  previewAgentModel(agent: AgentId, model: string) {
+    return request<PreviewResult>('/api/agent-models/preview', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model }),
+    });
+  },
+
+  enableAgentModel(agent: AgentId, model: string, previewId: string) {
+    return request<AgentStatus>('/api/agent-models/enable', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model, previewId }),
+    });
+  },
+
+  restoreAgentModels(agent: AgentId | 'all') {
+    return request<RestoreResult>('/api/agent-models/restore', {
+      method: 'POST',
+      body: JSON.stringify({ agent }),
+    });
+  },
+
   async listLocalAgents(refresh?: boolean): Promise<LocalAgentInfo[]> {
     const data = await request<unknown>(`/api/agents${refresh ? '?refresh=true' : ''}`);
     return unwrap<LocalAgentInfo[]>(data, 'agents');
@@ -588,6 +643,112 @@ export const api = {
 
   async getMcpConfig(): Promise<McpConfigResponse> {
     return request<McpConfigResponse>('/api/mcp/config');
+  },
+
+  async getScultaStatus(): Promise<ScultaStatus> {
+    return request<ScultaStatus>('/api/3d/sculta/status');
+  },
+
+  async listScultaPresets(): Promise<ScultaPreset[]> {
+    const data = await request<unknown>('/api/3d/sculta/presets');
+    return unwrap<ScultaPreset[]>(data, 'presets');
+  },
+
+  async buildSculta3d(
+    projectId: string,
+    input: {
+      name?: string;
+      code: string;
+      unit?: 'm' | 'mm';
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      strict?: boolean;
+      drawBlueprint?: boolean;
+      canvasId?: string;
+    },
+  ): Promise<ScultaBuildResult> {
+    return request<ScultaBuildResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async renderScultaViews(
+    projectId: string,
+    input: {
+      glbRelativePath: string;
+      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
+      outputName?: string;
+      canvasId?: string;
+    },
+  ): Promise<{ previewAsset: AssetItem; durationMs: number }> {
+    return request<{ previewAsset: AssetItem; durationMs: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async getLocalH3Status(refresh = false): Promise<LocalH3DoctorReport> {
+    return request<LocalH3DoctorReport>(
+      `/api/local-h3/status${refresh ? '?refresh=true' : ''}`,
+    );
+  },
+
+  async connectLocalH3(input?: {
+    baseUrl?: string;
+    engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
+    h3cBin?: string;
+    h3cModelDir?: string;
+  }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
+    return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
+      '/api/local-h3/connect',
+      {
+        method: 'POST',
+        body: JSON.stringify(input ?? {}),
+      },
+    );
+  },
+
+  async startLocalH3(input?: {
+    mirror?: 'default' | 'cn';
+    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
+    port?: number;
+  }): Promise<{
+    started: boolean;
+    alreadyRunning?: boolean;
+    command: string;
+    logPath: string;
+    message: string;
+  }> {
+    return request<{
+      started: boolean;
+      alreadyRunning?: boolean;
+      command: string;
+      logPath: string;
+      message: string;
+    }>('/api/local-h3/start', {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
+  async getLocalH3Logs(): Promise<{
+    running: boolean;
+    pid?: number;
+    exitCode: number | null;
+    command?: string;
+    logPath: string;
+    startedAt?: string;
+    progressPercent?: number;
+    progressDetail?: string;
+    lines: string[];
+  }> {
+    return request('/api/local-h3/logs');
   },
 
   async checkMcpConnection(mode: 'both' | 'http' | 'stdio' = 'both'): Promise<McpCheckResponse> {

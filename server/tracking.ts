@@ -109,15 +109,6 @@ interface ResolvedTrackerRuntime {
   readonly configured: boolean;
 }
 
-function readJsonFileSafe<T>(filePath: string): T | null {
-  try {
-    if (!existsSync(filePath)) return null;
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return null;
-  }
-}
-
 function readPackageVersion(): string {
   const pkg = packageJson as { version?: unknown };
   return typeof pkg?.version === 'string' && pkg.version.trim()
