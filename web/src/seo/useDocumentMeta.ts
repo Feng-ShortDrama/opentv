@@ -1,3 +1,4 @@
+import { pricingText } from '../i18n/pricing';
 import { useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
 import { useAppStore } from '../store/useAppStore';
@@ -27,19 +28,13 @@ export function useDocumentMeta(): void {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projects = useAppStore((s) => s.projects);
 
-  // Sync optional `?lang=en|zh` query param once on mount for SEO alternate links.
+  const preference = useAppStore(s => s.languagePreference);
   useEffect(() => {
-    try {
-      const langParam = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
-      if (langParam === 'en' || langParam === 'en-us') {
-        setLocale('en-US');
-      } else if (langParam === 'zh' || langParam === 'zh-cn') {
-        setLocale('zh-CN');
-      }
-    } catch {
-      // Ignore query parsing failures
-    }
-  }, [setLocale]);
+    if (preference !== 'system') return;
+    const sync = () => setLocale('system');
+    window.addEventListener('languagechange', sync);
+    return () => window.removeEventListener('languagechange', sync);
+  }, [preference, setLocale]);
 
   useEffect(() => {
     const isZh = locale === 'zh-CN';
@@ -76,6 +71,7 @@ export function useDocumentMeta(): void {
         assets: '生成历史与素材库 · OpenTV 无限画布视频工作站',
         mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenTV',
         plugins: '插件扩展与内置创作技能 · OpenTV',
+        pricing: '定价与充值 · OpenTV',
         usage: '积分、消耗与 1/10 成本对比统计 · OpenTV',
         academy: '短剧与漫剧实战学院 · OpenTV',
         featured: '全部模板 · OpenTV',
@@ -87,6 +83,7 @@ export function useDocumentMeta(): void {
         assets: 'Assets & Generation History · OpenTV AI Video Studio',
         mcp: 'Headless MCP Tools & Local Agent Hub · OpenTV',
         plugins: 'Plugins, Importers & Built-In Director Skills · OpenTV',
+        pricing: 'Pricing · OpenTV',
         usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenTV',
         academy: 'Short Drama & Motion Comic Academy · OpenTV',
         featured: 'All templates · OpenTV',
@@ -108,8 +105,9 @@ export function useDocumentMeta(): void {
         : 'https://opendesign.tv';
     const ogImageUrl = `${origin}/${isZh ? 'og-image.png' : 'og-image-en.png'}`;
 
+    if (homeTab === 'pricing' && route === 'home') title = pricingText(locale).pricing + ' · OpenTV';
     document.title = title;
-    document.documentElement.setAttribute('lang', isZh ? 'zh-CN' : 'en');
+    document.documentElement.setAttribute('lang', locale === 'en-US' ? 'en' : locale);
 
     const syncThemeColor = () => {
       const resolvedTheme = resolveThemeMode(theme);
@@ -135,7 +133,7 @@ export function useDocumentMeta(): void {
     upsertMeta('name', 'keywords', keywords);
     upsertMeta('property', 'og:title', title);
     upsertMeta('property', 'og:description', description);
-    upsertMeta('property', 'og:locale', isZh ? 'zh_CN' : 'en_US');
+    upsertMeta('property', 'og:locale', locale.replace('-', '_'));
     upsertMeta('property', 'og:image', ogImageUrl);
     upsertMeta('property', 'og:image:secure_url', ogImageUrl);
     upsertMeta(

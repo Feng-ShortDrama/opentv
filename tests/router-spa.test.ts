@@ -147,6 +147,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         '/mcp-hub',
         '/plugins',
         '/usage',
+        '/pricing',
         '/academy',
         '/featured',
         '/challenge',
@@ -254,6 +255,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     assert.ok(
       jsFiles.some((f) => f.startsWith('PricingModal-')),
       'Expected lazy PricingModal chunk',
+    );
+    assert.ok(
+      jsFiles.some((f) => f.startsWith('PricingPage-')),
+      'Expected lazy PricingPage chunk',
     );
 
     for (const file of jsFiles) {
@@ -552,20 +557,42 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.click('[data-testid="settings-go-back"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Also verify lazy overlay modal (PricingModal) loads on demand
-      await page.click('[data-testid="nav-home"]');
-      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-home-sidebar button')];
-        const memberBtn = btns.find((b) => (b.textContent || '').includes('会员'));
-        (memberBtn as HTMLButtonElement | undefined)?.click();
-      });
+      await page.click('[data-testid="sidebar-pricing-btn"]');
       await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-      assert.ok(
-        requestedAssets.some((p) => p.includes('PricingModal')),
-        'Expected PricingModal chunk to load lazily when opened',
-      );
+      assert.ok(requestedAssets.some(p => p.includes('PricingModal')));
       await page.keyboard.press('Escape');
+
+      // Test the bundled fallback without depending on the public catalog or CDN.
+      await page.setRequestInterception(true);
+      page.on('request', req => {
+        const target = new URL(req.url());
+        if (target.pathname === '/api/pricing/go') {
+          void req.respond({ contentType: 'application/json', body: '[]' });
+        } else if (target.hostname === 'go.open-design.ai' || target.hostname === 'r.open-design.ai') {
+          void req.abort();
+        } else {
+          void req.continue();
+        }
+      });
+      await page.goto(url + '/pricing', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.tv-estimates b', { visible: true });
+      assert.equal(await page.evaluate(() => location.pathname), '/pricing');
+      assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
+      assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
+      assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
+      assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
+      assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
+      for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
+        await page.click('.tv-categories button:nth-child(' + button + ')');
+        await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
+      }
+      const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
+      assert.ok(names.includes('Kling 4.5'));
+      assert.equal(await page.$('.tv-rates a, .tv-caption, .tv-rate-heading a'), null);
+      assert.deepEqual(names.slice(10, 12), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
+      assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
+      assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
+      assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
 
       // 7. Unknown route renders friendly 404 page and links back to `/`
       await page.goto(`${url}/does/not/exist/route`, { waitUntil: 'domcontentloaded', timeout: 20_000 });

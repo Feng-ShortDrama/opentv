@@ -1,3 +1,4 @@
+import { goPricing } from './go-pricing.ts';
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -351,6 +352,8 @@ export async function createServer(
   });
 
   // ==================== HEALTH & SSE ====================
+
+  app.get('/api/pricing/go', async c => c.json(await goPricing()));
 
   app.get('/api/health', async (c) => {
     const media = await getMediaToolStatus();

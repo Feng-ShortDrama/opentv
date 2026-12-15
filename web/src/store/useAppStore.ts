@@ -1,4 +1,5 @@
 import { createElement, type ReactNode, useMemo } from 'react';
+import { matchLanguage, systemLocale, type LanguagePreference } from '../i18n/locale';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
@@ -149,9 +150,9 @@ export type CanvasToolMode = 'select' | 'pan';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
-  | { kind: 'pricing' }
   | { kind: 'export' }
   | { kind: 'shortcuts' }
+  | { kind: 'pricing' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
@@ -261,15 +262,16 @@ function readStoredTheme(): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(): Locale {
+function readLanguagePreference(): LanguagePreference {
   try {
-    const v = localStorage.getItem(STORAGE_LOCALE);
-    if (v === 'en-US' || v === 'zh-CN') return v;
+    const param = new URLSearchParams(window.location.search).get('lang');
+    if (param === 'system') return 'system';
+    return matchLanguage(param) ?? matchLanguage(localStorage.getItem(STORAGE_LOCALE)) ?? 'system';
   } catch {
-    // ignore
+    return 'system';
   }
-  return 'zh-CN';
 }
+const initialLanguage = readLanguagePreference();
 
 function readStoredPresets(): MaterialPreset[] {
   try {
@@ -401,6 +403,7 @@ let workspaceNavSeq = 0;
 export interface AppState {
   theme: ThemeMode;
   locale: Locale;
+  languagePreference: LanguagePreference;
   bootstrapped: boolean;
   projectsLoaded: boolean;
   health: HealthResponse | null;
@@ -467,7 +470,7 @@ export interface AppState {
   bootstrap: () => Promise<void>;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
-  setLocale: (locale: Locale) => void;
+  setLocale: (locale: LanguagePreference) => void;
   setDefaultAspectRatio: (ratio: AspectRatio) => void;
   setDefaultResolution: (res: '720p' | '1080p') => void;
   dismissAnnouncement: () => void;
@@ -756,7 +759,8 @@ applyThemeToDom(initialTheme);
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
-  locale: readStoredLocale(),
+  locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
+  languagePreference: initialLanguage,
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -930,14 +934,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().setTheme(resolved === 'dark' ? 'light' : 'dark');
   },
 
-  setLocale: (locale) => {
+  setLocale: (languagePreference) => {
+    const locale = languagePreference === 'system' ? systemLocale() : languagePreference;
     try {
-      localStorage.setItem(STORAGE_LOCALE, locale);
+      if (languagePreference === 'system') localStorage.removeItem(STORAGE_LOCALE);
+      else localStorage.setItem(STORAGE_LOCALE, locale);
     } catch {
       // ignore
     }
     document.documentElement.lang = locale;
-    set({ locale });
+    set({ locale, languagePreference });
     syncTrackingLocale(locale);
   },
 
@@ -2138,7 +2144,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (targetNode) {
       const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
         overrides,
-        locale,
+        locale: locale === 'zh-CN' ? locale : 'en-US',
         entities: activeEntities,
       });
       if (validationIssue) {
@@ -2242,7 +2248,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
     const activeEntities = get().getActiveProject()?.entities;
-    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities);
+    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale === 'zh-CN' ? locale : 'en-US', activeEntities);
     if (validationIssue) {
       get().pushToast(validationIssue.message, 'warning');
       return;

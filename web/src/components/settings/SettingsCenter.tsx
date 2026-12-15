@@ -1,3 +1,4 @@
+import { LanguageSelect } from '../common/LanguageSelect';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
@@ -149,7 +150,6 @@ export function SettingsCenter() {
   const closeSettings = useAppStore((s) => s.closeSettings);
 
   const setTheme = useAppStore((s) => s.setTheme);
-  const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const localAgents = useAppStore((s) => s.localAgents);
@@ -846,18 +846,7 @@ export function SettingsCenter() {
                     {isZh ? '工作区与设置界面的显示语言' : 'Display language for the workspace.'}
                   </div>
                 </div>
-                <SelectDropdown
-                  size="sm"
-                  placement="bottom-end"
-                  style={{ minWidth: 170 }}
-                  value={locale}
-                  ariaLabel={isZh ? '界面语言' : 'Language'}
-                  onValueChange={(val) => setLocale(val as 'zh-CN' | 'en-US')}
-                  options={[
-                    { value: 'zh-CN', label: '简体中文' },
-                    { value: 'en-US', label: 'English' },
-                  ]}
-                />
+                <LanguageSelect />
               </div>
 
               <div className="otv-sc-row">

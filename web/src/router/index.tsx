@@ -15,6 +15,7 @@ const ProjectsPage = lazy(() => import('../pages/ProjectsPage'));
 const AssetsPage = lazy(() => import('../pages/AssetsPage'));
 const McpPage = lazy(() => import('../pages/McpPage'));
 const PluginsPage = lazy(() => import('../pages/PluginsPage'));
+const PricingPage = lazy(() => import('../pages/PricingPage'));
 const UsagePage = lazy(() => import('../pages/UsagePage'));
 const CommunityPage = lazy(() => import('../pages/CommunityPage'));
 const SettingsPage = lazy(() => import('../pages/SettingsPage'));
@@ -62,6 +63,7 @@ export const appRoutes: RouteObject[] = [
           { path: 'assets', element: <AssetsPage /> },
           { path: 'mcp-hub', element: <McpPage /> },
           { path: 'plugins', element: <PluginsPage /> },
+          { path: 'pricing', element: <PricingPage /> },
           { path: 'usage', element: <UsagePage /> },
           { path: 'academy', element: <CommunityPage mode="academy" /> },
           { path: 'featured', element: <CommunityPage mode="featured" /> },

@@ -1,3 +1,5 @@
+import { pricingEnabled, useBilling, preview } from '../billing/Billing';
+import { LanguageSelect } from '../common/LanguageSelect';
 import { useEffect, useState } from 'react';
 import {
   Award,
@@ -6,6 +8,7 @@ import {
   Coins,
   FolderKanban,
   Gem,
+  Tag,
   HelpCircle,
   Images,
   Keyboard,
@@ -82,10 +85,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
+  const { wallet, t: billing } = useBilling();
+  const usage = new URL('https://open-design.ai/cloud/usage-records');
+  if (!preview && wallet) usage.searchParams.set('workspaceId', wallet.workspaceId);
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
-  const setLocale = useAppStore((s) => s.setLocale);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -162,30 +167,39 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
-          <NavLink
-            to={homeTabToPath('usage')}
-            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
-            data-testid="nav-usage"
-          >
-            <Coins size={15} strokeWidth={1.7} />
-            <span>{t.app.creditsCost}</span>
-          </NavLink>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item otv-nav-item--member"
-            data-testid="sidebar-pricing-btn"
-            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
-          >
-            <span className="otv-nav-item--member-left">
-              <Gem size={15} strokeWidth={1.7} />
-              <span>{t.app.memberCenter}</span>
-            </span>
-            <span className="otv-member-micro-pill">
-              {accountStatus?.signedIn ? 'PRO' : '1/10'}
-            </span>
-          </Button>
-
+          {pricingEnabled ? <>
+            <a className="otv-nav-item" data-testid="nav-usage" href={usage.href} target="_blank" rel="noopener noreferrer">
+              <Coins size={15} /><span>{billing.usage} ↗</span>
+            </a>
+            <NavLink to="/pricing" data-testid="nav-pricing"
+              className={({ isActive }) => isActive ? 'otv-nav-item active' : 'otv-nav-item'}>
+              <Tag size={15} /><span>{billing.pricing}</span>
+            </NavLink>
+          </> : <>
+            <NavLink
+              to={homeTabToPath('usage')}
+              className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+              data-testid="nav-usage"
+            >
+              <Coins size={15} strokeWidth={1.7} />
+              <span>{t.app.creditsCost}</span>
+            </NavLink>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-nav-item otv-nav-item--member"
+              data-testid="sidebar-pricing-btn"
+              onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
+            >
+              <span className="otv-nav-item--member-left">
+                <Gem size={15} strokeWidth={1.7} />
+                <span>{t.app.memberCenter}</span>
+              </span>
+              <span className="otv-member-micro-pill">
+                {accountStatus?.signedIn ? 'PRO' : '1/10'}
+              </span>
+            </Button>
+          </>}
           {!accountStatus?.signedIn && (
             <Button
               type="button"
@@ -219,10 +233,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   </Button>
                 }
               />
-              <SidebarUsage
+              {!pricingEnabled && <SidebarUsage
                 key={accountStatus?.signedIn ? accountStatus.userId || accountStatus.email || 'cloud' : 'local'}
                 signedIn={Boolean(accountStatus?.signedIn)}
-              />
+              />}
             </div>
 
             <PopoverContent
@@ -266,26 +280,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <Languages size={14} aria-hidden="true" />
                   <span>{t.app.language}</span>
                 </span>
-                <div className="otv-locale-segment" role="group" aria-label={t.app.language}>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className={`otv-locale-segment-btn ${locale === 'zh-CN' ? 'active' : ''}`}
-                    onClick={() => setLocale('zh-CN')}
-                    data-testid="locale-zh-btn"
-                  >
-                    中文
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className={`otv-locale-segment-btn ${locale === 'en-US' ? 'active' : ''}`}
-                    onClick={() => setLocale('en-US')}
-                    data-testid="locale-en-btn"
-                  >
-                    EN
-                  </Button>
-                </div>
+                <LanguageSelect compact />
               </div>
 
               <Divider hairline="subtle" />
@@ -297,11 +292,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-membership-btn"
                 onClick={() => {
                   setShowUserMenu(false);
-                  openModal('pricing');
+                  if (pricingEnabled) void navigate('/pricing');
+                  else openModal('pricing');
                 }}
               >
                 <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                <span>{t.app.memberCenter}</span>
+                <span>{pricingEnabled ? billing.pricing : t.app.memberCenter}</span>
               </Button>
               <Button
                 type="button"

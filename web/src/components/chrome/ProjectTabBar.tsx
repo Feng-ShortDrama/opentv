@@ -1,3 +1,4 @@
+import { WalletBalance, pricingEnabled } from '../billing/Billing';
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
@@ -196,6 +197,7 @@ export function ProjectTabBar() {
       <div className="otv-row1-right">
         {!homeTab && <ProjectSwitcher />}
         {isHome && <GitHubStarLink />}
+        {pricingEnabled && <WalletBalance />}
 
         {parsedWorkspace && (
           <Button
@@ -220,7 +222,7 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
+            <Button type="button" variant="ghost" size="xs" onClick={() => pricingEnabled ? void navigate('/pricing') : openModal('pricing', undefined, 'home_banner_pricing')}>
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>

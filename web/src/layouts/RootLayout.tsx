@@ -1,3 +1,4 @@
+import { BillingProvider, pricingEnabled } from '../components/billing/Billing';
 import { useEffect } from 'react';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
@@ -24,6 +25,7 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
   'featured',
   'challenge',
   'usage',
+  ...(pricingEnabled ? ['pricing' as const] : []),
 ]);
 
 export function RootLayout() {
@@ -285,6 +287,7 @@ export function RootLayout() {
   return (
     <div className="otv-app">
       <ProjectActionsProvider>
+      <BillingProvider>
         {!hostChrome && <ProjectTabBar />}
 
         {sessionExpired && (
@@ -339,6 +342,7 @@ export function RootLayout() {
         >
           <Outlet />
         </LazyBoundary>
+      </BillingProvider>
       </ProjectActionsProvider>
 
       <LazyModalHost />

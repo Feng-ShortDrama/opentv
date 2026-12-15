@@ -1,3 +1,5 @@
+import { pricingEnabled } from '../billing/Billing';
+import { pricingText } from '../../i18n/pricing';
 import { useEffect, useState } from 'react';
 import {
   Activity,
@@ -532,12 +534,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
-          title={t.workspace.openMembership}
-          aria-label={t.workspace.openMembership}
+          onClick={() => pricingEnabled ? void navigate('/pricing') : openModal('pricing', undefined, 'canvas_header_pricing')}
+          title={pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}
+          aria-label={pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}
           data-testid="open-pricing-btn"
         >
-          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
+          <span className="otv-hide-label-md">{pricingEnabled ? pricingText(locale).pricing : t.workspace.openMembership}</span>
         </Button>
 
         <Button
