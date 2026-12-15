@@ -1083,6 +1083,75 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         capturedSystemPrompts.push(sysMsg);
 
         nativeTurnStep += 1;
+        const toolArgsJson = JSON.stringify({
+          replaceExisting: true,
+          nodes: [
+            { key: 'img', type: 'image', label: '雨夜镜头图', prompt: 'Rainy cyberpunk street', model: 'google/nano-banana-3/text-to-image' },
+            { key: 'vid', type: 'video', label: '雨夜镜头视频', prompt: 'Slow dolly forward', model: 'minimax/h3-developer/image-to-video' },
+            { key: 'tts', type: 'audio', label: '对白 TTS', prompt: '雨停了，故事开始了。', model: 'google/gemini-2.5-flash-tts', audioTrackKind: 'voiceover' },
+            { key: 'sfx', type: 'audio', label: '暴雨环境音 SFX', prompt: 'Heavy neon rain and distant thunder', model: 'elevenlabs/sfx-v3/text-to-sound-effects', audioTrackKind: 'sfx' },
+            { key: 'bgm', type: 'audio', label: '悬疑配乐 BGM', prompt: 'Moody synth noir underscore', model: 'minimax/music-3.0', audioTrackKind: 'bgm' },
+          ],
+          edges: [{ sourceKey: 'img', targetKey: 'vid' }],
+        });
+        if (body.stream) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          if (nativeTurnStep === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'cmpl-1',
+                model: 'deepseek-v4.1-flash',
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      role: 'assistant',
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'tc-build-1',
+                          type: 'function',
+                          function: { name: 'batch_build_workflow', arguments: toolArgsJson },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`,
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'cmpl-1',
+                model: 'deepseek-v4.1-flash',
+                choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              })}\n\n`,
+            );
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'cmpl-2',
+                model: 'deepseek-v4.1-flash',
+                choices: [
+                  {
+                    index: 0,
+                    delta: { role: 'assistant', content: '已搭建完成 OpenDesign 全模态工作流。' },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`,
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'cmpl-2',
+                model: 'deepseek-v4.1-flash',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              })}\n\n`,
+            );
+          }
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         if (nativeTurnStep === 1) {
           // Simulate LLM still attempting to pass keyless AtlasCloud IDs to batch_build_workflow
@@ -1102,17 +1171,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
                         type: 'function',
                         function: {
                           name: 'batch_build_workflow',
-                          arguments: JSON.stringify({
-                            replaceExisting: true,
-                            nodes: [
-                              { key: 'img', type: 'image', label: '雨夜镜头图', prompt: 'Rainy cyberpunk street', model: 'google/nano-banana-3/text-to-image' },
-                              { key: 'vid', type: 'video', label: '雨夜镜头视频', prompt: 'Slow dolly forward', model: 'minimax/h3-developer/image-to-video' },
-                              { key: 'tts', type: 'audio', label: '对白 TTS', prompt: '雨停了，故事开始了。', model: 'google/gemini-2.5-flash-tts', audioTrackKind: 'voiceover' },
-                              { key: 'sfx', type: 'audio', label: '暴雨环境音 SFX', prompt: 'Heavy neon rain and distant thunder', model: 'elevenlabs/sfx-v3/text-to-sound-effects', audioTrackKind: 'sfx' },
-                              { key: 'bgm', type: 'audio', label: '悬疑配乐 BGM', prompt: 'Moody synth noir underscore', model: 'minimax/music-3.0', audioTrackKind: 'bgm' },
-                            ],
-                            edges: [{ sourceKey: 'img', targetKey: 'vid' }],
-                          }),
+                          arguments: toolArgsJson,
                         },
                       },
                     ],
@@ -1392,6 +1451,20 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       try {
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
+      await page.setRequestInterception(true);
+      page.on('request', (request) => {
+        const target = new URL(request.url());
+        if (target.origin !== new URL(url).origin) return request.abort();
+        if (target.pathname === '/api/agents') {
+          return request.respond({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              agents: [{ id: 'opentv-native', label: 'OpenTV Native', installed: true, models: [] }],
+            }),
+          });
+        }
+        return request.continue();
+      });
 
       const selectCanvasNode = async (id: string) => {
         await page.waitForSelector(`[data-id="${id}"]`, { timeout: 10000 });

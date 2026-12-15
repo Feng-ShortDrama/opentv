@@ -60,6 +60,7 @@ import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { LinkError } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -3599,7 +3600,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
-      emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId, payload: { error: message } });
+      const billing = error instanceof LinkError ? error.billing : undefined;
+      emitEvent({
+        type: 'agent:error',
+        projectId,
+        sessionId,
+        canvasId: session.canvasId,
+        payload: { error: message, ...(billing ? { billing } : {}) },
+      });
       // startTurn observes the promise without blocking. sendMessage must still reject.
       throw error;
     } finally {

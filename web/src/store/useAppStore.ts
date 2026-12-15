@@ -3109,7 +3109,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -3514,6 +3514,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
+      const rawBilling = event.payload?.billing as LinkBilling | undefined;
+      const billing =
+        rawBilling?.code === 'insufficient_balance' || rawBilling?.code === 'tier_limit_exceeded'
+          ? rawBilling
+          : undefined;
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
@@ -3544,6 +3549,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
+
+      if (event.type === 'agent:error' && billing) {
+        get().pushToast(errMsg || 'OpenDesign billing limit reached', 'error', billing);
+      }
 
       if (event.type === 'agent:done') {
         void state.loadSessions(event.projectId);
