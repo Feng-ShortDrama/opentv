@@ -33,9 +33,11 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import {
+  atlasUpscalerForNode,
   computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
+  validUpscaleSpec,
 } from '@shared/model-presets';
 import {
   connectedImageAssets,
@@ -451,7 +453,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     [node, nodeModality, modelId, currentModel, odModelsForModality, providers, accountStatus],
   );
 
-  const effectiveModel = mappedOpenDesignModel ?? currentModel;
+  const upscaler = atlasUpscalerForNode(node.type, node.data, models);
+  const effectiveModel = upscaler ?? mappedOpenDesignModel ?? currentModel;
+  const scaleOptions = upscaler?.capabilities?.outscales;
+  const invalidSpec = upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale);
+  const invalidUpscale = invalidSpec || Boolean(upscaler && mappedOpenDesignModel);
+  const upscaleWarning = !invalidSpec && mappedOpenDesignModel
+    ? (isZh ? '请配置 AtlasCloud 密钥或选择其他渠道的高清放大模型。' : 'Configure AtlasCloud or select another upscaler.')
+    : scaleOptions
+    ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
+    : (isZh ? '当前规格不支持，请重新选择输出分辨率。' : 'Unsupported setting. Select a new output resolution.');
   const allowedAspectRatios = useMemo(
     () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
     [node.type, effectiveModel, node.data.mode],
@@ -521,7 +532,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       isZh,
     ],
   );
-  const isRunBlocked = !nodeModelCheck.ready;
+  const isRunBlocked = !nodeModelCheck.ready || Boolean(invalidUpscale);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -594,6 +605,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
 
   const handleSelectMode = (modeId: string) => {
+    if (upscaler && modeId === 'upscale') {
+      updateNode(node.id, { mode: modeId });
+      setOpenPop(null);
+      return;
+    }
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
     if (node.type === 'audio') {
       if (modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)) {
@@ -1668,6 +1684,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           />
         )}
 
+        {invalidUpscale && (
+          <div role="alert" className="otv-muted">{upscaleWarning}</div>
+        )}
         {!nodeModelCheck.ready && (
           <div
             data-testid="dock-model-unavailable-banner"
@@ -2113,7 +2132,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               >
                 <SlidersHorizontal size={12} aria-hidden="true" />
                 <span>
-                  {isAudioNode
+                  {upscaler
+                    ? node.data.resolution?.toUpperCase() ?? (scaleOptions ? `${node.data.outscale ?? 2}×` : '1080P')
+                    : isAudioNode
                     ? supportsTtsVoice
                       ? `${voiceLabel} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
@@ -2158,7 +2179,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                         <span>${cost.toFixed(4)}</span>
                       </div>
                     )}
-                    {!isAudioNode && (
+                    {!isAudioNode && !upscaler && (
                       <div>
                         <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
@@ -2189,31 +2210,35 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       </div>
                     )}
 
-                    {(node.type === 'image' || node.type === 'video') && allowedResolutions.length > 0 && (
+                    {invalidUpscale && <div className="otv-muted">{upscaleWarning}</div>}
+                    {(node.type === 'image' || node.type === 'video') && (scaleOptions ?? allowedResolutions).length > 0 && (
                       <div>
                         <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
-                          {isZh ? '输出分辨率' : 'Resolution'}
+                          {scaleOptions ? (isZh ? '放大倍率' : 'Scale') : (isZh ? '输出分辨率' : 'Resolution')}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {allowedResolutions.map((res) => (
+                          {(scaleOptions ?? allowedResolutions).map((res) => (
                             <Button
                               key={res}
                               type="button"
                               variant="plain"
                               className={cn(
                                 'otv-chip',
-                                (node.data.resolution ?? '').toLowerCase() === res.toLowerCase() && 'active',
+                                (typeof res === 'number'
+                                  ? !invalidUpscale && (node.data.outscale ?? 2) === res
+                                  : (node.data.resolution ?? upscaler?.capabilities?.defaultResolution ?? '').trim().toLowerCase() === res.toLowerCase()) && 'active',
                               )}
-                              onClick={() => updateNode(node.id, { resolution: res })}
+                              onClick={() => updateNode(node.id, typeof res === 'number'
+                                ? { outscale: res, resolution: undefined } : { resolution: res })}
                             >
-                              {res.toUpperCase()}
+                              {typeof res === 'number' ? `${res}×` : res.toUpperCase()}
                             </Button>
                           ))}
                         </div>
                       </div>
                     )}
 
-                    {node.type === 'video' && (
+                    {node.type === 'video' && !upscaler && (
                       <>
                         <div>
                           <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
@@ -2350,7 +2375,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               isRunning && 'is-running',
               isRunBlocked && 'is-disabled',
             )}
-            title={isRunBlocked ? nodeModelCheck.reason : undefined}
+            title={invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined}
           >
             <Button
               type="button"
@@ -2372,7 +2397,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             >
               <span>
                 {isRunBlocked
-                  ? nodeModelCheck.requiresSignIn
+                  ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
                     ? isZh
                       ? '请先登录'
                       : 'Sign in required'

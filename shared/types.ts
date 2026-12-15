@@ -214,6 +214,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   mode?: string;
   aspectRatio?: AspectRatio;
   resolution?: string;
+  outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -413,6 +414,7 @@ export interface ModelCapabilities {
   supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
+  outscales?: number[];
   resolutions?: string[];
   defaultResolution?: string;
   aspectRatios?: string[];

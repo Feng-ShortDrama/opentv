@@ -35,8 +35,9 @@ export const AllToolsDrawer: React.FC = () => {
       data: {
         label: isZh ? '高清放大 (Image Upscaler)' : 'HD Upscale',
         model: 'atlascloud/image-upscaler',
+        providerId: 'atlascloud',
         mode: 'upscale',
-        resolution: '2k',
+        outscale: 2,
         prompt: 'upscale, ultra sharp details, restore crisp facial features and lighting',
       },
     });

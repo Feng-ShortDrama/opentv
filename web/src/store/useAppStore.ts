@@ -34,6 +34,7 @@ import {
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
+import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -253,6 +254,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'mode',
   'aspectRatio',
   'resolution',
+  'outscale',
   'durationSec',
   'generateAudio',
   'voiceId',
@@ -2094,6 +2096,10 @@ function createAppStore(
         nodeType,
       },
     };
+    if (atlasUpscalerId(nodeType, newNode.data) && opts?.data?.resolution === undefined) {
+      newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
+      if (nodeType === 'image') newNode.data.outscale ??= 2;
+    }
     if (nodeType === 'audio') {
       const providerId = opts?.data?.model ? opts.data.providerId : newNode.data.providerId;
       const model = selectAudioNodeModel(get(), newNode.data.model, providerId);
@@ -2201,6 +2207,18 @@ function createAppStore(
     if (!current) return;
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
+
+    if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
+      const previous = atlasUpscalerId(existingNode.type, existingNode.data);
+      const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
+      if (upscaler && !previous && dataPatch.resolution === undefined) {
+        dataPatch = existingNode.type === 'image'
+          ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
+          : { ...dataPatch, resolution: '1080p' };
+      } else if (!upscaler && existingNode.data.outscale !== undefined) {
+        dataPatch = { ...dataPatch, outscale: undefined };
+      }
+    }
 
     if (existingNode.type === 'audio' && (
       (dataPatch.model && dataPatch.model !== existingNode.data.model) ||
@@ -2751,6 +2769,7 @@ function createAppStore(
         overrides,
         locale,
         entities: activeEntities,
+        models,
       });
       if (validationIssue) {
         get().pushToast(validationIssue.message, 'warning');
@@ -2943,7 +2962,7 @@ function createAppStore(
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
     const activeEntities = get().getActiveProject()?.entities;
-    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities);
+    const validationIssue = validateCanvasWorkflowInputs(activeCanvas, nodeIds, locale, activeEntities, models);
     if (validationIssue) {
       get().pushToast(validationIssue.message, 'warning');
       return;

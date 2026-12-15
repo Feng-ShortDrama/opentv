@@ -7,12 +7,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  atlasUpscalerForNode,
   computeEstimatedCostUsd,
   CURATED_MODELS,
   DEFAULT_MODEL_BY_MODALITY,
   estimateModelGenerationCostUsd,
   findCuratedModel,
   resolveModelAlias,
+  validUpscaleSpec,
 } from '../../shared/model-presets.ts';
 import {
   canonicalizeAudioRequest,
@@ -43,11 +45,13 @@ import {
   DEFAULT_ATLASCLOUD_BASE_URL,
   downloadMediaOutput,
   fetchAtlasCloudModels,
+  fetchAtlasModelSchemaProperties,
   generateAtlasAudio,
   generateAtlasImage,
   generateAtlasText,
   generateAtlasVideo,
   testAtlasCloudConnection,
+  withUpscaleSchema,
   type AtlasTextResponse,
   type ChatMessage,
   type ChatToolDefinition,
@@ -136,6 +140,7 @@ export interface ImageGenerationRequest {
   negativePrompt?: string;
   aspectRatio?: string;
   resolution?: string;
+  outscale?: number;
   mode?: string;
   referenceImages?: Array<string | Buffer>;
   extraParams?: Record<string, unknown>;
@@ -1832,6 +1837,9 @@ export class ProviderService {
     let rawModel = input.model?.trim() || '';
     const rawProviderId = input.providerId?.trim() || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
+    if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
+      return { model: rawModel || undefined, providerId: 'atlascloud' };
+    }
 
     // Plain text nodes without an explicit model or mode='llm' are static prompt passthrough nodes.
     if (input.nodeType === 'text' && !rawModel && modeLower !== 'llm') {
@@ -2204,6 +2212,7 @@ export class ProviderService {
         negativePrompt: req.negativePrompt,
         aspectRatio: req.aspectRatio,
         resolution: req.resolution,
+        outscale: req.outscale,
         referenceImages: req.referenceImages,
         extraParams: req.extraParams,
         onProgress: req.onProgress,
@@ -2686,6 +2695,18 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        const upscaler = atlasUpscalerForNode(type, data);
+        if (upscaler) {
+          const { provider } = await service.resolveModel(rawModel, modality, data.providerId, signal, context);
+          if (provider.kind !== 'atlascloud') {
+            throw new ModelUnavailableError(upscaler.id, '请配置 AtlasCloud 密钥或明确选择其他渠道的高清放大模型。');
+          }
+          const schema = await fetchAtlasModelSchemaProperties(upscaler.id, provider.baseUrl);
+          if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), data.resolution, data.outscale)) {
+            throw new ModelUnavailableError(upscaler.id, '高清放大不支持当前规格，请重新选择放大倍率或输出分辨率。');
+          }
+          continue;
+        }
         if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {
@@ -2783,6 +2804,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       negativePrompt?: string;
       aspectRatio?: string;
       resolution?: string;
+      outscale?: number;
       imagePaths?: string[];
       seed?: number;
       mode?: string;
@@ -2796,6 +2818,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         negativePrompt: input.negativePrompt,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
+        outscale: input.outscale,
         mode: input.mode,
         referenceImages: input.imagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,

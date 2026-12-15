@@ -1,4 +1,5 @@
-import type { CostTier, ModelDescriptor, ModelModality } from './types.ts';
+import { atlasUpscalerId } from './atlas-upscaler.ts';
+import type { CanvasNodeData, CostTier, ModelDescriptor, ModelModality, NodeType } from './types.ts';
 
 export const CURATED_MODELS: ModelDescriptor[] = [
   // ======================== TEXT / DIRECTOR / CODING ========================
@@ -674,6 +675,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
   {
     id: 'atlascloud/image-upscaler',
+    capabilities: { outscales: [2, 3, 4] },
     name: 'AtlasCloud Image Upscaler',
     displayName: 'Image Upscaler · 图片超分',
     providerId: 'atlascloud',
@@ -692,13 +694,14 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
   {
     id: 'atlascloud/video-upscaler',
+    capabilities: { resolutions: ['1080p', '2k'], defaultResolution: '1080p' },
     name: 'AtlasCloud Video Upscaler',
     displayName: 'Video Upscaler · 视频超分',
     providerId: 'atlascloud',
     providerKind: 'atlascloud',
     modality: 'video',
     categories: ['VIDEO-UPSCALE'],
-    description: 'Crisp temporal video upscaling to HD/4K ($0.018).',
+    description: 'Crisp temporal video upscaling to 1080p or 2K ($0.018).',
     costTier: 'budget-10x',
     priceUsd: 0.018,
     priceUnit: 'request',
@@ -977,6 +980,26 @@ export function resolveModelAlias(idOrAlias: string): string {
 export function findCuratedModel(idOrAlias: string): ModelDescriptor | undefined {
   const resolved = resolveModelAlias(idOrAlias);
   return CURATED_MODELS.find((model) => model.id === resolved);
+}
+
+export function atlasUpscalerForNode(
+  type: NodeType,
+  data: Pick<CanvasNodeData, 'model' | 'providerId' | 'mode'>,
+  models?: readonly ModelDescriptor[],
+) {
+  const id = atlasUpscalerId(type, data);
+  if (!id) return;
+  return models?.find(model => model.id === id && model.providerKind === 'atlascloud') ?? findCuratedModel(id);
+}
+
+export function validUpscaleSpec(model: ModelDescriptor, resolution: unknown, outscale?: unknown): boolean {
+  if (model.modality === 'image') {
+    return resolution === undefined && (model.capabilities?.outscales ?? []).some(scale => scale === (outscale ?? 2));
+  }
+  const target = resolution ?? '1080p';
+  return typeof target === 'string' && Boolean(model.capabilities?.resolutions?.some(
+    value => value.toLowerCase() === target.trim().toLowerCase(),
+  ));
 }
 
 export function findPricingModel(idOrAlias: string): ModelDescriptor | undefined {

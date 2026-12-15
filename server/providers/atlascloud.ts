@@ -1,10 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
 import {
   CURATED_MODELS,
   findCuratedModel,
   resolveModelAlias,
+  validUpscaleSpec,
 } from '../../shared/model-presets.ts';
 import type {
   CostTier,
@@ -234,6 +236,7 @@ function normalizeAtlasRow(raw: Record<string, unknown>): {
     ...(priceLabel ? { priceLabel } : {}),
     ...(supportedModes?.length ? { supportedModes } : {}),
     ...(curated?.defaultParams ? { defaultParams: curated.defaultParams } : {}),
+    ...(curated?.capabilities ? { capabilities: curated.capabilities } : {}),
     ...(curated?.paramSpecs ? { paramSpecs: curated.paramSpecs } : {}),
     ...(curated?.aliases ? { aliases: curated.aliases } : {}),
     ...(supportsAudioOutput ? { supportsAudioOutput: true } : {}),
@@ -297,6 +300,10 @@ export async function fetchAtlasCloudModels(options: {
       }
     }
 
+    await Promise.all([...liveMap.values()].filter(atlasUpscaler).map(async model => {
+      const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
+      liveMap.set(model.id, withUpscaleSchema(model, schema));
+    }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
       const live = liveMap.get(preset.id);
@@ -326,28 +333,48 @@ export async function fetchAtlasCloudModels(options: {
   }
 }
 
+export function withUpscaleSchema(
+  model: ModelDescriptor,
+  schema: Record<string, AtlasCloudModelSchemaProperty> | null,
+): ModelDescriptor {
+  if (!schema) return model;
+  const caps = model.capabilities;
+  if (model.modality === 'image') {
+    const spec = schema.outscale;
+    const outscales = caps?.outscales?.filter(scale => spec &&
+      scale >= (spec.minimum ?? 1) && scale <= (spec.maximum ?? 4) &&
+      (!spec.enum || spec.enum.some(value => Number(value) === scale)));
+    return { ...model, capabilities: { ...caps, outscales } };
+  }
+  const spec = schema.target_resolution;
+  const resolutions = caps?.resolutions?.filter(target => spec &&
+    (!spec.enum || spec.enum.some(value => String(value).toLowerCase() === target)));
+  return { ...model, capabilities: { ...caps, resolutions } };
+}
+
 export async function fetchAtlasModelSchemaProperties(
   modelId: string,
   baseUrl = DEFAULT_ATLASCLOUD_BASE_URL,
 ): Promise<Record<string, AtlasCloudModelSchemaProperty> | null> {
   const resolvedId = resolveModelAlias(modelId);
-  const cached = schemaCache.get(resolvedId);
-  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) {
-    return cached.properties;
-  }
-
-  if (!catalogCache || catalogCache.baseUrl !== baseUrl.replace(/\/$/, '')) {
+  const origin = baseUrl.replace(/\/$/, '');
+  if (catalogCache?.baseUrl !== origin) {
     await fetchAtlasCloudModels({ baseUrl }).catch(() => []);
   }
-  const schemaUrl =
-    catalogCache?.schemaUrls.get(resolvedId) ??
-    `https://static.atlascloud.ai/model/schema/${resolvedId.replaceAll('/', '-')}.json`;
+  return readAtlasSchema(resolvedId, catalogCache?.baseUrl === origin ? catalogCache.schemaUrls.get(resolvedId) : undefined);
+}
+
+async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortSignal, refresh = false) {
+  const schemaUrl = url ?? `https://static.atlascloud.ai/model/schema/${resolvedId.replaceAll('/', '-')}.json`;
+  if (refresh) schemaCache.delete(schemaUrl);
+  const cached = schemaCache.get(schemaUrl);
+  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) return cached.properties;
 
   try {
     const res = await fetch(schemaUrl, {
       method: 'GET',
       headers: atlasHeaders(),
-      signal: AbortSignal.timeout(8_000),
+      signal: withTimeoutSignal(signal, 8_000),
     });
     if (!res.ok) return null;
     const raw = (await res.json()) as Record<string, unknown>;
@@ -358,7 +385,7 @@ export async function fetchAtlasModelSchemaProperties(
       | Record<string, AtlasCloudModelSchemaProperty>
       | undefined;
     if (!props || typeof props !== 'object') return null;
-    schemaCache.set(resolvedId, { fetchedAt: Date.now(), properties: props });
+    schemaCache.set(schemaUrl, { fetchedAt: Date.now(), properties: props });
     return props;
   } catch {
     return null;
@@ -860,6 +887,7 @@ export async function generateAtlasImage(opts: {
   negativePrompt?: string;
   aspectRatio?: string;
   resolution?: string;
+  outscale?: number;
   referenceImages?: Array<string | Buffer>;
   extraParams?: Record<string, unknown>;
   pollIntervalMs?: number;
@@ -876,7 +904,7 @@ export async function generateAtlasImage(opts: {
     ? await Promise.all(opts.referenceImages.map((r) => toAtlasMediaInput(r)))
     : [];
 
-  const payload: Record<string, unknown> = {
+  let payload: Record<string, unknown> = {
     ...(curated?.defaultParams ?? {}),
     ...(opts.extraParams ?? {}),
     model,
@@ -886,7 +914,14 @@ export async function generateAtlasImage(opts: {
 
   // Map aspectRatio / resolution / references cleanly to model-specific fields.
   const ratio = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio : (payload.aspect_ratio as string | undefined);
-  if (schema) {
+  const upscaler = atlasUpscaler(curated);
+  if (upscaler) {
+    const outscale = opts.outscale ?? payload.outscale ?? 2;
+    if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), opts.resolution ?? payload.resolution, outscale)) {
+      throw new Error('图片高清放大不支持当前规格，请重新选择放大倍率。');
+    }
+    payload = { model, image: refs[0] ?? payload.image, outscale, output_format: payload.output_format };
+  } else if (schema) {
     if (!schema.prompt) {
       delete payload.prompt;
     }
@@ -907,9 +942,6 @@ export async function generateAtlasImage(opts: {
       if (schema.reference_images) payload.reference_images = refs;
       else if (schema.images) payload.images = refs;
       else if (schema.image) payload.image = refs[0];
-    }
-    if (schema.outscale && payload.outscale === undefined) {
-      payload.outscale = 2;
     }
   } else {
     if (ratio) {
@@ -995,7 +1027,7 @@ export async function generateAtlasVideo(opts: {
   const schema = await fetchAtlasModelSchemaProperties(model, baseUrl);
   const curated = findCuratedModel(model);
 
-  const payload: Record<string, unknown> = {
+  let payload: Record<string, unknown> = {
     ...(curated?.defaultParams ?? {}),
     ...(opts.extraParams ?? {}),
     model,
@@ -1072,7 +1104,15 @@ export async function generateAtlasVideo(opts: {
   const requestedResolution = opts.resolution ?? payload.resolution;
   const requestedDuration = opts.duration ?? payload.duration;
 
-  if (schema) {
+  const upscaler = atlasUpscaler(curated);
+  if (upscaler) {
+    const target = requestedResolution ?? payload.target_resolution ?? '1080p';
+    if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), target)) {
+      throw new Error('视频高清放大不支持当前规格，请重新选择输出分辨率。');
+    }
+    const videoField = schema?.video_url && !schema.video ? 'video_url' : 'video';
+    payload = { model, [videoField]: payload[videoField], target_resolution: String(target).trim().toLowerCase() };
+  } else if (schema) {
     if (!schema.prompt) {
       delete payload.prompt;
     }
