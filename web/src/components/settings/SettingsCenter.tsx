@@ -492,11 +492,7 @@ export function SettingsCenter() {
               </div>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-card-pad">
-                <UsageView />
-              </div>
-            </div>
+            <UsageView embedded />
           </div>
         </div>
       );
@@ -581,7 +577,13 @@ export function SettingsCenter() {
                   size="lg"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
-                  value={userSettings.defaultAgent?.agentId ?? 'opentv-native'}
+                  value={
+                    !userSettings.defaultAgent?.agentId ||
+                    userSettings.defaultAgent.agentId === 'builtin' ||
+                    userSettings.defaultAgent.agentId === 'native'
+                      ? 'opentv-native'
+                      : userSettings.defaultAgent.agentId
+                  }
                   ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
                   onValueChange={async (val) => {
                     await setDefaultAgent(val);

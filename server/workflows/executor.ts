@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
@@ -6,6 +7,16 @@ import {
   DEFAULT_MODEL_BY_MODALITY,
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
+import {
+  applyNodeOverrides,
+  formatWorkflowValidationIssue,
+  normalizeAudioMode,
+  normalizeImageMode,
+  normalizeVideoMode,
+  resolveFirstLastFrameEntries,
+  validateResolvedNodeInputs,
+  type NodeValidationReasonCode,
+} from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetItem,
@@ -121,6 +132,7 @@ export interface RunNodeOptions {
   overrides?: {
     model?: string;
     prompt?: string;
+    dialogueText?: string;
     aspectRatio?: AspectRatio;
     resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
     durationSec?: number;
@@ -266,10 +278,12 @@ function parseShotsFromLlm(raw: string): {
 
 export class NodeValidationError extends Error {
   readonly statusCode = 400;
+  readonly code?: NodeValidationReasonCode;
 
-  constructor(message: string) {
+  constructor(message: string, code?: NodeValidationReasonCode) {
     super(message);
     this.name = 'NodeValidationError';
+    this.code = code;
   }
 }
 
@@ -647,11 +661,13 @@ export class WorkflowExecutor {
     project: ProjectMetadata,
     canvas: CanvasDocument,
     node: CanvasNode,
+    plannedUpstreamNodeIds?: ReadonlySet<string>,
   ): Promise<{
     promptParts: string[];
     shots: ScriptShot[];
-    firstFramePath?: string;
-    lastFramePath?: string;
+    directImagePaths: string[];
+    directFirstFramePath?: string;
+    directLastFramePath?: string;
     referenceImagePaths: string[];
     videoClipPaths: Array<{ path: string; durationSec?: number }>;
     audioTracks: Array<{
@@ -683,9 +699,18 @@ export class WorkflowExecutor {
     const seenTextNodeIds = new Set<string>();
     const seenVideoKeys = new Set<string>();
     const seenAudioKeys = new Set<string>();
+    const plannedImageEntries: Array<{ path: string; ref: AssetRef; targetHandle?: string }> = [];
+    const plannedVideoPaths: Array<{ path: string; durationSec?: number }> = [];
+    const plannedAudioTracks: Array<{
+      path: string;
+      role?: 'voiceover' | 'bgm' | 'sfx';
+      startSec?: number;
+      volume?: number;
+    }> = [];
 
     for (const { edge, source: up } of incomingEntries) {
       const targetHandle = edge.targetHandle?.trim() || undefined;
+      const willRunUpstream = Boolean(plannedUpstreamNodeIds?.has(up.id));
 
       if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
         if (!seenTextNodeIds.has(up.id)) {
@@ -693,6 +718,8 @@ export class WorkflowExecutor {
           const txt = (up.data.outputText || up.data.prompt || '').trim();
           if (txt) {
             promptParts.push(txt);
+          } else if (willRunUpstream) {
+            promptParts.push(`__planned_text__:${up.id}`);
           }
           if (up.data.scriptShots?.length) {
             shots.push(...up.data.scriptShots);
@@ -700,39 +727,75 @@ export class WorkflowExecutor {
         }
       }
       if (up.type === 'image') {
-        const refs = up.data.outputAssets?.length
-          ? up.data.outputAssets
-          : up.data.inputAssets ?? [];
-        for (const r of refs) {
-          if (r.kind === 'image') {
-            imageEntries.push({ ref: r, targetHandle });
+        if (willRunUpstream) {
+          plannedImageEntries.push({
+            path: `__planned_image__:${up.id}`,
+            ref: {
+              id: `__planned_image__:${up.id}`,
+              relativePath: '',
+              kind: 'image',
+              name: up.data.label || up.id,
+              createdAt: '',
+            },
+            targetHandle,
+          });
+        } else {
+          const refs = up.data.outputAssets?.length
+            ? up.data.outputAssets
+            : up.data.inputAssets ?? [];
+          for (const r of refs) {
+            if (r.kind === 'image') {
+              imageEntries.push({ ref: r, targetHandle });
+            }
           }
         }
       }
       if (up.type === 'video' || up.type === 'editor') {
-        const refs = up.data.outputAssets?.length
-          ? up.data.outputAssets
-          : up.data.inputAssets ?? [];
-        for (const r of refs) {
-          if (r.kind === 'video') {
-            const key = `${up.id}:${r.id}:${r.relativePath}`;
-            if (!seenVideoKeys.has(key)) {
-              seenVideoKeys.add(key);
-              videoAssets.push({ ref: r, node: up });
+        if (willRunUpstream) {
+          const key = `__planned_video__:${up.id}`;
+          if (!seenVideoKeys.has(key)) {
+            seenVideoKeys.add(key);
+            plannedVideoPaths.push({
+              path: key,
+              durationSec: up.data.durationSec,
+            });
+          }
+        } else {
+          const refs = up.data.outputAssets?.length
+            ? up.data.outputAssets
+            : up.data.inputAssets ?? [];
+          for (const r of refs) {
+            if (r.kind === 'video') {
+              const key = `${up.id}:${r.id}:${r.relativePath}`;
+              if (!seenVideoKeys.has(key)) {
+                seenVideoKeys.add(key);
+                videoAssets.push({ ref: r, node: up });
+              }
             }
           }
         }
       }
       if (up.type === 'audio') {
-        const refs = up.data.outputAssets?.length
-          ? up.data.outputAssets
-          : up.data.inputAssets ?? [];
-        for (const r of refs) {
-          if (r.kind === 'audio') {
-            const key = `${up.id}:${r.id}:${r.relativePath}`;
-            if (!seenAudioKeys.has(key)) {
-              seenAudioKeys.add(key);
-              audioAssets.push({ ref: r, node: up });
+        if (willRunUpstream) {
+          const key = `__planned_audio__:${up.id}`;
+          if (!seenAudioKeys.has(key)) {
+            seenAudioKeys.add(key);
+            plannedAudioTracks.push({
+              path: key,
+              role: up.data.audioTrackKind ?? 'voiceover',
+            });
+          }
+        } else {
+          const refs = up.data.outputAssets?.length
+            ? up.data.outputAssets
+            : up.data.inputAssets ?? [];
+          for (const r of refs) {
+            if (r.kind === 'audio') {
+              const key = `${up.id}:${r.id}:${r.relativePath}`;
+              if (!seenAudioKeys.has(key)) {
+                seenAudioKeys.add(key);
+                audioAssets.push({ ref: r, node: up });
+              }
             }
           }
         }
@@ -752,6 +815,7 @@ export class WorkflowExecutor {
           projectId,
           entry.ref.relativePath,
         );
+        if (!existsSync(abs)) continue;
         resolvedImages.push({
           path: abs,
           ref: entry.ref,
@@ -762,29 +826,16 @@ export class WorkflowExecutor {
       }
     }
 
-    const handleFirstFrame = resolvedImages.find((i) => i.targetHandle === 'first_frame');
-    const handleLastFrame = resolvedImages.find((i) => i.targetHandle === 'last_frame');
     const handleRefImages = resolvedImages.filter((i) => i.targetHandle === 'ref_image');
-    const legacyImages = resolvedImages.filter(
-      (i) => !i.targetHandle || i.targetHandle === 'in',
+    const allDirectImages = [...resolvedImages, ...plannedImageEntries];
+    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(
+      allDirectImages.map((item) => ({
+        ...item,
+        key: item.path,
+        role: item.ref.role,
+        targetHandle: item.targetHandle,
+      })),
     );
-    const nonLastImages = resolvedImages.filter(
-      (i) => i.targetHandle !== 'last_frame',
-    );
-
-    const firstFrame =
-      handleFirstFrame ??
-      legacyImages.find((i) => i.ref.role === 'first_frame') ??
-      legacyImages[0] ??
-      nonLastImages.find((i) => i.ref.role === 'first_frame') ??
-      nonLastImages[0];
-    const roleEndFrame = resolvedImages.find(
-      (i) => i.ref.role === 'end_frame' && i !== firstFrame,
-    );
-    const lastFrame =
-      handleLastFrame ??
-      roleEndFrame ??
-      (firstFrame ? legacyImages.find((i) => i !== firstFrame) : undefined);
 
     const videoClipPaths: Array<{ path: string; durationSec?: number }> = [];
     const videoNodeIdToClipIndex = new Map<string, number>();
@@ -794,6 +845,7 @@ export class WorkflowExecutor {
           projectId,
           entry.ref.relativePath,
         );
+        if (!existsSync(abs)) continue;
         if (!videoNodeIdToClipIndex.has(entry.node.id)) {
           videoNodeIdToClipIndex.set(entry.node.id, videoClipPaths.length);
         }
@@ -805,6 +857,7 @@ export class WorkflowExecutor {
         // Skip missing video path
       }
     }
+    videoClipPaths.push(...plannedVideoPaths);
 
     const clipsForTiming =
       videoClipPaths.length > 0
@@ -837,13 +890,17 @@ export class WorkflowExecutor {
           projectId,
           entry.ref.relativePath,
         );
-        const modeLower = (entry.node.data.mode || '').toLowerCase();
-        const explicitKind = entry.node.data.audioTrackKind;
+        if (!existsSync(abs)) continue;
+        const audioMode = normalizeAudioMode(
+          entry.node.data.mode,
+          entry.node.data.audioTrackKind,
+          entry.node.data.model,
+        );
         const role: 'voiceover' | 'bgm' | 'sfx' =
-          explicitKind ??
-          (entry.ref.role === 'bgm' || modeLower.includes('music')
+          entry.node.data.audioTrackKind ??
+          (entry.ref.role === 'bgm' || audioMode === 'text-to-music'
             ? 'bgm'
-            : entry.ref.role === 'sfx' || modeLower.includes('sfx')
+            : entry.ref.role === 'sfx' || audioMode === 'text-to-sfx'
               ? 'sfx'
               : 'voiceover');
         const clipIndex = audioNodeIdToClipIndex.get(entry.node.id);
@@ -858,10 +915,14 @@ export class WorkflowExecutor {
       }
     }
 
-    const audioTracks = await ffmpegMedia.alignSequentialAudioTracks(
-      clipsForTiming,
-      rawAudioTracks,
-    );
+    const alignedAudioTracks =
+      rawAudioTracks.length > 0 && !plannedUpstreamNodeIds
+        ? await ffmpegMedia.alignSequentialAudioTracks(
+            clipsForTiming,
+            rawAudioTracks,
+          )
+        : rawAudioTracks;
+    const audioTracks = [...alignedAudioTracks, ...plannedAudioTracks];
 
     const consistency = await this.resolveConsistencyContext(
       project,
@@ -883,12 +944,44 @@ export class WorkflowExecutor {
     return {
       promptParts: [...promptParts, ...consistency.promptSnippets],
       shots,
-      firstFramePath: firstFrame?.path ?? consistency.refImagePaths[0],
-      lastFramePath: lastFrame?.path,
+      directImagePaths: allDirectImages.map((img) => img.path),
+      directFirstFramePath: firstFrame?.path,
+      directLastFramePath: lastFrame?.path,
       referenceImagePaths: mergedRefPaths,
       videoClipPaths,
       audioTracks,
     };
+  }
+
+  private async prepareAndValidateNodeInputs(
+    project: ProjectMetadata,
+    canvas: CanvasDocument,
+    effectiveNode: CanvasNode,
+    plannedUpstreamNodeIds?: ReadonlySet<string>,
+  ) {
+    const upstream = await this.collectUpstreamInputs(
+      project,
+      canvas,
+      effectiveNode,
+      plannedUpstreamNodeIds,
+    );
+    const combinedPrompt = await this.composePrompt(
+      effectiveNode,
+      upstream.promptParts,
+    );
+    const issue = validateResolvedNodeInputs({
+      node: effectiveNode,
+      combinedPrompt,
+      directImageCount: upstream.directImagePaths.length,
+      hasDirectFirstFrame: Boolean(upstream.directFirstFramePath),
+      hasDirectLastFrame: Boolean(upstream.directLastFramePath),
+      directVideoCount: upstream.videoClipPaths.length,
+      directAudioCount: upstream.audioTracks.length,
+    });
+    if (issue) {
+      throw new NodeValidationError(issue.message, issue.code);
+    }
+    return { upstream, combinedPrompt };
   }
 
   private async composePrompt(
@@ -919,30 +1012,17 @@ export class WorkflowExecutor {
       throw new Error(`Node not found: ${nodeId}`);
     }
 
-    // Validate empty text node BEFORE creating a job or setting status to running.
-    const preflightNode: CanvasNode = {
-      ...targetNode,
-      data: {
-        ...targetNode.data,
-        ...(options.overrides ?? {}),
-      },
-    };
-    if (preflightNode.type === 'text') {
-      const preflightUpstream = await this.collectUpstreamInputs(
-        project,
-        canvas,
-        preflightNode,
-      );
-      const preflightPrompt = await this.composePrompt(
-        preflightNode,
-        preflightUpstream.promptParts,
-      );
-      if (!preflightPrompt.trim()) {
-        throw new NodeValidationError(
-          '文本节点缺少有效输入，请先填写正文/提示词、选择预设或连接有内容的上游节点。',
-        );
-      }
-    }
+    // Validate required inputs by nodeType + mode BEFORE creating any job,
+    // transitioning node status to running, resolving models, or calling providers.
+    const effectiveNode = applyNodeOverrides(
+      targetNode,
+      options.overrides as Record<string, unknown> | undefined,
+    );
+    const { upstream, combinedPrompt } = await this.prepareAndValidateNodeInputs(
+      project,
+      canvas,
+      effectiveNode,
+    );
 
     const jobId = options.jobId ?? `job-${randomUUID().slice(0, 8)}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
@@ -986,23 +1066,6 @@ export class WorkflowExecutor {
       }
 
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
-      const effectiveNode: CanvasNode = {
-        ...currentNode,
-        data: {
-          ...currentNode.data,
-          ...(options.overrides ?? {}),
-        },
-      };
-
-      const upstream = await this.collectUpstreamInputs(
-        project,
-        canvas,
-        effectiveNode,
-      );
-      const combinedPrompt = await this.composePrompt(
-        effectiveNode,
-        upstream.promptParts,
-      );
 
       let costUsd = 0;
       let usedModel = effectiveNode.data.model;
@@ -1013,11 +1076,6 @@ export class WorkflowExecutor {
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
 
       if (effectiveNode.type === 'text') {
-        if (!combinedPrompt.trim()) {
-          throw new NodeValidationError(
-            '文本节点缺少有效输入，请先填写正文/提示词、选择预设或连接有内容的上游节点。',
-          );
-        }
         if (effectiveNode.data.model || modeLower === 'llm') {
           const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
@@ -1047,7 +1105,7 @@ export class WorkflowExecutor {
           const res = await this.providers.generateText({
             model,
             providerId: effectiveNode.data.providerId,
-            prompt: `请把以下故事或创意拆解为 3-5 个适合竖屏短剧/漫剧制作的分镜 JSON：\n\n${combinedPrompt || '霓虹雨夜，侦探在街头追寻失踪线索。'}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
+            prompt: `请把以下故事或创意拆解为 3-5 个适合竖屏短剧/漫剧制作的分镜 JSON：\n\n${combinedPrompt}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
             systemPrompt:
               '你是专业短剧与漫剧分镜编剧。只输出合法 JSON，不要多余解释。',
             responseFormatJson: true,
@@ -1070,7 +1128,7 @@ export class WorkflowExecutor {
         const res = await this.providers.generateText({
           model,
           providerId: effectiveNode.data.providerId,
-          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt || '霓虹雨夜，男主林夜在雨中接起神秘电话，随后转身奔入巷道，最终发现线索。'}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
+          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
             '你是 OpenTV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
           responseFormatJson: true,
@@ -1097,11 +1155,14 @@ export class WorkflowExecutor {
           updatePatch.scriptShots = parsed.shots;
         }
       } else if (effectiveNode.type === 'image') {
+        const imageMode = normalizeImageMode(
+          effectiveNode.data.mode,
+          effectiveNode.data.model,
+        );
         const defaultImgModel =
-          modeLower === 'upscale'
+          imageMode === 'upscale'
             ? 'atlascloud/image-upscaler'
-            : (modeLower === 'multi_ref_i2i' || modeLower === 'edit' || modeLower === 'image-to-image') &&
-                upstream.referenceImagePaths.length > 0
+            : imageMode === 'image-to-image'
               ? 'google/nano-banana-3/edit'
               : DEFAULT_MODEL_BY_MODALITY.image;
         const model = resolveModelAlias(
@@ -1109,16 +1170,23 @@ export class WorkflowExecutor {
         );
         usedModel = model;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const imagePrompt =
+          imageMode === 'image-to-image'
+            ? combinedPrompt ||
+              'refine and enhance the input image while preserving subject and composition'
+            : combinedPrompt;
+        const imagePaths =
+          imageMode === 'upscale'
+            ? upstream.directImagePaths
+            : upstream.referenceImagePaths;
         const res = await this.providers.generateImage({
           model,
           providerId: effectiveNode.data.providerId,
-          prompt:
-            combinedPrompt ||
-            'cinematic vertical 9:16 keyframe still, atmospheric lighting, high detail',
+          prompt: imagePrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
           resolution: effectiveNode.data.resolution,
-          imagePaths: upstream.referenceImagePaths,
+          imagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode,
           idempotencyKey: executionIdempotencyKey,
@@ -1157,28 +1225,21 @@ export class WorkflowExecutor {
           res.costUsd ??
           computeEstimatedCostUsd(model, { count: Math.max(1, savedRefs.length) });
       } else if (effectiveNode.type === 'video') {
-        const isLipsync =
-          modeLower === 'lipsync' || modeLower === 'lip-sync' || (effectiveNode.data.model || '').includes('lipsync');
-        const isUpscale =
-          modeLower === 'upscale' || (effectiveNode.data.model || '').includes('video-upscaler');
-        const isExtend =
-          modeLower === 'extend' || modeLower === 'video-extend' || modeLower === 'video_extend' || (effectiveNode.data.model || '').includes('video-extend');
-        const isFirstLast =
-          modeLower === 'first-last-frame' || modeLower === 'first_last_frame';
-        const isRef2V =
-          modeLower === 'reference-to-video' || modeLower === 'reference_to_video' || modeLower === 'ref2v';
+        const videoMode = normalizeVideoMode(
+          effectiveNode.data.mode,
+          effectiveNode.data.model,
+          upstream.directImagePaths.length > 0,
+        );
+        const isLipsync = videoMode === 'lipsync';
+        const isUpscale = videoMode === 'upscale';
+        const isExtend = videoMode === 'video-extend';
+        const isFirstLast = videoMode === 'first-last-frame';
+        const isRef2V = videoMode === 'reference-to-video';
+        const isTextToVideo = videoMode === 'text-to-video';
 
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
 
-        if (isLipsync && (!upstreamVideoPath || !upstreamAudioPath)) {
-          throw new Error('Lip-Sync 模式需要上游同时连接视频片段与音频/配音节点');
-        }
-        if ((isUpscale || isExtend) && !upstreamVideoPath) {
-          throw new Error(`${isUpscale ? '视频超分' : '视频续写'}模式需要上游连接至少一个视频片段`);
-        }
-
-        const hasFirstFrame = Boolean(upstream.firstFramePath);
         const defaultVideoModel = isLipsync
           ? 'veed/lipsync'
           : isUpscale
@@ -1189,9 +1250,9 @@ export class WorkflowExecutor {
                 ? 'black-forest-labs/flux-3/first-last-frame-to-video'
                 : isRef2V
                   ? 'minimax/h3-fast/reference-to-video'
-                  : hasFirstFrame
-                    ? DEFAULT_MODEL_BY_MODALITY.video
-                    : 'minimax/h3-developer/text-to-video';
+                  : isTextToVideo
+                    ? 'minimax/h3-developer/text-to-video'
+                    : DEFAULT_MODEL_BY_MODALITY.video;
 
         const model = resolveModelAlias(
           effectiveNode.data.model || defaultVideoModel,
@@ -1199,23 +1260,33 @@ export class WorkflowExecutor {
         usedModel = model;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const usesImageFrames =
+          videoMode === 'image-to-video' || isFirstLast || isRef2V;
+        const videoPrompt =
+          isTextToVideo || isLipsync || isUpscale
+            ? combinedPrompt
+            : combinedPrompt ||
+              'smooth cinematic camera movement, natural atmospheric motion';
 
+        const usesVideoInput =
+          isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         const res = await this.providers.generateVideo({
           model,
           providerId: effectiveNode.data.providerId,
-          prompt:
-            combinedPrompt ||
-            'smooth cinematic camera movement, natural atmospheric motion',
+          prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
           resolution: effectiveNode.data.resolution ?? '720p',
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
-          firstFramePath: upstream.firstFramePath,
-          lastFramePath: upstream.lastFramePath,
-          referenceImagePaths: upstream.referenceImagePaths,
-          videoPath: upstreamVideoPath,
-          audioPath: upstreamAudioPath,
+          firstFramePath: usesImageFrames ? upstream.directFirstFramePath : undefined,
+          lastFramePath: isFirstLast ? upstream.directLastFramePath : undefined,
+          referenceImagePaths:
+            isTextToVideo || isLipsync || isUpscale || isExtend
+              ? []
+              : upstream.referenceImagePaths,
+          videoPath: usesVideoInput ? upstreamVideoPath : undefined,
+          audioPath: isLipsync ? upstreamAudioPath : undefined,
           mode: effectiveNode.data.mode,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
@@ -1273,14 +1344,25 @@ export class WorkflowExecutor {
         costUsd =
           res.costUsd ?? computeEstimatedCostUsd(model, { durationSec });
       } else if (effectiveNode.type === 'audio') {
+        const audioMode = normalizeAudioMode(
+          effectiveNode.data.mode,
+          effectiveNode.data.audioTrackKind,
+          effectiveNode.data.model,
+        );
+        const defaultAudioModel =
+          audioMode === 'text-to-sfx'
+            ? 'elevenlabs/sfx-v3/text-to-sound-effects'
+            : audioMode === 'text-to-music'
+              ? 'minimax/music-3.0'
+              : DEFAULT_MODEL_BY_MODALITY.audio;
         const model = resolveModelAlias(
-          effectiveNode.data.model || DEFAULT_MODEL_BY_MODALITY.audio,
+          effectiveNode.data.model || defaultAudioModel,
         );
         usedModel = model;
         const textOrPrompt =
-          effectiveNode.data.dialogueText?.trim() ||
-          combinedPrompt ||
-          '欢迎来到 OpenTV 智能短剧工作室。';
+          audioMode === 'text-to-speech'
+            ? effectiveNode.data.dialogueText?.trim() || combinedPrompt
+            : combinedPrompt;
         const effectiveVoiceId =
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
 
@@ -1304,9 +1386,9 @@ export class WorkflowExecutor {
           const ext = extFromMime(out.mimeType, '.mp3');
           const role =
             effectiveNode.data.audioTrackKind ??
-            (modeLower.includes('music')
+            (audioMode === 'text-to-music'
               ? 'bgm'
-              : modeLower.includes('sfx')
+              : audioMode === 'text-to-sfx'
                 ? 'sfx'
                 : 'voiceover');
           const saved = await this.store.saveAssetBuffer(project.id, {
@@ -1353,9 +1435,12 @@ export class WorkflowExecutor {
         const clips =
           upstream.videoClipPaths.length > 0
             ? upstream.videoClipPaths
-            : upstream.referenceImagePaths.map((p) => ({ path: p, durationSec: 3 }));
+            : upstream.directImagePaths.map((p) => ({ path: p, durationSec: 3 }));
         if (clips.length === 0) {
-          throw new Error('剪辑器节点缺少上游视频或图片片段');
+          throw new NodeValidationError(
+            '剪辑器节点缺少上游视频或图片片段。',
+            'editor_missing_media',
+          );
         }
         const dims = dimensionsForAspect(
           effectiveNode.data.aspectRatio ?? project.aspectRatio,
@@ -1771,6 +1856,40 @@ export class WorkflowExecutor {
     const targetIds = options.nodeIds?.length ? new Set(options.nodeIds) : undefined;
     const levels = this.computeTopologicalLevels(initialCanvas, targetIds);
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
+
+    if (totalNodes > 0 && (options.stopOnError ?? true)) {
+      const completedInEarlierLevels = new Set<string>();
+      for (const level of levels) {
+        for (const node of level) {
+          try {
+            await this.prepareAndValidateNodeInputs(
+              project,
+              initialCanvas,
+              node,
+              completedInEarlierLevels,
+            );
+          } catch (error) {
+            if (error instanceof NodeValidationError) {
+              const formatted = formatWorkflowValidationIssue(
+                {
+                  code: error.code ?? 'text_missing_input',
+                  message: error.message,
+                  nodeId: node.id,
+                  nodeType: node.type,
+                },
+                node,
+                totalNodes,
+              );
+              throw new NodeValidationError(formatted.message, error.code);
+            }
+            throw error;
+          }
+        }
+        for (const node of level) {
+          completedInEarlierLevels.add(node.id);
+        }
+      }
+    }
 
     const jobId = `wf-${randomUUID().slice(0, 8)}`;
     const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;

@@ -54,7 +54,7 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
@@ -1734,6 +1734,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .object({
           model: z.string().optional(),
           prompt: z.string().optional(),
+          dialogueText: z.string().optional(),
           aspectRatio: ASPECT_RATIO_ENUM.optional(),
           resolution: RESOLUTION_ENUM.optional(),
           durationSec: z.number().positive().max(60).optional(),
@@ -2627,6 +2628,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_open_project: 'project',
   opentv_list_canvases: 'project',
   opentv_create_canvas: 'project',
+  opentv_open_preview: 'project',
   opentv_get_canvas: 'canvas',
   opentv_get_node: 'canvas',
   opentv_add_node: 'canvas',
@@ -2635,16 +2637,20 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_connect_nodes: 'canvas',
   opentv_disconnect_nodes: 'canvas',
   opentv_batch_build_workflow: 'canvas',
+  opentv_stage_update: 'canvas',
   opentv_list_assets: 'asset',
   opentv_import_asset: 'asset',
   opentv_extract_entities: 'asset',
   opentv_inspect_media: 'asset',
+  opentv_build_3d_sculta: 'asset',
+  opentv_render_3d_views: 'asset',
   opentv_run_node: 'execution',
   opentv_run_workflow: 'execution',
   opentv_get_job: 'execution',
   opentv_list_jobs: 'execution',
   opentv_cancel_job: 'execution',
   opentv_list_models: 'execution',
+  opentv_local_h3_status: 'execution',
   opentv_stitch_video: 'export',
   opentv_export_project: 'export',
   opentv_list_templates: 'export',
@@ -2770,6 +2776,18 @@ export async function callOpenTvMcpTool(
       error,
       ctx: deps.trackingContext,
     });
+    if (error instanceof NodeValidationError) {
+      const payload = {
+        error: message,
+        code: 'node_validation_error',
+        ...(error.code ? { reason: error.code } : {}),
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: payload,
+      };
+    }
     if (error instanceof CanvasRevisionConflictError) {
       const payload = {
         error: message,

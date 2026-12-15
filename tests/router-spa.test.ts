@@ -271,6 +271,65 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('shows covers for templates and projects, including empty projects and missing images', async (t) => {
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !existsSync(CHROME_PATH)) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const dir = await makeTempDir('opentv-covers-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+    const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
+    try {
+      for (const id of ['empty', 'missing', 'original']) {
+        await handle.store.createProject({ id, name: id });
+      }
+      await handle.store.updateProject('missing', { coverAssetPath: 'assets/images/missing.jpg' });
+      const asset = await handle.store.saveAssetBuffer('original', {
+        buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'neon-rain.webp')),
+        filename: 'original.webp',
+        kind: 'image',
+      });
+      await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const { url } = await handle.listen(0, '127.0.0.1');
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 1550 });
+      const covers = async (selector: string, count: number) => {
+        await page.waitForFunction((query, expected) => {
+          const images = [...document.querySelectorAll<HTMLImageElement>(query)];
+          return images.length === expected && images.every((img) => img.complete && img.naturalWidth > 0);
+        }, { timeout: 8000 }, selector, count);
+        return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
+      };
+      await page.goto(url);
+      const projects = await covers('.otv-project-thumb img', 3);
+      assert.ok(projects.includes(asset.url!));
+      assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
+      const featured = await covers('.otv-featured-card img', 8);
+      assert.equal(new Set(featured).size, featured.length);
+      assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
+      assert.doesNotMatch(await page.$eval('.otv-template-gallery', (el) => el.textContent ?? ''),
+        /工作流|节点|试跑|HappyWan|MAGI-2|TTS|A\/B|workflow|nodes/i);
+      await page.click('.otv-featured-tab:last-child');
+      assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
+      await page.click('.otv-featured-header > button');
+      await page.waitForSelector('[data-testid="remix-template-saved"]');
+      const library = await covers('.otv-featured-card img', 9);
+      assert.ok(featured.every((src) => library.includes(src)));
+      await page.goto(`${url}/projects`);
+      assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
   it('supports deep-link reload, browser back/forward, lazy chunk loading, and 404 in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     if (!existsSync(indexPath) || !existsSync(CHROME_PATH)) {

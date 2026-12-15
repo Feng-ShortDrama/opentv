@@ -191,7 +191,10 @@ export function WorkspaceLayout() {
   return (
     <>
       <CanvasSubBar hostChrome={hostChrome} />
-      <div className="otv-workspace">
+      <div
+        className="otv-workspace"
+        data-agent-open={!hostChrome && agentDock !== 'closed' ? 'true' : 'false'}
+      >
         <LeftToolRail />
         <div className="otv-canvas-stage">
           <LazyBoundary

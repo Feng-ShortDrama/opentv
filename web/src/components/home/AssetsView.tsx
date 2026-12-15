@@ -110,7 +110,7 @@ export function AssetsView() {
           </TabsList>
         </Tabs>
 
-        <div className="otv-search-wrap" style={{ width: 240 }}>
+        <div className="otv-search-wrap" style={{ width: 'min(240px, 100%)', maxWidth: '100%' }}>
           <Search size={14} className="otv-subtle" />
           <input
             type="text"

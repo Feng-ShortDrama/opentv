@@ -100,6 +100,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       className="otv-canvas-bottom-bar nowheel"
       style={anyMenuOpen ? { zIndex: 85 } : undefined}
     >
+      <div className="otv-canvas-bottom-bar-track">
       <IconButton
         type="button"
         variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
@@ -180,7 +181,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 setInputMenuOpen(false);
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                 {item.icon}
                 <span>{item.label}</span>
               </span>
@@ -205,13 +206,21 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="md">
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              title={viewMode === 'storyboard' ? (isZh ? '故事板视图' : 'Storyboard View') : isZh ? '节点画布视图' : 'Node Canvas View'}
+              aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+            >
               {viewMode === 'storyboard' ? (
                 <Clapperboard size={14} aria-hidden="true" />
               ) : (
                 <Workflow size={14} aria-hidden="true" />
               )}
-              <span>{viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}</span>
+              <span className="otv-bar-view-label">
+                {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+              </span>
               <ChevronDown size={12} aria-hidden="true" />
             </Button>
           }
@@ -404,10 +413,13 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => void runWorkflow()}
             title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
           >
-            <span>{isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}</span>
+            <span className="otv-bar-run-label">
+              {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}
+            </span>
           </Button>
         </>
       )}
+      </div>
     </div>
   );
 };

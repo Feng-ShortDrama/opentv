@@ -175,6 +175,8 @@ const CanvasInner: React.FC = () => {
   const connectNodes = useAppStore((s) => s.connectNodes);
   const selectNode = useAppStore((s) => s.selectNode);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
+  const focusNodeId = useAppStore((s) => s.focusNodeId);
+  const requestFocusNode = useAppStore((s) => s.requestFocusNode);
   const setSelectedEdgeIds = useAppStore((s) => s.setSelectedEdgeIds);
   const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
   const runNode = useAppStore((s) => s.runNode);
@@ -214,6 +216,21 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const canvasEdges = canvas?.edges ?? [];
+
+  useEffect(() => {
+    if (!focusNodeId) return;
+    const target = canvasNodes.find((n) => n.id === focusNodeId);
+    if (target) {
+      selectNode(focusNodeId);
+      void reactFlow.fitView({
+        nodes: [{ id: focusNodeId }],
+        duration: 350,
+        maxZoom: 1.15,
+        padding: 0.35,
+      });
+    }
+    requestFocusNode(null);
+  }, [focusNodeId, canvasNodes, selectNode, reactFlow, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),

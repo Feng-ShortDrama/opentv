@@ -529,6 +529,11 @@ export class ProviderService {
   async getUserSettings(): Promise<UserSettingsConfig> {
     const { config: cfg, unreadable } = await this.readConfigFileState();
     const s = cfg.settings ?? {};
+    const rawDefault = s.defaultAgent ?? { agentId: 'opentv-native' };
+    const normalizedDefaultId =
+      rawDefault.agentId === 'builtin' || rawDefault.agentId === 'native'
+        ? 'opentv-native'
+        : rawDefault.agentId;
     const telemetryEnabled = unreadable
       ? false
       : typeof s.telemetryEnabled === 'boolean'
