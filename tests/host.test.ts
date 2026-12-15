@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
   appInfo, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
-  nativeTheme, titleBar, windowControls,
+  nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
 test('web exposes no desktop capabilities, even with a misleading UA', async () => {
@@ -59,6 +59,9 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
 test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {
   const legacy = createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } });
   assert.ok(legacy.available(folder));
+  assert.equal(legacy.surface, 'web');
+  assert.equal((await legacy.info()).hostKind, 'web');
+  assert.equal(legacy.available(projectShortcuts), false);
   assert.equal(legacy.available(titleBar), false);
   assert.deepEqual(await legacy.invoke(folder, 'selectFolder'), { ok: true, data: null });
   const partial = createStandaloneHost({ __OPENTV_DESKTOP__: {
@@ -70,6 +73,17 @@ test('legacy picker, cancellation, partial preloads and IPC failures degrade ind
   assert.equal((await partial.invoke(folder, 'selectFolder')).ok, false);
   const linux = createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', insetLeft: 0 } });
   assert.deepEqual(linux.insets, { paddingLeft: 0 });
+});
+
+test('only Windows and Linux preloads delegate project shortcuts, independently of menu IPC', async () => {
+  for (const platform of ['win32', 'linux', 'darwin'] as const) {
+    const host = createStandaloneHost({ __OPENTV_DESKTOP__: { platform } });
+    assert.equal(host.available(menu), false);
+    assert.equal(host.available(projectShortcuts), platform !== 'darwin');
+    assert.equal((await connectShell(host)).available(projectShortcuts), platform !== 'darwin');
+  }
+  const web = createStandaloneHost({ navigator: { platform: 'Win32', userAgent: 'Electron' } });
+  assert.equal(web.available(projectShortcuts), false);
 });
 
 test('menu subscriptions filter by capability and event and release the preload listener', () => {

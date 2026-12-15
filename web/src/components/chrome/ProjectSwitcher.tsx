@@ -1,4 +1,4 @@
-import { getHost, menu } from '../../host';
+import { getHost, menu, projectShortcuts } from '../../host';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
 import {
@@ -13,6 +13,7 @@ import {
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
+import { projectShortcut } from '../../utils/projectShortcuts';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 function useProjectActionState() {
@@ -70,10 +71,25 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const host = getHost();
-    if (!host.available(menu)) return;
-    return host.subscribe(menu, 'action', (action) => {
-      if (typeof action === 'string') onMenuAction(action);
-    });
+    const unsubscribe = host.available(menu)
+      ? host.subscribe(menu, 'action', (action) => {
+          if (typeof action === 'string') onMenuAction(action);
+        })
+      : undefined;
+    if (!host.available(projectShortcuts)) return unsubscribe;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey) return;
+      const action = projectShortcut(event, event.target as HTMLElement | null, useAppStore.getState(), document);
+      if (!action) return;
+      event.preventDefault();
+      onMenuAction(action);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unsubscribe?.();
+    };
   }, []);
 
   return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;

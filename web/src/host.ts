@@ -33,6 +33,7 @@ export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
 export const nativeTheme = 'opentv.theme@1';
 export const menu = 'opentv.menu@1';
+export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const appInfo = 'opentv.appInfo@1';
 export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
@@ -71,6 +72,10 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     : undefined;
 
   const providers: Provider[] = [];
+  // These shells delegate Ctrl+N/O to the renderer so it can check focus and overlays.
+  if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
+    providers.push({ id: projectShortcuts, methods: {} });
+  }
   const { getAppInfo, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
@@ -114,7 +119,8 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   return {
     platform, insets, surface: desktop ? 'desktop' : 'web',
     info: async () => ({
-      hostKind: desktop || select ? 'electron' : 'web',
+      // A legacy folder picker alone does not establish a desktop surface.
+      hostKind: desktop ? 'electron' : 'web',
       // The standalone preload has no platform shell version.
       shellVersion: '0.0.0', specVersion: '1', product: 'opentv',
     }),
