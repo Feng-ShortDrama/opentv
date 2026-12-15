@@ -243,8 +243,19 @@ function installMenu(): void {
     {
       label: 'File',
       submenu: [
-        { label: 'New Project', accelerator: 'CmdOrCtrl+N', click: () => dispatchMenuAction('new-project') },
-        { label: 'Connect Local Folder…', accelerator: 'CmdOrCtrl+O', click: () => dispatchMenuAction('link-folder') },
+        // On Windows/Linux the renderer checks focus and dialogs before handling these shortcuts.
+        {
+          label: 'New Project',
+          accelerator: 'CmdOrCtrl+N',
+          registerAccelerator: platform === 'darwin',
+          click: () => dispatchMenuAction('new-project'),
+        },
+        {
+          label: 'Connect Local Folder…',
+          accelerator: 'CmdOrCtrl+O',
+          registerAccelerator: platform === 'darwin',
+          click: () => dispatchMenuAction('link-folder'),
+        },
         { type: 'separator' },
         ...(platform === 'darwin' ? [{ role: 'close' }] : [{ role: 'quit' }]),
       ],

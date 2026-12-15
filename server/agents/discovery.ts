@@ -80,10 +80,10 @@ export const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     icon: 'deepseek',
     supportsMcp: true,
     discovery: 'help',
-    defaultModels: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat'],
+    defaultModels: ['default', 'deepseek-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat', 'deepseek-v4-pro'],
     description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
     website: 'https://github.com/deepseek-ai/dsh',
-    loginHint: 'Configure API key in DSH Settings or `~/.dsh/.credentials.yaml`',
+    loginHint: 'Set DEEPSEEK_API_KEY in the environment that launches OpenTV',
   },
   {
     id: 'claude',
@@ -1606,7 +1606,7 @@ async function probeBuiltinAgent(
 ): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
   const binPath = await resolveCliBinary(def.bin, def.binAliases);
   const baseDefaultItems: AgentModelOption[] = def.defaultModels
-    .filter((id) => id !== 'default')
+    .filter((id) => def.id === 'dsh' || id !== 'default')
     .map((id) => ({ id, label: id, source: 'alias' as const }));
 
   if (!binPath) {
@@ -1637,7 +1637,7 @@ async function probeBuiltinAgent(
   // Fast mode: use fresh disk cache if binary matches so UI opens instantaneously
   const diskAge = diskEntry?.checkedAt ? Date.now() - Date.parse(diskEntry.checkedAt) : Number.POSITIVE_INFINITY;
   if (!probeModels && diskEntry && diskEntry.bin === binPath && diskAge >= 0 && diskAge <= DISCOVERY_CACHE_TTL_MS) {
-    const modelItems = diskEntry.modelItems.length ? diskEntry.modelItems : baseDefaultItems;
+    const modelItems = def.id !== 'dsh' && diskEntry.modelItems.length ? diskEntry.modelItems : baseDefaultItems;
     return {
       binPath,
       info: {
@@ -1686,7 +1686,14 @@ async function probeBuiltinAgent(
           : undefined;
   const authPromise = authArgs ? safeExec(binPath, authArgs, probeTimeout) : Promise.resolve(null);
 
-  if (!probeModels) {
+  if (def.id === 'dsh') {
+    const [verRes, help] = await Promise.all([
+      versionPromise,
+      safeExec(binPath, ['--profile', 'headless', '--help'], 4_000),
+    ]);
+    version = parseVersion(verRes.text);
+    if (/MISSING_CREDENTIAL/i.test(help.text)) auth = 'missing';
+  } else if (!probeModels) {
     const [verRes, authRes] = await Promise.all([versionPromise, authPromise]);
     version = parseVersion(verRes.text);
     if (authRes) auth = parseAgentAuth(authRes.ok, authRes.text);
@@ -1938,7 +1945,9 @@ async function probeCustomAgent(custom: CustomAgentConfig): Promise<{ info: Loca
 }
 
 function mergeCustomUserModels(info: LocalAgentInfo, customModelsByAgent: Record<string, string[]>): LocalAgentInfo {
-  const extraModels = Array.isArray(customModelsByAgent[info.id]) ? customModelsByAgent[info.id] : [];
+  const custom = customModelsByAgent[info.id];
+  const legacy = info.id === 'dsh' ? customModelsByAgent['deepseek-harness'] : undefined;
+  const extraModels = [...(Array.isArray(custom) ? custom : []), ...(Array.isArray(legacy) ? legacy : [])];
   if (!extraModels.length) return info;
   const mergedIds = [...new Set([...info.models, ...extraModels])];
   const extraItems = normalizeAgentModels(extraModels, 'custom');
