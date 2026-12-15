@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, FileText, Loader2, X } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) => {
   const filePreview = useAppStore((s) => s.filePreview);
@@ -49,7 +50,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
           </div>
           <div className="otv-file-modal-actions">
             {content && (
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-btn otv-btn-subtle"
                 onClick={() => {
@@ -60,11 +61,11 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 <span>{copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-              </button>
+              </Button>
             )}
-            <button type="button" className="otv-icon-action" onClick={closeFilePreview}>
+            <Button variant="plain" type="button" className="otv-icon-action" onClick={closeFilePreview}>
               <X size={15} />
-            </button>
+            </Button>
           </div>
         </div>
 

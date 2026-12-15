@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, FileMinus2, FilePlus2, FolderOpen } from 'lucide-react';
 import type { AgentFileOperation } from '@shared/agent-types';
 import { useAppStore } from '@/store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 export interface ChangedFilesTreeProps {
   files: AgentFileOperation[];
@@ -46,7 +47,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
 
   return (
     <div className="otv-files-changed-card">
-      <button
+      <Button variant="plain"
         type="button"
         className="otv-files-changed-header"
         onClick={() => setCardExpanded((v) => !v)}
@@ -61,7 +62,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
           {totals.added > 0 && <span className="is-add">+{totals.added}</span>}
           {totals.removed > 0 && <span className="is-del">-{totals.removed}</span>}
         </span>
-      </button>
+      </Button>
 
       {cardExpanded && (
         <div className="otv-files-changed-body">
@@ -79,7 +80,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
                 return (
                   <div key={f.path} className="otv-files-item-wrap">
                     <div className="otv-files-item-row">
-                      <button
+                      <Button variant="plain"
                         type="button"
                         className="otv-files-item-name"
                         onClick={() => openFilePreview(projectId, f.path, f.lineStart)}
@@ -87,7 +88,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
                       >
                         {actionIcon(f.action)}
                         <span className="otv-truncate">{base}</span>
-                      </button>
+                      </Button>
                       <span className="otv-files-item-actions">
                         {(f.addedLines || f.removedLines) ? (
                           <span className="otv-files-delta">
@@ -96,13 +97,13 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
                           </span>
                         ) : null}
                         {f.diffPreview && (
-                          <button
+                          <Button variant="plain"
                             type="button"
                             className="otv-mini-pill-btn"
                             onClick={() => setOpenDiffPath(showingDiff ? null : f.path)}
                           >
                             {showingDiff ? (isZh ? '收起' : 'Hide') : 'Diff'}
-                          </button>
+                          </Button>
                         )}
                       </span>
                     </div>

@@ -38,6 +38,7 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import './agent-panel.css';
+import { Button } from 'open-design-ui/button';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
@@ -358,7 +359,7 @@ export const AgentPanel: React.FC = () => {
 
   if (agentDock === 'closed') {
     return (
-      <button
+      <Button variant="plain"
         type="button"
         className="otv-btn otv-btn-primary otv-agent-reopen-pill"
         onClick={() => setAgentDock('sidebar')}
@@ -367,7 +368,7 @@ export const AgentPanel: React.FC = () => {
         <Sparkles size={15} />
         <span>Agent</span>
         {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
-      </button>
+      </Button>
     );
   }
 
@@ -416,7 +417,7 @@ export const AgentPanel: React.FC = () => {
       {/* Header */}
       <div className="otv-agent-header">
         <div className="otv-agent-header-row">
-          <button
+          <Button variant="plain"
             type="button"
             className="otv-session-trigger-btn"
             onClick={() => setDrawerOpen((v) => !v)}
@@ -433,10 +434,10 @@ export const AgentPanel: React.FC = () => {
               {activeSession?.title || (isZh ? '新导演对话' : 'New Session')}
             </span>
             <ChevronDown size={12} />
-          </button>
+          </Button>
 
           <div className="otv-session-head-btns">
-            <button
+            <Button variant="plain"
               type="button"
               className="otv-icon-action"
               onClick={() =>
@@ -450,17 +451,17 @@ export const AgentPanel: React.FC = () => {
               title={isZh ? '新建会话' : 'New session'}
             >
               <Plus size={14} />
-            </button>
+            </Button>
             {activeSession && activeSession.messages.length > 0 && (
               <>
-                <button
+                <Button variant="plain"
                   type="button"
                   className="otv-icon-action"
                   onClick={() => void compactAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '压缩上下文' : 'Compact context'}
                 >
                   <Minimize2 size={13} />
-                </button>
+                </Button>
                 <a
                   className="otv-icon-action"
                   href={api.getAgentSessionExportUrl(activeProjectId, activeSession.id)}
@@ -471,22 +472,22 @@ export const AgentPanel: React.FC = () => {
                 </a>
               </>
             )}
-            <button
+            <Button variant="plain"
               type="button"
               className="otv-icon-action"
               onClick={() => setAgentDock(agentDock === 'floating' ? 'sidebar' : 'floating')}
               title={agentDock === 'floating' ? (isZh ? '停靠右侧栏' : 'Dock Sidebar') : isZh ? '浮动窗口' : 'Float Window'}
             >
               <ExternalLink size={13} />
-            </button>
-            <button
+            </Button>
+            <Button variant="plain"
               type="button"
               className="otv-icon-action"
               onClick={() => setAgentDock('closed')}
               title={isZh ? '收起面板' : 'Collapse'}
             >
               <PanelRightClose size={14} />
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -507,32 +508,32 @@ export const AgentPanel: React.FC = () => {
             <div className="otv-agent-hero-icon">
               <Sparkles size={20} />
             </div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--otv-text-1)' }}>
+            <div style={{ fontSize: 'var(--od-text-md)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
               {isZh ? 'OpenTV Super Agent 导演台' : 'OpenTV Super Agent'}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--otv-text-2)', lineHeight: 1.5 }}>
+            <div style={{ fontSize: 'var(--od-text-sm)', color: 'var(--otv-text-2)', lineHeight: 1.5 }}>
               {isZh
                 ? '可调用 29+ 本地 CLI 与原生工作流工具：剧本策划、@人物资产锁定、节点搭建与成片合成。'
                 : 'Orchestrates canvas DAGs, @character bible entities, and 29+ local CLIs.'}
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', marginTop: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%', marginTop: 'var(--od-space-6)' }}>
               {starterPrompts.map((p, idx) => (
-                <button
+                <Button variant="plain"
                   key={idx}
                   type="button"
                   className="otv-agent-prompt-card"
                   onClick={() => void handleSendText(p.prompt, { clearInput: false })}
                 >
-                  <span style={{ color: 'var(--otv-accent-text)', marginTop: 1 }}>{p.icon}</span>
+                  <span style={{ color: 'var(--otv-accent-text)', marginTop: 'var(--od-space-2)' }}>{p.icon}</span>
                   <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--otv-text-1)' }}>
+                    <div style={{ fontSize: 'var(--od-text-sm)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
                       {p.title}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--otv-text-3)', marginTop: 2 }}>
+                    <div style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', marginTop: 'var(--od-space-2)' }}>
                       {p.prompt}
                     </div>
                   </div>
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -563,20 +564,20 @@ export const AgentPanel: React.FC = () => {
                   : isZh ? '运行中追加消息策略' : 'Follow-up while running'}
               </span>
               <div className="otv-queue-mode-toggle">
-                <button
+                <Button variant="plain"
                   type="button"
                   className={`otv-scope-tab ${followUpMode === 'steer' ? 'is-active' : ''}`}
                   onClick={() => setFollowUpMode('steer')}
                 >
                   {isZh ? '即时插话' : 'Steer'}
-                </button>
-                <button
+                </Button>
+                <Button variant="plain"
                   type="button"
                   className={`otv-scope-tab ${followUpMode === 'queue' ? 'is-active' : ''}`}
                   onClick={() => setFollowUpMode('queue')}
                 >
                   {isZh ? '排队等待' : 'Queue'}
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -614,22 +615,22 @@ export const AgentPanel: React.FC = () => {
                   </span>
                 )}
                 <div className="otv-queue-actions">
-                  <button
+                  <Button variant="plain"
                     type="button"
                     className="otv-icon-action"
                     onClick={() => void sendQueuedAgentMessageNow(activeProjectId, activeSession.id, q.id)}
                     title={isZh ? '立即发送（打断当前步骤）' : 'Send now'}
                   >
                     <Play size={11} />
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="plain"
                     type="button"
                     className="otv-icon-action is-danger"
                     onClick={() => void deleteQueuedAgentMessage(activeProjectId, activeSession.id, q.id)}
                     title={isZh ? '删除' : 'Remove'}
                   >
                     <Trash2 size={11} />
-                  </button>
+                  </Button>
                 </div>
               </div>
             ))}
@@ -648,24 +649,24 @@ export const AgentPanel: React.FC = () => {
                   { id: 'file', label: isZh ? '文件' : 'Files' },
                 ] as const
               ).map((tab) => (
-                <button
+                <Button variant="plain"
                   key={tab.id}
                   type="button"
                   className={`otv-mention-tab ${mentionTab === tab.id ? 'is-active' : ''}`}
                   onClick={() => setMentionTab(tab.id)}
                 >
                   {tab.label}
-                </button>
+                </Button>
               ))}
             </div>
-            <div style={{ maxHeight: 200, overflowY: 'auto', padding: 4 }}>
+            <div style={{ maxHeight: 200, overflowY: 'auto', padding: 'var(--od-space-4)' }}>
               {mentionCandidates[mentionTab].length === 0 ? (
-                <div style={{ padding: 12, fontSize: 11, color: 'var(--otv-text-3)', textAlign: 'center' }}>
+                <div style={{ padding: 'var(--od-space-12)', fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', textAlign: 'center' }}>
                   {isZh ? '暂无可引用项' : 'No items'}
                 </div>
               ) : (
                 mentionCandidates[mentionTab].map((item) => (
-                  <button
+                  <Button variant="plain"
                     key={`${item.kind}:${item.id}`}
                     type="button"
                     className="otv-picker-row"
@@ -674,11 +675,11 @@ export const AgentPanel: React.FC = () => {
                   >
                     <span className="otv-truncate">{item.label}</span>
                     {item.sublabel && (
-                      <span style={{ fontSize: 10, color: 'var(--otv-text-3)', flexShrink: 0 }}>
+                      <span style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', flexShrink: 0 }}>
                         {item.sublabel}
                       </span>
                     )}
-                  </button>
+                  </Button>
                 ))
               )}
             </div>
@@ -687,9 +688,9 @@ export const AgentPanel: React.FC = () => {
 
         {/* Slash command popover */}
         {slashOpen && (
-          <div className="otv-mention-popover" style={{ padding: 6 }}>
+          <div className="otv-mention-popover" style={{ padding: 'var(--od-space-6)' }}>
             {slashCommands.map((cmd) => (
-              <button
+              <Button variant="plain"
                 key={cmd.cmd}
                 type="button"
                 className="otv-picker-row"
@@ -697,7 +698,7 @@ export const AgentPanel: React.FC = () => {
                 onClick={() => void applySlashCommand(cmd)}
               >
                 <span className="otv-truncate">{cmd.label}</span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
@@ -707,25 +708,25 @@ export const AgentPanel: React.FC = () => {
           <div className="otv-agent-chips-row">
             {selectedNodeIds.length > 0 && (
               <span className="otv-user-mention-tag">
-                <Layers size={10} style={{ marginRight: 3, verticalAlign: 'middle' }} />
+                <Layers size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
                 {isZh ? `已选中 ${selectedNodeIds.length} 个画布节点` : `${selectedNodeIds.length} nodes selected`}
               </span>
             )}
             {mentions.map((m) => (
               <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
                 {m.kind === 'entity' ? (
-                  <User size={10} style={{ marginRight: 3, verticalAlign: 'middle' }} />
+                  <User size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
                 ) : m.kind === 'file' ? (
-                  <FileCode2 size={10} style={{ marginRight: 3, verticalAlign: 'middle' }} />
+                  <FileCode2 size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
                 ) : null}
                 <span>@{m.label}</span>
-                <button
+                <Button variant="plain"
                   type="button"
-                  style={{ border: 0, background: 'transparent', color: 'inherit', marginLeft: 4, cursor: 'pointer', padding: 0 }}
+                  style={{ border: 0, background: 'transparent', color: 'inherit', marginLeft: 'var(--od-space-4)', cursor: 'pointer', padding: 0 }}
                   onClick={() => setMentions((prev) => prev.filter((x) => !(x.kind === m.kind && x.id === m.id)))}
                 >
                   <X size={10} />
-                </button>
+                </Button>
               </span>
             ))}
           </div>
@@ -761,9 +762,9 @@ export const AgentPanel: React.FC = () => {
             }
           />
 
-          <div className="otv-agent-header-row" style={{ gap: 4, flexWrap: 'wrap' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, flex: '1 1 auto' }}>
-              <button
+          <div className="otv-agent-header-row" style={{ gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)', minWidth: 0, flex: '1 1 auto' }}>
+              <Button variant="plain"
                 type="button"
                 className="otv-icon-action"
                 onClick={() => {
@@ -773,8 +774,8 @@ export const AgentPanel: React.FC = () => {
                 title={isZh ? '引用 @节点 / @人物 / @模型' : 'Mention @'}
               >
                 <AtSign size={13} />
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 className="otv-icon-action"
                 onClick={() => {
@@ -784,7 +785,7 @@ export const AgentPanel: React.FC = () => {
                 title={isZh ? '快捷指令 /' : 'Slash commands'}
               >
                 <Slash size={13} />
-              </button>
+              </Button>
               <AgentModelPicker
                 agentId={currentAgentId}
                 modelId={currentModelId}
@@ -796,7 +797,7 @@ export const AgentPanel: React.FC = () => {
               />
             </div>
 
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
               <select
                 className="otv-composer-ctrl-select"
                 value={currentMode}
@@ -813,7 +814,7 @@ export const AgentPanel: React.FC = () => {
                 <option value="canvas-only">{isZh ? '画布' : 'Canvas'}</option>
               </select>
 
-              <button
+              <Button variant="plain"
                 type="button"
                 className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
                 onClick={() => {
@@ -837,10 +838,10 @@ export const AgentPanel: React.FC = () => {
                     ? isZh ? '确认' : 'Ask'
                     : isZh ? '直行' : 'Auto'}
                 </span>
-              </button>
+              </Button>
 
               {isRunning && !input.trim() ? (
-                <button
+                <Button variant="plain"
                   type="button"
                   className="otv-btn otv-btn-subtle"
                   onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
@@ -848,9 +849,9 @@ export const AgentPanel: React.FC = () => {
                 >
                   <Square size={12} />
                   <span>{isZh ? '停止' : 'Stop'}</span>
-                </button>
+                </Button>
               ) : (
-                <button
+                <Button variant="plain"
                   type="button"
                   className="otv-btn otv-btn-primary"
                   disabled={!input.trim()}
@@ -858,7 +859,7 @@ export const AgentPanel: React.FC = () => {
                 >
                   <Send size={12} />
                   <span>{isZh ? '发送' : 'Send'}</span>
-                </button>
+                </Button>
               )}
             </div>
           </div>

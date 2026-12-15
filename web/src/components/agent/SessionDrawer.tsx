@@ -17,6 +17,7 @@ const EMPTY_SESSIONS: AgentSession[] = [];
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 export interface SessionDrawerProps {
   open: boolean;
@@ -96,38 +97,38 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
     <div className="otv-session-drawer">
       <div className="otv-session-drawer-head">
         <div className="otv-session-scope-tabs">
-          <button
+          <Button variant="plain"
             type="button"
             className={`otv-scope-tab ${scope === 'project' ? 'is-active' : ''}`}
             onClick={() => setScope('project')}
           >
             {isZh ? '当前项目' : 'This Project'}
-          </button>
-          <button
+          </Button>
+          <Button variant="plain"
             type="button"
             className={`otv-scope-tab ${scope === 'all' ? 'is-active' : ''}`}
             onClick={() => setScope('all')}
           >
             {isZh ? `全部任务 (${agentTasks.length})` : `All Tasks (${agentTasks.length})`}
-          </button>
+          </Button>
         </div>
         <div className="otv-session-head-btns">
-          <button
+          <Button variant="plain"
             type="button"
             className="otv-icon-action"
             onClick={handleNewSession}
             title={isZh ? '新建会话' : 'New session'}
           >
             <Plus size={14} />
-          </button>
-          <button
+          </Button>
+          <Button variant="plain"
             type="button"
             className="otv-icon-action"
             onClick={onClose}
             title={isZh ? '关闭' : 'Close'}
           >
             <X size={14} />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -171,16 +172,16 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       }}
                       onBlur={() => void commitRename(task)}
                     />
-                    <button
+                    <Button variant="plain"
                       type="button"
                       className="otv-icon-action"
                       onClick={() => void commitRename(task)}
                     >
                       <Check size={12} />
-                    </button>
+                    </Button>
                   </div>
                 ) : (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     className="otv-session-select-btn"
                     onClick={async () => {
@@ -208,12 +209,12 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                         {task.agentId} · {task.messageCount} {isZh ? '条' : 'msgs'}
                       </span>
                     </span>
-                  </button>
+                  </Button>
                 )}
 
                 {!isEditing && (
                   <div className="otv-session-row-actions">
-                    <button
+                    <Button variant="plain"
                       type="button"
                       className={`otv-icon-action ${task.pinned ? 'is-pinned' : ''}`}
                       onClick={() =>
@@ -222,8 +223,8 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       title={isZh ? '置顶' : 'Pin'}
                     >
                       <Pin size={11} />
-                    </button>
-                    <button
+                    </Button>
+                    <Button variant="plain"
                       type="button"
                       className="otv-icon-action"
                       onClick={() => {
@@ -233,15 +234,15 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       title={isZh ? '重命名' : 'Rename'}
                     >
                       <Pencil size={11} />
-                    </button>
-                    <button
+                    </Button>
+                    <Button variant="plain"
                       type="button"
                       className="otv-icon-action"
                       onClick={() => void compactAgentSession(task.projectId, task.id)}
                       title={isZh ? '压缩上下文' : 'Compact context'}
                     >
                       <Minimize2 size={11} />
-                    </button>
+                    </Button>
                     <a
                       className="otv-icon-action"
                       href={api.getAgentSessionExportUrl(task.projectId, task.id)}
@@ -250,14 +251,14 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                     >
                       <Download size={11} />
                     </a>
-                    <button
+                    <Button variant="plain"
                       type="button"
                       className="otv-icon-action is-danger"
                       onClick={() => void deleteAgentSession(task.projectId, task.id)}
                       title={isZh ? '删除' : 'Delete'}
                     >
                       <Trash2 size={11} />
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>

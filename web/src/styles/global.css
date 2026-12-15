@@ -716,15 +716,15 @@ select optgroup {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--od-space-2);
 }
 
 .otv-sidebar-footer {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-top: 8px;
+  gap: var(--od-space-2);
+  padding-top: var(--od-space-8);
 }
 
 .otv-user-menu-anchor {
@@ -734,8 +734,8 @@ select optgroup {
 .otv-user-trigger {
   width: 100%;
   height: 44px;
-  padding: 0 8px;
-  gap: 9px;
+  padding: 0 var(--od-space-8);
+  gap: var(--od-space-8);
 }
 
 .otv-user-menu-popover {
@@ -746,8 +746,8 @@ select optgroup {
   min-width: 192px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px;
+  gap: var(--od-space-2);
+  padding: var(--od-space-6);
   z-index: 80;
 }
 
@@ -755,8 +755,8 @@ select optgroup {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px 8px;
+  gap: var(--od-space-8);
+  padding: var(--od-space-6) var(--od-space-8) var(--od-space-8);
 }
 
 .otv-nav-item--member {
@@ -766,7 +766,7 @@ select optgroup {
 .otv-nav-item--member-left {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--od-space-10);
   min-width: 0;
 }
 
@@ -779,12 +779,12 @@ select optgroup {
   display: inline-flex;
   align-items: center;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--od-space-6);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-member-pill-bg);
   border: 1px solid var(--otv-member-pill-border);
   color: var(--otv-member-ink);
-  font-size: 10px;
+  font-size: var(--od-text-xs);
   font-weight: 600;
   letter-spacing: 0.03em;
   flex-shrink: 0;
@@ -856,8 +856,8 @@ select optgroup {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 10px 14px 10px 16px;
+  gap: var(--od-space-10) var(--od-space-14);
+  padding: var(--od-space-10) var(--od-space-14) var(--od-space-10) var(--od-space-16);
   border-radius: var(--otv-radius-md);
   background: var(--otv-grad-banner);
   border: 1px solid var(--otv-banner-border);
@@ -871,7 +871,7 @@ select optgroup {
   justify-content: center;
   gap: 6px;
   height: 30px;
-  padding: 0 13px;
+  padding: 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-banner-cta-bg);
   color: var(--otv-banner-cta-text);
@@ -981,7 +981,7 @@ select optgroup {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 20px 20px 18px;
+  padding: var(--od-space-20) var(--od-space-20) var(--od-space-18);
   border-radius: var(--otv-radius-lg);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
@@ -1001,19 +1001,19 @@ select optgroup {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 0 6px;
+  padding: 0 var(--od-space-6);
 }
 
 .otv-composer-agent-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--od-space-5);
   height: 22px;
-  padding: 0 9px;
+  padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-accent-soft);
   color: var(--otv-accent-text);
-  font-size: 11px;
+  font-size: var(--od-text-xs);
   font-weight: 600;
   letter-spacing: 0.01em;
   flex-shrink: 0;
@@ -1028,7 +1028,7 @@ select optgroup {
 }
 
 .otv-composer-agent-hint {
-  font-size: 12px;
+  font-size: var(--od-text-sm);
   color: var(--otv-text-3);
   line-height: 1.4;
   min-width: 0;
@@ -1037,9 +1037,9 @@ select optgroup {
 .otv-composer-pill-bar {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 24px;
+  gap: var(--od-space-8);
+  padding: var(--od-space-6) var(--od-space-8);
+  border-radius: var(--r5);
   background: var(--otv-surface-2);
   border: 1px solid transparent;
   transition: border-color 120ms ease;
@@ -1062,9 +1062,9 @@ select optgroup {
   border: 0;
   outline: none;
   background: transparent;
-  padding: 7px 4px;
+  padding: var(--od-space-6) var(--od-space-4);
   resize: none;
-  font-size: 13px;
+  font-size: var(--od-text-md);
   line-height: 20px;
   color: var(--otv-text-1);
   height: 34px;
@@ -1138,7 +1138,7 @@ select optgroup {
 .otv-composer-rail {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--od-space-6);
   width: 100%;
   min-width: 0;
 }
@@ -1149,7 +1149,7 @@ select optgroup {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--od-space-8);
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1845,8 +1845,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px 22px;
+  gap: var(--od-space-14);
+  padding: var(--od-space-18) var(--od-space-22);
   border-radius: var(--otv-radius-md);
   background: var(--otv-pass-bg);
   border: 1px solid var(--otv-pass-border);
@@ -1858,15 +1858,15 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--od-space-16);
   flex-wrap: wrap;
 }
 
 .otv-member-eyebrow {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1879,8 +1879,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-member-pass-title {
-  margin: 6px 0 0;
-  font-size: 19px;
+  margin: var(--od-space-6) 0 0;
+  font-size: var(--od-text-title);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.3;
@@ -1888,8 +1888,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-member-pass-desc {
-  margin: 6px 0 0;
-  font-size: 12.5px;
+  margin: var(--od-space-6) 0 0;
+  font-size: var(--od-text-sm);
   line-height: 1.55;
   color: var(--otv-pass-muted);
   max-width: 540px;
@@ -1898,14 +1898,14 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-member-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--od-space-6);
   height: 26px;
-  padding: 0 11px;
+  padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-member-pill-bg);
   border: 1px solid var(--otv-member-pill-border);
   color: var(--otv-member-ink);
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1921,23 +1921,23 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--otv-pass-divider);
-  padding-top: 14px;
+  padding-top: var(--od-space-14);
 }
 
 .otv-member-pass-metric {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding-right: 16px;
+  gap: var(--od-space-2);
+  padding-right: var(--od-space-16);
 }
 
 .otv-member-pass-metric + .otv-member-pass-metric {
-  padding-left: 16px;
+  padding-left: var(--od-space-16);
   border-left: 1px solid var(--otv-pass-divider);
 }
 
 .otv-member-pass-metric-val {
-  font-size: 18px;
+  font-size: var(--od-text-heading);
   font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -1945,22 +1945,22 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-member-pass-metric-label {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-pass-muted);
 }
 
 .otv-plan-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--od-space-14);
 }
 
 .otv-plan-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
+  gap: var(--od-space-16);
+  padding: var(--od-space-18);
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border);
@@ -1975,18 +1975,18 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-plan-head {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--od-space-6);
 }
 
 .otv-plan-title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--od-space-10);
 }
 
 .otv-plan-name {
-  font-size: 15px;
+  font-size: var(--od-text-body);
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--otv-text-1);
@@ -1995,13 +1995,13 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-plan-tag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--od-space-4);
   height: 22px;
-  padding: 0 9px;
+  padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-pill);
   background: var(--otv-surface-2);
   color: var(--otv-text-2);
-  font-size: 11px;
+  font-size: var(--od-text-xs);
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2015,7 +2015,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 
 .otv-plan-desc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
   line-height: 1.5;
   color: var(--otv-text-2);
 }
@@ -2023,7 +2023,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-plan-perks {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: var(--od-space-8);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2032,14 +2032,14 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-plan-perks li {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: var(--od-space-8);
+  font-size: var(--od-text-sm);
   line-height: 1.45;
   color: var(--otv-text-1);
 }
 
 .otv-plan-perk-icon {
-  margin-top: 2px;
+  margin-top: var(--od-space-2);
   flex-shrink: 0;
   color: var(--otv-text-3);
 }
@@ -2052,7 +2052,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   width: 100%;
   height: 36px;
   border-radius: var(--otv-radius-sm);
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
   font-weight: 600;
 }
 
@@ -2080,19 +2080,19 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--od-space-12);
   flex-wrap: wrap;
 }
 
 .otv-section-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--od-text-md);
   font-weight: 600;
   color: var(--otv-text-1);
 }
 
 .otv-section-meta {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
 }
 
@@ -2106,15 +2106,15 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 12px;
-  padding: 8px 4px;
+  gap: var(--od-space-12);
+  padding: var(--od-space-8) var(--od-space-4);
   border-bottom: 1px solid var(--otv-border-subtle);
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
 }
 
 .otv-editorial-row--head {
-  padding: 8px 4px;
-  font-size: 11px;
+  padding: var(--od-space-8) var(--od-space-4);
+  font-size: var(--od-text-xs);
   font-weight: 600;
   color: var(--otv-text-3);
   letter-spacing: 0.02em;
@@ -2129,7 +2129,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-editorial-model-tag {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2138,7 +2138,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 
 .otv-editorial-price {
   font-family: var(--otv-font-mono);
-  font-size: 12px;
+  font-size: var(--od-text-sm);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--otv-text-1);
@@ -2147,7 +2147,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-editorial-saving {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--otv-member-ink);
@@ -2162,13 +2162,13 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-usage-root {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--od-space-20);
 }
 
 .otv-usage-top-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: var(--od-space-14);
 }
 
 .otv-kpi-strip {
@@ -2184,8 +2184,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
-  padding: 18px 20px;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
   min-width: 0;
 }
 
@@ -2194,13 +2194,13 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-kpi-label {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   font-weight: 500;
   color: var(--otv-text-3);
 }
 
 .otv-kpi-value {
-  font-size: 24px;
+  font-size: var(--od-text-section);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.15;
@@ -2209,7 +2209,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-kpi-sub {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
 }
 
@@ -2217,8 +2217,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
-  padding: 18px 20px;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
   border-radius: var(--otv-radius-md);
   background: var(--otv-pass-bg);
   border: 1px solid var(--otv-pass-border);
@@ -2230,18 +2230,18 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--od-space-8);
 }
 
 .otv-savings-pass-value-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: var(--od-space-10);
   flex-wrap: wrap;
 }
 
 .otv-savings-pass-value {
-  font-size: 26px;
+  font-size: var(--od-text-section);
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.1;
@@ -2250,7 +2250,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-savings-pass-pct {
-  font-size: 12px;
+  font-size: var(--od-text-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--otv-pass-gold);
@@ -2260,18 +2260,18 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-top: 10px;
+  gap: var(--od-space-10);
+  padding-top: var(--od-space-10);
   border-top: 1px solid var(--otv-pass-divider);
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-pass-muted);
 }
 
 .otv-savings-pass-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
+  gap: var(--od-space-4);
+  font-size: var(--od-text-xs);
   font-weight: 600;
   color: var(--otv-pass-gold);
   padding: 0;
@@ -2286,8 +2286,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-modality-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 18px 20px;
+  gap: var(--od-space-16);
+  padding: var(--od-space-18) var(--od-space-20);
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
@@ -2296,7 +2296,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-modality-track {
   display: flex;
   align-items: stretch;
-  gap: 3px;
+  gap: var(--od-space-2);
   width: 100%;
   height: 7px;
   border-radius: var(--otv-radius-pill);
@@ -2306,27 +2306,27 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 
 .otv-modality-seg {
   min-width: 6px;
-  border-radius: 2px;
+  border-radius: var(--od-radius-xs);
 }
 
 .otv-modality-legend {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--od-space-14);
 }
 
 .otv-modality-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--od-space-4);
   min-width: 0;
 }
 
 .otv-modality-item-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-sm);
   color: var(--otv-text-2);
 }
 
@@ -2338,17 +2338,17 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-modality-item-val {
-  font-size: 15px;
+  font-size: var(--od-text-body);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--otv-text-1);
-  padding-left: 14px;
+  padding-left: var(--od-space-14);
 }
 
 .otv-modality-item-meta {
-  font-size: 11px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
-  padding-left: 14px;
+  padding-left: var(--od-space-14);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2356,8 +2356,8 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-ledger-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 18px 20px;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
   border-radius: var(--otv-radius-md);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
@@ -2373,9 +2373,9 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 10px 8px;
-  margin: 0 -8px;
+  gap: var(--od-space-14);
+  padding: var(--od-space-10) var(--od-space-8);
+  margin: 0 calc(-1 * var(--od-space-8));
   border-radius: var(--otv-radius-sm);
   border-bottom: 1px solid var(--otv-border-subtle);
   transition: background 120ms ease;
@@ -2399,13 +2399,13 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-ledger-main {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--od-space-4);
   flex: 1 1 auto;
   min-width: 0;
 }
 
 .otv-ledger-title {
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
   font-weight: 500;
   color: var(--otv-text-1);
   overflow: hidden;
@@ -2414,7 +2414,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 }
 
 .otv-ledger-sub {
-  font-size: 11px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2439,12 +2439,12 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 .otv-ledger-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--od-space-12);
   flex-shrink: 0;
 }
 
 .otv-ledger-count {
-  font-size: 11.5px;
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2452,7 +2452,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
 
 .otv-ledger-cost {
   font-family: var(--otv-font-mono);
-  font-size: 12.5px;
+  font-size: var(--od-text-sm);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--otv-text-1);
@@ -2492,7 +2492,7 @@ button.otv-project-thumb-overlay:hover:not(:disabled) {
     border-left: 0;
     border-top: 1px solid var(--otv-border-subtle);
     padding-left: 0;
-    padding-top: 12px;
+    padding-top: var(--od-space-12);
   }
   .otv-member-pass-metric + .otv-member-pass-metric {
     border-top-color: var(--otv-pass-divider);

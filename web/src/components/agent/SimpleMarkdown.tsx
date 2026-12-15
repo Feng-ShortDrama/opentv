@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, FileText } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 export interface SimpleMarkdownProps {
   text: string;
@@ -45,7 +46,7 @@ const CodeBlock: React.FC<{ lang: string; code: string; isZh: boolean }> = ({ la
             {lineCount} {isZh ? '行' : 'lines'}
           </span>
         </span>
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-md-copy-btn"
           onClick={handleCopy}
@@ -53,7 +54,7 @@ const CodeBlock: React.FC<{ lang: string; code: string; isZh: boolean }> = ({ la
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
           <span>{copied ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-        </button>
+        </Button>
       </div>
       {!collapsed && (
         <pre className="otv-md-pre">
@@ -95,7 +96,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
         const lineNum = fm[2] ? Number(fm[2]) : undefined;
         if (resolvedProjectId) {
           out.push(
-            <button
+            <Button variant="plain"
               key={`${baseKey}-f-${fm.index}`}
               type="button"
               className="otv-md-file-chip"
@@ -104,7 +105,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
             >
               <FileText size={11} />
               <span>{fm[0]}</span>
-            </button>,
+            </Button>,
           );
         } else {
           out.push(<code key={`${baseKey}-fc-${fm.index}`}>{fm[0]}</code>);
@@ -128,7 +129,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
         if (isWorkspacePath && resolvedProjectId) {
           const clean = href.replace(/^\.?\//, '');
           out.push(
-            <button
+            <Button variant="plain"
               key={`${keyPrefix}-l-${idx}`}
               type="button"
               className="otv-md-file-chip"
@@ -136,7 +137,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
             >
               <FileText size={11} />
               <span>{label}</span>
-            </button>,
+            </Button>,
           );
         } else if (/^https?:\/\//i.test(href)) {
           out.push(
@@ -160,7 +161,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
         if (fileMatch && resolvedProjectId) {
           const [p, l] = codeStr.trim().split(':');
           out.push(
-            <button
+            <Button variant="plain"
               key={`${keyPrefix}-icf-${idx}`}
               type="button"
               className="otv-md-file-chip"
@@ -168,7 +169,7 @@ export const SimpleMarkdown: React.FC<SimpleMarkdownProps> = ({
             >
               <FileText size={11} />
               <span>{codeStr}</span>
-            </button>,
+            </Button>,
           );
         } else {
           out.push(

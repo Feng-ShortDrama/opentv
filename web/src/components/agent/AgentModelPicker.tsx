@@ -20,6 +20,7 @@ import {
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 const FAVORITES_KEY = 'opentv.agent.favorites.v1';
 const MEMORY_KEY = 'opentv.agent.memory.v1';
@@ -282,7 +283,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
 
   return (
     <div ref={rootRef} className={`otv-picker-root ${compact ? 'is-compact' : ''}`}>
-      <button
+      <Button variant="plain"
         ref={triggerRef}
         type="button"
         className="otv-picker-trigger"
@@ -298,7 +299,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
           <span className="otv-picker-effort-badge">{formatReasoningLabel(reasoning, isZh)}</span>
         )}
         <ChevronDown size={12} className="otv-picker-chevron" />
-      </button>
+      </Button>
 
       {open &&
         createPortal(
@@ -317,7 +318,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   const item = getAgentModelItems(ag).find((m) => m.id === fav.modelId);
                   const isActive = agentId === fav.agentId && modelId === fav.modelId;
                   return (
-                    <button
+                    <Button variant="plain"
                       key={`${fav.agentId}:${fav.modelId}`}
                       type="button"
                       className={`otv-picker-row ${isActive ? 'is-active' : ''}`}
@@ -330,7 +331,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                         {ag.label} · {item?.label || fav.modelId}
                       </span>
                       {isActive && <Check size={12} />}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -350,7 +351,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       ? 'is-warn'
                       : 'is-ready';
                   return (
-                    <button
+                    <Button variant="plain"
                       key={ag.id}
                       type="button"
                       className={`otv-picker-agent-item ${selected ? 'is-selected' : ''} ${!ag.installed ? 'is-uninstalled' : ''}`}
@@ -359,11 +360,11 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       <span className={`otv-picker-dot ${statusClass}`} />
                       <span className="otv-truncate">{ag.label}</span>
                       {agentId === ag.id && <Check size={12} className="otv-picker-check" />}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-picker-show-all-btn"
                 onClick={() => setShowAllAgents((s) => !s)}
@@ -374,7 +375,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     ? isZh ? '仅显示已安装' : 'Installed only'
                     : isZh ? `显示全部 (${allAgents.length})` : `Show all (${allAgents.length})`}
                 </span>
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -389,14 +390,14 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={isZh ? '搜索模型...' : 'Search models...'}
               />
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-picker-refresh-btn"
                 onClick={handleRefresh}
                 title={isZh ? '探测最新模型与登录状态' : 'Inspect models & auth'}
               >
                 <RefreshCw size={12} className={refreshing ? 'otv-spin' : ''} />
-              </button>
+              </Button>
             </div>
 
             <div className="otv-picker-cap-banner">
@@ -426,7 +427,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                 <div className="otv-picker-empty">
                   {isZh ? '没有匹配的模型，可使用默认配置' : 'No matching models'}
                   {browsingAgent.installed && (
-                    <button
+                    <Button variant="plain"
                       type="button"
                       className="otv-btn otv-btn-subtle"
                       onClick={() => {
@@ -435,7 +436,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       }}
                     >
                       {isZh ? '使用默认模型' : 'Use Default'}
-                    </button>
+                    </Button>
                   )}
                 </div>
               ) : (
@@ -449,7 +450,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       key={item.id}
                       className={`otv-picker-model-row ${isCurrent ? 'is-active' : ''}`}
                     >
-                      <button
+                      <Button variant="plain"
                         type="button"
                         disabled={!browsingAgent.installed}
                         className="otv-picker-model-select"
@@ -464,15 +465,15 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                         {item.id !== item.label && (
                           <span className="otv-picker-model-id otv-truncate">{item.id}</span>
                         )}
-                      </button>
-                      <button
+                      </Button>
+                      <Button variant="plain"
                         type="button"
                         className={`otv-picker-star-btn ${isFav ? 'is-fav' : ''}`}
                         onClick={(e) => toggleFavorite(e, browsingAgent.id, item.id)}
                         title={isZh ? '收藏' : 'Favorite'}
                       >
                         <Star size={12} />
-                      </button>
+                      </Button>
                     </div>
                   );
                 })
@@ -494,7 +495,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     reasoningChoices[0];
                   const isSel = activeLevel === level;
                   return (
-                    <button
+                    <Button variant="plain"
                       key={level}
                       type="button"
                       disabled={!browsingAgent.installed}
@@ -506,7 +507,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     >
                       <span>{formatReasoningLabel(level, isZh)}</span>
                       {isSel && <Check size={12} />}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>

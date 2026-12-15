@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-1)',
@@ -116,23 +117,23 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <h1 className="otv-page-title">{t.usage.title}</h1>
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+            <Button variant="plain"
               type="button"
               className="otv-btn otv-btn-gold"
               onClick={() => openModal('pricing')}
             >
               <Gem size={13} />
               <span>{t.app.memberCenter}</span>
-            </button>
-            <button
+            </Button>
+            <Button variant="plain"
               type="button"
               className="otv-btn"
               onClick={() => void refreshUsageAnalytics()}
             >
               <RefreshCw size={13} />
               <span>{t.app.refresh}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -192,14 +193,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
           <div className="otv-savings-pass-foot">
             <span>{tierLabel}</span>
-            <button
+            <Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
               onClick={() => openModal('pricing')}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <ArrowRight size={12} />
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -218,7 +219,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         </div>
 
         {modalityEntries.length === 0 ? (
-          <div className="otv-muted" style={{ fontSize: 12.5 }}>{t.usage.noData}</div>
+          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
         ) : (
           <>
             <div className="otv-modality-track" aria-hidden="true">
@@ -282,13 +283,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           </div>
 
           {sortedProjects.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 12.5 }}>{t.usage.noData}</div>
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
           ) : (
             <div className="otv-ledger-list">
               {sortedProjects.map((row) => {
                 const ratio = maxProjectCost > 0 ? (row.costUsd / maxProjectCost) * 100 : 0;
                 return (
-                  <button
+                  <Button variant="plain"
                     key={row.projectId}
                     type="button"
                     className="otv-ledger-row otv-ledger-row--interactive"
@@ -305,7 +306,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                   >
                     <div className="otv-ledger-main">
                       <span className="otv-ledger-title">{row.projectName}</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                         <span className="otv-ledger-sub">
                           {row.generations} {isZh ? '次生成' : 'runs'}
                         </span>
@@ -323,7 +324,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       <span className="otv-ledger-cost">${row.costUsd.toFixed(4)}</span>
                       <ChevronRight size={14} className="otv-ledger-chevron" />
                     </div>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -339,7 +340,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           </div>
 
           {topModels.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 12.5 }}>{t.usage.noData}</div>
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
           ) : (
             <div className="otv-ledger-list">
               {topModels.map((m) => {
@@ -350,7 +351,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                   <div key={m.modelId} className="otv-ledger-row" title={m.modelId}>
                     <div className="otv-ledger-main">
                       <span className="otv-ledger-title">{friendlyName}</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                         <span className="otv-ledger-sub">{hint}</span>
                         {ratio > 0 && (
                           <span className="otv-ledger-bar-track" aria-hidden="true">

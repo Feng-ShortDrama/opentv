@@ -298,14 +298,14 @@ export function HomeView() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="home-view">
       {!announcementDismissed && (
         <div className="otv-announcement">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 220px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0, flex: '1 1 220px' }}>
             <span className="otv-badge otv-announcement-badge">
               <Gem size={11} />
               <span>1/10 COST</span>
             </span>
             <span style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>{t.home.announcement}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexShrink: 0, flexWrap: 'wrap' }}>
             <Button
               type="button"
               variant="primary"
@@ -347,7 +347,7 @@ export function HomeView() {
         <div className="otv-hero-card" style={{ cursor: 'default' }}>
           <FolderOpen size={36} strokeWidth={1.4} className="otv-subtle" aria-hidden="true" />
           <div style={{ fontSize: 14, fontWeight: 600 }}>{t.home.importLocalTitle}</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap', justifyContent: 'center' }}>
             <Button
               type="button"
               variant="secondary"
@@ -440,7 +440,7 @@ export function HomeView() {
 
           <div ref={pillRailRef} className="otv-composer-rail">
             {railScroll.hasOverflow && (
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-composer-rail-arrow"
                 disabled={!railScroll.canScrollLeft}
@@ -450,7 +450,7 @@ export function HomeView() {
                 data-testid="home-query-rail-left"
               >
                 <ChevronLeft size={14} />
-              </button>
+              </Button>
             )}
 
             <div
@@ -462,7 +462,7 @@ export function HomeView() {
               {quickPills.map((pill) => {
                 const isActive = prompt.trim() === pill.prompt.trim();
                 return (
-                  <button
+                  <Button variant="plain"
                     key={pill.id}
                     type="button"
                     className={`otv-pill otv-composer-query-pill ${isActive ? 'active' : ''}`}
@@ -472,13 +472,13 @@ export function HomeView() {
                   >
                     <span>{pill.label}</span>
                     <ArrowUpLeft size={12} className="otv-composer-query-pill-icon" aria-hidden="true" />
-                  </button>
+                  </Button>
                 );
               })}
             </div>
 
             {railScroll.hasOverflow && (
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-composer-rail-arrow"
                 disabled={!railScroll.canScrollRight}
@@ -488,7 +488,7 @@ export function HomeView() {
                 data-testid="home-query-rail-right"
               >
                 <ChevronRight size={14} />
-              </button>
+              </Button>
             )}
           </div>
 
@@ -510,20 +510,20 @@ export function HomeView() {
       </section>
 
       {agentTasks.length > 0 && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
           <div className="otv-form-row">
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <Sparkles size={14} className="otv-subtle" />
-              <h2 style={{ margin: 0, fontSize: 13.5, fontWeight: 600 }}>
+              <h2 style={{ margin: 0, fontSize: 'var(--od-text-md)', fontWeight: 600 }}>
                 {locale === 'zh-CN' ? '最近 Agent 任务' : 'Recent Agent Tasks'}
               </h2>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+          <div style={{ display: 'flex', gap: 'var(--od-space-8)', overflowX: 'auto', paddingBottom: 'var(--od-space-4)' }}>
             {agentTasks.slice(0, 6).map((task) => {
               const unread = isUnread(task);
               return (
-                <button
+                <Button variant="plain"
                   key={`${task.projectId}:${task.id}`}
                   type="button"
                   className="otv-card otv-card-pad"
@@ -531,16 +531,16 @@ export function HomeView() {
                     minWidth: 210,
                     maxWidth: 250,
                     flexShrink: 0,
-                    padding: '10px 12px',
+                    padding: 'var(--od-space-10) var(--od-space-12)',
                     textAlign: 'left',
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 4,
+                    gap: 'var(--od-space-4)',
                   }}
                   onClick={() => void openAgentTask(task.projectId, task.id)}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', width: '100%' }}>
                     {task.state === 'running' ? (
                       <Loader2 size={12} className="otv-spin" />
                     ) : unread ? (
@@ -548,14 +548,14 @@ export function HomeView() {
                     ) : (
                       <span className={`otv-state-dot is-${task.state}`} />
                     )}
-                    <span className="otv-truncate" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    <span className="otv-truncate" style={{ fontSize: 'var(--od-text-sm)', fontWeight: 600 }}>
                       {task.title}
                     </span>
                   </div>
-                  <div className="otv-subtle otv-truncate" style={{ fontSize: 11 }}>
+                  <div className="otv-subtle otv-truncate" style={{ fontSize: 'var(--od-text-xs)' }}>
                     {task.projectName ? `${task.projectName} · ` : ''}{task.agentId} · {task.messageCount}
                   </div>
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -566,14 +566,14 @@ export function HomeView() {
       {(projects.length > 0 || searchQuery.trim().length > 0) && (
       <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{t.home.recentProjects}</h2>
             {projectsLoaded && (
               <Badge count={projects.length} showZero variant="neutral" size="sm" />
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap', maxWidth: '100%' }}>
             <div className="otv-search-wrap" style={{ width: 220, maxWidth: '100%' }}>
               <Search size={14} className="otv-subtle" />
               <input
@@ -662,12 +662,12 @@ export function HomeView() {
                     {p.name}
                   </div>
                   <div className="otv-form-row">
-                    <span className="otv-subtle" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                       <Clock size={11} />
                       {new Date(p.updatedAt).toLocaleDateString()}
                     </span>
                     {(p.totalCostUsd ?? 0) > 0 && (
-                      <span className="otv-subtle" style={{ fontSize: 11 }}>
+                      <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                         ${(p.totalCostUsd ?? 0).toFixed(3)}
                       </span>
                     )}

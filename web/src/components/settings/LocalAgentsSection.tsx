@@ -629,24 +629,24 @@ export function LocalAgentsSection() {
                   const levels = chosenObj?.reasoning ?? [];
                   if (!levels.length) return null;
                   return (
-                    <div className="otv-sc-row-actions" style={{ flexWrap: 'wrap', paddingTop: 4 }}>
-                      <span className="otv-muted" style={{ fontSize: 12 }}>
+                    <div className="otv-sc-row-actions" style={{ flexWrap: 'wrap', paddingTop: 'var(--od-space-4)' }}>
+                      <span className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                         {isZh ? '默认思考深度:' : 'Default thinking:'}
                       </span>
                       {levels.map((lvl) => {
                         const isSel = (activeAgentSelectedReasoning || levels[0]) === lvl;
                         return (
-                          <button
+                          <Button variant="plain"
                             key={lvl}
                             type="button"
                             className={`otv-sc-btn ${isSel ? 'otv-sc-btn--primary' : ''}`}
-                            style={{ height: 26, fontSize: 11 }}
+                            style={{ height: 26, fontSize: 'var(--od-text-xs)' }}
                             onClick={() =>
                               setSelectedReasoningByAgent((prev) => ({ ...prev, [activeAgent.id]: lvl }))
                             }
                           >
                             {formatReasoningLabel(lvl, isZh)}
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>

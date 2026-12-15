@@ -1,6 +1,7 @@
 import { Check, Crown, Gem, X } from 'lucide-react';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
 function formatVideoModeLabel(modes: string[] | undefined, isZh: boolean): string {
   if (!modes || modes.length === 0) return isZh ? '视频生成' : 'Video';
@@ -37,14 +38,14 @@ export function PricingModal() {
             <Gem size={16} style={{ color: 'var(--otv-member-ink)' }} />
             <h2 className="otv-modal-title">{t.modals.pricingTitle}</h2>
           </div>
-          <button
+          <Button variant="plain"
             type="button"
             className="otv-icon-btn"
             onClick={closeModal}
             aria-label={t.app.close}
           >
             <X size={16} />
-          </button>
+          </Button>
         </div>
 
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -109,7 +110,7 @@ export function PricingModal() {
           {/* Two Balanced Membership Tiers */}
           <section className="otv-plan-grid">
             <div className="otv-plan-card">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-14)' }}>
                 <div className="otv-plan-head">
                   <div className="otv-plan-title-row">
                     <span className="otv-plan-name">
@@ -142,17 +143,17 @@ export function PricingModal() {
                 </ul>
               </div>
 
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-btn otv-plan-cta otv-plan-cta--secondary"
                 onClick={() => openModal('settings', 'models')}
               >
                 {isZh ? '配置我的模型密钥' : 'Configure Model Keys'}
-              </button>
+              </Button>
             </div>
 
             <div className="otv-plan-card otv-plan-card--featured">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-14)' }}>
                 <div className="otv-plan-head">
                   <div className="otv-plan-title-row">
                     <span className="otv-plan-name">OpenDesign Cloud</span>
@@ -192,7 +193,7 @@ export function PricingModal() {
                 </ul>
               </div>
 
-              <button
+              <Button variant="plain"
                 type="button"
                 className="otv-btn otv-plan-cta otv-plan-cta--member"
                 onClick={() => openModal('settings', isMember ? 'account' : 'models')}
@@ -204,12 +205,12 @@ export function PricingModal() {
                   : isZh
                     ? '登录开通 OpenDesign Cloud'
                     : 'Sign in to OpenDesign Cloud'}
-              </button>
+              </Button>
             </div>
           </section>
 
           {/* Clean Editorial Benchmark Table */}
-          <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
             <div className="otv-section-head">
               <h3 className="otv-section-title">
                 {isZh ? '精选 1/10 成本视频模型参考' : 'Curated 1/10-Cost Video Models'}

@@ -38,6 +38,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { ChangedFilesTree } from './ChangedFilesTree';
 import { ChoiceCard } from './ChoiceCard';
 import { SimpleMarkdown } from './SimpleMarkdown';
+import { Button } from 'open-design-ui/button';
 
 export interface ExecutionTimelineProps {
   session: AgentSession;
@@ -154,7 +155,7 @@ const ReasoningStepRow: React.FC<{ msg: AgentMessage; isZh: boolean }> = ({ msg,
   const dur = formatDurationMs(msg.durationMs);
   return (
     <div className="otv-step-row otv-reasoning-row">
-      <button
+      <Button variant="plain"
         type="button"
         className="otv-step-trigger"
         onClick={() => setExpanded((v) => !v)}
@@ -169,7 +170,7 @@ const ReasoningStepRow: React.FC<{ msg: AgentMessage; isZh: boolean }> = ({ msg,
           </span>
         </span>
         {msg.durationMs ? <span className="otv-step-meta">{dur}</span> : null}
-      </button>
+      </Button>
       {expanded && (
         <div className="otv-reasoning-body">
           <SimpleMarkdown text={msg.content} compact isZh={isZh} />
@@ -197,7 +198,7 @@ const ToolStepRow: React.FC<{
   return (
     <div className={`otv-step-row otv-tool-row is-${ev.status}`}>
       <div className="otv-step-main-line">
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-step-trigger"
           disabled={!hasDetail}
@@ -225,10 +226,10 @@ const ToolStepRow: React.FC<{
               <span className="otv-step-meta">{formatDurationMs(ev.durationMs)}</span>
             )}
           </span>
-        </button>
+        </Button>
 
         {ev.nodeId && (
-          <button
+          <Button variant="plain"
             type="button"
             className="otv-locate-node-btn"
             onClick={() => requestFocusNode(ev.nodeId!)}
@@ -236,7 +237,7 @@ const ToolStepRow: React.FC<{
           >
             <Crosshair size={12} />
             <span>{isZh ? '定位' : 'Locate'}</span>
-          </button>
+          </Button>
         )}
       </div>
 
@@ -253,7 +254,7 @@ const ToolStepRow: React.FC<{
               <div className="otv-step-detail-title">{isZh ? '相关文件' : 'Files'}</div>
               <div className="otv-step-files-inline">
                 {ev.files.map((f) => (
-                  <button
+                  <Button variant="plain"
                     key={f.path}
                     type="button"
                     className="otv-md-file-chip"
@@ -261,7 +262,7 @@ const ToolStepRow: React.FC<{
                   >
                     <FileCode2 size={11} />
                     <span>{f.path}</span>
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -292,7 +293,7 @@ const PrepStepsGroupRow: React.FC<{
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="otv-prep-group">
-      <button
+      <Button variant="plain"
         type="button"
         className="otv-step-trigger otv-prep-trigger"
         onClick={() => setExpanded((v) => !v)}
@@ -306,7 +307,7 @@ const PrepStepsGroupRow: React.FC<{
               : `Inspected ${messages.length} context steps`}
           </span>
         </span>
-      </button>
+      </Button>
       {expanded && (
         <div className="otv-prep-list">
           {messages.map((m) => (
@@ -401,7 +402,7 @@ const WorkLogSection: React.FC<{
   return (
     <div className={`otv-worklog ${isActiveTurn ? 'is-active' : ''}`}>
       <div className="otv-worklog-header-row">
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-worklog-toggle"
           onClick={() => setExpanded((v) => !v)}
@@ -416,7 +417,7 @@ const WorkLogSection: React.FC<{
           {isActiveTurn && activity?.startedAt ? (
             <LiveTurnTimer startedAt={activity.startedAt} active />
           ) : null}
-        </button>
+        </Button>
       </div>
 
       {expanded && (
@@ -486,22 +487,22 @@ const ApprovalCard: React.FC<{
       </div>
       {approval.detail && <pre className="otv-approval-detail">{approval.detail}</pre>}
       <div className="otv-approval-actions">
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-btn otv-btn-subtle"
           disabled={busy}
           onClick={() => act('deny')}
         >
           {isZh ? '拒绝' : 'Deny'}
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           className="otv-btn otv-btn-primary"
           disabled={busy}
           onClick={() => act('approve')}
         >
           {isZh ? '允许执行' : 'Approve'}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -538,15 +539,15 @@ const TurnFooter: React.FC<{
         {tokenTotal ? <span>· {formatTokens(tokenTotal)} tokens</span> : null}
       </div>
       <div className="otv-turn-footer-actions">
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-icon-action"
           onClick={handleCopy}
           title={isZh ? '复制回答' : 'Copy'}
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           className={`otv-icon-action ${existingFeedback?.rating === 'positive' ? 'is-positive' : ''}`}
           onClick={() =>
@@ -555,8 +556,8 @@ const TurnFooter: React.FC<{
           title={isZh ? '满意' : 'Good'}
         >
           <ThumbsUp size={12} />
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           className={`otv-icon-action ${existingFeedback?.rating === 'negative' ? 'is-negative' : ''}`}
           onClick={() => {
@@ -566,13 +567,13 @@ const TurnFooter: React.FC<{
           title={isZh ? '需改进' : 'Needs improvement'}
         >
           <ThumbsDown size={12} />
-        </button>
+        </Button>
       </div>
 
       {feedbackOpen && (
         <div className="otv-feedback-popover">
           {quickTags.map((tag) => (
-            <button
+            <Button variant="plain"
               key={tag}
               type="button"
               className="otv-mini-pill-btn"
@@ -585,7 +586,7 @@ const TurnFooter: React.FC<{
               }}
             >
               {tag}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -751,7 +752,7 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
           </div>
           <div className="otv-recovery-msg">{session.error}</div>
           <div className="otv-recovery-actions">
-            <button
+            <Button variant="plain"
               type="button"
               className="otv-btn otv-btn-subtle"
               onClick={() => onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')}
@@ -767,7 +768,7 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
                   <span>{isZh ? '继续执行' : 'Continue'}</span>
                 </>
               )}
-            </button>
+            </Button>
           </div>
         </div>
       )}

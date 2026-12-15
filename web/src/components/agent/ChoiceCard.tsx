@@ -5,6 +5,7 @@ import {
   resolveChoiceCardDefaultSelections,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
+import { Button } from 'open-design-ui/button';
 
 function formatChoiceSummary(
   items: Array<{ groupId: string; groupLabel: string; optionLabels: string[] }>,
@@ -110,7 +111,7 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
                   const selected = picked.includes(opt.id);
                   const isDefault = group.defaultOptionIds.includes(opt.id);
                   return (
-                    <button
+                    <Button variant="plain"
                       key={opt.id}
                       type="button"
                       disabled={disabled}
@@ -126,7 +127,7 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
                       {opt.description && (
                         <div className="otv-choice-option-desc">{opt.description}</div>
                       )}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -136,22 +137,22 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
       </div>
 
       <div className="otv-choice-actions">
-        <button
+        <Button variant="plain"
           type="button"
           className="otv-btn otv-btn-subtle"
           disabled={disabled}
           onClick={() => handleConfirm(true)}
         >
           {card.defaultActionLabel || (isZh ? '按推荐默认开始' : 'Start with defaults')}
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           className="otv-btn otv-btn-primary"
           disabled={disabled}
           onClick={() => handleConfirm(false)}
         >
           {card.confirmActionLabel || (isZh ? '确认并继续' : 'Confirm')}
-        </button>
+        </Button>
       </div>
     </div>
   );
