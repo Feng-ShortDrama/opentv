@@ -1,3 +1,5 @@
+import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
+import { DEFAULT_MODEL_BY_MODALITY } from './model-presets.ts';
 import type {
   AspectRatio,
   CanvasNodeData,
@@ -5,6 +7,7 @@ import type {
   ModelModality,
   ModelOutputProfile,
   NodeType,
+  ProviderConfig,
 } from './types.ts';
 
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
@@ -844,4 +847,262 @@ export function pickPreferredOpenDesignModel(
     pool.find((m) => m.isDefault) ??
     pool[0]
   );
+}
+
+export function modelMatchesMediaMode(
+  model: ModelDescriptor,
+  modality: 'image' | 'video' | 'audio',
+  mode: string,
+): boolean {
+  const normalized = mode.trim().toLowerCase();
+  if (!normalized) return true;
+  const modes = (model.supportedModes ?? []).map((s) => s.toLowerCase().replace(/_/g, '-'));
+  const cats = (model.categories ?? []).map((c) => c.toUpperCase().replace(/_/g, '-'));
+
+  if (modality === 'image') {
+    if (normalized === 'upscale') {
+      return modes.includes('upscale') || cats.includes('IMAGE-UPSCALE') || cats.includes('UPSCALE');
+    }
+    if (normalized === 'image-to-image' || normalized === 'edit' || normalized === 'multi_ref_i2i') {
+      return (
+        modes.includes('image-to-image') ||
+        modes.includes('edit') ||
+        cats.includes('IMAGE-TO-IMAGE') ||
+        cats.includes('EDIT') ||
+        model.supportsReferenceImages === true
+      );
+    }
+    if (normalized === 'text-to-image') {
+      return modes.includes('text-to-image') || cats.includes('TEXT-TO-IMAGE');
+    }
+    return true;
+  }
+
+  if (modality === 'video') {
+    if (normalized === 'first-last-frame' || normalized === 'first_last_frame') {
+      return (
+        model.supportsFirstLastFrame === true ||
+        modes.includes('first-last-frame') ||
+        modes.includes('first-last-frame-to-video') ||
+        cats.includes('FIRST-LAST-FRAME')
+      );
+    }
+    if (
+      normalized === 'reference-to-video' ||
+      normalized === 'reference_to_video' ||
+      normalized === 'ref2v'
+    ) {
+      return (
+        modes.includes('reference-to-video') ||
+        cats.includes('REFERENCE-TO-VIDEO') ||
+        model.supportsReferenceImages === true
+      );
+    }
+    if (normalized === 'lipsync' || normalized === 'lip-sync' || normalized === 'lip_sync') {
+      return modes.includes('lipsync') || cats.includes('LIP-SYNC');
+    }
+    if (
+      normalized === 'video-extend' ||
+      normalized === 'extend' ||
+      normalized === 'video_extend'
+    ) {
+      return modes.includes('video-extend') || cats.includes('VIDEO-EXTEND');
+    }
+    if (normalized === 'upscale') {
+      return modes.includes('upscale') || cats.includes('VIDEO-UPSCALE') || cats.includes('UPSCALE');
+    }
+    if (normalized === 'video-to-video' || normalized === 'video_to_video' || normalized === 'v2v') {
+      return modes.includes('video-to-video') || cats.includes('VIDEO-TO-VIDEO');
+    }
+    if (normalized === 'text-to-video') {
+      return modes.includes('text-to-video') || cats.includes('TEXT-TO-VIDEO');
+    }
+    if (normalized === 'image-to-video') {
+      return modes.includes('image-to-video') || cats.includes('IMAGE-TO-VIDEO');
+    }
+    return true;
+  }
+
+  // audio
+  if (normalized === 'text-to-music') {
+    return modes.includes('text-to-music') || cats.includes('TEXT-TO-MUSIC');
+  }
+  if (normalized === 'text-to-sfx' || normalized === 'text-to-sound-effects') {
+    return (
+      modes.includes('text-to-sfx') ||
+      modes.includes('text-to-sound-effects') ||
+      cats.includes('TEXT-TO-SFX')
+    );
+  }
+  if (normalized === 'text-to-speech') {
+    return modes.includes('text-to-speech') || cats.includes('TEXT-TO-SPEECH');
+  }
+  return true;
+}
+
+const GENERIC_DEFAULT_MODES = new Set([
+  '',
+  'text-to-image',
+  'image-to-video',
+  'text-to-speech',
+]);
+
+const SPECIALIZED_MEDIA_MODES = new Set([
+  'lipsync',
+  'lip-sync',
+  'lip_sync',
+  'video-extend',
+  'extend',
+  'video_extend',
+  'upscale',
+]);
+
+type ProviderSelectionInfo = Pick<ProviderConfig, 'kind' | 'enabled' | 'hasApiKey'> &
+  Partial<Pick<ProviderConfig, 'id' | 'apiKey' | 'baseUrl'>>;
+
+function hasCredentialedNonAtlasProvider(
+  model: ModelDescriptor,
+  providers: ProviderSelectionInfo[],
+): boolean {
+  if (model.providerKind === 'opendesign-account' || model.providerKind === 'atlascloud') {
+    return false;
+  }
+  return providers.some((p) => {
+    if (!p.enabled) return false;
+    const matchesProvider = p.id ? p.id === model.providerId : p.kind === model.providerKind;
+    if (!matchesProvider) return false;
+    if (p.kind === 'local-video') return true;
+    if (p.kind === 'fal' || p.kind === 'wavespeed') {
+      return Boolean(p.hasApiKey || p.apiKey?.trim());
+    }
+    if (p.kind === 'openai-compatible') {
+      if (!p.baseUrl?.trim()) return false;
+      return !(p.id && KEY_REQUIRED_PRESETS.has(p.id)) || Boolean(p.hasApiKey || p.apiKey?.trim());
+    }
+    return false;
+  });
+}
+
+function pickFromScopedPool(
+  scoped: ModelDescriptor[],
+  modality: 'image' | 'video' | 'audio',
+  isGenericMode: boolean,
+  preferred?: string,
+): ModelDescriptor | undefined {
+  if (scoped.length === 0) return undefined;
+  if (preferred) {
+    const found = scoped.find((m) => m.id === preferred);
+    if (found) return found;
+  }
+  if (isGenericMode) {
+    const defaultModel = scoped.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]);
+    if (defaultModel) return defaultModel;
+  }
+  return scoped.find((m) => m.featured) ?? scoped[0];
+}
+
+export function selectMediaModel(
+  models: ModelDescriptor[],
+  providers: ProviderSelectionInfo[],
+  signedIn: boolean | undefined,
+  modality: 'image' | 'video' | 'audio',
+  preferred?: string,
+  mode?: string,
+): ModelDescriptor | undefined {
+  const atlasHasKey = providers.some(
+    (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
+  const allModalityModels = models.filter((m) => m.modality === modality);
+  const availablePool = allModalityModels.filter(isModelAvailable);
+  const normalizedMode = (mode ?? '').trim().toLowerCase();
+  const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
+  const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
+
+  if (signedIn && !atlasHasKey) {
+    const odModels = availablePool.filter((m) => m.providerKind === 'opendesign-account');
+    if (odModels.length > 0) {
+      const modeMatches = normalizedMode
+        ? odModels.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
+        : odModels;
+      if (!(isSpecialized && modeMatches.length === 0)) {
+        const scoped = modeMatches.length > 0 ? modeMatches : odModels;
+
+        if (preferred) {
+          const exactPreferred = scoped.find((m) => m.id === preferred);
+          if (exactPreferred) return exactPreferred;
+          const matchedPreferred = matchOpenDesignModel(
+            preferred,
+            isGenericMode ? DEFAULT_MODEL_BY_MODALITY[modality] : preferred,
+            modality,
+            scoped,
+          );
+          if (matchedPreferred) return matchedPreferred;
+        }
+
+        if (isGenericMode) {
+          const matchedDefault = matchOpenDesignModel(
+            '',
+            DEFAULT_MODEL_BY_MODALITY[modality],
+            modality,
+            scoped,
+          );
+          if (matchedDefault) return matchedDefault;
+        }
+
+        if (modality === 'video') {
+          const happywan = scoped.find((m) => m.id === 'opendesign:happywan');
+          if (happywan) return happywan;
+        }
+        if (modality === 'audio' && isGenericMode) {
+          const tts = scoped.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+          if (tts) return tts;
+        }
+        return scoped.find((m) => m.isDefault) ?? scoped[0];
+      }
+    }
+
+    // Keep signed-in / no-AtlasCloud selection scoped to OpenDesign or other providers with
+    // real credentials — never fall back to keyless AtlasCloud curated presets when odModels is empty.
+    const credentialedOther = availablePool.filter((m) => hasCredentialedNonAtlasProvider(m, providers));
+    if (credentialedOther.length > 0) {
+      const otherMatches = normalizedMode
+        ? credentialedOther.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
+        : credentialedOther;
+      if (otherMatches.length > 0) {
+        return pickFromScopedPool(otherMatches, modality, isGenericMode, preferred);
+      }
+      if (!isSpecialized) {
+        return pickFromScopedPool(credentialedOther, modality, isGenericMode, preferred);
+      }
+    }
+
+    if (!isSpecialized) {
+      return undefined;
+    }
+
+    // Specialized modes without an OpenDesign match only select a matching specialized preset so
+    // missingAccountRequirement() surfaces 'specialized' guidance instead of binding a general model.
+    const specializedAvailable = availablePool.filter((m) =>
+      modelMatchesMediaMode(m, modality, normalizedMode),
+    );
+    const specializedMatches =
+      specializedAvailable.length > 0
+        ? specializedAvailable
+        : allModalityModels.filter(
+            (m) =>
+              m.providerKind !== 'opendesign-account' &&
+              modelMatchesMediaMode(m, modality, normalizedMode),
+          );
+    return pickFromScopedPool(specializedMatches, modality, isGenericMode, preferred);
+  }
+
+  const pool = availablePool.length > 0 ? availablePool : allModalityModels;
+  const modeMatches = normalizedMode
+    ? pool.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
+    : pool;
+  if (isSpecialized && modeMatches.length === 0) {
+    return undefined;
+  }
+  const scoped = modeMatches.length > 0 ? modeMatches : pool;
+  return pickFromScopedPool(scoped, modality, isGenericMode, preferred);
 }

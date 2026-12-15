@@ -24,7 +24,7 @@ OpenTV synthesizes the strongest architectural patterns across open-source AI ca
 
 1. **Global Chrome**:
    - Row 1 (`ProjectTabBar`): Home (resets to Home Dashboard), multi-project tabs with close button, `+` new project, theme toggle (`Dark` / `Light`).
-   - Row 2 (`CanvasSubBar`): Inline-editable project title, multi-canvas tabs, Undo/Redo (`Cmd/Ctrl+Z`), `存为模板`, sync indicator, active job queue with Cancel (`×`), `1/10价模型` & cost display, `导出设置`, `发布与分享`.
+   - Row 2 (`CanvasSubBar`): Inline-editable project title, multi-canvas tabs, Undo/Redo (`Cmd/Ctrl+Z`), `存为模板`, sync indicator, active job queue with Cancel (`×`), `1/10价模型` & cost display, `分享项目包`, `导出成片`.
 2. **Home Dashboard**:
    - Left nav (`首页`, `项目`, `资产`, `插件扩展`, `学院`, `创作精选`, `创作者挑战赛`, `积分与成本`, `会员中心`, User Avatar).
    - Central Agent Creation Composer with model/agent picker and 4 quick-start pills.
