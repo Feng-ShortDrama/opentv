@@ -121,11 +121,16 @@ export const AgentPanel: React.FC = () => {
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const { selectedModelId: currentModelId } = useAgentTextModels(
+  const { textModels, selectedModelId: currentModelId } = useAgentTextModels(
     currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
   );
   const signedIn = useAppStore(s => s.accountStatus?.signedIn);
   const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
+  // A signed-out preset can still be previewed in the picker. Only a
+  // currently available model may be submitted with the conversation.
+  const previewModelId = needsSelection && !signedIn
+    ? textModels.find(m => m.id === activeSession?.modelId && m.providerKind === 'atlascloud')?.id
+    : undefined;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? draftPermissionMode;
@@ -915,7 +920,7 @@ export const AgentPanel: React.FC = () => {
               </Button>
               <AgentModelPicker
                 agentId={currentAgentId}
-                modelId={currentModelId}
+                modelId={previewModelId ?? currentModelId}
                 emptyLabel={needsSelection ? feedback.chooseModel : undefined}
                 reasoning={currentReasoning}
                 align="end"

@@ -202,7 +202,8 @@ test('doctor retains boolean provider readiness without returning credentials', 
 
 test('schemas hide session IDs, retain native capabilities and leave MCP frozen', async t => {
   const { tools, tool } = await fixture(t);
-  assert.equal(NATIVE_AGENT_TOOLS.length, 24);
+  assert.equal(NATIVE_AGENT_TOOLS.length, 25);
+  assert.ok(NATIVE_AGENT_TOOLS.some(spec => spec.function.name === 'list_models'));
   const hostTools = ['update_plan', 'get_project_snapshot', 'create_canvas_node', 'update_canvas_node',
     'create_story_entity', 'read_canvas_file', 'write_canvas_file', 'list_project_files'];
   for (const { function: spec } of NATIVE_AGENT_TOOLS) {
