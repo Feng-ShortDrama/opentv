@@ -11,7 +11,7 @@
   --otv-surface-2: color-mix(in srgb, var(--od-card) 55%, var(--od-hover));
   --otv-surface-3: var(--od-hover);
   --otv-inset: color-mix(in srgb, var(--od-bg) 25%, var(--od-inset));
-  --otv-elevated: color-mix(in srgb, var(--od-card) 75%, var(--od-raised));
+  --otv-elevated: var(--od-card);
   --otv-hover: var(--od-hover);
   --otv-active: var(--od-chrome-active);
   --otv-dot-color: color-mix(in srgb, var(--od-border) 65%, transparent);

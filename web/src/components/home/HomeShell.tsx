@@ -9,8 +9,10 @@ import {
   Home,
   Images,
   Keyboard,
+  Languages,
   LogIn,
   LogOut,
+  Palette,
   Plug,
   Puzzle,
   Settings,
@@ -174,17 +176,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               arrow={false}
               sideOffset={6}
               positionerClassName="otv-od-positioner"
-              style={{
-                width: 228,
-                padding: 'var(--od-space-8)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 'var(--od-space-6)',
-              }}
+              className="otv-user-popover"
             >
               <div className="otv-user-pref-row">
-                <span className="otv-subtle otv-user-pref-label">
-                  {isZh ? '外观' : 'Theme'}
+                <span className="otv-user-pref-title">
+                  <Palette size={14} aria-hidden="true" />
+                  <span>{isZh ? '外观' : 'Theme'}</span>
                 </span>
                 <DarkMode
                   size="sm"
@@ -200,8 +197,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               </div>
 
               <div className="otv-user-pref-row">
-                <span className="otv-subtle otv-user-pref-label">
-                  {t.app.language}
+                <span className="otv-user-pref-title">
+                  <Languages size={14} aria-hidden="true" />
+                  <span>{t.app.language}</span>
                 </span>
                 <div className="otv-locale-segment" role="group" aria-label={t.app.language}>
                   <Button
