@@ -36,7 +36,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
-  const locale = useAppStore((s) => s.locale);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
