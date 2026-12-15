@@ -137,11 +137,11 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   });
   const events: AppEvent[] = [];
   t.after(eventBus.subscribe((event) => events.push(event)));
-  const next = (type: string, projectId = project.id) => new Promise<AppEvent>((resolve, reject) => {
+  const next = (type: string, projectId = project.id, timeoutMs = 8000) => new Promise<AppEvent>((resolve, reject) => {
     const timer = setTimeout(() => {
       unsubscribe();
       reject(new Error('Expected ' + type + ', got ' + events.map((e) => e.type).join(', ')));
-    }, 8000);
+    }, timeoutMs);
     const unsubscribe = eventBus.subscribe((event) => {
       if (event.projectId !== projectId) return;
       if (event.type !== type && event.type !== 'agent:error') return;
@@ -172,7 +172,9 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     await writeFile(path.join(project.rootDir, 'AGENTS.md'), 'UNTRUSTED_PROJECT_INSTRUCTION');
     const before = await readdir(project.rootDir);
-    const done = next('agent:done');
+    // The first turn dynamically loads the pi SDK. Keep steady-state event
+    // deadlines independent of the cold import on slower Windows runners.
+    const done = next('agent:done', project.id, 25_000);
     const response = await post('messages?wait=0', { content: 'create' });
     assert.equal(response.status, 202);
     const receipt = await response.json();
