@@ -47,6 +47,7 @@ export type SettingsSection =
   | 'account'
   | 'usage'
   | 'providers'
+  | 'local-h3'
   | 'defaults'
   | 'local'
   | 'mcp'
@@ -66,6 +67,9 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
     case 'providers':
     case 'models':
       return 'providers';
+    case 'local-h3':
+    case 'h3':
+      return 'local-h3';
     case 'defaults':
     case 'default-models':
       return 'defaults';
