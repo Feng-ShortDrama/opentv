@@ -324,6 +324,89 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-save-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1',
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Save test' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'Local test' },
+    });
+    const other = await handle.store.createCanvas(project.id, { name: 'Second' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
+      const endpoint = `/api/projects/${project.id}/canvases/${canvas.id}`;
+      let offline = true;
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (offline && request.method() === 'PUT' && request.url().endsWith(endpoint)) {
+          void request.respond({ status: 503, body: '{}' });
+        } else void request.continue();
+      });
+      const prompts: string[] = [];
+      const expectPrompt = async (action: () => Promise<unknown>) => {
+        const dismissed = Promise.withResolvers<void>();
+        const timer = setTimeout(() => dismissed.reject(new Error('Missing leave prompt')), 5000);
+        page.once('dialog', dialog => {
+          prompts.push(dialog.type());
+          void dialog.dismiss().then(dismissed.resolve, dismissed.reject);
+        });
+        try {
+          await Promise.all([action(), dismissed.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const input = '.otv-node-clean-textarea';
+      const retry = '[data-testid="retry-canvas-save"]';
+      const switchTab = () => page.click('.otv-canvas-tab:not(.active)');
+      await page.goto(url + path);
+      await page.waitForSelector(input);
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('QA CHANGED');
+      await page.waitForSelector(retry);
+      await expectPrompt(switchTab);
+      await expectPrompt(() => page.evaluate(() => location.reload()));
+      await expectPrompt(() => page.close({ runBeforeUnload: true }));
+      page.on('dialog', dialog => {
+        prompts.push(dialog.type());
+        void dialog.dismiss();
+      });
+      assert.deepEqual(prompts, ['confirm', 'beforeunload', 'beforeunload']);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      offline = false;
+      await page.click(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      await switchTab();
+      await page.waitForFunction(id => location.pathname.endsWith('/' + id), {}, other.id);
+      await page.waitForSelector(input, { hidden: true });
+      await switchTab();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      assert.equal(prompts.length, 3);
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
   it('supports deep-link reload, browser back/forward, lazy chunk loading, and 404 in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     if (!existsSync(indexPath) || !existsSync(CHROME_PATH)) {
