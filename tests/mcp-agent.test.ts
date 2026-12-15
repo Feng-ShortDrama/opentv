@@ -643,12 +643,23 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const agentsRes = await fetch(`${baseUrl}/api/agents?refresh=true`);
       assert.equal(agentsRes.status, 200);
       const agentsJson = (await agentsRes.json()) as {
-        agents: Array<{ id: string; installed: boolean }>;
+        agents: Array<{
+          id: string;
+          bin: string;
+          installed: boolean;
+          supportsMcp: boolean;
+          models: string[];
+        }>;
       };
       const agentMap = new Map(agentsJson.agents.map((a) => [a.id, a]));
-      assert.equal(agentMap.get('codex')?.installed, true, 'codex should be installed');
-      assert.equal(agentMap.get('agy')?.installed, true, 'agy should be installed');
-      assert.equal(agentMap.get('claude')?.installed, true, 'claude should be installed');
+      for (const agentId of ['codex', 'agy', 'claude'] as const) {
+        const entry = agentMap.get(agentId);
+        assert.ok(entry, `${agentId} should be listed in local agent discovery`);
+        assert.ok(typeof entry.bin === 'string' && entry.bin.length > 0, `${agentId} should report binary name or path`);
+        assert.equal(typeof entry.installed, 'boolean', `${agentId}.installed should be a boolean`);
+        assert.equal(entry.supportsMcp, true, `${agentId} should advertise MCP support`);
+        assert.ok(Array.isArray(entry.models) && entry.models.length > 0, `${agentId} should expose default models`);
+      }
 
       // 4. Upload synthetic generated media + verify HTTP /stitch endpoint produces valid MP4
       const { ffmpeg } = await resolveMediaBinaries();

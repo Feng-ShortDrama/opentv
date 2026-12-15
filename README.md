@@ -85,7 +85,7 @@ cp .env.example .env.local   # Add ATLASCLOUD_API_KEY (or sign in via OpenDesign
 npm run build && npm start   # Open http://127.0.0.1:41730 (or `npm run dev` for HMR)
 ```
 
-During `npm run dev`, use the local Vite URL for agent model changes. Its proxy preserves the browser's Host and Origin headers for same-origin checks.
+Switching local agents to OpenDesign GO is experimental and disabled by default. Start the server with `OPENTV_AGENT_MODELS=1` to try it. Existing switches remain in effect until you restore the original configuration in Settings → Local Agents. Restoration is available even when switching is disabled. During `npm run dev`, use the local Vite URL for same-origin requests.
 
 <a id="agent-wall"></a>
 

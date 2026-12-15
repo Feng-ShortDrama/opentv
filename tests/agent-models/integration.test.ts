@@ -34,6 +34,7 @@ test('all five adapters round trip over the local server and preserve independen
   });
   // Use a private environment for this test process, including version-only CLI stubs.
   process.env = {
+    OPENTV_AGENT_MODELS: '1',
     HOME: home, USERPROFILE: home, PATH: bin, AMR_HOME: amr, HERMES_HOME: path.join(home, '.hermes'),
     NO_PROXY: 'localhost,127.0.0.1,[::1]',
     OPENTV_TELEMETRY: '0', SystemRoot: originalEnv.SystemRoot, PATHEXT: originalEnv.PATHEXT,
@@ -110,6 +111,7 @@ test('all five adapters round trip over the local server and preserve independen
       await t.test(`${id} ${name}`, async () => {
         if (original !== baseline) await writeFile(file, original);
         const status = await request<AgentModelsStatus>('status');
+        assert.equal(status.enabled, true);
         assert.ok(status.signedIn && status.keyReady);
         assert.equal(status.agents.length, 5);
         assert.equal(status.agents.find(a => a.id === id)?.state, 'original');
