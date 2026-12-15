@@ -357,6 +357,32 @@ test('OPEND-7130: incomplete speech rows use the individual schema and preserve 
   assert.equal(audio.length, 3);
 });
 
+test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  const model = 'elevenlabs-v3';
+  state.mediaModels = [{ model, kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
+  await signIn();
+  await generateOpenDesignAudio({ model, prompt: '对白', voice: ' el1 ' });
+  await generateOpenDesignAudio({ model, prompt: '对白' });
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el1', 'el2']);
+  assert.ok(state.requests.includes(`GET /api/v1/media/models/${model}/schema`));
+});
+
+test('OPEND-7130: a disabled or removed audio provider cannot redirect dialogue to a second provider', async t => {
+  const { providers, apiUrl, state } = await createCatalogFixture(t);
+  for (const id of ['private-a', 'private-b']) {
+    await providers.upsertProvider({
+      id, kind: 'openai-compatible', enabled: id === 'private-b', baseUrl: `${apiUrl}/${id}`, defaultAudioModel: 'custom-tts',
+    });
+  }
+  for (const providerId of ['private-a', 'removed']) {
+    await assert.rejects(providers.generateAudio({ model: 'custom-tts', providerId, prompt: '对白' }),
+      MissingProviderCredentialsError);
+  }
+  assert.ok(!state.requests.some(request => request.startsWith('POST /private-b/')));
+  assert.equal((await providers.resolveModel('custom-tts', 'audio', 'private-b')).provider.id, 'private-b');
+});
+
 test('OPEND-7130: a catalog outage uses the individual schema without trusting unknown voices or retrying auth errors', async t => {
   const { state, signIn, audio } = await createCatalogFixture(t);
   state.mediaStatus = 503;
@@ -416,7 +442,9 @@ test('OPEND-7130: editing either voice field via MCP replaces the previous picke
 });
 
 test('OPEND-7130: registered native canvas tools create and replace a speech voice', async t => {
-  const { home, providers } = await createCatalogFixture(t);
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
+  await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,

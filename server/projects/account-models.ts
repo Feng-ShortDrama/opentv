@@ -40,8 +40,9 @@ export async function loadGraphModels(service: ProviderService) {
     const target = match ?? candidates.find(m => m.id === defaults?.[modality])
       ?? candidates.find(m => m.isDefault) ?? candidates[0];
     if (!target) return;
-    Object.assign(data, { model: target.id, providerId: target.providerId },
-      reconcileNodeParamsForModel(type, data, target));
+    Object.assign(data, { model: target.id, providerId: target.providerId });
+    if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
+    Object.assign(data, reconcileNodeParamsForModel(type, data, target));
   }
 
   function report(nodes: CanvasNode[]) {

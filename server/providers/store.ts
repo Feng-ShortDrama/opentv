@@ -1006,7 +1006,7 @@ export class ProviderService {
     const needsKey = (p: ProviderConfig) =>
       ['atlascloud', 'fal', 'wavespeed'].includes(p.kind) && !p.apiKey?.trim();
     const pinned = pickProvider(explicitProviderId);
-    if (['image', 'video'].includes(fallbackModality) && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
+    if (['image', 'video', 'audio'].includes(fallbackModality) && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
       throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
     }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {

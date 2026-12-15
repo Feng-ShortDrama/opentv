@@ -1174,15 +1174,17 @@ function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<stri
   const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
   const choices = Array.isArray(voice?.enum) ? voice.enum : Array.isArray(caps.voices) ? caps.voices : group?.values;
   const preferred = voice?.default ?? caps.default_voice ?? group?.default;
-  const ids = (Array.isArray(choices) ? choices : [preferred]).map(item =>
+  const ids = (Array.isArray(choices) ? choices : []).map(item =>
     typeof item === 'string' ? item : item?.id,
   );
   const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
-  const defaultVoice = typeof preferred === 'string' && voices.includes(preferred.trim()) ? preferred.trim() : voices[0];
+  const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
+  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : voices[0];
   const max = schema?.properties?.parameters?.properties?.text?.maxLength
     ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
   return {
-    ...(voices.length ? { voices, defaultVoice } : {}),
+    ...(voices.length ? { voices } : {}),
+    ...(defaultVoice ? { defaultVoice } : {}),
     ...(Array.isArray(schema?.required) && schema.required.includes('voice') ? { voiceRequired: true } : {}),
     ...(typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? { maxTextLength: max } : {}),
   };
@@ -2383,8 +2385,11 @@ export async function generateOpenDesignAudio(opts: {
     const catalog = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
     if (catalog.warning && catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
     const catalogModel = catalog.warning ? undefined : catalog.models.find(item => item.id === `opendesign:${modelId}`);
+    const requested = opts.voice?.trim();
+    const catalogDefault = catalogModel?.capabilities?.defaultVoice;
+    const canUseDefault = catalogDefault && (!requested || requested === catalogDefault);
     let model = catalogModel;
-    if (catalog.warning || (model && !model.capabilities?.voices?.length)) {
+    if (catalog.warning || (model && !model.capabilities?.voices?.length && !canUseDefault)) {
       const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
       const response = await fetch(schemaUrl, {
         headers: { Authorization: headers.Authorization, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
@@ -2396,8 +2401,9 @@ export async function generateOpenDesignAudio(opts: {
       }
       model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
     }
-    voice = resolveSpeechVoice(model, opts.voice);
-    const needsVoice = opts.voice?.trim() || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
+    voice = resolveSpeechVoice(model, requested, catalogDefault);
+    if (!voice && (!requested || requested === model?.capabilities?.defaultVoice)) voice = model?.capabilities?.defaultVoice;
+    const needsVoice = requested || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
     if (!model || (needsVoice && !voice)) {
       throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
     }
