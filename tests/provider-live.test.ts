@@ -26,14 +26,17 @@ describe('OpenTV Stage B Live Provider Gate', () => {
     }
   });
 
-  it('detects OpenDesign login via vela (huan1043269994@gmail.com) and lists OpenDesign models', async () => {
+  it('detects OpenDesign login via vela and lists OpenDesign models', async (t) => {
+    const expectedEmail = process.env.OPENTV_LIVE_TEST_EMAIL?.trim();
+    if (!expectedEmail) return t.skip('Set OPENTV_LIVE_TEST_EMAIL to check the signed-in vela account');
+
     const cfgDir = await makeTempDir('opentv-live-cfg1-');
     const providers = new ProviderService(path.join(cfgDir, 'config.json'));
 
     const account = await providers.getAccountStatus(true);
     assert.equal(account.connectorInstalled, true, 'vela CLI connector should be detected');
     assert.equal(account.signedIn, true, 'OpenDesign account should be signed in');
-    assert.equal(account.email, 'huan1043269994@gmail.com');
+    assert.ok(account.email === expectedEmail, 'Signed-in account does not match OPENTV_LIVE_TEST_EMAIL');
 
     const odModels = await providers.listModels({
       providerId: 'opendesign-account',

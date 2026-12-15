@@ -1256,16 +1256,26 @@ async function detectDetachedH3ScriptRunning(): Promise<boolean> {
   }
 }
 
+let lastDiskProgressSample: { kb: number; at: number; speedMbPerSec?: number } | null = null;
+
+function stripAnsi(text: string): string {
+  // Strip CSI escape sequences such as tqdm cursor-up `\x1b[A`
+  return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+}
+
 function parseLogTail(
   raw: string,
   maxLines = 18,
 ): { lines: string[]; progressPercent?: number; progressDetail?: string } {
-  const normalized = raw.replace(/\r\n/g, '\n');
+  const normalized = stripAnsi(raw).replace(/\r\n/g, '\n');
   const rawLines = normalized.split('\n');
   const cleaned: string[] = [];
   for (const line of rawLines) {
-    // Collapse carriage-return progress updates (e.g. curl) to the latest segment on that line
-    const segments = line.split('\r').filter((s) => s.trim().length > 0);
+    // Collapse carriage-return progress updates (e.g. curl / tqdm) to the latest segment on that line
+    const segments = line
+      .split('\r')
+      .map((s) => s.trimEnd())
+      .filter((s) => s.trim().length > 0);
     if (segments.length > 0) {
       cleaned.push(segments[segments.length - 1]);
     }
@@ -1326,27 +1336,45 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
   }
 
   // Track true overall disk progress when downloading MiniMax-H3 weights (~134.2 GB)
-  // Prefer disk bytes over per-file tqdm percentages from modelscope / hf download
+  // Always prefer monotonic disk bytes over bouncing per-shard tqdm percentages
   if (running && process.platform !== 'win32') {
     const modelDir = path.join(os.homedir(), '.opentv', 'local-h3', 'models', 'MiniMax-H3');
-    const isWeightDownload = lines.some((l) => /MiniMax-H3|modelscope|hf download/i.test(l));
-    if ((isWeightDownload || progressPercent === undefined) && existsSync(modelDir)) {
+    const completeMarker = path.join(modelDir, '.fl2va-complete');
+    if (existsSync(modelDir) && !existsSync(completeMarker)) {
       try {
         const { stdout } = await execFileAsync('du', ['-sk', modelDir], { timeout: 2000 });
         const kb = Number.parseInt(stdout.trim().split(/\s+/)[0] || '0', 10);
         if (Number.isFinite(kb) && kb > 0) {
+          const now = Date.now();
+          let speedMbPerSec = lastDiskProgressSample?.speedMbPerSec;
+          if (lastDiskProgressSample && now - lastDiskProgressSample.at >= 1500) {
+            const deltaKb = kb - lastDiskProgressSample.kb;
+            const deltaSec = (now - lastDiskProgressSample.at) / 1000;
+            if (deltaKb > 0 && deltaSec > 0) {
+              speedMbPerSec = deltaKb / 1024 / deltaSec;
+            }
+            lastDiskProgressSample = { kb, at: now, speedMbPerSec };
+          } else if (!lastDiskProgressSample) {
+            lastDiskProgressSample = { kb, at: now };
+          }
           const downloadedMb = kb / 1024;
           const downloadedGb = downloadedMb / 1024;
           const totalGb = 134.2;
           progressPercent = Math.min(99, Math.max(0, Math.round((downloadedGb / totalGb) * 100)));
           const sizeLabel =
             downloadedGb < 1 ? `${Math.round(downloadedMb)} MB` : `${downloadedGb.toFixed(1)} GB`;
-          progressDetail = `${sizeLabel} / ${totalGb} GB`;
+          const speedSuffix =
+            speedMbPerSec !== undefined && speedMbPerSec >= 0.05
+              ? ` · ${speedMbPerSec.toFixed(1)} MB/s`
+              : '';
+          progressDetail = `${sizeLabel} / ${totalGb} GB${speedSuffix}`;
         }
       } catch {
         // Ignore transient du failure
       }
     }
+  } else if (!running) {
+    lastDiskProgressSample = null;
   }
 
   return {

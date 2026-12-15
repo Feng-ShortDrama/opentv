@@ -204,8 +204,10 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
     assert.equal(zhMeta.faviconSvgHref, '/favicon.svg');
     assert.equal(zhMeta.ldType, 'SoftwareApplication');
 
-    // Theme toggle syncs meta[name="theme-color"]
-    await page.click('[data-testid="theme-toggle-btn"]');
+    // Theme toggle in bottom-left user popover syncs meta[name="theme-color"]
+    await page.click('[data-testid="sidebar-user-btn"]');
+    await page.waitForSelector('[data-slot="dark-mode-option"][data-mode="light"]', { timeout: 5_000 });
+    await page.click('[data-slot="dark-mode-option"][data-mode="light"]');
     await page.waitForFunction(
       () => document.documentElement.getAttribute('data-theme') === 'light',
       { timeout: 5_000 },
@@ -215,10 +217,10 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
     );
     assert.notEqual(lightThemeColor, zhMeta.themeColor);
     assert.equal(lightThemeColor, '#f7f8fa');
-    await page.click('[data-testid="theme-toggle-btn"]');
+    await page.click('[data-slot="dark-mode-option"][data-mode="dark"]');
 
     // Settings center updates document.title
-    await page.click('[data-testid="header-settings-btn"]');
+    await page.click('[data-testid="sidebar-settings-btn"]');
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.waitForFunction(() => document.title.includes('设置中心'), { timeout: 5_000 });
 
