@@ -1383,7 +1383,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
                       icon={<X size={12} aria-hidden="true" />}
                       onClick={() => {
@@ -1643,7 +1643,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
                     const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
@@ -1662,7 +1662,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     setModelTab(nodeModality);
                     setOpenPop({ kind: 'models' });
@@ -1673,8 +1673,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
               <Button
                 type="button"
-                variant="secondary"
-                size="sm"
+                variant="outline"
+                size="xs"
                 onClick={() => openSettings('providers')}
               >
                 {isZh ? '配置供应商密钥' : 'Configure API Key'}
@@ -1860,7 +1860,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="xs"
                         style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
                         onClick={() => {
                           setOpenPop(null);
@@ -2067,7 +2067,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                             </div>
                           ) : (
                             <SelectDropdown
-                              size="md"
+                              size="xs"
                               value={String(node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? allowedDurations[0])}
                               onValueChange={(val) => updateNode(node.id, { durationSec: Number(val) })}
                               ariaLabel={isZh ? '片段时长' : 'Duration'}
@@ -2178,7 +2178,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             <Button
               type="button"
               variant="primary"
-              size="md"
+              size="xs"
               className="otv-dock-run-btn"
               data-testid="dock-run-btn"
               loading={isRunning}

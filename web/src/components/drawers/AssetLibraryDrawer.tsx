@@ -116,7 +116,7 @@ export const AssetLibraryDrawer: React.FC = () => {
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="xs"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
           icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
@@ -175,7 +175,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             disabled={!activeProjectId}
             icon={<Box size={13} aria-hidden="true" />}
             onClick={() => openModal('sculta-3d')}
@@ -186,7 +186,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
             loading={uploading}
             disabled={!activeProjectId}
             icon={<Upload size={13} aria-hidden="true" />}

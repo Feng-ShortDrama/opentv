@@ -362,7 +362,7 @@ export const AgentPanel: React.FC = () => {
     return (
       <Button
         variant="primary"
-        size="md"
+        size="sm"
         type="button"
         className="otv-agent-reopen-pill"
         onClick={() => setAgentDock('sidebar')}
@@ -846,7 +846,7 @@ export const AgentPanel: React.FC = () => {
               {isRunning && !input.trim() ? (
                 <Button
                   variant="secondary"
-                  size="sm"
+                  size="xs"
                   type="button"
                   onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '停止当前执行' : 'Stop'}
@@ -857,7 +857,7 @@ export const AgentPanel: React.FC = () => {
               ) : (
                 <Button
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   type="button"
                   className="otv-btn-primary"
                   disabled={!input.trim()}

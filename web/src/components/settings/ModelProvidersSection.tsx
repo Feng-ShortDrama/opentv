@@ -306,7 +306,7 @@ export function ModelProvidersSection() {
             <IconButton
               type="button"
               variant={onlyConfigured ? 'primary' : 'secondary'}
-              size="lg"
+              size="sm"
               title={isZh ? '仅显示已配置' : 'Filter configured only'}
               aria-label={isZh ? '仅显示已配置' : 'Filter configured only'}
               icon={<Filter size={13} aria-hidden="true" />}
@@ -353,7 +353,7 @@ export function ModelProvidersSection() {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             className="w-full"
             icon={<Plus size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
@@ -391,7 +391,7 @@ export function ModelProvidersSection() {
                     <div className="otv-sc-field">
                       <span className="otv-sc-field-label">{isZh ? '协议类型' : 'Protocol'}</span>
                       <SelectDropdown
-                        size="lg"
+                        size="sm"
                         style={{ width: '100%' }}
                         value={newKind}
                         ariaLabel={isZh ? '协议类型' : 'Protocol'}
@@ -426,13 +426,13 @@ export function ModelProvidersSection() {
                     </label>
                   </div>
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
-                    <Button type="button" variant="secondary" size="lg" onClick={() => setCreating(false)}>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setCreating(false)}>
                       {isZh ? '取消' : 'Cancel'}
                     </Button>
                     <Button
                       type="button"
                       variant="primary"
-                      size="lg"
+                      size="sm"
                       onClick={() => void handleCreateProvider()}
                     >
                       {isZh ? '保存供应商' : 'Save provider'}
@@ -481,7 +481,7 @@ export function ModelProvidersSection() {
                     <Button
                       type="button"
                       variant="secondary"
-                      size="lg"
+                      size="sm"
                       onClick={() => setSettingsSection('account')}
                     >
                       <span>{isZh ? '管理账号' : 'Manage account'}</span>
@@ -492,7 +492,7 @@ export function ModelProvidersSection() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="lg"
+                        size="sm"
                         loading={testingId === activeProvider.id}
                         icon={testingId === activeProvider.id ? undefined : <Zap size={13} aria-hidden="true" />}
                         onClick={() => void handleTestProvider(activeProvider)}
@@ -510,7 +510,7 @@ export function ModelProvidersSection() {
                       <Button
                         type="button"
                         variant="primary"
-                        size="lg"
+                        size="sm"
                         loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
@@ -585,7 +585,7 @@ export function ModelProvidersSection() {
                           <IconButton
                             type="button"
                             variant="ghost"
-                            size="sm"
+                            size="xs"
                             aria-label={
                               revealKey[activeProvider.id]
                                 ? isZh
@@ -630,7 +630,7 @@ export function ModelProvidersSection() {
                         <Button
                           type="button"
                           variant="danger"
-                          size="lg"
+                          size="sm"
                           icon={<Trash2 size={13} aria-hidden="true" />}
                           onClick={() => void handleDeleteProvider(activeProvider)}
                         >
@@ -648,7 +648,7 @@ export function ModelProvidersSection() {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   loading={syncingModels}
                   icon={syncingModels ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                   onClick={() => void handleSyncModels()}
@@ -711,7 +711,7 @@ export function ModelProvidersSection() {
                       <Button
                         type="button"
                         variant="secondary"
-                        size="md"
+                        size="xs"
                         onClick={() => setSettingsSection('account')}
                       >
                         {isZh ? '前往账号设置' : 'Account settings'}
@@ -759,7 +759,7 @@ export function ModelProvidersSection() {
                           <Button
                             type="button"
                             variant="secondary"
-                            size="md"
+                            size="xs"
                             disabled={!available}
                             title={!available ? unavailableTitle : undefined}
                             className="otv-sc-default-btn"

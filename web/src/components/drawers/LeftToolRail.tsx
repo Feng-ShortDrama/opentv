@@ -74,7 +74,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '设置' : 'Settings'}
             aria-label={isZh ? '设置' : 'Settings'}
             icon={<Settings size={16} strokeWidth={1.6} aria-hidden="true" />}
@@ -84,7 +84,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '快捷键' : 'Shortcuts'}
             aria-label={isZh ? '快捷键' : 'Shortcuts'}
             icon={<Keyboard size={16} strokeWidth={1.6} aria-hidden="true" />}
@@ -93,7 +93,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '帮助' : 'Help'}
             aria-label={isZh ? '帮助' : 'Help'}
             icon={<HelpCircle size={16} strokeWidth={1.6} aria-hidden="true" />}
