@@ -591,9 +591,10 @@ describe('shared/canvas-graph', () => {
       makeNode('c3', 'image', { x: 140, y: 0 }),
     ];
     const distCramped = computeAlignedPositions(cramped, ['c1', 'c2', 'c3'], {}, 'distribute-x');
+    const defaultImgW = 500;
     assert.equal(distCramped.get('c1')?.x, 100);
-    assert.equal(distCramped.get('c2')?.x, 100 + 280 + 36);
-    assert.equal(distCramped.get('c3')?.x, 100 + 280 + 36 + 280 + 36);
+    assert.equal(distCramped.get('c2')?.x, 100 + defaultImgW + 36);
+    assert.equal(distCramped.get('c3')?.x, 100 + defaultImgW + 36 + defaultImgW + 36);
   });
 
   it('lays out DAG without overlaps for tall measured nodes and handles cycles', () => {

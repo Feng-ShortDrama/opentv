@@ -548,9 +548,75 @@
 /* ==================== QuickConnectMenu & SpawnPicker ==================== */
 .otv-spawn-picker {
   position: absolute;
-  width: 220px;
-  overflow-y: auto;
+  width: 228px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   z-index: 65;
+}
+
+.otv-spawn-picker-search {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  height: var(--otv-control-h);
+  padding: 0 var(--od-space-8);
+  margin-bottom: var(--od-space-6);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-inset);
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.otv-spawn-picker-search:focus-within {
+  border-color: var(--otv-focus);
+}
+
+.otv-spawn-picker-search input {
+  border: 0;
+  outline: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-1);
+}
+
+.otv-spawn-picker-search input::placeholder {
+  color: var(--otv-text-3);
+}
+
+.otv-spawn-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+}
+
+.otv-spawn-picker-empty {
+  padding: var(--od-space-12) var(--od-space-8);
+  text-align: center;
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-spawn-picker-footer {
+  flex-shrink: 0;
+  margin-top: var(--od-space-6);
+  padding-top: var(--od-space-6);
+  border-top: 1px solid var(--otv-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+}
+
+.otv-spawn-picker-section-title {
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  color: var(--otv-text-3);
+  padding: var(--od-space-2) var(--od-space-6) var(--od-space-4);
 }
 
 .otv-quick-connect-menu {

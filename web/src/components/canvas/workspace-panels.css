@@ -1029,12 +1029,12 @@
 }
 
 .otv-handle-left.react-flow__handle {
-  left: -14px;
+  left: -13px;
   transform: translate(-50%, -50%);
 }
 
 .otv-handle-right.react-flow__handle {
-  right: -14px;
+  right: -13px;
   transform: translate(50%, -50%);
 }
 

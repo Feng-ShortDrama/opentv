@@ -1605,7 +1605,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.click('[data-testid="sidebar-user-btn"]');
       await page.waitForSelector('[data-testid="sidebar-shortcuts-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="sidebar-shortcuts-btn"]');
-      await page.waitForSelector('[role="dialog"]', { timeout: 10_000 });
+      await page.waitForSelector('.otv-modal', { timeout: 10_000 });
       await page.keyboard.press('Escape');
       const modalClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&

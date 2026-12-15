@@ -3,6 +3,8 @@ import {
   Box,
   FileText,
   Film,
+  FolderOpen,
+  FolderPlus,
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
@@ -28,6 +30,15 @@ import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 type AssetDrawerTab = 'local' | 'history' | 'team' | 'upload';
 
+let pendingAssetDrawerTab: AssetDrawerTab | null = null;
+
+export function requestAssetDrawerTab(tab: AssetDrawerTab): void {
+  pendingAssetDrawerTab = tab;
+  const state = useAppStore.getState();
+  state.setActiveDrawer('assets');
+  state.uiEvents.dispatchEvent(new CustomEvent('opentv:asset-drawer-tab', { detail: { tab } }));
+}
+
 export const AssetLibraryDrawer: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -41,7 +52,11 @@ export const AssetLibraryDrawer: React.FC = () => {
   const openDirector3D = useAppStore((s) => s.openDirector3D);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<AssetDrawerTab>('local');
+  const [tab, setTab] = useState<AssetDrawerTab>(() => {
+    const initial = pendingAssetDrawerTab ?? 'local';
+    pendingAssetDrawerTab = null;
+    return initial;
+  });
   const [scope, setScope] = useState<'project' | 'all'>('project');
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script' | 'model3d'>('all');
   const [query, setQuery] = useState('');
@@ -49,6 +64,21 @@ export const AssetLibraryDrawer: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isZh = locale === 'zh-CN';
+
+  useEffect(() => {
+    const uiEvents = useAppStore.getState().uiEvents;
+    const onTabRequest = (ev: Event) => {
+      const requested = (ev as CustomEvent<{ tab?: AssetDrawerTab }>).detail?.tab;
+      if (requested) {
+        pendingAssetDrawerTab = null;
+        setTab(requested);
+      }
+    };
+    uiEvents.addEventListener('opentv:asset-drawer-tab', onTabRequest);
+    return () => {
+      uiEvents.removeEventListener('opentv:asset-drawer-tab', onTabRequest);
+    };
+  }, []);
 
   useEffect(() => {
     if (scope === 'all') {
@@ -230,7 +260,10 @@ export const AssetLibraryDrawer: React.FC = () => {
           multiple
           accept={ASSET_UPLOAD_ACCEPT}
           className="hidden"
-          onChange={(e) => void handleUploadFiles(e.target.files)}
+          onChange={(e) => {
+            void handleUploadFiles(e.target.files);
+            e.target.value = '';
+          }}
         />
         <Button
           type="button"
@@ -280,10 +313,53 @@ export const AssetLibraryDrawer: React.FC = () => {
       </div>
 
       {filtered.length === 0 && !uploading ? (
-        <div className="otv-muted otv-drawer-empty">
-          {isZh
-            ? '暂无匹配素材。可点击上方“上传”导入本地文件，或在画布运行节点生成。'
-            : 'No matching assets yet. Upload local media or run canvas nodes.'}
+        <div className="otv-muted otv-drawer-empty otv-asset-empty">
+          <FolderOpen size={24} strokeWidth={1.5} className="otv-subtle" aria-hidden="true" />
+          <div className="otv-asset-empty-title">
+            {query.trim() || kindFilter !== 'all'
+              ? isZh
+                ? '暂无匹配素材'
+                : 'No matching assets'
+              : tab === 'history'
+                ? isZh
+                  ? '暂无生成历史'
+                  : 'No generated assets yet'
+                : isZh
+                  ? '暂无本地素材'
+                  : 'No local assets yet'}
+          </div>
+          <div className="otv-asset-empty-desc">
+            {tab === 'history'
+              ? isZh
+                ? '在画布运行图片、视频或音频节点后，生成结果会自动保存在这里。'
+                : 'Generated images, videos, and audio from canvas nodes appear here.'
+              : isZh
+                ? '上传本地图片、视频、音频、脚本或 3D 模型，或连接本地文件夹随时取用。'
+                : 'Upload local images, videos, audio, scripts, or 3D models, or link a local folder.'}
+          </div>
+          {(tab === 'local' || tab === 'upload') && !query.trim() && (
+            <div className="otv-asset-empty-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={!activeProjectId}
+                icon={<Upload size={13} aria-hidden="true" />}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <span>{isZh ? '上传本地文件' : 'Upload Local Files'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                icon={<FolderPlus size={13} aria-hidden="true" />}
+                onClick={() => openModal('link-folder')}
+              >
+                <span>{isZh ? '连接本地文件夹' : 'Link Local Folder'}</span>
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="otv-asset-grid-2">

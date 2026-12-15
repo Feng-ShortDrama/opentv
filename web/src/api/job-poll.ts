@@ -48,8 +48,17 @@ export async function pollJob<T>(
   const signal = AbortSignal.any(signals);
   try {
     signal.throwIfAborted();
-    const { jobId, job } = await request<{ jobId: string; job: WorkflowJob }>(url, { ...init, signal });
+    const submitted = await request<{ jobId?: string; job?: WorkflowJob }>(url, { ...init, signal });
     signal.throwIfAborted();
+    if (
+      !submitted ||
+      typeof submitted.jobId !== 'string' ||
+      !submitted.job ||
+      typeof submitted.job.projectId !== 'string'
+    ) {
+      throw new Error('Unexpected job submission response (please restart the backend server if it is outdated)');
+    }
+    const { jobId, job } = submitted;
     report?.(job);
     let failures = 0;
     let delay = 100;

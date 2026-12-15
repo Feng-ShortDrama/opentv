@@ -24,9 +24,10 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { AudioLines, FolderPlus, ImagePlus, MousePointer2, SquarePlay, Upload } from 'lucide-react';
+import { AudioLines, FolderPlus, History, ImagePlus, MousePointer2, Search, SquarePlay, Upload } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import {
+  ASSET_UPLOAD_ACCEPT,
   buildTextNodeDataFromContent,
   computeDropPositions,
   inferAspectRatioFromDimensions,
@@ -61,6 +62,7 @@ import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore'
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
 import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
+import { requestAssetDrawerTab } from '../drawers/AssetLibraryDrawer';
 import {
   createWheelClassifier,
   detectClientPlatform,
@@ -190,13 +192,15 @@ const CanvasInner: React.FC = () => {
   const runStaleNodes = useAppStore((s) => s.runStaleNodes);
   const runFromNode = useAppStore((s) => s.runFromNode);
   const pushToast = useAppStore((s) => s.pushToast);
-  const openModal = useAppStore((s) => s.openModal);
 
   const reactFlow = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
   const spawnPickerRef = useRef<HTMLDivElement>(null);
+  const spawnSearchInputRef = useRef<HTMLInputElement>(null);
+  const spawnUploadInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadOriginRef = useRef<{ x: number; y: number } | null>(null);
   const lastPaneClickRef = useRef<number>(0);
   const measuredRef = useRef<Record<string, { width?: number; height?: number }>>({});
   const dragOriginRef = useRef<{
@@ -220,6 +224,7 @@ const CanvasInner: React.FC = () => {
     flowX: number;
     flowY: number;
   } | null>(null);
+  const [spawnQuery, setSpawnQuery] = useState('');
 
   const dismissCanvasMenus = useCallback(() => {
     setQuickConnect(null);
@@ -228,7 +233,14 @@ const CanvasInner: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!spawnPicker) return;
+    if (!spawnPicker) {
+      setSpawnQuery('');
+      return;
+    }
+    setSpawnQuery('');
+    const frame = window.requestAnimationFrame(() => {
+      spawnSearchInputRef.current?.focus();
+    });
     const handleMouseDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (spawnPickerRef.current && target && !spawnPickerRef.current.contains(target)) {
@@ -245,10 +257,61 @@ const CanvasInner: React.FC = () => {
     window.addEventListener('mousedown', handleMouseDown, true);
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       window.removeEventListener('mousedown', handleMouseDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [spawnPicker]);
+
+  const filteredSpawnNodes = useMemo(() => {
+    const q = spawnQuery.trim().toLowerCase();
+    if (!q) return LIBTV_NODE_MENU;
+    return LIBTV_NODE_MENU.filter(
+      (item) =>
+        item.labelZh.toLowerCase().includes(q) ||
+        item.labelEn.toLowerCase().includes(q) ||
+        item.descZh.toLowerCase().includes(q) ||
+        item.descEn.toLowerCase().includes(q) ||
+        item.type.toLowerCase().includes(q),
+    );
+  }, [spawnQuery]);
+
+  const handleSpawnUploadChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length === 0 || !activeProjectId || !activeCanvasId) return;
+      const flowOrigin = pendingUploadOriginRef.current ?? { x: 300, y: 210 };
+      pendingUploadOriginRef.current = null;
+      try {
+        const { createdCount } = await spawnLocalFilesToCanvas({
+          projectId: activeProjectId,
+          canvasId: activeCanvasId,
+          files,
+          flowOrigin,
+          isZh: locale === 'zh-CN',
+        });
+        if (createdCount > 0) {
+          pushToast(
+            locale === 'zh-CN'
+              ? `已导入 ${createdCount} 个文件为画布节点`
+              : `Imported ${createdCount} file(s) as canvas nodes`,
+            'success',
+          );
+        }
+      } catch (err) {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : locale === 'zh-CN'
+              ? '上传文件失败'
+              : 'Failed to upload files',
+          'error',
+        );
+      }
+    },
+    [activeProjectId, activeCanvasId, locale, pushToast],
+  );
 
   const isZh = locale === 'zh-CN';
 
@@ -1525,8 +1588,8 @@ const CanvasInner: React.FC = () => {
         anchorScreenY: spawnPicker.anchorScreenY,
         stageWidth,
         stageHeight,
-        menuWidth: 220,
-        menuHeight: 42 + LIBTV_NODE_MENU.length * 36 + 16,
+        menuWidth: 228,
+        menuHeight: 48 + Math.max(1, filteredSpawnNodes.length) * 34 + 108,
       })
     : null;
 
@@ -1664,14 +1727,14 @@ const CanvasInner: React.FC = () => {
                   type="button"
                   variant="plain"
                   className="otv-empty-card"
-                  title={isZh ? '同步本地素材与剧本' : 'Sync local media & scripts'}
-                  onClick={() => openModal('link-folder')}
+                  title={isZh ? '打开侧边栏资产库并上传本地文件' : 'Open Asset Library to upload local files'}
+                  onClick={() => requestAssetDrawerTab('local')}
                 >
                   <span className="otv-empty-card-icon">
                     <FolderPlus size={20} strokeWidth={1.5} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
-                    {isZh ? '连接本地文件夹' : 'Link Local Folder'}
+                    {isZh ? '连接本地资产库' : 'Local Asset Library'}
                   </span>
                 </Button>
 
@@ -1737,6 +1800,15 @@ const CanvasInner: React.FC = () => {
           />
         )}
 
+        <input
+          ref={spawnUploadInputRef}
+          type="file"
+          multiple
+          accept={ASSET_UPLOAD_ACCEPT}
+          className="hidden"
+          onChange={(e) => void handleSpawnUploadChange(e)}
+        />
+
         {/* Double-Click Quick Node Picker */}
         {spawnPicker && spawnPickerPos && (
           <div
@@ -1750,38 +1822,95 @@ const CanvasInner: React.FC = () => {
               maxHeight: spawnPickerPos.maxHeight,
             }}
           >
-            <div
-              className="otv-subtle"
-              style={{
-                fontSize: 'var(--od-text-xs)',
-                fontWeight: 600,
-                padding: 'var(--od-space-4) var(--od-space-6)',
-              }}
-            >
-              {isZh ? '在此位置创建节点' : 'Add Node Here'}
+            <div className="otv-spawn-picker-search">
+              <input
+                ref={spawnSearchInputRef}
+                type="text"
+                value={spawnQuery}
+                onChange={(e) => setSpawnQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filteredSpawnNodes.length > 0) {
+                    e.preventDefault();
+                    addNode(filteredSpawnNodes[0].type, {
+                      position: { x: spawnPicker.flowX, y: spawnPicker.flowY },
+                    });
+                    setSpawnPicker(null);
+                  }
+                }}
+                placeholder={isZh ? '添加节点' : 'Add node'}
+                aria-label={isZh ? '搜索节点' : 'Search nodes'}
+                data-testid="canvas-spawn-search"
+              />
+              <Search size={14} className="otv-subtle" aria-hidden="true" />
             </div>
-            {LIBTV_NODE_MENU.map((item) => (
+
+            <div className="otv-spawn-picker-list">
+              {filteredSpawnNodes.length > 0 ? (
+                filteredSpawnNodes.map((item) => (
+                  <Button
+                    key={item.type}
+                    type="button"
+                    variant="plain"
+                    className="otv-mention-item"
+                    onClick={() => {
+                      addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
+                      setSpawnPicker(null);
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                      {item.icon}
+                      <span>{isZh ? item.labelZh : item.labelEn}</span>
+                    </span>
+                    {item.isNew && (
+                      <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                        NEW
+                      </span>
+                    )}
+                  </Button>
+                ))
+              ) : (
+                <div className="otv-spawn-picker-empty">
+                  {isZh ? '未找到匹配节点' : 'No matching nodes'}
+                </div>
+              )}
+            </div>
+
+            <div className="otv-spawn-picker-footer" data-testid="canvas-spawn-resources">
+              <div className="otv-spawn-picker-section-title">
+                {isZh ? '添加资源' : 'Add Resource'}
+              </div>
               <Button
-                key={item.type}
                 type="button"
                 variant="plain"
                 className="otv-mention-item"
+                data-testid="canvas-spawn-upload"
                 onClick={() => {
-                  addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
+                  pendingUploadOriginRef.current = { x: spawnPicker.flowX, y: spawnPicker.flowY };
                   setSpawnPicker(null);
+                  spawnUploadInputRef.current?.click();
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  {item.icon}
-                  <span>{isZh ? item.labelZh : item.labelEn}</span>
+                  <Upload size={15} aria-hidden="true" />
+                  <span>{isZh ? '上传' : 'Upload'}</span>
                 </span>
-                {item.isNew && (
-                  <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
-                    NEW
-                  </span>
-                )}
               </Button>
-            ))}
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-mention-item"
+                data-testid="canvas-spawn-history"
+                onClick={() => {
+                  setSpawnPicker(null);
+                  requestAssetDrawerTab('history');
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                  <History size={15} aria-hidden="true" />
+                  <span>{isZh ? '从生成历史选择' : 'From Generation History'}</span>
+                </span>
+              </Button>
+            </div>
           </div>
         )}
 

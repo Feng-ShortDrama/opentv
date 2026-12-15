@@ -1377,6 +1377,7 @@ function createAppStore(
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
   // submission or progress response must never regress a terminal event.
   function updateJob(job: WorkflowJob, expired = false) {
+    if (!job || typeof job.id !== 'string') return;
     store.setState(state => {
       if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
       const previous = state.jobs.find(j => j.id === job.id);
