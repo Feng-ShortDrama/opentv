@@ -99,6 +99,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
               data-testid={testId ? `${testId}-option-${opt.value}` : undefined}
               title={opt.label}
               onClick={() => {
+                if (opt.disabled) return;
                 if (opt.value !== value) {
                   onValueChange(opt.value);
                 }

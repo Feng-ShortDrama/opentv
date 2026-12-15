@@ -26,6 +26,7 @@ import {
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
+  isModelAvailable,
   matchOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '@shared/model-capabilities';
@@ -328,7 +329,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
   const nodeModality = getModalityForNode(node.type);
-  const modelId = nodeModality === 'text' ? selectedModelId : node.data.model;
+  const boundTextModel = useMemo(
+    () => (nodeModality === 'text' && node.data.model ? models.find((m) => m.id === node.data.model) : undefined),
+    [nodeModality, node.data.model, models],
+  );
+  const modelId =
+    nodeModality === 'text'
+      ? boundTextModel && !isModelAvailable(boundTextModel)
+        ? node.data.model
+        : selectedModelId
+      : node.data.model;
   const currentModel = useMemo(
     () => models.find((m) => m.id === modelId),
     [models, modelId],
@@ -338,7 +348,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     [providers],
   );
   const odModelsForModality = useMemo(
-    () => models.filter((m) => m.providerKind === 'opendesign-account' && m.modality === nodeModality),
+    () =>
+      models.filter(
+        (m) => m.providerKind === 'opendesign-account' && m.modality === nodeModality && isModelAvailable(m),
+      ),
     [models, nodeModality],
   );
   const mappedOpenDesignModel = useMemo(() => {
@@ -384,6 +397,20 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       return { ready: true as const };
     }
     if (modelId.startsWith('local/')) return { ready: true as const };
+    if (currentModel && !isModelAvailable(currentModel)) {
+      const suggested =
+        nodeModality === 'text'
+          ? (textModels.find((m) => m.id === selectedModelId && isModelAvailable(m)) ??
+              textModels.find(isModelAvailable))
+          : odModelsForModality[0];
+      return {
+        ready: false as const,
+        suggestedModel: suggested,
+        reason: isZh
+          ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
+          : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
+      };
+    }
     if (modelId.startsWith('opendesign:')) {
       if (accountStatus?.signedIn) return { ready: true as const };
       return {
@@ -429,6 +456,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     accountStatus?.signedIn,
     nodeModality,
     odModelsForModality,
+    textModels,
+    selectedModelId,
     mappedOpenDesignModel,
     isZh,
   ]);
@@ -446,14 +475,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-    if (accountStatus?.signedIn && !atlasHasApiKey) {
-      return [...list].sort((a, b) => {
+    return [...list].sort((a, b) => {
+      const availDiff = Number(!isModelAvailable(a)) - Number(!isModelAvailable(b));
+      if (availDiff !== 0) return availDiff;
+      if (accountStatus?.signedIn && !atlasHasApiKey) {
         const aOd = a.providerKind === 'opendesign-account' ? 0 : 1;
         const bOd = b.providerKind === 'opendesign-account' ? 0 : 1;
         return aOd - bOd;
-      });
-    }
-    return list;
+      }
+      return 0;
+    });
   }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey]);
 
   const modeOptions = useMemo(() => {
@@ -1228,15 +1259,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   <div className="otv-dock-popover-scroll">
                     {filteredModels.length > 0 ? (
                       filteredModels.map((m: ModelDescriptor) => {
+                        const available = isModelAvailable(m);
                         const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                        const active = m.id === modelId;
+                        const active = available && m.id === modelId;
                         return (
                           <Button
                             key={m.id}
                             type="button"
                             variant="plain"
-                            className={cn('otv-mention-item', active && 'active')}
+                            disabled={!available}
+                            data-available={available ? 'true' : 'false'}
+                            title={!available ? (m.disabledReason || (isZh ? '当前不可用' : 'Unavailable')) : undefined}
+                            className={cn(
+                              'otv-mention-item',
+                              active && 'active',
+                              !available && 'otv-mention-item--disabled',
+                            )}
                             onClick={() => {
+                              if (!available) return;
                               const nextPatch: Partial<CanvasNode['data']> = {
                                 model: m.id,
                                 providerId: m.providerId,
@@ -1260,18 +1300,29 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           >
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
                               <span style={{ fontWeight: 600 }}>{m.displayName}</span>
-                              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{m.id}</span>
+                              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                                {m.id}
+                                {!available && m.disabledReason ? ` · ${m.disabledReason}` : ''}
+                              </span>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
-                              {savings && (
-                                <span className="otv-badge otv-badge-success" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
-                                  {savings}
+                              {!available ? (
+                                <span className="otv-badge" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                  {isZh ? '不可用' : 'Unavailable'}
                                 </span>
-                              )}
-                              {m.priceLabel && (
-                                <span className="otv-badge otv-badge-gold" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
-                                  {m.priceLabel}
-                                </span>
+                              ) : (
+                                <>
+                                  {savings && (
+                                    <span className="otv-badge otv-badge-success" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                      {savings}
+                                    </span>
+                                  )}
+                                  {m.priceLabel && (
+                                    <span className="otv-badge otv-badge-gold" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                      {m.priceLabel}
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </div>
                           </Button>

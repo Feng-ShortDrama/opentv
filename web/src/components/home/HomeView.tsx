@@ -12,6 +12,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
+import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { useProjectActions } from '../chrome/ProjectSwitcher';
@@ -158,13 +159,18 @@ export function HomeView() {
               onValueChange={setSelectedModelId}
               ariaLabel={t.home.model}
               placeholder={noModels}
-              disabled={!textModels.length}
+              disabled={!textModels.some(isModelAvailable)}
               testId="home-model"
-              options={textModels.map(m => ({
-                value: m.id,
-                label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
-                shortLabel: m.displayName,
-              }))}
+              options={textModels.map((m) => {
+                const available = isModelAvailable(m);
+                const baseLabel = m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
+                return {
+                  value: m.id,
+                  shortLabel: m.displayName,
+                  disabled: !available,
+                  label: available ? baseLabel : `${baseLabel}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
+                };
+              })}
             />
           </div>
           <IconButton type="button" variant="primary" size="lg" className="rounded-full"

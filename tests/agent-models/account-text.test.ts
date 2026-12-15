@@ -494,7 +494,8 @@ test('model picker keeps search visible and restores the selected model in a lon
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store, signIn, state } = await fixture(t);
-  state.models.unshift(...Array.from({ length: 60 }, (_, i) => ({ id: 'before-' + i })));
+  state.models.unshift(...Array.from({ length: 59 }, (_, i) => ({ id: 'before-' + i })));
+  state.models.push({ ...firstModel, id: 'restricted', name: 'Restricted', default: false, enabled: false });
   state.models.push(...Array.from({ length: 60 }, (_, i) => ({ id: 'example-' + i })));
   await signIn();
   const studio = await createStudio({
@@ -544,8 +545,20 @@ test('model picker keeps search visible and restores the selected model in a lon
     const row = document.querySelector('.otv-model-option[data-selected]')?.getBoundingClientRect();
     return row && row.top >= list.top && row.bottom <= list.bottom + 1;
   });
+  const checkUnavailable = async (id: string) => {
+    const disabled = '[data-testid="' + id + '-option-opendesign:restricted"]';
+    await page.keyboard.type('restricted');
+    await page.waitForSelector(disabled + '[data-disabled]');
+    assert.match(await page.$eval(disabled, el => el.textContent!), /不可用|Unavailable/);
+    await page.click(disabled);
+    assert.ok(await page.$(popup));
+    assert.ok(await page.$('[data-testid="' + id + '"][data-value="opendesign:one"]'));
+    await page.click(popup + ' button');
+    await page.waitForSelector(search + ':focus');
+  };
   await open('home-model');
   await checkSelected();
+  await checkUnavailable('home-model');
   assert.equal(await page.$eval(popup, el => el.getBoundingClientRect().height), 360);
   await page.keyboard.type('mOdEL oNE');
   assert.equal(await page.$$eval(option, els => els.length), 1);
@@ -573,6 +586,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.click('.otv-agent-header .lucide-cpu');
   await page.setViewport({ width: 1080, height: 480 });
   await open('agent-model');
+  await checkUnavailable('agent-model');
   assert.ok(await page.$eval(popup, el => {
     const rect = el.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight && rect.height <= 360 && rect.right <= innerWidth;

@@ -413,6 +413,11 @@
   color: var(--otv-accent-text);
 }
 
+.otv-sc-pill--disabled {
+  background: var(--otv-inset);
+  color: var(--otv-text-3);
+}
+
 .otv-sc-dot {
   width: 6px;
   height: 6px;
@@ -655,6 +660,20 @@
 
 .otv-sc-model-row:hover {
   background: var(--otv-hover);
+}
+
+.otv-sc-model-row--disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.otv-sc-model-row--disabled:hover {
+  background: transparent;
+}
+
+.otv-sc-model-row--disabled .otv-sc-model-name,
+.otv-sc-model-row--disabled .otv-sc-model-meta {
+  color: var(--otv-text-3);
 }
 
 .otv-sc-model-main {

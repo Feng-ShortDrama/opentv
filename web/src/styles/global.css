@@ -687,7 +687,12 @@ select option {
   font-weight: 600;
 }
 
-.otv-model-option[data-highlighted] {
+.otv-model-option[data-disabled] {
+  color: var(--otv-text-3);
+  cursor: not-allowed;
+}
+
+.otv-model-option[data-highlighted]:not([data-disabled]) {
   background: var(--otv-hover);
 }
 

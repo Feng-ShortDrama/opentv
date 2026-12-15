@@ -89,8 +89,10 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
+  ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
+import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
 import { getCachedAccountUserId } from './providers/opendesign.ts';
 import {
@@ -274,6 +276,9 @@ export async function createServer(
   app.onError((err, c) => {
     if (err instanceof LinkError && err.billing) {
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
+    if (err instanceof ModelUnavailableError) {
+      return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
@@ -1587,13 +1592,16 @@ export async function createServer(
     const providerId = c.req.query('providerId') || undefined;
     const query = c.req.query('q') || undefined;
     const refresh = c.req.query('refresh') === 'true';
-    const models = await providers.listModels({
+    const { models, warnings } = await providers.listModelsWithWarnings({
       modality,
       providerId,
       query,
       refresh,
     });
-    return c.json({ models });
+    return c.json({
+      models,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
   });
 
   app.get('/api/account/status', async (c) => {
@@ -1762,6 +1770,43 @@ export async function createServer(
 
   app.patch('/api/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
+    if (body.defaultModels && typeof body.defaultModels === 'object') {
+      const prevDefaults = (await providers.getUserSettings()).defaultModels ?? {};
+      const modalities: ModelModality[] = ['text', 'image', 'video', 'audio'];
+      const changed: Array<{ modality: ModelModality; modelId: string }> = [];
+      for (const modality of modalities) {
+        const raw = body.defaultModels[modality];
+        if (typeof raw !== 'string') continue;
+        const modelId = raw.trim();
+        if (!modelId || modelId === prevDefaults[modality]) continue;
+        changed.push({ modality, modelId });
+      }
+      if (changed.length > 0) {
+        const catalog = await providers.listModels({});
+        for (const { modality, modelId } of changed) {
+          const sameModality = catalog.find((m) => m.id === modelId && m.modality === modality);
+          const otherModality = sameModality ? undefined : catalog.find((m) => m.id === modelId);
+          if (otherModality) {
+            return c.json(
+              {
+                error: `模型「${otherModality.displayName}」属于 ${otherModality.modality} 分类，不能设为默认 ${modality} 模型。`,
+              },
+              400,
+            );
+          }
+          if (sameModality && !isModelAvailable(sameModality)) {
+            return c.json(
+              {
+                error: sameModality.disabledReason
+                  ? `模型「${sameModality.displayName}」当前不可用（${sameModality.disabledReason}），无法设为默认。`
+                  : `模型「${sameModality.displayName}」当前不可用，无法设为默认。`,
+              },
+              400,
+            );
+          }
+        }
+      }
+    }
     const settings = await providers.updateUserSettings(body);
     if (body.telemetryEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));

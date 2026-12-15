@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { normalizeAgentId } from '../../shared/agent-selection.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -1069,10 +1070,12 @@ export class AgentRuntime {
 
     switch (name) {
       case 'list_models': {
-        const models = await this.providers.listModels({
-          modality: rawArgs.modality as any,
-          query: typeof rawArgs.query === 'string' ? rawArgs.query : undefined,
-        });
+        const models = (
+          await this.providers.listModels({
+            modality: rawArgs.modality as any,
+            query: typeof rawArgs.query === 'string' ? rawArgs.query : undefined,
+          })
+        ).filter(isModelAvailable);
         return models.slice(0, 30).map((m) => ({
           id: m.id,
           displayName: m.displayName,

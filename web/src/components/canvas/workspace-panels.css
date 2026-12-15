@@ -1795,6 +1795,14 @@
   background: var(--otv-hover);
 }
 
+.otv-mention-item--disabled,
+.otv-mention-item--disabled:hover {
+  opacity: 0.52;
+  color: var(--otv-text-3);
+  background: transparent;
+  cursor: not-allowed;
+}
+
 @keyframes spin {
   from {
     transform: rotate(0deg);
