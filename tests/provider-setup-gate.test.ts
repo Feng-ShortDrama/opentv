@@ -87,6 +87,10 @@ test('needsProviderSetupForNode allows local MiniMax H3 video runs without remot
     model: 'local-minimax-h3',
     providerId: 'local-minimax-h3',
   });
+  const modelOnlyNode = makeNode('h3', 'video', { model: 'local/minimax-h3-fl2va' });
+  assert.equal(needsProviderSetupForNode(modelOnlyNode, SIGNED_OUT, providersWithLocalH3, true), false);
+  assert.equal(needsProviderSetupForWorkflow([modelOnlyNode], undefined, SIGNED_OUT, providersWithLocalH3, true), false);
+  assert.equal(needsProviderSetupForNode(modelOnlyNode, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
   const cloudVideoNode = makeNode('vid-cloud', 'video', {
     model: 'minimax/h3-developer/image-to-video',
   });

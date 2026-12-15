@@ -33,6 +33,7 @@ function isCoveredByLocalVideoProvider(
   const providerId = (node.data.providerId ?? '').toLowerCase();
   return (
     providerId === 'local-minimax-h3' ||
+    modelId.startsWith('local/') ||
     modelId.startsWith('local-') ||
     modelId.startsWith('local-video:') ||
     modelId.includes('local-minimax-h3')
