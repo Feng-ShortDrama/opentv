@@ -1028,12 +1028,13 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
 
 describe('shared/prompt-mentions', () => {
   it('resolves hash asset filenames into LibTV-style numbered thumbnail chips and computes visible length', () => {
+    const imageName = '14c4eb66d754e9ee70c306e56ef3ff8.jpg';
     const refs: PromptMentionRef[] = [
       {
-        token: '14c4eb66d754e9ee70c306e56ef3ff8.jpg',
-        aliases: ['图片 1', 'Image 1', 'assets/14c4eb66d754e9ee70c306e56ef3ff8.jpg'],
+        token: imageName,
+        aliases: ['图片 1', 'Image 1', `assets/${imageName}`],
         displayLabel: formatSlotLabel('image', 1, true),
-        fullTitle: '图片 1 · 14c4eb66d754e9ee70c306e56ef3ff8.jpg',
+        fullTitle: `图片 1 · ${imageName}`,
         kind: 'image',
         thumbUrl: '/api/projects/p1/assets/14c4eb66.jpg',
         slotIndex: 1,
@@ -1046,7 +1047,7 @@ describe('shared/prompt-mentions', () => {
       },
     ];
 
-    const prompt = '让 @[14c4eb66d754e9ee70c306e56ef3ff8.jpg] 沿着 @[剧本分镜] 走进 @[99887766554433221100aabbccddeeff.png] 场景';
+    const prompt = `让 @[${imageName}] 沿着 @[剧本分镜] 走进 @[99887766554433221100aabbccddeeff.png] 场景`;
     const segs = parsePromptMentions(prompt, refs, true);
 
     assert.equal(segs.length, 7);
