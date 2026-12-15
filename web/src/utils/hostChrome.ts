@@ -1,7 +1,8 @@
 let latchedHostChrome: boolean | null = null;
 
 /**
- * Detects whether OpenTV was booted inside an external host split pane (e.g. DSH `?hostChrome=1`).
+ * Detects whether OpenTV was booted inside an external host split pane (e.g. DSH `?hostChrome=1`
+ * or inside a host iframe where the host already provides its own chat sidebar).
  * Latches in memory so client-side React Router transitions preserve host-chrome layout.
  */
 export function isHostChromeMode(): boolean {
@@ -13,8 +14,14 @@ export function isHostChromeMode(): boolean {
       latchedHostChrome = true;
       return true;
     }
+    if (window.self !== window.top) {
+      latchedHostChrome = true;
+      return true;
+    }
   } catch {
-    // ignore
+    // Cross-origin iframe access throws SecurityError -> still embedded in a host iframe
+    latchedHostChrome = true;
+    return true;
   }
   latchedHostChrome = false;
   return false;
