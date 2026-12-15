@@ -42,7 +42,7 @@ import {
   saveCustomAgent,
 } from './agents/discovery.ts';
 import { AgentRuntime, TurnInProgressError, readSwitchedAgentModel } from './agents/runtime.ts';
-import { emitEvent, eventBus } from './events.ts';
+import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
   inspectMcpHostStatuses,
@@ -393,7 +393,12 @@ export async function createServer(
     });
   });
 
+  // Electron keeps the renderer alive until its sidecar has stopped. End
+  // subscriptions ourselves so HTTP shutdown never waits for pagehide.
+  let eventsShutdown = new AbortController();
+
   api.get('/events', (c) => {
+    if (eventsShutdown.signal.aborted) return c.body(null, 204);
     const prefix = basePath(c);
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
@@ -443,18 +448,7 @@ export async function createServer(
           }
         }, 15_000);
 
-        c.req.raw.signal?.addEventListener(
-          'abort',
-          () => {
-            cleanup();
-            try {
-              controller.close();
-            } catch {
-              // Stream already closed
-            }
-          },
-          { once: true },
-        );
+        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
       cancel() {
         cleanup();
@@ -2278,9 +2272,17 @@ export async function createServer(
     const initial = await agentRuntime.getSession(projectId, sessionId);
     if (!initial) return c.json({ error: 'Session not found' }, 404);
 
+    if (eventsShutdown.signal.aborted) return c.body(null, 204);
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+    const cleanup = () => {
+      if (heartbeat) clearInterval(heartbeat);
+      heartbeat = null;
+      unsubscribe?.();
+      unsubscribe = null;
+    };
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -2299,14 +2301,12 @@ export async function createServer(
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
           } catch {
-            if (heartbeat) clearInterval(heartbeat);
+            cleanup();
           }
         }, 15_000);
+        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
-      cancel() {
-        if (heartbeat) clearInterval(heartbeat);
-        if (unsubscribe) unsubscribe();
-      },
+      cancel: cleanup,
     });
 
     return new Response(stream, {
@@ -2513,6 +2513,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      eventsShutdown: eventsShutdown.signal,
       store,
       executor,
       providers,
@@ -2649,6 +2650,7 @@ export async function createServer(
     portOverride?: number,
     hostOverride?: string,
   ): Promise<{ port: number; url: string }> => {
+    if (eventsShutdown.signal.aborted) eventsShutdown = new AbortController();
     const targetPort = portOverride ?? configuredPort;
     const targetHost = hostOverride ?? host;
     await new Promise<void>((resolve, reject) => {
@@ -2695,6 +2697,7 @@ export async function createServer(
   };
 
   const close = async (): Promise<void> => {
+    eventsShutdown.abort();
     await agentRuntime.close();
     cancelPendingLogin();
     watcher.closeAll();
