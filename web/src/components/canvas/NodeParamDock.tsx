@@ -38,6 +38,7 @@ import {
   computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
+  isLiteModelId,
   quoteModelGenerationCostUsd,
   validUpscaleSpec,
 } from '@shared/model-presets';
@@ -1156,13 +1157,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     const durationSec = node.data.durationSec;
     if (effectiveModel) {
       if (effectiveModel.providerKind === 'opendesign-account' && nodeModelCheck.catalogState !== 'ready') return;
-      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, charCount: promptLength });
+      if (modelId && isLiteModelId(modelId) && !isLiteModelId(effectiveModel.id)) return;
+      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, resolution: node.data.resolution, charCount: promptLength });
     }
     return modelId ? computeEstimatedCostUsd(modelId, { durationSec }) : undefined;
   }, [isRunBlocked, node, isAudioNode, models, effectiveModel, nodeModelCheck.catalogState, promptLength, modelId]);
+  const showPendingPrice = isAudioNode || ((node.type === 'image' || node.type === 'video') &&
+    (effectiveModel?.providerKind === 'opendesign-account' || isLiteModelId(modelId ?? '')));
   const costLabel = estimatedCost
     ? ` ~$${estimatedCost < 0.001 ? Number(estimatedCost.toPrecision(3)) : estimatedCost.toFixed(3)}`
-    : isAudioNode ? (isZh ? ' · 估价待定' : ' · TBD') : '';
+    : showPendingPrice ? (isZh ? ' · 估价待定' : ' · TBD') : '';
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   return (

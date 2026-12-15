@@ -2265,6 +2265,7 @@ export class ProviderService {
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
+          resolution: res.resolution,
           count: outputs.length,
         }),
         outputs,
@@ -2452,7 +2453,8 @@ export class ProviderService {
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
-          durationSec: req.duration ?? 5,
+          resolution: res.resolution,
+          durationSec: res.duration,
           count: outputs.length,
         }),
         outputs,
