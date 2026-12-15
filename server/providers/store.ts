@@ -436,10 +436,11 @@ function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
-function checkProviderSupport(provider: ProviderConfig, modality: ModelModality) {
+function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
   const unsupported = provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
-    : provider.kind === 'openai-compatible' && modality === 'video';
+    : provider.kind === 'openai-compatible' && modality === 'video'
+      && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
   if (unsupported) throw new Error(`Provider "${provider.id}" does not support ${modality} generation.`);
   if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
     throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
@@ -998,7 +999,10 @@ export class ProviderService {
     requireProvider = false,
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
-    const rawId = modelIdOrAlias?.trim() || '';
+    const compatibleVideo = fallbackModality === 'video' && explicitProviderId
+      ? providers.find(p => p.enabled && p.id === explicitProviderId && p.kind === 'openai-compatible')
+      : undefined;
+    const rawId = modelIdOrAlias?.trim() || compatibleVideo?.defaultVideoModel?.trim() || '';
     const resolvedId = rawId ? resolveModelAlias(rawId) : DEFAULT_MODEL_BY_MODALITY[fallbackModality];
 
     // local/ is an explicit route even without a separate GUI provider choice.
@@ -1043,7 +1047,10 @@ export class ProviderService {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
     if (requireProvider && pinned) {
-      checkProviderSupport(pinned, fallbackModality);
+      // Before catalog discovery, a pinned Ark model may still be a local alias.
+      const alias = compatibleVideo?.customModels?.find(m => m.modality === 'video'
+        && m.aliases?.some(a => a.toLowerCase() === rawId.toLowerCase()));
+      checkProviderSupport(pinned, fallbackModality, alias?.id ?? resolvedId);
       const prefixKind = resolvedId.startsWith('opendesign:') ? 'opendesign-account'
         : resolvedId.startsWith('fal:') ? 'fal'
         : resolvedId.startsWith('wavespeed:') ? 'wavespeed'
@@ -1604,7 +1611,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(
       req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
     );
-    checkProviderSupport(provider, 'video');
+    checkProviderSupport(provider, 'video', model.id);
     const referenceOnly = normalizeVideoMode(req.mode) === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
     const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
@@ -1612,9 +1619,7 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
-
-    if (provider.kind === 'openai-compatible' && provider.baseUrl && isArkVideoModel(provider.id, provider.baseUrl, model.id)) {
+    if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
       return {
@@ -1626,6 +1631,7 @@ export class ProviderService {
       };
     }
 
+    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasVideo({

@@ -120,6 +120,33 @@ test('Ark follows the first frame and preserves explicit text and reference rati
   assert.equal(calls.length, 15);
 });
 
+test('a locked Ark route resolves provider defaults and aliases without dispatching invalid inputs', async context => {
+  const { service, calls } = await setup(context, [
+    Response.json({ id: 'cgt-locked' }), Response.json(success), new Response(mp4),
+  ]);
+  const [video] = await service.listModels({ providerId });
+  await service.upsertProvider({ id: providerId, defaultVideoModel: model, customModels: [{ ...video, aliases: ['studio-video'] }] });
+  await service.upsertProvider({ id: 'other', baseUrl: 'https://example.org/v1' });
+  let dispatches = 0;
+  const guarded = {
+    providerId: 'other', requiredProviderId: providerId, prompt: 'roll', idempotencyKey: 'guarded-ark',
+    beforeDispatch: async () => { dispatches++; },
+  };
+  await assert.rejects(service.generateVideo({ ...guarded, model: image }), /does not support video/);
+  await assert.rejects(service.generateVideo({ ...guarded, model, requiredProviderId: 'other' }), /does not support video/);
+  await assert.rejects(service.generateVideo({ ...guarded, mode: 'image-to-video' }), /Check first frame/);
+  assert.equal(dispatches, 0);
+  await assert.rejects(service.generateVideo({
+    ...guarded, beforeDispatch: async () => { throw new Error('stale revision'); },
+  }), /stale revision/);
+  assert.equal(calls.length, 0);
+  const result = await service.generateVideo({ ...guarded, model: 'studio-video' });
+  assert.equal(result.modelId, model);
+  assert.equal(result.providerId, providerId);
+  assert.equal(dispatches, 1);
+  assert.deepEqual(calls.filter(call => call.method === 'POST').map(call => call.url), [tasks]);
+});
+
 for (const type of ['image', 'stage3d'] as const) {
   test(`legacy Seedance nodes with an empty ${type} first frame cannot submit a text task`, async context => {
     const { service, root, calls } = await setup(context);
