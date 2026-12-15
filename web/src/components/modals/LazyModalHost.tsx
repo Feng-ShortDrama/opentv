@@ -1,31 +1,39 @@
-import { lazy } from 'react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../../store/useAppStore';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-const SettingsModal = lazy(() =>
-  import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+const SettingsModal = lazyWithRetry(
+  () => import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+  { name: 'SettingsModal' },
 );
-const PricingModal = lazy(() =>
-  import('./PricingModal').then((m) => ({ default: m.PricingModal })),
+const PricingModal = lazyWithRetry(
+  () => import('./PricingModal').then((m) => ({ default: m.PricingModal })),
+  { name: 'PricingModal' },
 );
-const ExportModal = lazy(() =>
-  import('./ExportModal').then((m) => ({ default: m.ExportModal })),
+const ExportModal = lazyWithRetry(
+  () => import('./ExportModal').then((m) => ({ default: m.ExportModal })),
+  { name: 'ExportModal' },
 );
-const ShortcutsModal = lazy(() =>
-  import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+const ShortcutsModal = lazyWithRetry(
+  () => import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+  { name: 'ShortcutsModal' },
 );
-const HelpModal = lazy(() =>
-  import('./HelpModal').then((m) => ({ default: m.HelpModal })),
+const HelpModal = lazyWithRetry(
+  () => import('./HelpModal').then((m) => ({ default: m.HelpModal })),
+  { name: 'HelpModal' },
 );
-const LinkFolderModal = lazy(() =>
-  import('./LinkFolderModal').then((m) => ({ default: m.LinkFolderModal })),
+const LinkFolderModal = lazyWithRetry(
+  () => import('./LinkFolderModal').then((m) => ({ default: m.LinkFolderModal })),
+  { name: 'LinkFolderModal' },
 );
-const ScultaStudioModal = lazy(() =>
-  import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
+const ScultaStudioModal = lazyWithRetry(
+  () => import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
+  { name: 'ScultaStudioModal' },
 );
-const ProviderSetupModal = lazy(() =>
-  import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
+const ProviderSetupModal = lazyWithRetry(
+  () => import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
+  { name: 'ProviderSetupModal' },
 );
 
 export function LazyModalHost() {

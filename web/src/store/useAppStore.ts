@@ -2,7 +2,7 @@ import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { pollBrowserLogin } from './login-poll';
+import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
   computeAlignedPositions,
   findDownstreamNodeIds,
@@ -164,12 +164,23 @@ export interface ToastItem {
   message: ReactNode;
 }
 
+function parseLinkBilling(raw: unknown): LinkBilling | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const billing = raw as Partial<LinkBilling>;
+  if (billing.code !== 'insufficient_balance' && billing.code !== 'tier_limit_exceeded') return;
+  return {
+    code: billing.code,
+    ...(typeof billing.resetAt === 'string' && billing.resetAt ? { resetAt: billing.resetAt } : {}),
+    rechargeUrl: safeRechargeUrl(billing.rechargeUrl),
+  };
+}
+
 function linkBilling(error: unknown): LinkBilling | undefined {
   if (!(error instanceof ApiError)) return;
-  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
-  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
-  return billing;
+  return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
+
+const blockingAgentSessions = new Map<string, number>();
 
 function billingNotice(billing: LinkBilling, zh: boolean) {
   const tier = billing.code === 'tier_limit_exceeded';
@@ -394,6 +405,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
+let accountRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
@@ -608,7 +620,8 @@ export interface AppState {
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
-  refreshAccount: (refresh?: boolean) => Promise<void>;
+  refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
+  selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
@@ -755,6 +768,21 @@ export interface AppState {
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
 
+let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelCloudBalanceRefresh(): void {
+  if (cloudBalanceRefreshTimer) {
+    clearTimeout(cloudBalanceRefreshTimer);
+    cloudBalanceRefreshTimer = null;
+  }
+}
+function scheduleCloudBalanceRefresh(run: () => void): void {
+  cancelCloudBalanceRefresh();
+  cloudBalanceRefreshTimer = setTimeout(() => {
+    cloudBalanceRefreshTimer = null;
+    run();
+  }, 1_500);
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
   locale: readStoredLocale(),
@@ -857,6 +885,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           set({ projectsLoaded: true });
         });
 
+      const bootstrapAccountReq = ++accountRequest;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
         api.getAccountStatus(),
@@ -867,7 +896,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
+            accountStatus:
+              accountR.status === 'fulfilled' && bootstrapAccountReq === accountRequest
+                ? accountR.value
+                : state.accountStatus,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -2654,17 +2686,40 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshAccount: async (refresh) => {
+  refreshAccount: async (refresh, opts) => {
+    const reqId = ++accountRequest;
     try {
       const accountStatus = await api.getAccountStatus(refresh);
+      if (reqId !== accountRequest) return get().accountStatus;
       set((state) => ({
         accountStatus,
         sessionExpired: accountStatus.signedIn ? false : state.sessionExpired,
       }));
       syncTrackingIdentity(accountStatus);
-      await get().refreshModels({ refresh });
+      if (!opts?.skipModels) {
+        await get().refreshModels({ refresh });
+      }
+      return accountStatus;
     } catch {
-      // ignore
+      return null;
+    }
+  },
+
+  selectOpenDesignWorkspace: async (workspaceId) => {
+    cancelCloudBalanceRefresh();
+    const reqId = ++accountRequest;
+    try {
+      const accountStatus = await api.selectAccountWorkspace(workspaceId);
+      if (reqId !== accountRequest) return get().accountStatus;
+      set({ accountStatus });
+      syncTrackingIdentity(accountStatus);
+      await get().refreshModels({ refresh: true });
+      return accountStatus;
+    } catch (err) {
+      if (reqId === accountRequest) {
+        get().pushToast(err instanceof Error ? err.message : 'Failed to switch workspace', 'error');
+      }
+      return null;
     }
   },
 
@@ -2676,10 +2731,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     // An active browser login already refreshes on the same focus event.
     if (stopLoginPoll?.isActive()) return;
     const attempt = loginAttempt;
+    const reqId = ++accountRequest;
     const prev = get().accountStatus;
     try {
       const next = await api.getAccountStatus(true);
-      if (attempt !== loginAttempt) return;
+      if (attempt !== loginAttempt || reqId !== accountRequest) return;
       set((state) => ({
         accountStatus: next,
         sessionExpired: next.signedIn ? false : state.sessionExpired,
@@ -2711,41 +2767,51 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
+    const reqId = ++accountRequest;
     const accountStatus = await api.startAccountLogin({
       hookId,
       entryId,
       entryOccurredAt,
     });
-    if (attempt !== loginAttempt) return;
+    if (attempt !== loginAttempt || reqId !== accountRequest) return;
     set({ accountStatus, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
     } else if (!accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      stopLoginPoll = pollBrowserLogin(async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        const status = await api.getAccountStatus(true).catch(() => null);
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        if (!status?.signedIn) return Boolean(status?.error);
-        set({ accountStatus: status, sessionExpired: false });
-        syncTrackingIdentity(status);
-        await get().refreshModels({ refresh: true });
-        return true;
-      });
+      stopLoginPoll = pollBrowserLogin(() =>
+        checkBrowserLoginOnce({
+          attempt,
+          getLoginAttempt: () => loginAttempt,
+          nextAccountRequest: () => ++accountRequest,
+          getAccountRequest: () => accountRequest,
+          isSignedIn: () => Boolean(get().accountStatus?.signedIn),
+          fetchStatus: () => api.getAccountStatus(true),
+          onSignedIn: async (status) => {
+            set({ accountStatus: status, sessionExpired: false });
+            syncTrackingIdentity(status);
+            await get().refreshModels({ refresh: true });
+          },
+        }),
+      );
     }
   },
 
   logoutOpenDesign: async () => {
+    cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     ++loginAttempt;
+    const reqId = ++accountRequest;
     set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
+      if (reqId !== accountRequest) return;
       set((state) => ({
         accountStatus,
         modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
@@ -2753,7 +2819,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Logout failed', 'error');
+      if (reqId === accountRequest) {
+        get().pushToast(err instanceof Error ? err.message : 'Logout failed', 'error');
+      }
     }
   },
 
@@ -3057,7 +3125,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -3268,6 +3336,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
       undefined;
 
+    blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
     try {
       const res = await api.sendAgentMessage(projectId, sessionId, {
         ...payload,
@@ -3316,6 +3385,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...state.sessions, [projectId]: updated } };
       });
+    } finally {
+      const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
+      if (remaining <= 0) blockingAgentSessions.delete(sessionId);
+      else blockingAgentSessions.set(sessionId, remaining);
     }
   },
 
@@ -3439,6 +3512,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         jobs: [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 30),
       }));
       if (job.status === 'completed' || job.status === 'error') {
+        if (job.status === 'completed' && get().accountStatus?.signedIn) {
+          scheduleCloudBalanceRefresh(() => {
+            void get().refreshAccount(true, { skipModels: true });
+          });
+        }
         if (event.projectId && event.canvasId) {
           void api
             .getCanvas(event.projectId, event.canvasId)
@@ -3464,6 +3542,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
+      const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
@@ -3494,6 +3573,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
+
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
+      }
 
       if (event.type === 'agent:done') {
         void state.loadSessions(event.projectId);

@@ -2,10 +2,13 @@ import { useEffect, useRef } from 'react';
 
 function iconControl(target: EventTarget | null) {
   if (!(target instanceof Element)) return null;
-  const control = target.closest<HTMLElement>('button, a[href], [role="button"]');
+  const control = target.closest<HTMLElement>('button, a[href], [role="button"], [data-icon-tooltip]');
   if (!control || control.matches('[aria-expanded="true"], [role="switch"]')) return null;
-  if (control.matches('[data-odui-component="icon-button"], .otv-github-stars')) return control;
-  if (control.textContent?.trim() || !control.querySelector('svg')) return null;
+  if (control.matches('[data-odui-component="icon-button"], [data-odui-component="avatar"], .otv-github-stars')) return control;
+  if (!control.hasAttribute('data-icon-tooltip') && !control.querySelector('svg')) return null;
+  // Responsive labels can stay in the DOM while hidden. A visible count alone isn't a label.
+  const text = control.innerText?.trim();
+  if (text && text !== control.querySelector<HTMLElement>('[data-odui-component="badge"]')?.innerText.trim()) return null;
   return control;
 }
 
@@ -35,7 +38,7 @@ export function IconTooltips() {
     function show(control: HTMLElement, delay: number) {
       if (control === active) return;
       hide();
-      const label = control.title || control.getAttribute('aria-label');
+      const label = control.dataset.iconTooltip || control.title || control.getAttribute('aria-label');
       if (!label) return;
       active = control;
       nativeTitle = control.getAttribute('title');
