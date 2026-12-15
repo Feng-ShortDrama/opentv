@@ -28,6 +28,7 @@ import {
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
+import { requiresSpecializedModel } from '../../shared/account-models.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -1508,16 +1509,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
               : type === 'audio'
                 ? 'audio'
                 : 'image';
-        const model =
-          typeof args.model === 'string' && args.model
-            ? resolveModelAlias(args.model)
-            : DEFAULT_MODEL_BY_MODALITY[modality];
+        const mode = typeof args.mode === 'string' ? args.mode : undefined;
+        // Leave mode-only requests to the executor's dedicated defaults.
+        const model = typeof args.model === 'string' && args.model
+          ? resolveModelAlias(args.model)
+          : requiresSpecializedModel({ mode }) ? undefined : DEFAULT_MODEL_BY_MODALITY[modality];
 
         const routing = await loadGraphModels(this.providers);
-        const data = {
+        const data: Partial<CanvasNode['data']> = {
           label: String(args.title || `${type.toUpperCase()} 节点`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
-          ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+          mode,
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
           model,
           aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',

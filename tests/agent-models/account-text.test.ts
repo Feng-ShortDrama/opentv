@@ -751,7 +751,7 @@ test('native graph tools preserve specialized modes and still bind a matching pr
   await signIn();
   const session = await runtime.createSession(project.id);
   const model = 'minimax/h3-developer/image-to-video';
-  const modes = ['lipsync', 'lip-sync', 'upscale', 'extend', 'video-extend', 'video_extend'];
+  const modes = ['lipsync', 'lip-sync', 'lip_sync', 'upscale', 'video-upscale', 'video_upscale', 'extend', 'video-extend', 'video_extend'];
   const result = await runtime.executeNativeTool(session, 'batch_build_workflow', {
     nodes: [
       ...modes.map(mode => ({ type: 'video', model, mode })),
@@ -771,6 +771,48 @@ test('native graph tools preserve specialized modes and still bind a matching pr
   }) as { addedNode: { id: string; model: string }; blockedNodes: { nodeId: string }[] };
   assert.equal(single.addedNode.model, model);
   assert.equal(single.blockedNodes[0].nodeId, single.addedNode.id);
+});
+
+test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
+  const { runtime, project, store, providers, state, signIn, apiUrl } = await fixture(t);
+  state.media = [magi];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', enabled: false });
+  const session = await runtime.createSession(project.id);
+  type Report = { blockedNodes?: { nodeId: string; modality: string }[] };
+  const create = (type: string, options: Record<string, string> = {}) =>
+    runtime.executeNativeTool(session, 'create_canvas_node', { type, title: type, prompt: 'Scene', ...options }) as
+      Promise<Report & { nodeId: string; model?: string }>;
+  for (const type of ['text', 'script', 'director']) {
+    assert.equal((await create(type)).model, 'opendesign:one');
+  }
+  assert.equal((await create('video')).model, 'opendesign:magi-2');
+  const image = await create('image');
+  assert.equal(image.blockedNodes?.[0].nodeId, image.nodeId);
+  await assert.rejects(providers.resolveModel(image.model, 'image'), NoAccountModelError);
+  const lip = await create('video', { model: 'veed/lipsync' });
+  assert.equal(lip.model, 'veed/lipsync');
+  assert.equal(lip.blockedNodes?.[0].nodeId, lip.nodeId);
+  for (const mode of ['lip_sync', 'image-upscale', 'image_upscale']) {
+    const node = await create(mode === 'lip_sync' ? 'video' : 'image', { mode });
+    assert.equal(node.model, undefined);
+    assert.equal(node.blockedNodes?.[0].nodeId, node.nodeId);
+  }
+  await providers.upsertProvider({
+    id: 'byok', enabled: true, baseUrl: apiUrl + '/byok', apiKey: randomUUID(), defaultImageModel: 'gpt-image-1',
+  });
+  const compatible = await create('image');
+  assert.equal(compatible.blockedNodes, undefined);
+  assert.equal((await providers.resolveModel(compatible.model, 'image')).provider.id, 'byok');
+  const template = await runtime.executeNativeTool(session, 'instantiate_template', {
+    templateId: 'tpl-digital-human-lipsync',
+  }) as Report & { canvasId: string };
+  const { nodes } = await store.getCanvas(project.id, template.canvasId);
+  const sync = nodes.find(n => n.data.mode === 'lipsync');
+  assert.equal(sync?.data.model, 'veed/lipsync');
+  assert.ok(template.blockedNodes?.some(n => n.nodeId === sync?.id));
+  assert.ok(nodes.every(n => n.data.status === 'idle'));
+  assert.equal(state.chats + state.atlas, 0);
 });
 
 test('MCP graph creation binds account models, reports blocked nodes and never starts generation', async t => {

@@ -1,6 +1,7 @@
 import { compatibleMediaFallback } from './compatible-provider.ts';
 import { isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
+import { normalizeImageMode, normalizeVideoMode } from './node-validation.ts';
 import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
 
 export function missingAccountModelMessage(modality: ModelModality | 'specialized', zh: boolean): string {
@@ -33,16 +34,20 @@ export function matchAccountPreset(model: string, modality: ModelModality, candi
   return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates);
 }
 
-const specializedModes = new Set(['lipsync', 'lip-sync', 'upscale', 'extend', 'video-extend', 'video_extend']);
+function isSpecializedMode(mode: string): boolean {
+  const videoMode = normalizeVideoMode(mode);
+  return videoMode === 'lipsync' || videoMode === 'upscale' || videoMode === 'video-extend' ||
+    normalizeImageMode(mode) === 'upscale';
+}
 
 export function requiresSpecializedModel(data: Partial<CanvasNodeData>): boolean {
-  if (specializedModes.has(data.mode?.toLowerCase() ?? '')) return true;
+  if (data.mode && isSpecializedMode(data.mode)) return true;
   const preset = data.model && findCuratedModel(data.model);
   if (!preset) return false;
   // The image upscaler also advertises image-to-image as its input format.
   if (preset.categories.includes('IMAGE-UPSCALE')) return true;
   const modes = preset.supportedModes;
-  return Boolean(modes?.length && modes.every(mode => specializedModes.has(mode)));
+  return Boolean(modes?.length && modes.every(isSpecializedMode));
 }
 
 export function missingAccountRequirement(
