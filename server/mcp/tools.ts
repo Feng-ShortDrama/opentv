@@ -24,7 +24,7 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -211,7 +211,7 @@ const NODE_TYPE_ENUM = z.enum([
 ]);
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
-const RESOLUTION_ENUM = z.enum(['480p', '720p', '1080p', '2k', '4k']);
+const RESOLUTION_ENUM = z.enum(NODE_RESOLUTIONS);
 
 const EXPECTED_REVISION_SCHEMA = z
   .string()

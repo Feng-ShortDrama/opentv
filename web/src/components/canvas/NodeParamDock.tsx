@@ -38,6 +38,7 @@ import {
   getCostSavingsBadge,
 } from '@shared/model-presets';
 import {
+  connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -466,7 +467,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   useEffect(() => {
     if (node.type !== 'image' && node.type !== 'video') return;
-    if (node.type === 'video' && modelId && !effectiveModel) return;
+    if (!effectiveModel && (node.type === 'image' || modelId)) return;
     const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
     if (Object.keys(patch).length > 0) {
       updateNode(node.id, patch);
@@ -896,7 +897,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
     for (const n of canvas?.nodes ?? []) {
       if (!incomingNodeIds.has(n.id)) continue;
-      const out = n.data.outputAssets?.[0];
+      const out = node.type === 'image' && n.type === 'stage3d'
+        ? connectedImageAssets(n, node.type)?.[0] : n.data.outputAssets?.[0];
       if (!out) continue;
       const url = api.getAssetFileUrl(activeProjectId, out);
       const kind: PromptMentionKind =
@@ -1085,7 +1087,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       attachedAssetPaths: assetPathSet,
       promptMentionRefs: refs,
     };
-  }, [canvas?.nodes, incomingNodeIds, node.data.inputAssets, otherNodes, assets, activeProjectId, isZh]);
+  }, [canvas?.nodes, incomingNodeIds, node.type, node.data.inputAssets, otherNodes, assets, activeProjectId, isZh]);
 
   const linkableRefNodes = useMemo(
     () => otherNodes.filter((n) => !incomingNodeIds.has(n.id)),

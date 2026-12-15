@@ -2,6 +2,7 @@ import {
   accountModality,
   missingAccountRequirement,
 } from '../../../../shared/account-models.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback,
   isArkProvider,
@@ -325,6 +326,11 @@ export function evaluateNodeModelAvailability(
   }
 
   const channel = providers.find((item) => item.id === node.data.providerId);
+  if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible') {
+    const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
+    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data);
+    if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
+  }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
     return {
       ready: false,

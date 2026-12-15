@@ -53,6 +53,9 @@ export interface GeneratedMediaOutput {
 }
 
 export interface NodeModelValidationContext {
+  imagePaths?: string[];
+  missingImageInput?: boolean;
+  aspectRatio?: AspectRatio;
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   hasFirstFrame?: boolean;
@@ -180,7 +183,7 @@ export interface RunNodeOptions {
     prompt?: string;
     dialogueText?: string;
     aspectRatio?: AspectRatio;
-    resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
+    resolution?: CanvasNode['data']['resolution'];
     durationSec?: number;
     generateAudio?: boolean;
     mode?: string;
@@ -697,7 +700,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
-  ): Promise<{ promptSnippets: string[]; refImagePaths: string[] }> {
+  ): Promise<{ promptSnippets: string[]; refImagePaths: string[]; missingRef?: boolean }> {
     const lock = canvas.consistencyLock;
     if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
       return { promptSnippets: [], refImagePaths: [] };
@@ -705,6 +708,7 @@ export class WorkflowExecutor {
 
     const promptSnippets: string[] = [];
     const refImagePaths: string[] = [];
+    let missingRef = false;
     const seenPaths = new Set<string>();
 
     const pushAssetPath = async (relativePath?: string) => {
@@ -714,12 +718,13 @@ export class WorkflowExecutor {
           project.id,
           relativePath,
         );
+        if (!existsSync(abs)) missingRef = true;
         if (!seenPaths.has(abs)) {
           seenPaths.add(abs);
           refImagePaths.push(abs);
         }
       } catch {
-        // Ignore missing/invalid ref path
+        missingRef = true;
       }
     };
 
@@ -771,7 +776,7 @@ export class WorkflowExecutor {
       }
     }
 
-    return { promptSnippets, refImagePaths };
+    return { promptSnippets, refImagePaths, missingRef };
   }
 
   private async collectUpstreamInputs(
@@ -783,6 +788,7 @@ export class WorkflowExecutor {
     promptParts: string[];
     shots: ScriptShot[];
     directImagePaths: string[];
+    missingImageInput: boolean;
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
@@ -801,6 +807,7 @@ export class WorkflowExecutor {
       .map((edge) => ({ edge, source: byId.get(edge.source) }))
       .filter((entry): entry is { edge: CanvasEdge; source: CanvasNode } => Boolean(entry.source))
       .sort((a, b) => {
+        if (node.type === 'image') return canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source);
         const dy = a.source.position.y - b.source.position.y;
         if (Math.abs(dy) > 20) return dy;
         const dx = a.source.position.x - b.source.position.x;
@@ -811,6 +818,7 @@ export class WorkflowExecutor {
     const promptParts: string[] = [];
     const shots: ScriptShot[] = [];
     const imageEntries: Array<{ ref: AssetRef; targetHandle?: string }> = [];
+    let missingImageInput = false;
     const videoAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const seenTextNodeIds = new Set<string>();
@@ -845,6 +853,9 @@ export class WorkflowExecutor {
       }
       const imageAssets = connectedImageAssets(up, node.type, targetHandle);
       if (imageAssets) {
+        if (!willRunUpstream && node.type === 'image') {
+          if ((up.type === 'image' && !up.data.outputAssets?.length) || !imageAssets.some(ref => ref.kind === 'image')) missingImageInput = true;
+        }
         if (willRunUpstream) {
           plannedImageEntries.push({
             path: `__planned_image__:${up.id}`,
@@ -1045,25 +1056,20 @@ export class WorkflowExecutor {
       node,
       plannedUpstreamNodeIds,
     );
-    const mergedRefPaths = [...consistency.refImagePaths];
-    for (const img of handleRefImages) {
-      if (!mergedRefPaths.includes(img.path)) {
-        mergedRefPaths.push(img.path);
-      }
-    }
-    for (const img of allDirectImages) {
-      if (!mergedRefPaths.includes(img.path)) {
-        mergedRefPaths.push(img.path);
-      }
-    }
+    const directImagePaths = allDirectImages.map(img => img.path);
+    const mergedRefPaths = new Set(node.type === 'image'
+      ? [...directImagePaths, ...consistency.refImagePaths]
+      : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
 
     return {
       promptParts: [...promptParts, ...consistency.promptSnippets],
+      missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
+        (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
       shots,
-      directImagePaths: allDirectImages.map((img) => img.path),
+      directImagePaths,
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
-      referenceImagePaths: mergedRefPaths,
+      referenceImagePaths: [...mergedRefPaths],
       videoClipPaths,
       audioTracks,
     };
@@ -1072,6 +1078,7 @@ export class WorkflowExecutor {
   private buildModelValidationContext(
     node: CanvasNode,
     upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
+    project: ProjectMetadata,
     videoMode?: string,
     firstFramePath?: string,
     lastFramePath?: string,
@@ -1083,6 +1090,9 @@ export class WorkflowExecutor {
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
+        imagePaths,
+        missingImageInput: upstream.missingImageInput,
+        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
       };
     }
     if (node.type === 'video') {
@@ -1198,6 +1208,7 @@ export class WorkflowExecutor {
     const validationContext = this.buildModelValidationContext(
       effectiveNode,
       upstream,
+      project,
       videoMode,
       firstFramePath,
       lastFramePath,
@@ -1350,7 +1361,7 @@ export class WorkflowExecutor {
         );
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const aspectRatio = validationContext.aspectRatio;
         const imagePrompt =
           imageMode === 'image-to-image'
             ? combinedPrompt ||
@@ -2108,7 +2119,7 @@ export class WorkflowExecutor {
             validatedNodes.push(node);
             validationContexts.set(
               node.id,
-              this.buildModelValidationContext(node, upstream, videoMode, firstFramePath, lastFramePath),
+              this.buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath),
             );
           } catch (error) {
             if (error instanceof NodeValidationError) {

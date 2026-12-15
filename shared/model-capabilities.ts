@@ -13,6 +13,7 @@ import type {
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
 const DEFAULT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'];
 const DEFAULT_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'];
+export const NODE_RESOLUTIONS = ['480p', '720p', '1080p', '1k', '1.5k', '2k', '3k', '4k', '1K', '1.5K', '2K', '3K', '4K'] as const;
 const DEFAULT_ASPECT_RATIOS: AspectRatio[] = ['auto', '9:16', '16:9', '1:1'];
 const COMMON_ASPECT_ORDER = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '21:9', '9:21'];
 
@@ -221,6 +222,12 @@ export function reconcileNodeParamsForModel(
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
 
   const caps = model?.capabilities;
+  if (nodeType === 'image' && caps?.strictImageSize && (
+    (current.resolution && !caps.resolutions?.includes(current.resolution.toUpperCase())) ||
+    (current.aspectRatio && !caps.aspectRatios?.includes(current.aspectRatio))
+  )) {
+    return patch;
+  }
   const allowedRatios = getAllowedAspectRatios(nodeType, model, current.mode);
 
   let effectiveRatio: string | undefined = current.aspectRatio;

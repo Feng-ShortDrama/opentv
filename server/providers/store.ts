@@ -1,4 +1,5 @@
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -52,6 +53,7 @@ import {
   type ChatToolDefinition,
 } from './atlascloud.ts';
 import {
+  arkImageInput,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
@@ -181,6 +183,9 @@ export interface AudioGenerationRequest {
 }
 
 export interface ResolveModelContext {
+  imagePaths?: string[];
+  missingImageInput?: boolean;
+  aspectRatio?: AspectRatio;
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   hasFirstFrame?: boolean;
@@ -2244,11 +2249,12 @@ export class ProviderService {
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
       const imgs = await generateCompatibleImage({
+        ...req,
+        descriptor: model,
+        providerId: provider.id,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,
-        prompt: req.prompt,
-        signal: req.signal,
       });
       const outputs = await saveOutputIfRequested(imgs, req.saveToPath);
       return {
@@ -2666,6 +2672,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         return accountRouted;
       };
       const checked = new Set<string>();
+      const imageBindings = new Map<string, { model: ModelDescriptor; provider: ProviderConfig }>();
+      const imageProviders = providers.filter(provider => provider.kind === 'openai-compatible' && provider.enabled);
       for (const { id, type, data } of nodes) {
         const modality = modalityForNodeType(type);
         if (!modality) continue;
@@ -2678,6 +2686,23 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
+            (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
+              imageProviders.some(provider => provider.id === data.providerId))) {
+          const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
+          const binding = imageBindings.get(key) ?? await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          if (binding.provider.kind === 'openai-compatible') {
+            imageBindings.set(key, binding);
+            if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
+            const { error } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
+              { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, context.imagePaths?.length);
+            if (error) throw new ModelUnavailableError(binding.model.id, error);
+            for (const path of context.imagePaths ?? []) {
+              if (!path.startsWith('__planned_image__:')) await arkImageInput(path, true);
+            }
+          }
+          continue;
+        }
         if (rawModel.startsWith('opendesign:') || data.providerId === 'opendesign-account') {
           const key = JSON.stringify([modality, data.providerId ?? 'opendesign-account', rawModel, context]);
           if (!checked.has(key)) {

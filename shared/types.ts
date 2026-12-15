@@ -404,6 +404,7 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  strictImageSize?: boolean;
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;

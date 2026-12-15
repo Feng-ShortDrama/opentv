@@ -7,6 +7,7 @@ import {
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey } from '../../shared/compatible-provider.ts';
+import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import {
   canonicalizeAudioRequest,
   getSpeechVoices,
@@ -118,6 +119,10 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
             reason: missingArkKey(providers, type, media.model, media.providerId)
               ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
               : missingMediaModel(media.providerId, type, media.model) });
+        } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
+          const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
+          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
+          if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
         }
         continue;
       }

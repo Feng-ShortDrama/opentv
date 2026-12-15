@@ -35,7 +35,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -304,7 +304,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
-          resolution: { type: 'string', enum: ['480p', '720p', '1080p', '2k', '4k'] },
+          resolution: { type: 'string', enum: NODE_RESOLUTIONS },
         },
         required: ['type', 'title'],
       },
