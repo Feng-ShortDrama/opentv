@@ -1975,13 +1975,16 @@ export async function createServer(
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 
+  async function withSwitchedModel(agent: LocalAgentInfo): Promise<LocalAgentInfo> {
+    const model = await readSwitchedAgentModel(agent.id);
+    if (!model) return agent;
+    return { ...agent, models: [model], modelItems: [{ id: model, label: model, source: 'cli' }] };
+  }
+
   app.get('/api/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
-    return c.json({ agents: await Promise.all(agents.map(async agent => {
-      const model = await readSwitchedAgentModel(agent.id);
-      return model ? { ...agent, models: [model] } : agent;
-    })) });
+    return c.json({ agents: await Promise.all(agents.map(withSwitchedModel)) });
   });
 
   app.post('/api/agents/custom', async (c) => {
@@ -2008,7 +2011,7 @@ export async function createServer(
 
   app.post('/api/agents/:id/inspect', async (c) => {
     const agent = await inspectLocalAgent(c.req.param('id'));
-    return c.json({ agent });
+    return c.json({ agent: await withSwitchedModel(agent) });
   });
 
   app.get('/api/agent/tasks', async (c) => {

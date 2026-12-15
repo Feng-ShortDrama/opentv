@@ -2215,6 +2215,15 @@ describe('Release agent choices and one-shot CLI execution', () => {
     const dsh = buildLocalCliInvocation({ ...options, agentId: 'deepseek-harness' });
     assert.deepEqual(dsh.args.slice(0, -1), ['--profile', 'headless']);
     assert.ok(dsh.args.at(-1)?.endsWith(prompt));
+    for (const modelId of ['default', 'obsolete', 'deepseek-flash']) {
+      const { args } = buildLocalCliInvocation({
+        ...options, agentId: 'dsh', modelId, agentInfo: { models: ['default', 'deepseek-flash'] },
+        baseEnv: { OPENTV_DSH_PROFILE: 'local', OPENTV_DSH_PATCH: 'local.yml' },
+      });
+      assert.deepEqual(args.slice(0, -1), ['--profile', 'local', '--patch', 'local.yml']);
+      if (modelId === 'deepseek-flash') assert.match(args.at(-1)!, /model=deepseek-flash /);
+      else assert.doesNotMatch(args.at(-1)!, /model=/);
+    }
     const codex = buildLocalCliInvocation({ ...options, agentId: 'codex' });
     assert.deepEqual(codex.args.slice(-3), ['-m', 'vendor/model', '-']);
   });
@@ -2236,10 +2245,13 @@ if (args.includes('--patch')) {
   if (patch.id !== 'agent-default-model' || patch.config.model !== 'deepseek-flash') process.exit(2);
 }
 if (args.at(-1).includes('FAIL')) {
-  console.error('MISSING_CREDENTIAL invalid choice', ...args);
-  process.exit(1);
+  console.log('Error: another diagnostic');
+  process.stderr.write('MISSING_CREDENTIAL invalid choice ' + 'x'.repeat(9000) + args, () => process.exit(1));
+} else if (args.at(-1).endsWith('INDENT')) {
+  console.log('    indented   ');
+} else {
+  console.log(JSON.stringify(args));
 }
-console.log(JSON.stringify(args));
 `, { mode: 0o700 });
     }
     clearAgentDiscoveryCache();
@@ -2264,6 +2276,8 @@ console.log(JSON.stringify(args));
       assert.equal(result.agentId, agentId);
       const args = JSON.parse(result.messages.at(-1)!.content) as string[];
       assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
+      await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
       if (agentId === 'hermes') {
         assert.deepEqual(args.slice(0, -1), ['-z']);
         const followUp = await runtime.sendMessage(project.id, session.id, { content: 'Use option two' });
@@ -2273,8 +2287,8 @@ console.log(JSON.stringify(args));
         assert.ok(prompt.includes('**Assistant (hermes)**: ' + result.messages.at(-1)!.content.slice(0, 80)));
         assert.equal(prompt.split('Use option two').length, 2);
         assert.ok(prompt.endsWith('User request:\nUse option two'));
-        const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
-        await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
+        const indented = await runtime.sendMessage(project.id, session.id, { content: 'INDENT' });
+        assert.equal(indented.messages.at(-1)?.content, '    indented');
         const model = 'provider/switched';
         const file = path.join(dir, 'model.json');
         const plan = async () => [{ file, format: 'json' as const, edits: [{ path: ['model'], value: model }] }];
@@ -2287,6 +2301,7 @@ console.log(JSON.stringify(args));
         assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
         assert.equal(args.length, 5);
         assert.equal(existsSync(args[3]), false);
+        assert.match(args[4], /model=deepseek-flash /);
       }
       const beforeFailure = await runtime.getSession(project.id, session.id);
       await assert.rejects(runtime.sendMessage(project.id, session.id, { content: 'FAIL ' + content }),
@@ -2297,6 +2312,14 @@ console.log(JSON.stringify(args));
       assert.match(saved!.error!, agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
       const replies = saved!.messages.slice(beforeFailure!.messages.length).filter(m => m.role !== 'user');
       assert.doesNotMatch(JSON.stringify([saved!.error, replies]), /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
+
+      // Discovery still has a cached path when the CLI disappears before spawn.
+      await rm(path.join(dir, agentId));
+      const expected = agentId === 'hermes' ? /hermes setup/ : /本地 Agent 执行失败/;
+      await assert.rejects(runtime.sendMessage(project.id, session.id, { content }), expected);
+      const failed = await runtime.getSession(project.id, session.id);
+      assert.match(failed!.error!, expected);
+      assert.doesNotMatch(failed!.error!, /ENOENT|spawn|opentv-oneshot/);
     }
   });
 

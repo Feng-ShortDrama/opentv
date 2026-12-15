@@ -63,6 +63,7 @@ export const AgentPanel: React.FC = () => {
   const createSession = useAppStore((s) => s.createSession);
   const updateAgentSession = useAppStore((s) => s.updateAgentSession);
   const startAgentTurn = useAppStore((s) => s.startAgentTurn);
+  const pushToast = useAppStore((s) => s.pushToast);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const updateQueuedAgentMessage = useAppStore((s) => s.updateQueuedAgentMessage);
   const deleteQueuedAgentMessage = useAppStore((s) => s.deleteQueuedAgentMessage);
@@ -299,6 +300,10 @@ export const AgentPanel: React.FC = () => {
   ) => {
     const trimmed = textToSend.trim();
     if (!trimmed || !activeProjectId) return;
+    if (!currentModelId) {
+      pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
+      return;
+    }
     const sess = await ensureSession();
     if (!sess) return;
 
@@ -860,7 +865,7 @@ export const AgentPanel: React.FC = () => {
                   size="sm"
                   type="button"
                   className="otv-btn-primary otv-turn-action"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || !currentModelId}
                   onClick={() => void handleSendText(input)}
                 >
                   <Send size={12} />

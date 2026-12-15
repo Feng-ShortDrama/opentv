@@ -432,14 +432,18 @@ test('keyless signed-out pickers retain native text models and recover from a st
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.agent.favorites.v1',
+    JSON.stringify([{ agentId: 'codex', modelId: 'obsolete' }])));
   let catalog = 'startup';
+  const catalogRequests: string[] = [];
   const sent: string[] = [];
   await page.setRequestInterception(true);
   page.on('request', request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
     if (target.pathname === '/api/agents') {
-      const agents = [{ id: 'codex', label: 'Codex', installed: true, models: [catalog] }];
+      catalogRequests.push(target.search);
+      const agents = [{ id: 'codex', label: 'Codex', installed: true, models: catalog ? [catalog] : [] }];
       return request.respond({ contentType: 'application/json', body: JSON.stringify({ agents }) });
     }
     if (target.pathname.endsWith('/turn') && request.method() === 'POST') {
@@ -468,10 +472,38 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.waitForSelector(updated);
   assert.deepEqual(sent, ['quick']);
 
+  assert.equal(catalogRequests.at(-1), '');
+  const [project] = await store.listProjects();
+  const [session] = await studio.agentRuntime.listSessions(project.id);
+  const snapshot = (state: 'running' | 'failed') => eventBus.emit({
+    type: 'agent:session', projectId: project.id, payload: { session: { ...session, agentId: 'codex', state } },
+  });
+  const before = catalogRequests.length;
+  catalog = 'recovered';
+  snapshot('running');
+  snapshot('failed');
+  snapshot('failed');
+  await page.waitForSelector('.otv-picker-trigger[title="Codex · recovered"]');
+
+  catalog = '';
+  snapshot('running');
+  snapshot('failed');
+  const empty = '.otv-picker-trigger[data-value=""]';
+  await page.waitForSelector(empty);
+  assert.deepEqual(catalogRequests.slice(before), ['', '']);
+  assert.match(await page.$eval(empty, el => el.textContent!), /暂无可用模型|No models available/);
+  const input = '.otv-agent-composer textarea';
+  await page.type(input, 'draft');
+  await page.keyboard.press('Enter');
+  assert.ok(await page.$('.otv-turn-action:disabled'));
+  assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
+
   catalog = 'newer';
-  await page.click(updated);
+  await page.click(empty);
   await page.waitForSelector('.otv-picker-trigger[title="Codex · newer"]');
   await page.waitForSelector('[data-model="newer"]', { visible: true });
+  assert.deepEqual(sent, ['quick']);
+  assert.doesNotMatch(await page.$eval('.otv-picker-col-agents', el => el.textContent!), /收藏常用|Favorites/);
   await page.click('[data-agent="opentv-native"]');
   await page.click(`[data-model="${native}"]`);
   await page.waitForSelector(`.otv-picker-trigger[data-value="${native}"]:enabled`);
@@ -594,6 +626,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.keyboard.type('restricted');
   const disabled = '[data-model="opendesign:restricted"]:disabled';
   await page.waitForSelector(disabled);
+  assert.ok(await page.$(disabled + ' + .otv-picker-star-btn:disabled'));
   assert.match(await page.$eval(disabled, el => el.textContent!), /不可用|Unavailable/);
   await page.click(disabled);
   assert.ok(await page.$(panel));

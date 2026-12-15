@@ -819,11 +819,12 @@ export function buildLocalCliInvocation(options: {
     const dshModel =
       requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
         ? requestedModel
-        : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+        : undefined;
     return {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
+        env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -2450,7 +2451,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
       if (switchedModel) {
         session.modelId = switchedModel;
-      } else if (canonicalAgentId === 'hermes' && effectiveNonDefaultModel && agentInfo?.models.length &&
+      } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
       }
@@ -2480,15 +2481,23 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const msgId = randomUUID();
         let fullText = '';
         await new Promise<void>((resolve, reject) => {
-          const child = spawn(bin, args, {
-            cwd: projectDir,
-            env,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-          });
+          const failure = (diagnostic: string) => new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          let child;
+          try {
+            child = spawn(bin, args, {
+              cwd: projectDir,
+              env,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+          } catch (error) {
+            reject(failure(error instanceof Error ? error.message : ''));
+            return;
+          }
           let buf = '';
           let stderr = '';
           let lastErr = '';
+          let missingCredential = false;
           let settled = false;
           const onAbort = () => {
             try {
@@ -2514,6 +2523,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
               void callbacks.onMessageDelta(msgId, parsed.text);
             } else if (parsed.kind === 'error' && parsed.text) {
               lastErr = parsed.text;
+              missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(lastErr);
             }
           };
           child.stdout.setEncoding('utf8');
@@ -2525,13 +2535,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           });
           child.stderr.setEncoding('utf8');
           child.stderr.on('data', (chunk: string) => {
-            stderr = (stderr + chunk).slice(-8000);
+            const diagnostic = stderr + chunk;
+            missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic);
+            stderr = diagnostic.slice(-8000);
           });
           child.once('error', (err) => {
             abortSignal.removeEventListener('abort', onAbort);
             if (!settled) {
               settled = true;
-              reject(err);
+              reject(failure(err.message));
             }
           });
           child.once('close', (code) => {
@@ -2540,11 +2552,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             if (settled) return;
             settled = true;
             if (code !== 0 || (lastErr && !fullText.trim())) {
-              reject(new Error(cliFailureSummary(canonicalAgentId, lastErr || stderr)));
+              reject(failure(missingCredential ? 'MISSING_CREDENTIAL' : `${lastErr}\n${stderr}`));
               return;
             }
             void Promise.resolve(
-              fullText.trim() ? callbacks.onMessageComplete(msgId, fullText.trim(), 'final_answer') : undefined,
+              fullText.trim() ? callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
             ).then(() => resolve(), reject);
           });
         });

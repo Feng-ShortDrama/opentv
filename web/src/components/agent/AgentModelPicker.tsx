@@ -290,7 +290,13 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   };
 
   const activeModelObj = getAgentModelItems(activeAgent).find((m) => m.id === modelId);
-  const triggerModelLabel = activeModelObj?.label || modelId || (isZh ? '默认' : 'Default');
+  const triggerModelLabel = activeModelObj?.label || modelId || (isZh ? '暂无可用模型' : 'No models available');
+  const visibleFavorites = favorites.flatMap(fav => {
+    const ag = allAgents.find(a => a.id === fav.agentId);
+    if (!ag?.installed || (ag.id === 'opentv-native' && unavailable.has(fav.modelId))) return [];
+    const item = getAgentModelItems(ag).find(m => m.id === fav.modelId);
+    return item ? [{ fav, ag, item }] : [];
+  });
 
   return (
     <div ref={rootRef} className={`otv-picker-root ${compact ? 'is-compact' : ''}`}>
@@ -322,17 +328,13 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
           <div ref={popoverRef} className={`otv-picker-popover align-${align}`} style={popoverStyle}>
           {/* Column 1: Favorites + Agents */}
           <div className="otv-picker-col otv-picker-col-agents">
-            {favorites.length > 0 && (
+            {visibleFavorites.length > 0 && (
               <div className="otv-picker-section">
                 <div className="otv-picker-section-label">
                   <Star size={11} />
                   <span>{isZh ? '收藏常用' : 'Favorites'}</span>
                 </div>
-                {favorites.map((fav) => {
-                  const ag = allAgents.find((a) => a.id === fav.agentId);
-                  if (!ag) return null;
-                  const item = getAgentModelItems(ag).find((m) => m.id === fav.modelId);
-                  if (!item || !ag.installed || (ag.id === 'opentv-native' && unavailable.has(item.id))) return null;
+                {visibleFavorites.map(({ fav, ag, item }) => {
                   const isActive = agentId === fav.agentId && modelId === fav.modelId;
                   return (
                     <Button variant="plain"
@@ -345,7 +347,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       }}
                     >
                       <span className="otv-truncate">
-                        {ag.label} · {item?.label || fav.modelId}
+                        {ag.label} · {item.label || fav.modelId}
                       </span>
                       {isActive && <Check size={12} />}
                     </Button>
@@ -444,20 +446,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
             <div className="otv-picker-scroll otv-picker-models-list">
               {modelItems.length === 0 ? (
                 <div className="otv-picker-empty">
-                  {isZh ? '没有匹配的模型，可使用默认配置' : 'No matching models'}
-                  {browsingAgent.installed && browsingAgent.id !== 'opentv-native' && !search && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      type="button"
-                      onClick={() => {
-                        saveSelection(browsingAgent.id, 'default');
-                        setOpen(false);
-                      }}
-                    >
-                      {isZh ? '使用默认模型' : 'Use Default'}
-                    </Button>
-                  )}
+                  {search
+                    ? (isZh ? '没有匹配的模型' : 'No matching models')
+                    : (isZh ? '暂无可用模型' : 'No models available')}
                 </div>
               ) : (
                 modelItems.map((item) => {
@@ -490,6 +481,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                       </Button>
                       <Button variant="plain"
                         type="button"
+                        disabled={!browsingAgent.installed || restricted}
                         className={`otv-picker-star-btn ${isFav ? 'is-fav' : ''}`}
                         onClick={(e) => toggleFavorite(e, browsingAgent.id, item.id)}
                         title={isZh ? '收藏' : 'Favorite'}
