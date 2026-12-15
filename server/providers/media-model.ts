@@ -10,9 +10,9 @@ export interface MediaRequest {
 }
 
 export function mediaRequest(providers: ProviderConfig[], modality: string, model?: string, providerId?: string): MediaRequest | undefined {
-  if (typeof model !== 'string' || !model.trim()) return;
-  const raw = model.trim();
   const compatible = (id: string) => isArkProvider(id, '') || providers.some(p => p.kind === 'openai-compatible' && p.id === id);
+  const raw = typeof model === 'string' ? model.trim() : '';
+  if (!raw && !(modality === 'audio' && providerId && compatible(providerId))) return;
   const slash = raw.indexOf('/');
   const first = slash > 0 ? raw.slice(0, slash) : '';
   const prefix = first && compatible(first) ? first : undefined;
@@ -46,5 +46,6 @@ export function matchMedia(models: ModelDescriptor[], modality: string, request:
 
 export function missingMediaModel(providerId: string | undefined, modality: string, model: string) {
   const provider = providerId ? `Provider "${providerId}"` : 'The current catalog';
+  if (modality === 'audio') return `${provider} has no available TTS model${model ? ` for "${model}"` : ''}. 当前渠道无法合成此配音，请选择支持 TTS 的可用模型。`;
   return `${provider} does not support ${modality} model "${model}". 请在对应渠道中选择可用模型。`;
 }

@@ -1,6 +1,6 @@
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
-import { compatibleMediaFallback, isArkVideoModel } from '@shared/compatible-provider';
+import { compatibleMediaFallback, isArkProvider, isArkVideoModel } from '@shared/compatible-provider';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -493,6 +493,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const missingModality = useMissingAccountModel()(node);
   const nodeModelCheck = useMemo(() => {
+    const channel = providers.find(item => item.id === node.data.providerId);
+    if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
+      return { ready: false as const, reason: isZh
+        ? '火山方舟当前没有可用的语音合成（TTS）模型。台词已保留，请选择支持配音的渠道和模型。'
+        : 'Volcengine Ark has no compatible TTS model. Your dialogue is saved. Select a speech provider and model.' };
+    }
     if (missingModality) {
       return { ready: false as const, reason: missingAccountModelMessage(missingModality, isZh) };
     }

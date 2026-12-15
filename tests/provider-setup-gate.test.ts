@@ -253,6 +253,18 @@ test('OPEND-7131: text-only openai-compatible BYOK blocks video nodes and media-
   assert.equal(needsProviderSetupForWorkflow([modelLessVideoNode], undefined, SIGNED_OUT, arkReady, true, arkCatalog), false);
   assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkKeyless, true, arkCatalog), true);
   assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, textByokOnly, true), true);
+  const bare = makeNode('bare', 'video', { model: seedanceVideoNode.data.model });
+  const accountModel: ModelDescriptor = { ...arkCatalog[0], id: `opendesign:${bare.data.model}`,
+    providerId: 'opendesign-account', providerKind: 'opendesign-account' };
+  const hybrid = UNCONFIGURED_PROVIDERS.map(provider => ({ ...provider, hasApiKey: provider.kind === 'atlascloud' }));
+  assert.equal(needsProviderSetupForWorkflow([bare], undefined, SIGNED_IN, hybrid, true, [accountModel]), true);
+  assert.equal(needsProviderSetupForNode(bare, SIGNED_IN, UNCONFIGURED_PROVIDERS, true, [accountModel]), false);
+  for (const node of [makeNode('ark', 'video', { model: seedanceVideoNode.data.model }),
+    makeNode('image', 'image', { model: 'doubao-seedream-5-0-flash-260915' })]) {
+    assertGate(node, textByokOnly, true);
+    assertGate(node, [...textByokOnly, ...falOnly], true);
+    assertGate(node, arkReady, false);
+  }
 });
 
 test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {

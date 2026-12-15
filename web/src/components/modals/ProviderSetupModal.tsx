@@ -22,11 +22,13 @@ export type ProviderSetupPendingAction =
       overrides?: Record<string, unknown>;
       nodeType?: NodeType;
       nodeTitle?: string;
+      providerName?: string;
       forceSetup?: boolean;
     }
   | {
       kind: 'run-workflow';
       nodeIds?: string[];
+      providerName?: string;
       forceSetup?: boolean;
     }
   | {
@@ -102,7 +104,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     openDesignReady &&
     (!wasSignedInOnOpen ||
       (signInInitiated && !signingIn && accountStatus?.checkedAt !== initialCheckedAt));
-  const isSignedIn = (!forceSetup || reauthenticated) && openDesignReady;
+  const providerName = pendingAction && 'providerName' in pendingAction ? pendingAction.providerName : undefined;
+  const ark = providerName === 'Volcengine Ark';
+  const isSignedIn = !ark && (!forceSetup || reauthenticated) && openDesignReady;
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
@@ -303,9 +307,14 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
             <h2 id="provider-setup-title" className="otv-modal-title otv-setup-title">
-              {modalTitle}
+              {providerName && !isSignedIn
+                ? isZh ? `请配置${ark ? '火山方舟（Volcengine Ark）' : providerName} API Key` : `Set up your ${providerName} API key`
+                : modalTitle}
             </h2>
-            <p className="otv-setup-subtitle">{modalSubtitle}</p>
+            <p className="otv-setup-subtitle">{providerName && !isSignedIn
+              ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
+                : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
+              : modalSubtitle}</p>
           </div>
           <IconButton
             type="button"
@@ -366,7 +375,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           ) : (
             <>
               {/* Primary Path: OpenDesign Account (flat on modal surface, no nested box) */}
-              <div
+              {!ark && <div
                 className="otv-setup-primary"
                 data-testid="provider-setup-opendesign-card"
               >
@@ -414,12 +423,12 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     </div>
                   )}
                 </div>
-              </div>
+              </div>}
 
               {/* Secondary Paths */}
-              <div className="otv-setup-divider" role="separator">
+              {!ark && <div className="otv-setup-divider" role="separator">
                 <span>{isZh ? '或其他方法' : 'Or use another option'}</span>
-              </div>
+              </div>}
 
               <div className="otv-setup-alt-list">
                 <div className="otv-setup-alt-row" data-testid="provider-setup-byok-card">
@@ -447,7 +456,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   </Button>
                 </div>
 
-                {showLocalH3Shortcut && (
+                {!ark && showLocalH3Shortcut && (
                   <div className="otv-setup-alt-row">
                     <div className="otv-setup-alt-info">
                       <span className="otv-setup-alt-title">
