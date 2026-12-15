@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readErrorBody } from './error-body.ts';
-import { isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
@@ -97,6 +97,26 @@ function arkVideoFeatures(model: string, custom?: ModelDescriptor) {
   };
 }
 
+const standardVoices = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
+const miniVoices = [...standardVoices, 'ballad', 'verse', 'marin', 'cedar'];
+const nonSpeech = /whisper|transcrib|transcription|recognition|(?:^|[-_/])(?:asr|stt|realtime)(?:[-_/]|$)|seed-audio|gpt-(?:4o-)?audio/i;
+
+function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Partial<ModelDescriptor> {
+  const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
+    : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
+  const declared = custom?.categories.includes('TEXT-TO-SPEECH') || custom?.supportedModes?.includes('text-to-speech');
+  if (ark || nonSpeech.test(id) || (!voices && !declared)) {
+    const reason = 'No compatible TTS endpoint. 此模型不支持当前渠道的语音合成（TTS），请选择可用模型。';
+    return { available: false, categories: [], supportedModes: [], disabledReason: reason, unavailableReason: reason };
+  }
+  return {
+    categories: ['TEXT-TO-SPEECH'], supportedModes: ['text-to-speech'],
+    ...(voices && !custom?.capabilities?.voices?.length && !custom?.capabilities?.defaultVoice && {
+      capabilities: { ...custom?.capabilities, voices: [...voices], defaultVoice: 'alloy' },
+    }),
+  };
+}
+
 export async function listCompatibleModels(opts: {
   providerId: string;
   baseUrl: string;
@@ -106,9 +126,11 @@ export async function listCompatibleModels(opts: {
   onCatalogFailure?: () => void;
 }): Promise<ModelDescriptor[]> {
   const results = new Map<string, ModelDescriptor>();
+  const ark = isArkProvider(opts.providerId, opts.baseUrl);
   for (const custom of opts.customModels ?? []) {
     results.set(custom.id, {
       ...custom,
+      ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
       ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
         arkVideoFeatures(custom.id, custom)),
       providerId: opts.providerId,
@@ -125,7 +147,7 @@ export async function listCompatibleModels(opts: {
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
       const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
-      const modality = video ? 'video' : /tts|speech|whisper|audio/.test(lower)
+      const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
           ? 'image'
@@ -138,7 +160,8 @@ export async function listCompatibleModels(opts: {
         providerKind: 'openai-compatible',
         modality,
         categories: video?.supportedModes.map(mode => mode.toUpperCase()) ??
-          [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+          [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+        ...(modality === 'audio' && speechFeatures(id, ark)),
         ...video,
         costTier: 'standard',
       });
@@ -480,20 +503,24 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
 export async function generateCompatibleSpeech(opts: {
   baseUrl: string;
   apiKey?: string;
-  model: string;
+  model: ModelDescriptor;
   input: string;
   voice?: string;
   responseFormat?: string;
   signal?: AbortSignal;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
-  const voice = opts.voice?.trim() || 'alloy';
+  const { model } = opts;
+  if (isArkProvider(model.providerId, baseUrl) || model.available === false || !model.categories.includes('TEXT-TO-SPEECH')) {
+    throw new Error(`Provider "${model.providerId}" does not support compatible TTS for "${model.id}".`);
+  }
+  const voice = opts.voice?.trim();
   const format = opts.responseFormat?.trim() || 'mp3';
   const res = await fetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
-      model: opts.model,
+      model: model.id,
       input: opts.input,
       voice,
       response_format: format,

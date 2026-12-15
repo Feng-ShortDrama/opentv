@@ -6,6 +6,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
+import { isArkProvider, missingArkKey } from '../../shared/compatible-provider.ts';
 import {
   canonicalizeAudioRequest,
   getSpeechVoices,
@@ -65,6 +66,19 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
+    if (type === 'audio' && data.providerId) {
+      const provider = providers.find(item => item.id === data.providerId);
+      if (provider?.kind === 'openai-compatible' || isArkProvider(data.providerId, '')) {
+        const request = mediaRequest(providers, type, data.model, data.providerId);
+        const entry = request && select(type, request).entry;
+        if (isModelAvailable(entry) && entry) {
+          if (getSpeechVoices(entry).length) Object.assign(data, reconcileNodeParamsForModel(type, data, entry));
+        } else if (isArkProvider(data.providerId, provider?.baseUrl ?? '') || entry?.available === false) {
+          data.model = data.voiceId = data.speakerVoice = undefined;
+        }
+        return;
+      }
+    }
     if (!account) return;
     const modality = accountModality(type, data);
     if (!modality) return;
@@ -92,7 +106,9 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
         const media = select(type, request);
         if (!isModelAvailable(media.entry)) {
           blockedNodes.push({ nodeId: id, label: data.label, modality: type as ModelModality,
-            reason: missingMediaModel(media.providerId, type, media.model) });
+            reason: missingArkKey(providers, type, media.model, media.providerId)
+              ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
+              : missingMediaModel(media.providerId, type, media.model) });
         }
         continue;
       }

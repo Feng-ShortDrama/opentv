@@ -53,6 +53,7 @@ export interface GeneratedMediaOutput {
 }
 
 export interface ProviderGatewayLike extends AudioModelSource {
+  validateMediaBindings?(nodes: CanvasNode[]): Promise<void>;
   resolveNodeModelBinding?(input: {
     nodeType: CanvasNode['type'];
     model?: string;
@@ -2045,6 +2046,7 @@ export class WorkflowExecutor {
         }
         for (const node of batch) planned.add(node.id);
       }
+      await this.providers.validateMediaBindings?.(levels.flat());
     }
 
     if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');

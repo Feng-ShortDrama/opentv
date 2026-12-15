@@ -96,6 +96,7 @@ import { classifyNodeError } from '../utils/monetization';
 import {
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
+  setupProvider,
 } from '../utils/providerReadiness';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
@@ -2764,6 +2765,7 @@ function createAppStore(
             kind: 'run-node',
             nodeId,
             overrides,
+            providerName: setupProvider(requestedNode, providers),
             nodeType: targetNode?.type,
             nodeTitle:
               typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
@@ -2816,7 +2818,7 @@ function createAppStore(
       }
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: string; modality?: ModelDescriptor['modality'] })
+          ? (err.body as { code?: string; modality?: ModelDescriptor['modality']; providerId?: string })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
@@ -2851,6 +2853,7 @@ function createAppStore(
               kind: 'run-node',
               nodeId,
               overrides,
+              providerName: detail.providerId === 'volcengine-ark' ? 'Volcengine Ark' : setupProvider(requestedNode, providers),
               nodeType: targetNode?.type,
               nodeTitle:
                 typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
@@ -2882,7 +2885,9 @@ function createAppStore(
       return;
     }
     const activeNodes = activeCanvas?.nodes ?? [];
-    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models)) {
+    let providerName: string | undefined;
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models,
+      node => { providerName = setupProvider(node, providers); })) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({
         modal: {
@@ -2890,6 +2895,7 @@ function createAppStore(
           pendingAction: {
             kind: 'run-workflow',
             nodeIds,
+            providerName,
           },
         },
       });
@@ -2912,11 +2918,11 @@ function createAppStore(
       if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : 'Workflow failed';
       if (err instanceof ApiError && err.status === 409) void get().refreshAccount(true);
-      const errCode =
+      const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: unknown }).code
+          ? (err.body as { code?: unknown; providerId?: string })
           : undefined;
-      if (errCode === 'missing_provider_credentials') {
+      if (detail?.code === 'missing_provider_credentials') {
         trackUiClick('overlay', 'open_modal', {
           modal_kind: 'provider-setup',
           trigger: 'run_workflow',
@@ -2927,6 +2933,7 @@ function createAppStore(
             pendingAction: {
               kind: 'run-workflow',
               nodeIds,
+              providerName: detail.providerId === 'volcengine-ark' ? 'Volcengine Ark' : undefined,
               forceSetup: true,
             },
           },

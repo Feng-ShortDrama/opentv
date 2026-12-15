@@ -11,7 +11,7 @@ import { AgentTurnError } from '../agents/turn-error.ts';
 import { SessionCanvasMismatchError, SessionProviderMismatchError, TurnInProgressError } from '../agents/runtime.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
-import { MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
+import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
@@ -36,7 +36,8 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
   }
   if (error instanceof MissingProviderCredentialsError) {
-    return { status: 400, code: 'missing_provider_credentials' };
+    return { status: 400, code: 'missing_provider_credentials',
+      ...(error instanceof MissingArkCredentialsError && { providerId: 'volcengine-ark' }) };
   }
   if (error instanceof ModelUnavailableError) {
     return { status: 400, code: 'model_unavailable', modelId: error.modelId };

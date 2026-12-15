@@ -1,4 +1,4 @@
-import { compatibleMediaFallback, isArkVideoModel, KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -28,6 +28,7 @@ import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type {
   AccountStatus,
   AspectRatio,
+  CanvasNode,
   CanvasNodeData,
   ModelCatalogWarning,
   ModelDescriptor,
@@ -229,6 +230,12 @@ export interface MediaGenerationResult {
 
 export { MissingProviderCredentialsError };
 
+export class MissingArkCredentialsError extends MissingProviderCredentialsError {
+  constructor(message = 'Volcengine Ark API key is missing. 请在模型供应商设置中启用火山方舟并配置 API Key。') {
+    super(message);
+  }
+}
+
 const MODALITY_ZH: Record<ModelModality, string> = {
   text: '文本',
   image: '图片',
@@ -240,7 +247,7 @@ export function providerNeedsApiKey(provider: ProviderConfig): boolean {
   if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
     return !provider.apiKey?.trim();
   }
-  if (provider.kind === 'openai-compatible' && KEY_REQUIRED_PRESETS.has(provider.id)) {
+  if (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl)) {
     return !provider.apiKey?.trim();
   }
   return false;
@@ -1166,8 +1173,12 @@ export class ProviderService {
     const account = requests.some(useAccount) ? accountModels ?? await this.collectModels(
       all.filter(p => p.enabled && p.kind === 'opendesign-account'), {},
     ) : [];
-    return (type: string, request: MediaRequest) =>
-      matchMedia(models, type, request, incomplete && channels.length > 1, useAccount(request) ? account : []);
+    const ark = channels.filter(channel => isArkProvider(channel.id, channel.baseUrl ?? ''));
+    return (type: string, request: MediaRequest) => {
+      const knownArk = ark.length === 1 && isArkMediaModel(type, request.model) &&
+        models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model);
+      return matchMedia(models, type, request, incomplete && channels.length > 1 && !knownArk, useAccount(request) ? account : []);
+    };
   }
 
   async resolveModel(
@@ -1181,6 +1192,7 @@ export class ProviderService {
     const enabled = providers.filter((p) => p.enabled);
 
     if (!enabled.length) {
+      if (missingArkKey(providers, fallbackModality, modelIdOrAlias?.trim() ?? '', explicitProviderId)) throw new MissingArkCredentialsError();
       throw new MissingProviderCredentialsError('No provider is enabled. Enable a provider in Settings.');
     }
 
@@ -1198,21 +1210,30 @@ export class ProviderService {
 
     let pinned = pickProvider(explicitProviderId);
     let rawId = modelIdOrAlias?.trim() || '';
-    if (!rawId && fallbackModality !== 'text' && pinned?.kind === 'openai-compatible') {
-      const defaults = { image: pinned.defaultImageModel, video: pinned.defaultVideoModel, audio: pinned.defaultAudioModel };
+    if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video') && pinned?.kind === 'openai-compatible') {
+      const defaults = { image: pinned.defaultImageModel, video: pinned.defaultVideoModel };
       rawId = defaults[fallbackModality]?.trim() ?? '';
-      if (!rawId) throw new MissingProviderCredentialsError(missingMediaModel(pinned.id, fallbackModality, rawId));
+      if (!rawId) {
+        if (missingArkKey(providers, fallbackModality, rawId, pinned.id)) throw new MissingArkCredentialsError();
+        throw new MissingProviderCredentialsError(missingMediaModel(pinned.id, fallbackModality, rawId));
+      }
     }
     const media = fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], providers);
-      const { entry: model, providerId, conflict } = select(fallbackModality, media);
+      const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media);
       const provider = pickProvider(providerId);
+      if (!model && !conflict && missingArkKey(providers, fallbackModality, bare, providerId ?? media.prefix)) {
+        const disabled = providers.find(item => !item.enabled && (!providerId || providerId === item.id) &&
+          isArkProvider(item.id, item.baseUrl ?? '') && item.apiKey?.trim());
+        if (disabled) throw new MissingArkCredentialsError(`Provider "${disabled.id}" is disabled. 请启用火山方舟（Volcengine Ark）。`);
+        throw new MissingArkCredentialsError();
+      }
       if (!conflict && providerId && !provider) {
         throw new MissingProviderCredentialsError(`Provider "${providerId}" is missing or disabled.`);
       }
       const reason = missingMediaModel(media.providerId ?? providerId, fallbackModality, rawId);
-      if (provider && (providerNeedsApiKey(provider) || (!model && findCuratedModel(rawId)?.modality === fallbackModality))) {
+      if (provider && (providerNeedsApiKey(provider) || (!model && fallbackModality !== 'audio' && findCuratedModel(rawId)?.modality === fallbackModality))) {
         throw new MissingProviderCredentialsError([getProviderMissingCredentialReason(provider), reason].filter(Boolean).join('. '));
       }
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
@@ -1406,6 +1427,7 @@ export class ProviderService {
     }
     if (resolvedId.startsWith('fal:')) {
       const provider = pickProvider('fal', 'fal');
+      if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('fal.ai API key is missing.');
       if (provider) {
         return {
           model: {
@@ -1424,6 +1446,7 @@ export class ProviderService {
     }
     if (resolvedId.startsWith('wavespeed:')) {
       const provider = pickProvider('wavespeed', 'wavespeed');
+      if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       if (provider) {
         return {
           model: {
@@ -1663,6 +1686,7 @@ export class ProviderService {
               return false;
             }
             if (fallbackModality === 'text') return true;
+            if (fallbackModality === 'audio' && isArkProvider(p.id, p.baseUrl)) return false;
             const hasExplicitModalityDefault =
               fallbackModality === 'image'
                 ? Boolean(p.defaultImageModel?.trim())
@@ -1769,8 +1793,14 @@ export class ProviderService {
 
     const media = modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
+      if (!media.model && modality === 'audio') {
+        media.model = enabled.find(provider => provider.id === media.providerId)?.defaultAudioModel?.trim() ?? '';
+      }
       const match = input.graphMedia(input.nodeType, media);
       if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
+      if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) {
+        return { providerId: 'volcengine-ark', model: rawModel };
+      }
       if (match.entry?.providerKind !== 'opendesign-account') return { model: match.model, providerId: match.providerId };
       rawModel = match.model;
     } else if (media) {
@@ -2459,12 +2489,18 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
+      const mode = canonicalizeAudioRequest(req.mode, req.audioTrackKind);
+      if (mode && mode !== 'text-to-speech') throw new ModelUnavailableError(model.id, `TTS cannot generate ${mode}.`);
+      const voice = req.voice?.trim() || model.capabilities?.defaultVoice || model.capabilities?.voices?.[0];
+      if (voice && !(model.capabilities?.voices?.includes(voice) ?? voice === model.capabilities?.defaultVoice)) {
+        throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
+      }
       const speech = await generateCompatibleSpeech({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
-        model: model.id,
+        model,
         input: req.prompt,
-        voice: req.voice,
+        voice,
         signal: req.signal,
       });
       const outputs = await saveOutputIfRequested([speech], req.saveToPath);
@@ -2539,6 +2575,18 @@ export function getProviderService(): ProviderService {
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
     listModels: service.listModels.bind(service),
+    async validateMediaBindings(nodes: CanvasNode[]) {
+      const providers = await service.listProviders();
+      const checked = new Set<string>();
+      for (const { type, data } of nodes) {
+        if (type !== 'audio' && type !== 'video' && type !== 'image') continue;
+        const request = mediaRequest(providers, type, data.model, data.providerId);
+        if (!request || (type !== 'audio' && !missingArkKey(providers, type, request.model, request.providerId ?? request.prefix))) continue;
+        const key = JSON.stringify([type, request.providerId, request.model]);
+        if (!checked.has(key)) await service.resolveModel(request.model, type, request.providerId);
+        checked.add(key);
+      }
+    },
     resolveNodeModelBinding(input: NodeModelBindingInput) {
       return service.resolveNodeModelBinding(input);
     },
