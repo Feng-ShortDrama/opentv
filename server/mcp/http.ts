@@ -43,6 +43,12 @@ const SUPPORTED_PROTOCOL_VERSIONS = [
   '2024-11-05',
 ] as const;
 
+export interface McpClientNativePlugin {
+  pathHint: string;
+  startCommand: string;
+  configText: string;
+}
+
 export interface McpClientSnippet {
   id: string;
   hostId: string;
@@ -58,6 +64,7 @@ export interface McpClientSnippet {
   httpDeeplinkUrl?: string;
   pluginInstallCommand?: string;
   connection?: McpHostStatusSummary;
+  nativePlugin?: McpClientNativePlugin;
   configText: string;
   stdioConfigText: string;
   httpConfigText: string;
@@ -457,27 +464,28 @@ export function getClientConfigs(
       hostId: 'dsh',
       name: 'DeepSeek Harness (DSH)',
       format: 'json',
-      pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
-      setupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
-      stdioSetupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
-      httpSetupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
+      pathHint: 'DSH MCP Config / ~/.dsh/profiles/web/cordis.patch.yml',
+      setupCommand: 'npm run setup -- --host dsh',
+      stdioSetupCommand: 'npm run setup -- --host dsh',
+      httpSetupCommand: 'npm run setup -- --host dsh --transport http',
       supportsOneClickSetup: false,
-      configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
-# npm run pack --prefix ${path.join(repoDir, 'integrations', 'dsh')}
-# dsh plugin --profile web add ${path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz')}
+      configText: deepseekStdio,
+      stdioConfigText: deepseekStdio,
+      httpConfigText: deepseekHttp,
+      nativePlugin: {
+        pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
+        startCommand: `node --experimental-strip-types ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'start.ts'))}`,
+        configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
+# npm run pack --prefix ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh'))}
+# dsh plugin --profile web add ${JSON.stringify(path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz'))}
 #
-# 2) Add to cordis.patch.yml:
+# 2) Add to ~/.dsh/profiles/web/cordis.patch.yml:
 - insert:
     - id: opentv-workspace
       name: opentv-dsh
       config:
         root: ${JSON.stringify(repoDir)}`,
-      stdioConfigText: `node --experimental-strip-types ${path.join(repoDir, 'integrations', 'dsh', 'start.ts')}`,
-      httpConfigText: `- insert:
-    - id: opentv-workspace
-      name: opentv-dsh
-      config:
-        root: ${JSON.stringify(repoDir)}`,
+      },
     },
     {
       id: 'opencode',
@@ -506,20 +514,6 @@ export function getClientConfigs(
       configText: workbuddyStdio,
       stdioConfigText: workbuddyStdio,
       httpConfigText: workbuddyHttp,
-    },
-    {
-      id: 'deepseek',
-      hostId: 'deepseek',
-      name: 'DeepSeek (DSH)',
-      format: 'json',
-      pathHint: 'DSH / DeepSeek Harness MCP Config',
-      setupCommand: 'npm run setup -- --host deepseek',
-      stdioSetupCommand: 'npm run setup -- --host deepseek',
-      httpSetupCommand: 'npm run setup -- --host deepseek --transport http',
-      supportsOneClickSetup: false,
-      configText: deepseekStdio,
-      stdioConfigText: deepseekStdio,
-      httpConfigText: deepseekHttp,
     },
     {
       id: 'chatgpt',
