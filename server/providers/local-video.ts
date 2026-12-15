@@ -1325,18 +1325,23 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     // Log file does not exist yet
   }
 
-  // Fallback live disk progress when hf download runs on a non-TTY pipe (suppressing tqdm bars)
-  if (running && progressPercent === undefined && process.platform !== 'win32') {
+  // Track true overall disk progress when downloading MiniMax-H3 weights (~134.2 GB)
+  // Prefer disk bytes over per-file tqdm percentages from modelscope / hf download
+  if (running && process.platform !== 'win32') {
     const modelDir = path.join(os.homedir(), '.opentv', 'local-h3', 'models', 'MiniMax-H3');
-    if (existsSync(modelDir)) {
+    const isWeightDownload = lines.some((l) => /MiniMax-H3|modelscope|hf download/i.test(l));
+    if ((isWeightDownload || progressPercent === undefined) && existsSync(modelDir)) {
       try {
         const { stdout } = await execFileAsync('du', ['-sk', modelDir], { timeout: 2000 });
         const kb = Number.parseInt(stdout.trim().split(/\s+/)[0] || '0', 10);
         if (Number.isFinite(kb) && kb > 0) {
-          const downloadedGb = kb / (1024 * 1024);
+          const downloadedMb = kb / 1024;
+          const downloadedGb = downloadedMb / 1024;
           const totalGb = 134.2;
           progressPercent = Math.min(99, Math.max(0, Math.round((downloadedGb / totalGb) * 100)));
-          progressDetail = `${downloadedGb.toFixed(1)} GB / ${totalGb} GB`;
+          const sizeLabel =
+            downloadedGb < 1 ? `${Math.round(downloadedMb)} MB` : `${downloadedGb.toFixed(1)} GB`;
+          progressDetail = `${sizeLabel} / ${totalGb} GB`;
         }
       } catch {
         // Ignore transient du failure

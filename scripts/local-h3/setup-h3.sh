@@ -202,41 +202,63 @@ if [[ "$ENGINE" == "h3c" ]]; then
         log "  bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/<YourSSD>/MiniMax-H3"
         log "Or connect any remote/LAN ComfyUI or SGLang GPU server (e.g. via SSH tunnel to 127.0.0.1:8188)."
       else
-        HF_CMD=()
-        if command -v hf >/dev/null 2>&1; then
-          HF_CMD=(hf download)
-        elif command -v huggingface-cli >/dev/null 2>&1; then
-          HF_CMD=(huggingface-cli download)
-        elif command -v uvx >/dev/null 2>&1; then
-          HF_CMD=(uvx --from huggingface_hub hf download)
-        fi
-        if [[ ${#HF_CMD[@]} -gt 0 ]]; then
-          log "Downloading MiniMaxAI/MiniMax-H3 FL2VA weights (~134 GB, resumable, HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
-          DL_OK=0
-          if "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
-            DL_OK=1
-          elif [[ "${HF_ENDPOINT:-}" == *"hf-mirror.com"* ]]; then
-            log "hf-mirror.com returned an error; automatically falling back to https://huggingface.co..."
-            if HF_ENDPOINT="https://huggingface.co" "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
+        DL_OK=0
+
+        # When --mirror cn is enabled, try ModelScope (MiniMax/MiniMax-H3) FIRST over direct domestic CDN
+        if [[ "$MIRROR" == "cn" ]]; then
+          MS_CMD=()
+          if command -v modelscope >/dev/null 2>&1; then
+            MS_CMD=(modelscope download)
+          elif command -v uvx >/dev/null 2>&1; then
+            MS_CMD=(uvx --from modelscope-hub modelscope download)
+          fi
+          if [[ ${#MS_CMD[@]} -gt 0 ]]; then
+            log "Downloading MiniMax/MiniMax-H3 FL2VA weights via ModelScope domestic CDN (~134 GB, resumable)..."
+            if env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+              "${MS_CMD[@]}" MiniMax/MiniMax-H3 --include "FL2VA/*" --local_dir "$MODEL_DIR"; then
               DL_OK=1
+            else
+              log "ModelScope download returned an error; falling back to HuggingFace mirror / Hub..."
             fi
           fi
-          if [[ "$DL_OK" -eq 1 ]]; then
-            if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
-              touch "${MODEL_DIR}/.fl2va-complete"
-              log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
+        fi
+
+        if [[ "$DL_OK" -eq 0 ]]; then
+          HF_CMD=()
+          if command -v hf >/dev/null 2>&1; then
+            HF_CMD=(hf download)
+          elif command -v huggingface-cli >/dev/null 2>&1; then
+            HF_CMD=(huggingface-cli download)
+          elif command -v uvx >/dev/null 2>&1; then
+            HF_CMD=(uvx --from huggingface_hub hf download)
+          fi
+          if [[ ${#HF_CMD[@]} -gt 0 ]]; then
+            log "Downloading MiniMaxAI/MiniMax-H3 FL2VA weights (~134 GB, resumable, HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
+            if "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
+              DL_OK=1
+            elif [[ "${HF_ENDPOINT:-}" == *"hf-mirror.com"* ]]; then
+              log "hf-mirror.com returned an error; automatically falling back to https://huggingface.co..."
+              if HF_ENDPOINT="https://huggingface.co" "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
+                DL_OK=1
+              fi
             fi
+          elif [[ "$MIRROR" != "cn" ]]; then
+            log "Neither hf, huggingface-cli, nor uvx was found. Install uv or huggingface_hub and run:"
+            log "  uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
           else
-            log "Weight download interrupted — re-run setup-h3.sh / click Retry to resume from downloaded shards."
-            exit 1
+            log "Neither modelscope, hf, huggingface-cli, nor uvx was found. Install uv and run:"
+            log "  uvx --from modelscope-hub modelscope download MiniMax/MiniMax-H3 --include \"FL2VA/*\" --local_dir \"${MODEL_DIR}\""
+          fi
+        fi
+
+        if [[ "$DL_OK" -eq 1 ]]; then
+          if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+            touch "${MODEL_DIR}/.fl2va-complete"
+            log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
           fi
         else
-          log "Neither hf, huggingface-cli, nor uvx was found. Install uv or huggingface_hub and run:"
-          if [[ "$MIRROR" == "cn" ]]; then
-            log "  HF_ENDPOINT=https://hf-mirror.com uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
-          else
-            log "  uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
-          fi
+          log "Weight download interrupted — re-run setup-h3.sh / click Retry to resume from downloaded shards."
+          exit 1
         fi
       fi
     else
