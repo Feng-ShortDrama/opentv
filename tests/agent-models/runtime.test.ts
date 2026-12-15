@@ -81,6 +81,12 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
     assert.equal(await readFile(file, 'utf8'), state);
     await writeFile(file, JSON.stringify({ version: 1, agents: { [id]: switched }, pending: [{ file: config }] }));
     assert.deepEqual(await invoke(agentId), original);
+    await writeFile(file, JSON.stringify({ agents: { [id]: switched } }));
+    assert.deepEqual(await invoke(agentId), configured);
+    for (const version of [null, 0, 2, '1']) {
+      await writeFile(file, JSON.stringify({ version, agents: { [id]: switched } }));
+      assert.deepEqual(await invoke(agentId), original);
+    }
     await writeFile(file, state);
     await writeFile(config, '{}');
     assert.deepEqual(await invoke(agentId), original);

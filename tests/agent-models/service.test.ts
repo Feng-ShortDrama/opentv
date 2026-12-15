@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hono } from 'hono';
 import lockfile from 'proper-lockfile';
+import { atomicWrite, permissionNotes, withConfigLock } from '../../server/agent-models/engine/io.ts';
 import { Transaction } from '../../server/agent-models/engine/transaction.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { createAgentService } from '../../server/agent-models/service.ts';
@@ -155,7 +156,8 @@ test('invalid and unknown state versions return useful status and reject writes 
   const { request, home } = await fixture(t);
   const tx = new Transaction(home);
   await request('status');
-  for (const invalid of ['{', '{"agents":{}}', '{"version":2,"agents":{}}',
+  const badVersions = [null, 0, 2, '1'].map(version => JSON.stringify({ version, agents: {} }));
+  for (const invalid of ['{', ...badVersions,
     '{"version":1,"agents":{},"pending":[{}]}', '{"version":1,"agents":{"codex":{"model":"test","files":[{}]}}}']) {
     await writeFile(tx.state, invalid);
     const response = await request('status');
@@ -219,4 +221,35 @@ test('symlink configurations return an actionable unsupported response', { skip:
   const { error } = await response.json();
   assert.equal(error.code, 'unsupported');
   assert.match(error.message, /symbolic links/i);
+});
+
+test('legacy state supports status and private restore, upgrading only on save', async t => {
+  const { service, home, file } = await fixture(t);
+  const tx = new Transaction(home);
+  const original = await readFile(file, 'utf8');
+  const preview = await service.preview('codex', selection.model);
+  await service.enable('codex', selection.model, preview.previewId);
+  const { agents } = JSON.parse(await readFile(tx.state, 'utf8'));
+  const saved = agents.codex.files[0];
+  delete saved.private;
+  for (const field of saved.fields) delete field.writtenValue;
+  const legacy = JSON.stringify({ agents });
+  await writeFile(tx.state, legacy);
+  assert.equal((await service.status()).agents[0].state, 'switched');
+  assert.equal((await tx.readState()).agents.codex!.files[0].private, true);
+  assert.ok(await readFile(tx.state, 'utf8') === legacy);
+  assert.deepEqual((await service.restore('codex')).conflicts, []);
+  assert.ok(await readFile(file, 'utf8') === original);
+  assert.deepEqual(JSON.parse(await readFile(tx.state, 'utf8')), { version: 1, agents: {} });
+});
+
+test('a failed Windows ACL update surfaces in preview warnings and status notes', async t => {
+  const { service, home } = await fixture(t);
+  assert.deepEqual(permissionNotes(home), []);
+  await withConfigLock(home, () => atomicWrite(path.join(home, 'private.json'), '{}', undefined, true,
+    async () => { throw new Error('ACL unavailable'); }));
+  const warnings = permissionNotes(home);
+  assert.match(warnings.join(' '), /Windows/);
+  assert.deepEqual((await service.preview('codex', selection.model)).warnings, warnings);
+  assert.deepEqual((await service.status()).agents[0].notes, warnings);
 });

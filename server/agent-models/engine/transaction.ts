@@ -46,7 +46,8 @@ const intent = z.object({
 }).strict().refine(i => i.before === null ? i.snapshot === '' || i.snapshot === hash(i.file) + '-null'
   : i.snapshot === hash(i.file) + '-' + i.before);
 const envelope = z.object({
-  version: z.literal(1),
+  // Early development builds wrote the same envelope without a version.
+  version: z.literal(1).default(1),
   agents: z.record(z.enum(['codex', 'claude', 'antigravity', 'opencode', 'hermes']), z.unknown()),
   pending: z.array(intent).optional(),
 }).strict();
@@ -83,18 +84,28 @@ export class Transaction {
   }
 
   async readState(isolate?: AgentId | 'status'): Promise<State> {
+    this.invalid = {};
     const bytes = await readBytes(this.state);
     if (bytes === null) return { version: 1, agents: {} };
     try {
       const state = envelope.parse(JSON.parse(decode(bytes)));
       const agents: Agents = {};
+      const privateFiles = new Set<string>();
       for (const id of Object.keys(state.agents) as AgentId[]) {
         const parsed = agentState.safeParse(state.agents[id]);
-        if (parsed.success) agents[id] = parsed.data;
-        else if (isolate && isolate !== id) this.invalid[id] = state.agents[id];
+        if (parsed.success) {
+          for (const file of parsed.data.files) {
+            if (file.private === undefined && file.fields.some(field => field.secret)) file.private = true;
+            if (file.private) privateFiles.add(file.file);
+          }
+          agents[id] = parsed.data;
+        } else if (isolate && isolate !== id) this.invalid[id] = state.agents[id];
         else throw new SwitchError('invalid_state');
       }
-      return { version: 1, agents, pending: state.pending };
+      for (const intent of state.pending ?? []) {
+        if (intent.private === undefined && privateFiles.has(intent.file)) intent.private = true;
+      }
+      return { version: state.version, agents, pending: state.pending };
     } catch {
       throw new SwitchError('invalid_state');
     }
@@ -161,7 +172,8 @@ export class Transaction {
           const bytes = await this.snapshot(record.snapshot);
           await atomicWrite(record.file, bytes, check, record.private);
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
         failed.unshift(record);
       }
     }

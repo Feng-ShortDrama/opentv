@@ -30,11 +30,18 @@ export async function withConfigLock<T>(home: string, work: () => Promise<T>): P
     stale: 15_000,
     retries: { retries: 90, minTimeout: 100, maxTimeout: 250 },
   });
+  let completed = false;
   try {
-    return await currentLock.run(lock, work);
+    const result = await currentLock.run(lock, work);
+    completed = true;
+    return result;
   } finally {
-    if (lock.lost) throw new SwitchError('lock_lost');
-    await release();
+    try {
+      if (!lock.lost) await release();
+    } catch {
+      lock.lost = true;
+    }
+    if (completed && lock.lost) throw new SwitchError('lock_lost');
   }
 }
 
@@ -79,15 +86,15 @@ export async function restrictWindows(file: string, run: Run = runCommand) {
 }
 
 export async function atomicWrite(file: string, data: Buffer | string, beforeRename?: () => Promise<void>,
-  isPrivate = false) {
+  isPrivate = false, restrict = process.platform === 'win32' ? restrictWindows : undefined) {
   assertLocked();
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + '.tmp-' + randomUUID();
   const handle = await open(temp, 'wx', 0o600);
   try {
     try {
-      if (isPrivate && process.platform === 'win32') {
-        await restrictWindows(temp).catch(() => {
+      if (isPrivate && restrict) {
+        await restrict(temp).catch(() => {
           const lock = currentLock.getStore();
           if (lock) aclFailures.add(lock.home);
         });

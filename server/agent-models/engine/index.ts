@@ -122,8 +122,9 @@ async function restoreFields(tx: Transaction, saved: SavedFile, input: string, i
     let value: unknown;
     try {
       value = await original(tx, saved, field);
-    } catch {
-      conflicts.push({ agent: id, file, field: field.path.join('.'), written: '••••••' });
+    } catch (error) {
+      if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
+      conflicts.push({ agent: id, file, field: field.path.join('.'), current: display(current, true), written: '••••••' });
       unavailable = true;
       continue;
     }
@@ -152,20 +153,21 @@ export function restore(home: string, agent: AgentId | 'all') {
       const remaining: SavedFile[] = [];
       for (const saved of state.files) {
         const { file, baseline } = saved;
-        const existing = changes.get(file);
-        const before = existing ? existing.before : await readBytes(file);
-        const input = existing ? existing.after : before;
-        const isPrivate = saved.private || existing?.private;
-        if (!existing && before !== null && baseline !== undefined && digest(before) === saved.written) {
-          try {
-            changes.set(file, { file, before, private: isPrivate,
-              after: baseline === null ? null : await tx.snapshot(baseline) });
-            continue;
-          } catch {
-            // A missing byte snapshot may still allow field restore from state.
-          }
-        }
         try {
+          const existing = changes.get(file);
+          const before = existing ? existing.before : await readBytes(file);
+          const input = existing ? existing.after : before;
+          const isPrivate = saved.private || existing?.private;
+          if (!existing && before !== null && baseline !== undefined && digest(before) === saved.written) {
+            try {
+              changes.set(file, { file, before, private: isPrivate,
+                after: baseline === null ? null : await tx.snapshot(baseline) });
+              continue;
+            } catch (error) {
+              if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
+              // A missing byte snapshot may still allow field restore from state.
+            }
+          }
           if (input === null) throw new SwitchError('conflict');
           const result = await restoreFields(tx, saved, typeof input === 'string' ? input : decode(input), id);
           conflicts.push(...result.conflicts);
@@ -176,7 +178,8 @@ export function restore(home: string, agent: AgentId | 'all') {
           const { fields, after } = result;
           if (fields.length) remaining.push({ ...saved, fields, partial: true, baseline: undefined });
           if (fields.length < saved.fields.length) changes.set(file, { file, before, after, private: isPrivate });
-        } catch {
+        } catch (error) {
+          if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
           // Nothing from this file has been staged. Keep every entry for retry.
           remaining.push(saved);
           for (const field of saved.fields) {

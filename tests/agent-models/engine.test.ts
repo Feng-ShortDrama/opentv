@@ -2,16 +2,17 @@ import { spawn } from 'node:child_process';
 import lockfile from 'proper-lockfile';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import fs, { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { drifted, enable, preview, restore } from '../../server/agent-models/engine/index.ts';
-import { atomicWrite, hash, readBytes, restrictWindows } from '../../server/agent-models/engine/io.ts';
+import { atomicWrite, hash, readBytes, restrictWindows, withConfigLock } from '../../server/agent-models/engine/io.ts';
 import { parseConfig, patch } from '../../server/agent-models/engine/patch.ts';
 import { locked, snapshotName, Transaction } from '../../server/agent-models/engine/transaction.ts';
+import { SwitchError } from '../../server/agent-models/error.ts';
 import { setupMcpHost } from '../../server/mcp/hosts.ts';
-import type { FileEdit } from '../../server/agent-models/types.ts';
+import type { AgentId, FileEdit } from '../../server/agent-models/types.ts';
 
 async function sandbox(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-engine-'));
@@ -40,10 +41,10 @@ test('patch preserves comments, unrelated tables, quoted keys, inline values, YA
   assert.throws(() => patch('yaml', 'x: [', edits));
 });
 
-async function apply(home: string, edits: FileEdit[], ok = true) {
+async function apply(home: string, edits: FileEdit[], ok = true, id: AgentId = 'codex') {
   const plan = async () => edits;
-  const { signature } = await preview(home, 'codex', plan, 'fixture');
-  await enable(home, 'codex', 'model', plan, 'fixture', signature, async () => ok);
+  const { signature } = await preview(home, id, plan, 'fixture');
+  await enable(home, id, 'model', plan, 'fixture', signature, async () => ok);
 }
 
 for (const external of [false, true]) {
@@ -110,23 +111,23 @@ test('hash change at publication retries from current bytes', async t => {
   assert.equal(await readFile(file, 'utf8'), 'external updated');
 });
 
-test('uncommitted writes roll back on startup, including newly created files', async t => {
+test('unversioned pending writes roll back on startup, including newly created files', async t => {
   const home = await sandbox(t);
   const tx = new Transaction(home);
   const file = path.join(home, 'config');
   const before = Buffer.from('before');
   const snapshot = snapshotName({ file, before, after: 'after' });
   await atomicWrite(tx.backup(snapshot), before);
-  await tx.save({ agents: {}, pending: [
+  await writeFile(tx.state, JSON.stringify({ agents: {}, pending: [
     { file, before: hash(before), after: hash('after'), snapshot },
     { file: file + '-new', before: null, after: hash('after'), snapshot: '' },
-  ] });
+  ] }));
   await writeFile(file, 'after');
   await writeFile(file + '-new', 'after');
   await locked(home, async () => undefined);
   assert.equal(await readFile(file, 'utf8'), 'before');
   assert.equal(await readBytes(file + '-new'), null);
-  assert.equal(JSON.parse(await readFile(tx.state, 'utf8')).pending, undefined);
+  assert.deepEqual(JSON.parse(await readFile(tx.state, 'utf8')), { version: 1, agents: {} });
 });
 
 test('failed verification rolls back all writes', async t => {
@@ -392,4 +393,80 @@ test('MCP dry run does not acquire a lock or create state', async t => {
     env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
   assert.equal(lock.mock.callCount(), 0);
   assert.deepEqual(await readdir(home), []);
+});
+
+test('an unrelated root TOML assignment leaves top-level arrays of tables intact', () => {
+  const tables = '[[array]]\nname = "first"\n[[array]]\nname = "second"\n';
+  const input = 'model = "old"\n' + tables;
+  assert.equal(patch('toml', input, [{ path: ['model'], value: 'go' }]), 'model = "go"\n' + tables);
+  assert.equal(patch('toml', tables, [{ path: ['model'], value: 'go' }]), 'model = "go"\n' + tables);
+});
+
+test('restore all isolates a config replaced by a directory and keeps its fields for retry', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config.json');
+  const other = path.join(home, 'other.json');
+  const edits = [{ path: ['model'], value: 'go' }, { path: ['provider'], value: 'example' }];
+  await apply(home, [{ file, format: 'json', edits }]);
+  await apply(home, [{ file: other, format: 'json', edits }], true, 'claude');
+  const tx = new Transaction(home);
+  const saved = (await tx.readState()).agents.codex;
+  await rm(file);
+  await mkdir(file);
+  const conflicts = await restore(home, 'all');
+  assert.deepEqual(conflicts.map(c => [c.agent, c.field]), [['codex', 'model'], ['codex', 'provider']]);
+  assert.ok((await stat(file)).isDirectory());
+  assert.equal(await readBytes(other), null);
+  assert.deepEqual((await tx.readState()).agents, { codex: saved });
+});
+
+test('restore all masks a missing secret snapshot conflict and restores the other agent', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config.json');
+  const other = path.join(home, 'other.json');
+  await writeFile(file, '{"token":"old","model":"old"}');
+  await apply(home, [{ file, format: 'json', edits: [
+    { path: ['token'], secret: true, value: 'fixture' }, { path: ['model'], value: 'go' },
+  ] }]);
+  await apply(home, [{ file: other, format: 'json', edits: [{ path: ['model'], value: 'go' }] }], true, 'claude');
+  const tx = new Transaction(home);
+  const saved = (await tx.readState()).agents.codex!;
+  const switched = await readFile(file, 'utf8');
+  await rm(tx.backup(saved.files[0].baseline!));
+  const conflicts = await restore(home, 'all');
+  assert.deepEqual(conflicts, [{ agent: 'codex', file, field: 'token', current: '••••••', written: '••••••' }]);
+  assert.ok(await readFile(file, 'utf8') === switched);
+  assert.equal(await readBytes(other), null);
+  assert.deepEqual((await tx.readState()).agents, { codex: saved });
+});
+
+test('reading state again drops malformed peers from the previous read', async t => {
+  const home = await sandbox(t);
+  const tx = new Transaction(home);
+  await atomicWrite(tx.state, '{"agents":{"codex":null}}');
+  await tx.readState('status');
+  assert.deepEqual(tx.invalid, { codex: null });
+  await writeFile(tx.state, '{"agents":{}}');
+  await tx.readState('status');
+  assert.deepEqual(tx.invalid, {});
+});
+
+test('release failure reports lock loss only when work succeeded', async t => {
+  const home = await sandbox(t);
+  t.mock.method(lockfile, 'lock', async () => async () => { throw new Error('release failed'); });
+  const original = new SwitchError('conflict');
+  await assert.rejects(withConfigLock(home, async () => { throw original; }), error => error === original);
+  await assert.rejects(withConfigLock(home, async () => true), { code: 'lock_lost' });
+});
+
+test('rollback stops immediately on lock loss without publishing a new intent', async t => {
+  const home = await sandbox(t);
+  const tx = new Transaction(home);
+  const file = path.join(home, 'config.json');
+  await writeFile(file, 'changed');
+  t.mock.method(tx, 'snapshot', async () => { throw new SwitchError('lock_lost'); });
+  const pending = [{ file, before: hash('old'), after: hash('changed'), snapshot: hash(file) + '-' + hash('old') }];
+  await assert.rejects(tx.rollback({ agents: {}, pending }), { code: 'lock_lost' });
+  assert.equal(await readBytes(tx.state), null);
+  assert.equal(await readFile(file, 'utf8'), 'changed');
 });
