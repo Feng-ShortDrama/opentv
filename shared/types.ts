@@ -210,7 +210,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   providerId?: string;
   mode?: string;
   aspectRatio?: AspectRatio;
-  resolution?: '480p' | '720p' | '1080p' | '2k' | '4k';
+  resolution?: string;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -274,17 +274,53 @@ export interface CanvasDocument {
   updatedAt: string;
 }
 
+export type WorkflowTemplateCategory =
+  | 'short-drama'
+  | 'comic-drama'
+  | 'lipsync'
+  | 'commercial'
+  | '3d-stage'
+  | 'mv'
+  | 'custom';
+
+export interface WorkflowTemplateLocalization {
+  name?: string;
+  description?: string;
+  badge?: string;
+  posterTag?: string;
+  tags?: string[];
+}
+
 export interface WorkflowTemplate {
   id: string;
   name: string;
   description: string;
-  category: 'short-drama' | 'comic-drama' | 'lipsync' | 'commercial' | 'custom';
+  category: WorkflowTemplateCategory;
+  kind?: ProjectMetadata['kind'];
   aspectRatio: AspectRatio;
   tags: string[];
   builtin?: boolean;
+  source?: 'builtin' | 'repository' | 'prism' | 'custom';
+  author?: string;
+  badge?: string;
+  estCost?: string;
+  nodeCount?: number;
+  canvasCount?: number;
+  coverImageUrl?: string;
+  previewVideoUrl?: string;
+  posterGradient?: string;
+  posterAccent?: string;
+  posterTag?: string;
+  creationPrompt?: string;
+  bundleUrl?: string;
+  bundleSha256?: string;
+  bundleBytes?: number;
+  publicationId?: string;
+  i18n?: Record<string, WorkflowTemplateLocalization>;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface UsageAnalyticsSummary {
@@ -355,6 +391,24 @@ export interface ModelParamSpec {
   description?: string;
 }
 
+export interface ModelOutputProfile {
+  aspectRatio: string;
+  resolution: string;
+}
+
+export interface ModelCapabilities {
+  durations?: number[];
+  defaultDuration?: number;
+  resolutions?: string[];
+  defaultResolution?: string;
+  aspectRatios?: string[];
+  defaultAspectRatio?: string;
+  imageProfiles?: ModelOutputProfile[];
+  imageEditProfiles?: ModelOutputProfile[];
+  defaultImageProfile?: ModelOutputProfile;
+  defaultImageEditProfile?: ModelOutputProfile;
+}
+
 export interface ModelDescriptor {
   id: string;
   name: string;
@@ -371,10 +425,12 @@ export interface ModelDescriptor {
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
   paramSpecs?: ModelParamSpec[];
+  capabilities?: ModelCapabilities;
   aliases?: string[];
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
+  isDefault?: boolean;
   featured?: boolean;
 }
 
@@ -580,6 +636,7 @@ export type AppEventType =
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'
   | 'agent:done'

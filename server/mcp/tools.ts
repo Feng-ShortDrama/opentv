@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
@@ -23,7 +24,8 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
-import { emitEvent } from '../events.ts';
+import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
+import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import {
   buildScultaAsset,
@@ -41,7 +43,11 @@ import {
   sanitizeId,
 } from '../projects/store.ts';
 import { TemplateStore } from '../projects/templates.ts';
-import { runLocalH3Doctor } from '../providers/local-video.ts';
+import {
+  getLocalH3LaunchStatus,
+  launchLocalH3StartScript,
+  runLocalH3Doctor,
+} from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -52,6 +58,54 @@ import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
+
+async function resolveStudioOrigin(): Promise<string> {
+  const envUrl = process.env.OPENTV_SERVER_URL?.trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  const runtime = await readRuntimeState().catch(() => null);
+  if (runtime?.origin) return runtime.origin.replace(/\/+$/, '');
+  const port = Number(process.env.PORT) || DEFAULT_OPENTV_PORT;
+  return `http://127.0.0.1:${port}`;
+}
+
+function buildStudioPreviewUrl(
+  origin: string,
+  opts: { projectId?: string; canvasId?: string; view?: string },
+): string {
+  if (opts.projectId) {
+    const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
+    return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+  }
+  const viewPaths: Record<string, string> = {
+    home: '/',
+    projects: '/projects',
+    assets: '/assets',
+    plugins: '/plugins',
+    featured: '/community/featured',
+    usage: '/usage',
+    settings: '/settings/providers',
+    canvas: '/',
+  };
+  return `${origin}${viewPaths[opts.view ?? 'home'] ?? '/'}`;
+}
+
+function openExternalBrowserDetached(url: string): boolean {
+  try {
+    const isWin = process.platform === 'win32';
+    const isMac = process.platform === 'darwin';
+    const cmd = isMac ? 'open' : isWin ? 'cmd' : 'xdg-open';
+    const args = isWin ? ['/c', 'start', '', url] : [url];
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const OPENTV_MCP_INSTRUCTIONS =
   'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows (28 tools, 4 resources). Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
@@ -977,7 +1031,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: result.canvas.id,
         payload: { project: result.project },
       });
-      return result;
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.project.id,
+        canvasId: result.canvas.id,
+      });
+      return { ...result, studioUrl };
     },
   },
   {
@@ -997,7 +1055,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           ? await deps.projectStore.getCanvas(result.project.id, String(args.canvasId))
           : result.canvas;
         rememberCurrent(deps, result.project.id, canvas.id);
-        return { project: result.project, canvas };
+        const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+          projectId: result.project.id,
+          canvasId: canvas.id,
+        });
+        return { project: result.project, canvas, studioUrl };
       }
       if (!args.projectId) {
         throw new Error('Provide either projectId or rootDir to open a project');
@@ -1005,7 +1067,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const project = await deps.projectStore.getProject(String(args.projectId));
       const canvas = await deps.projectStore.getCanvas(project.id, args.canvasId);
       rememberCurrent(deps, project.id, canvas.id);
-      return { project, canvas };
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: project.id,
+        canvasId: canvas.id,
+      });
+      return { project, canvas, studioUrl };
     },
   },
   {
@@ -1681,10 +1747,15 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.canvas.projectId,
+        canvasId: result.canvas.id,
+      });
       return {
         node: result.node,
         job: result.job,
         canvasId: result.canvas.id,
+        studioUrl,
       };
     },
   },
@@ -1710,9 +1781,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId: result.canvas.projectId,
+        canvasId: result.canvas.id,
+      });
       return {
         job: result.job,
         canvas: result.canvas,
+        studioUrl,
       };
     },
   },
@@ -2293,20 +2369,111 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
-    name: 'opentv_local_h3_status',
-    title: 'Check Local MiniMax H3 & Sculta Readiness',
+    name: 'opentv_open_preview',
+    title: 'Open OpenTV Studio Preview',
     description:
-      'Inspect local GPU/Apple Silicon hardware readiness, running FreeVideo/ComfyUI/SGLang/h3.c MiniMax H3 endpoints, and Sculta 3D engine availability.',
-    readOnlyHint: true,
+      'Focus or open an OpenTV Studio project canvas or view for external coding agents without a built-in split panel (e.g. Codex, Claude Code, OpenCode). If an OpenTV browser tab is already connected via SSE, navigates it in place; otherwise launches the default OS browser (unless openBrowser=false or running inside DeepSeek Harness, where opentv_dsh_open_panel should be used instead). Always returns studioUrl.',
     inputShape: {
-      refresh: z.boolean().optional(),
+      projectId: z.string().optional().describe('OpenTV project ID to preview on the infinite canvas.'),
+      canvasId: z.string().optional().describe('Optional canvas ID within the project.'),
+      view: z
+        .enum(['canvas', 'projects', 'assets', 'plugins', 'featured', 'usage', 'settings', 'home'])
+        .optional()
+        .describe('Target OpenTV view when projectId is omitted (defaults to "home").'),
+      openBrowser: z
+        .boolean()
+        .optional()
+        .describe('When no active OpenTV browser tab is connected, open the default OS browser (default: true).'),
     },
     handler: async (args) => {
-      const [localH3, sculta] = await Promise.all([
-        runLocalH3Doctor(REPO_ROOT, { refresh: Boolean(args.refresh) }),
+      const projectId = args.projectId?.trim() || undefined;
+      const canvasId = args.canvasId?.trim() || undefined;
+      const view = args.view ?? (projectId ? 'canvas' : 'home');
+      const studioUrl = buildStudioPreviewUrl(await resolveStudioOrigin(), {
+        projectId,
+        canvasId,
+        view,
+      });
+
+      const activeClients = eventBus.subscriberCount;
+      emitEvent({
+        type: 'studio:open',
+        projectId,
+        canvasId,
+        payload: { view, studioUrl },
+      });
+
+      const isDshHost = process.env.OPENTV_HOST === 'dsh';
+      const isHeadlessTest = Boolean(process.env.CI || process.env.NODE_TEST_CONTEXT);
+      const shouldOpenOsBrowser =
+        activeClients === 0 && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
+
+      let mode: 'in-place-sse' | 'os-browser' | 'url-only' = 'url-only';
+      if (activeClients > 0) {
+        mode = 'in-place-sse';
+      } else if (shouldOpenOsBrowser && openExternalBrowserDetached(studioUrl)) {
+        mode = 'os-browser';
+      }
+
+      return {
+        ok: true,
+        studioUrl,
+        view,
+        ...(projectId ? { projectId } : {}),
+        ...(canvasId ? { canvasId } : {}),
+        mode,
+        activeClients,
+        ...(isDshHost
+          ? { hint: 'Running inside DeepSeek Harness: call opentv_dsh_open_panel to show the embedded right split panel.' }
+          : {}),
+      };
+    },
+  },
+  {
+    name: 'opentv_local_h3_status',
+    title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
+    description:
+      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, GB downloaded, MB/s speed, ETA, and log tail), running endpoints, and Sculta 3D engine availability. Pass action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
+    inputShape: {
+      refresh: z.boolean().optional(),
+      action: z
+        .enum(['status', 'start'])
+        .optional()
+        .describe('Default "status" (read-only). Pass "start" to launch resumable background MiniMax H3 setup/weight download.'),
+      mirror: z
+        .enum(['default', 'cn'])
+        .optional()
+        .describe('Mirror to use when action="start". "cn" prefers ModelScope domestic CDN with HuggingFace fallback.'),
+      engine: z
+        .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
+        .optional()
+        .describe('Local H3 engine override when action="start" (defaults to "auto").'),
+    },
+    handler: async (args) => {
+      const action = args.action === 'start' ? 'start' : 'status';
+      let startedResult: Awaited<ReturnType<typeof launchLocalH3StartScript>> | undefined;
+      if (action === 'start') {
+        startedResult = await launchLocalH3StartScript(REPO_ROOT, {
+          mirror: args.mirror === 'cn' ? 'cn' : 'default',
+          engine:
+            args.engine === 'freevideo' ||
+            args.engine === 'comfyui' ||
+            args.engine === 'h3c'
+              ? args.engine
+              : 'auto',
+        });
+      }
+      const [localH3, launch, sculta] = await Promise.all([
+        runLocalH3Doctor(REPO_ROOT, { refresh: Boolean(args.refresh || action === 'start') }),
+        getLocalH3LaunchStatus(),
         getScultaStatus(),
       ]);
-      return { localH3, sculta };
+      return {
+        ...(startedResult ? { startResult: startedResult } : {}),
+        localH3,
+        launch,
+        sculta,
+      };
     },
   },
   {

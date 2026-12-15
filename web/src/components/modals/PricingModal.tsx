@@ -1,7 +1,8 @@
-import { Check, Crown, Gem, X } from 'lucide-react';
+import { ArrowUpRight, Check, Crown, Gem, LogIn, X } from 'lucide-react';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { Button } from 'open-design-ui/button';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 
 function formatVideoModeLabel(modes: string[] | undefined, isZh: boolean): string {
   if (!modes || modes.length === 0) return isZh ? '视频生成' : 'Video';
@@ -18,6 +19,7 @@ export function PricingModal() {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const closeModal = useAppStore((s) => s.closeModal);
   const openModal = useAppStore((s) => s.openModal);
 
@@ -193,19 +195,61 @@ export function PricingModal() {
                 </ul>
               </div>
 
-              <Button variant="plain"
-                type="button"
-                className="otv-btn otv-plan-cta otv-plan-cta--member"
-                onClick={() => openModal('settings', isMember ? 'account' : 'models')}
-              >
-                {isMember
-                  ? isZh
-                    ? '管理我的云端会员'
-                    : 'Manage Cloud Membership'
-                  : isZh
-                    ? '登录开通 OpenDesign Cloud'
-                    : 'Sign in to OpenDesign Cloud'}
-              </Button>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
+                {isMember ? (
+                  <>
+                    <AttributedOutboundLink
+                      targetKind="billing_plan"
+                      hookId="pricing_modal_upgrade"
+                      area="pricing_modal"
+                      element="open_upgrade"
+                      variant="primary"
+                      size="lg"
+                      testId="pricing-modal-upgrade-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '升级 / 管理订阅' : 'Upgrade / Manage Plan'}</span>
+                    </AttributedOutboundLink>
+                    <AttributedOutboundLink
+                      targetKind="billing_recharge"
+                      hookId="pricing_modal_recharge"
+                      area="pricing_modal"
+                      element="open_recharge"
+                      variant="secondary"
+                      size="lg"
+                      testId="pricing-modal-recharge-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '充值云端积分' : 'Top up Credits'}</span>
+                    </AttributedOutboundLink>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      data-testid="pricing-modal-signin-btn"
+                      icon={<LogIn size={13} aria-hidden="true" />}
+                      onClick={() => void loginOpenDesign({ hookId: 'pricing_modal_signin' })}
+                    >
+                      <span>{isZh ? '登录开通 OpenDesign Cloud' : 'Sign in to OpenDesign Cloud'}</span>
+                    </Button>
+                    <AttributedOutboundLink
+                      targetKind="pricing"
+                      hookId="pricing_modal_plans"
+                      area="pricing_modal"
+                      element="open_pricing"
+                      variant="secondary"
+                      size="lg"
+                      testId="pricing-modal-plans-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '查看官方套餐' : 'View OpenDesign Pricing'}</span>
+                    </AttributedOutboundLink>
+                  </>
+                )}
+              </div>
             </div>
           </section>
 

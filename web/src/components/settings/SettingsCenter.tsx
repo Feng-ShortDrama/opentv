@@ -37,6 +37,7 @@ import {
   subscribeTrackingStatus,
 } from '../../tracking/tracert';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
@@ -220,7 +221,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      await loginOpenDesign();
+      await loginOpenDesign({ hookId: 'settings_account_signin' });
       pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
@@ -361,6 +362,39 @@ export function SettingsCenter() {
 
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">
+                    {isZh ? 'OpenDesign Go 控制台' : 'OpenDesign Go Console'}
+                  </div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '前往官网查看账号额度、云端积分与会员套餐方案'
+                      : 'Open OpenDesign Go to view account quotas, cloud credits, and subscription plans.'}
+                  </div>
+                </div>
+                <AttributedOutboundLink
+                  targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
+                  hookId="settings_account_console"
+                  area="settings_account"
+                  element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
+                  variant="secondary"
+                  size="lg"
+                  testId="settings-opendesign-go-link"
+                  icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                >
+                  <span>
+                    {accountStatus?.signedIn
+                      ? isZh
+                        ? '管理套餐与积分'
+                        : 'Manage billing'
+                      : isZh
+                        ? '访问 OpenDesign Go'
+                        : 'Open OpenDesign Go'}
+                  </span>
+                </AttributedOutboundLink>
+              </div>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '模型供应商' : 'Model providers'}</div>
                   <div className="otv-sc-row-desc">
                     {isZh
@@ -410,14 +444,50 @@ export function SettingsCenter() {
                       : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.'}
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  onClick={() => openModal('pricing')}
-                >
-                  <span>{isZh ? '查看会员方案' : 'View plans'}</span>
-                </Button>
+                <div className="otv-sc-row-actions">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    onClick={() => openModal('pricing', undefined, 'settings_usage_pricing')}
+                  >
+                    <span>{isZh ? '查看会员方案' : 'View plans'}</span>
+                  </Button>
+                  <AttributedOutboundLink
+                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
+                    hookId="settings_subscription_manage"
+                    area="settings_usage"
+                    element="manage_subscription"
+                    variant="secondary"
+                    size="lg"
+                    testId="settings-subscription-plans-link"
+                    icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                  >
+                    <span>
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '升级 / 管理订阅'
+                          : 'Manage subscription'
+                        : isZh
+                          ? '官网套餐详情'
+                          : 'Official pricing'}
+                    </span>
+                  </AttributedOutboundLink>
+                  {accountStatus?.signedIn && (
+                    <AttributedOutboundLink
+                      targetKind="billing_recharge"
+                      hookId="settings_subscription_recharge"
+                      area="settings_usage"
+                      element="open_recharge"
+                      variant="secondary"
+                      size="lg"
+                      testId="settings-subscription-recharge-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                    </AttributedOutboundLink>
+                  )}
+                </div>
               </div>
             </div>
 

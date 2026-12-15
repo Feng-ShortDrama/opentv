@@ -1,133 +1,215 @@
-import { useState } from 'react';
-import { Archive, Download, Film, Scissors, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, Film, X } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import type { AssetItem, AssetRef } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
+import { exportPlan, exportSizes, fileStem } from './exportPlan';
+import './export-modal.css';
+
+function time(seconds: number) {
+  return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+function Preview({ asset, url, zh }: { asset: AssetRef; url: string; zh: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <span>{zh ? '无法预览，请检查素材' : 'Preview unavailable. Check the source.'}</span>;
+  return asset.kind === 'image'
+    ? <img src={url} alt={asset.name} onError={() => setFailed(true)} />
+    : <video src={url} aria-label={asset.name} controls playsInline preload="metadata" onError={() => setFailed(true)} />;
+}
 
 export function ExportModal() {
   const t = useI18n();
-  const locale = useAppStore((s) => s.locale);
-  const project = useAppStore((s) => s.getActiveProject());
-  const projectAssets = useAppStore((s) => s.projectAssets);
-  const stitchCanvas = useAppStore((s) => s.stitchCanvas);
-  const closeModal = useAppStore((s) => s.closeModal);
+  const zh = useAppStore(s => s.locale === 'zh-CN');
+  const project = useAppStore(s => s.getActiveProject());
+  const canvas = useAppStore(s => s.getActiveCanvas());
+  const projectAssets = useAppStore(s => s.projectAssets);
+  const stitchCanvas = useAppStore(s => s.stitchCanvas);
+  const sync = useAppStore(s => s.syncState);
+  const close = useAppStore(s => s.closeModal);
+  const [name, setName] = useState(() => fileStem(project?.name ?? '').slice(0, 76));
+  const [destination, setDestination] = useState('local');
+  const [index, setIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState<AssetItem>();
 
-  const [stitching, setStitching] = useState(false);
+  // Disabling the focused button can move focus to the document. Keep Escape
+  // from dismissing an in-flight export through the global workspace shortcut.
+  useEffect(() => {
+    if (!busy) return;
+    const guard = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') e.stopPropagation();
+    };
+    window.addEventListener('keydown', guard, true);
+    return () => window.removeEventListener('keydown', guard, true);
+  }, [busy]);
 
-  if (!project) return null;
+  if (!project || !canvas) return null;
+  const { sources, stills, duration, missing, editors, audioCount } = exportPlan(canvas.nodes);
+  const current = Math.min(index, sources.length - 1);
+  const preview = result ?? sources[current];
+  const ratio = project.aspectRatio === 'auto' ? '9:16' : project.aspectRatio;
+  const local = destination === 'local';
+  const editor = editors.find(n => n.id === destination);
+  const stem = fileStem(name);
+  const file = stem ? stem + '.mp4' : '';
+  const blocked = !sources.length || sync !== 'synced' || (local ? !file : !editor);
+  const url = (asset: AssetRef) => api.getAssetFileUrl(project.id, asset);
+  const videos = (projectAssets[project.id] ?? []).filter(a => a.kind === 'video')
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const finished = videos.filter(a => a.category === 'final' || a.role === 'final');
+  const originals = videos.filter(a => a.category !== 'final' && a.role !== 'final');
 
-  const assets = projectAssets[project.id] ?? [];
-  const finals = assets.filter((a) => a.category === 'final' || a.kind === 'video');
-
-  const handleStitch = async () => {
-    setStitching(true);
+  const handleExport = async () => {
+    if (busy || blocked) return;
+    setBusy(true);
+    setFailed(false);
     try {
-      await stitchCanvas({ aspectRatio: project.aspectRatio });
+      // Keep server-generated unique paths. The editable name belongs to the download only.
+      const asset = await stitchCanvas({
+        aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
+      });
+      if (!asset) {
+        setFailed(true);
+        return;
+      }
+      setResult(asset);
+      if (local) {
+        const link = document.createElement('a');
+        link.href = url(asset);
+        link.download = file;
+        link.click();
+      }
     } finally {
-      setStitching(false);
+      setBusy(false);
     }
   };
 
+  const durationSec = result ? result.durationSec : duration;
   return (
-    <div className="otv-modal-backdrop" onClick={closeModal} data-testid="export-modal">
-      <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
+    <div className="otv-modal-backdrop" data-testid="export-modal"
+      onClick={e => { if (!busy && e.target === e.currentTarget) close(); }}
+      onKeyDown={e => {
+        e.stopPropagation();
+        if (e.key === 'Escape' && !busy && !e.defaultPrevented && !e.nativeEvent.isComposing) close();
+      }}>
+      <div className="otv-modal otv-export" role="dialog" aria-modal="true" aria-labelledby="export-title">
         <div className="otv-modal-header">
-          <h2 className="otv-modal-title">{t.modals.exportTitle}</h2>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label={t.app.close}
-            icon={<X size={16} aria-hidden="true" />}
-            onClick={closeModal}
-          />
+          <h2 className="otv-modal-title" id="export-title">
+            {result ? (zh ? '成片已导出' : 'Export complete') : t.modals.exportTitle}
+          </h2>
+          <IconButton type="button" variant="ghost" size="md" aria-label={t.app.close} disabled={busy}
+            icon={<X size={16} aria-hidden="true" />} onClick={close} />
         </div>
-
-        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 8 }}>
-            <div className="otv-form-row">
-              <div>
-                <strong>{locale === 'zh-CN' ? 'FFmpeg 一键合成成片 MP4' : 'FFmpeg Final Cut Stitch'}</strong>
-                <div className="otv-muted" style={{ fontSize: 12 }}>
-                  {locale === 'zh-CN'
-                    ? `自动将当前画布视频与配音合并为 ${project.aspectRatio} MP4`
-                    : `Merge all canvas video clips and audio tracks into ${project.aspectRatio} MP4`}
-                </div>
+        <div className="otv-modal-body">
+          <div className="otv-export-layout">
+            <div className="otv-export-view">
+              <div className="otv-export-preview">
+                {preview ? <Preview key={preview.relativePath} asset={preview} url={url(preview)} zh={zh} /> :
+                  <><Film size={24} /><span>{zh ? '暂无可导出的画面' : 'No footage yet'}</span></>}
               </div>
-              <Button
-                type="button"
-                variant="primary"
-                size="lg"
-                loading={stitching}
-                icon={<Scissors size={14} aria-hidden="true" />}
-                onClick={() => void handleStitch()}
-              >
-                <span>{stitching ? (locale === 'zh-CN' ? '合成中...' : 'Stitching...') : (locale === 'zh-CN' ? '合成成片' : 'Stitch MP4')}</span>
-              </Button>
-            </div>
-          </div>
-
-          <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 8 }}>
-            <div className="otv-form-row">
-              <div>
-                <strong>{locale === 'zh-CN' ? '导出可迁移项目包 (.opentv.zip)' : 'Export Portable Bundle (.opentv.zip)'}</strong>
-                <div className="otv-muted" style={{ fontSize: 12 }}>
-                  {locale === 'zh-CN'
-                    ? '包含画布 JSON、剧本、所有图片/视频/音频资产及 Agent 会话记录'
-                    : 'Includes canvas JSON, scripts, media assets, and agent sessions'}
+              {!result && sources.length > 0 && (
+                <div className="otv-export-strip">
+                  <IconButton type="button" variant="ghost" size="sm" aria-label={zh ? '上一镜' : 'Previous shot'}
+                    disabled={current <= 0} icon={<ChevronLeft size={14} />} onClick={() => setIndex(current - 1)} />
+                  <span aria-live="polite">{zh ? '素材预览' : 'Source preview'} · {current + 1} / {sources.length}</span>
+                  <IconButton type="button" variant="ghost" size="sm" aria-label={zh ? '下一镜' : 'Next shot'}
+                    disabled={current + 1 >= sources.length} icon={<ChevronRight size={14} />} onClick={() => setIndex(current + 1)} />
                 </div>
-              </div>
-              <a
-                data-odui-component="link-button"
-                className={buttonClasses('secondary', buttonSizes.lg)}
-                href={api.getExportProjectUrl(project.id)}
-                download={`${project.name}.opentv.zip`}
-              >
-                <Archive size={14} aria-hidden="true" />
-                <span>{locale === 'zh-CN' ? '下载 ZIP' : 'Download ZIP'}</span>
-              </a>
+              )}
             </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>
-              {locale === 'zh-CN' ? '项目视频输出列表' : 'Project Video Outputs'} ({finals.length})
-            </strong>
-            {finals.length === 0 ? (
-              <div className="otv-subtle" style={{ fontSize: 12 }}>{t.app.empty}</div>
-            ) : (
-              finals.slice(0, 6).map((a) => {
-                const url = api.getAssetFileUrl(project.id, a);
-                return (
-                  <div
-                    key={a.id}
-                    className="otv-form-row"
-                    style={{
-                      padding: '8px 10px',
-                      borderRadius: 'var(--otv-radius-sm)',
-                      background: 'var(--otv-surface-2)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <Film size={14} className="otv-accent-text" />
-                      <span className="otv-tab-label" style={{ fontSize: 12 }}>{a.name}</span>
-                      {a.category === 'final' && <span className="otv-badge otv-badge-success">FINAL</span>}
-                    </div>
-                    <a
-                      data-odui-component="link-button"
-                      className={buttonClasses('secondary', buttonSizes.md)}
-                      href={url}
-                      download={a.name}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      <span>MP4</span>
-                    </a>
+            <div className="otv-export-fields">
+              {result ? (
+                <>
+                  <strong>{local ? file : result.name}</strong>
+                  <span role="status">{local
+                    ? (zh ? '已请求下载。若未开始，可重新下载。' : 'Download requested. You can download again if needed.')
+                    : (zh ? `已更新画布节点「${editor?.data.label}」` : `Updated canvas node “${editor?.data.label}”`)}</span>
+                  <span className="otv-muted">MP4 · {result.width} × {result.height} · 24 fps</span>
+                  <a className={buttonClasses('secondary', buttonSizes.lg)} data-odui-component="link-button"
+                    data-testid="export-download" href={url(result)} download={local ? file : result.name}>
+                    <Download size={14} /> {zh ? '下载 MP4' : 'Download MP4'}
+                  </a>
+                </>
+              ) : (
+                <>
+                  <div className="otv-export-row">
+                    <span>{zh ? '导出位置' : 'Destination'}</span>
+                    <SelectDropdown value={destination} disabled={busy || !sources.length || !editors.length} onValueChange={setDestination}
+                      ariaLabel={zh ? '导出位置' : 'Destination'} testId="export-destination" options={[
+                        { value: 'local', label: zh ? '本地下载' : 'Local download' },
+                        ...editors.map(n => ({ value: n.id, label: (zh ? '画布 · ' : 'Canvas · ') + n.data.label })),
+                      ]} />
                   </div>
-                );
-              })
-            )}
+                  {local ? (
+                    <label className="otv-export-row">
+                      <span>{zh ? '文件名' : 'File name'}</span>
+                      <input className="otv-input" value={name} maxLength={76} disabled={busy || !sources.length}
+                        autoFocus data-testid="export-filename" aria-invalid={!file} onChange={e => setName(e.target.value)} />
+                    </label>
+                  ) : <span className="otv-muted">{zh ? '将用新成片更新所选合成节点，原文件仍保留在项目中。' : 'Updates the selected editor node. Previous files remain in the project.'}</span>}
+                  <div className="otv-export-row"><span>{zh ? '格式' : 'Format'}</span>MP4</div>
+                  <div className="otv-export-row"><span>{zh ? '分辨率' : 'Resolution'}</span>{exportSizes[ratio]} · {ratio}</div>
+                  <div className="otv-export-row"><span>{zh ? '帧率' : 'Frame rate'}</span>24 fps</div>
+                  <div className="otv-export-row"><span>{zh ? '声音' : 'Audio'}</span>
+                    {audioCount ? (zh ? `混入 ${audioCount} 条音轨` : `Mix in ${audioCount} audio track${audioCount === 1 ? '' : 's'}`)
+                      : stills ? (zh ? '无声' : 'Silent') : (zh ? '保留原声' : 'Source audio')}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
+          {!result && <div className="otv-export-notice" role="status">
+            {!sources.length ? (zh ? '返回画布，先给视频或图片节点添加素材。' : 'Add video or image nodes with media to your canvas.')
+              : sync === 'error' ? (zh ? '画布保存失败，请检查本地服务。' : 'Save failed. Check the local service.')
+              : sync === 'syncing' ? (zh ? '正在保存画布…' : 'Saving canvas…')
+              : failed ? (zh ? '导出失败，请检查素材和本地服务后重试。' : 'Export failed. Check your files and local service, then retry.')
+              : local && !file ? (zh ? '请输入文件名。' : 'Enter a file name.')
+              : stills ? (zh ? '当前仅使用图片，每张显示 3 秒。' : 'Images only. Each image lasts 3 seconds.')
+              : missing ? (zh ? `有 ${missing} 个视频节点缺少素材，仅导出现有片段。` : `${missing} video nodes have no media. Only available clips will be exported.`)
+              : null}
+          </div>}
+          {!busy && !result && (
+            <details className="otv-export-files">
+              <summary>{zh ? '项目包与历史文件' : 'Project archive and previous files'}</summary>
+              <div className="otv-form-row">
+                <span>{zh ? '项目包包含全部素材和 Agent 会话记录' : 'Archive includes all media and agent conversations'}</span>
+                <a href={api.getExportProjectUrl(project.id)} download={`${project.name}.opentv.zip`}>{zh ? '下载 ZIP' : 'Download ZIP'}</a>
+              </div>
+              {[finished, originals].map((group, i) => group.length > 0 && (
+                <div key={i}>
+                  <strong>{i ? (zh ? '视频素材' : 'Source videos') : (zh ? '历史成片' : 'Previous exports')}</strong>
+                  {group.map(a => <div className="otv-form-row" key={a.id}>
+                    <span className="otv-tab-label">{a.name}</span>
+                    <a href={url(a)} download={a.name} aria-label={`${zh ? '下载' : 'Download'} ${a.name}`}>{zh ? '下载' : 'Download'}</a>
+                  </div>)}
+                </div>
+              ))}
+            </details>
+          )}
+        </div>
+        <div className="otv-modal-footer">
+          <span className="otv-muted">
+            {durationSec ? `${zh ? '时长' : 'Duration'}${result ? ' ' : zh ? '约 ' : ' ~ '}${time(Math.round(durationSec))}` : null}
+            {result?.sizeBytes ? ` · ${(result.sizeBytes / 1048576).toFixed(1)} MB` : null}
+          </span>
+          {result ? (
+            <Button type="button" variant="primary" size="lg" onClick={close}>{zh ? '完成' : 'Done'}</Button>
+          ) : (
+            <>
+              <Button type="button" variant="secondary" size="lg" disabled={busy} onClick={close}>
+                {sources.length ? (zh ? '取消' : 'Cancel') : (zh ? '返回画布' : 'Back to canvas')}
+              </Button>
+              <Button type="button" variant="primary" size="lg" data-testid="export-confirm"
+                disabled={busy || blocked} loading={busy} onClick={handleExport}>
+                {busy ? (zh ? '正在导出…' : 'Exporting…') : failed ? (zh ? '重试' : 'Retry') : (zh ? '导出' : 'Export')}
+              </Button>
+            </>
+          )}
         </div>
       </div>
     </div>

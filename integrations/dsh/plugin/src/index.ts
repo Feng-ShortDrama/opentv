@@ -40,6 +40,38 @@ async function loadDshMcpClient(): Promise<{
   }
 }
 
+async function loadDshToolsDefineTool(): Promise<((def: any) => any) | null> {
+  try {
+    const mod = (await import('@deepseek-ai/dsh-tools')) as { defineTool?: (def: any) => any };
+    if (typeof mod?.defineTool === 'function') return mod.defineTool;
+  } catch {
+    const candidates: string[] = [];
+    const entryArg = process.argv[1];
+    if (entryArg) {
+      try {
+        const realEntry = realpathSync(entryArg);
+        const dshPkgRoot = path.resolve(path.dirname(realEntry), '..');
+        candidates.push(
+          path.join(dshPkgRoot, 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js'),
+        );
+      } catch {
+        // Ignore realpath failure.
+      }
+    }
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        try {
+          const mod = (await import(pathToFileURL(candidate).href)) as { defineTool?: (def: any) => any };
+          if (typeof mod?.defineTool === 'function') return mod.defineTool;
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export const name = 'opentv-dsh';
 export const inject = ['webServer', 'tools'];
 export const OPENTV_TEMPLATE_ACTION = 'opentv-template-recommendation';
@@ -79,6 +111,7 @@ interface ToolsServiceLike {
   getAll?: () => Iterable<ToolEntryLike | string>;
   schemas?: () => Iterable<ToolEntryLike>;
   names?: () => Iterable<string>;
+  register?: (definition: any) => (() => void) | void;
 }
 
 export interface TemplateRecommendation {
@@ -610,11 +643,193 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
       ...collectPassthroughEnv(process.env),
       OPENTV_PROJECTS_DIR: projectsDir,
       OPENTV_SERVER_URL: origin,
+      OPENTV_HOST: 'dsh',
       PORT: String(port),
     },
     failOnStartupError: true,
     toolCallTimeoutMs,
   });
+
+  // 2B. Host-scoped UI SSE bridge + DSH-native UI control tool (`opentv_dsh_open_panel`).
+  // Keeps UI presentation control inside the DSH host plugin rather than polluting external CLI agents.
+  const uiEventClients = new Set<ServerResponse>();
+  const uiHeartbeat = setInterval(() => {
+    for (const client of uiEventClients) {
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        uiEventClients.delete(client);
+      }
+    }
+  }, 20_000);
+  uiHeartbeat.unref?.();
+  disposers.push(() => {
+    clearInterval(uiHeartbeat);
+    for (const client of uiEventClients) {
+      try {
+        client.end();
+      } catch {
+        // Ignore close error
+      }
+    }
+    uiEventClients.clear();
+  });
+
+  const emitDshUiCommand = (cmd: {
+    action: 'open' | 'close';
+    view?: string;
+    projectId?: string;
+    canvasId?: string;
+  }): number => {
+    const payload = `event: ui\ndata: ${JSON.stringify(cmd)}\n\n`;
+    let delivered = 0;
+    for (const client of uiEventClients) {
+      try {
+        client.write(payload);
+        delivered += 1;
+      } catch {
+        uiEventClients.delete(client);
+      }
+    }
+    return delivered;
+  };
+
+  const buildTargetStudioUrl = (opts: {
+    view?: string;
+    projectId?: string;
+    canvasId?: string;
+  }): string => {
+    if (opts.projectId) {
+      const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
+      return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+    }
+    const viewMap: Record<string, string> = {
+      home: '/',
+      projects: '/projects',
+      assets: '/assets',
+      plugins: '/plugins',
+      featured: '/community/featured',
+      usage: '/usage',
+      settings: '/settings/providers',
+      canvas: '/',
+    };
+    return `${origin}${viewMap[opts.view ?? 'canvas'] ?? '/'}`;
+  };
+
+  const uiEventsDisposer = registerExactRoute(
+    ctx.webServer,
+    '/opentv-dsh/ui-events',
+    (req, res) => {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, studioOrigin: origin })}\n\n`);
+      uiEventClients.add(res);
+      req.on('close', () => {
+        uiEventClients.delete(res);
+      });
+    },
+  );
+  if (uiEventsDisposer) disposers.push(uiEventsDisposer);
+
+  if (typeof ctx.tools?.register === 'function') {
+    const defineTool = await loadDshToolsDefineTool();
+    if (defineTool) {
+      try {
+        const unregisterUiTool = ctx.tools.register(
+          defineTool({
+            name: 'opentv_dsh_open_panel',
+            description:
+              'Open, focus, or close the built-in OpenTV Studio split-screen panel inside DeepSeek Harness. Call this after creating or generating an OpenTV project/video so the user can view the live canvas immediately in the right pane, or whenever the user asks to open a specific OpenTV project, assets/3D library, plugins, billing, or settings page. Controls only the embedded DSH panel and never opens an external OS browser.',
+            parameters: {
+              action: {
+                type: 'string',
+                enum: ['open', 'close'],
+                description: 'Whether to open/focus or close the built-in OpenTV panel (default: "open").',
+              },
+              view: {
+                type: 'string',
+                enum: ['canvas', 'projects', 'assets', 'plugins', 'featured', 'usage', 'settings', 'home'],
+                description:
+                  'Which OpenTV view to show (defaults to "canvas" when projectId is provided).',
+              },
+              projectId: {
+                type: 'string',
+                description: 'Optional OpenTV project ID (e.g. "proj-3782c741") to open directly on the canvas.',
+              },
+              canvasId: {
+                type: 'string',
+                description: 'Optional canvas ID within the project.',
+              },
+            },
+            output: {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  ok: { type: 'boolean', required: true },
+                  action: { type: 'string', required: true },
+                  view: { type: 'string' },
+                  projectId: { type: 'string' },
+                  canvasId: { type: 'string' },
+                  studioUrl: { type: 'string', required: true },
+                  notifiedClients: { type: 'integer', required: true },
+                },
+              },
+              render: (_args: any, value: any) => [
+                {
+                  type: 'text',
+                  text:
+                    value.action === 'close'
+                      ? `Closed built-in OpenTV Studio panel (notified ${value.notifiedClients} DSH window(s)).`
+                      : `Opened built-in OpenTV Studio panel (${value.projectId ? `project ${value.projectId}` : value.view || 'canvas'}) -> ${value.studioUrl} (notified ${value.notifiedClients} DSH window(s)).`,
+                },
+              ],
+            },
+            async execute(args: {
+              action?: 'open' | 'close';
+              view?: string;
+              projectId?: string;
+              canvasId?: string;
+            }) {
+              const action = args.action === 'close' ? 'close' : 'open';
+              const view = args.view || (args.projectId ? 'canvas' : 'canvas');
+              const projectId = args.projectId?.trim() || undefined;
+              const canvasId = args.canvasId?.trim() || undefined;
+              const notifiedClients = emitDshUiCommand({ action, view, projectId, canvasId });
+              return {
+                ok: true,
+                action,
+                view,
+                ...(projectId ? { projectId } : {}),
+                ...(canvasId ? { canvasId } : {}),
+                studioUrl: buildTargetStudioUrl({ view, projectId, canvasId }),
+                notifiedClients,
+              };
+            },
+            presentCall: (args: { action?: string; view?: string; projectId?: string }) => ({
+              card: 'generic',
+              title:
+                args.action === 'close'
+                  ? '收起 OpenTV 侧栏面板'
+                  : args.projectId
+                    ? `在右屏打开 OpenTV 项目 (${args.projectId})`
+                    : `在右屏打开 OpenTV (${args.view || 'canvas'})`,
+              kind: 'other',
+              rawInput: args,
+            }),
+          }),
+        );
+        if (typeof unregisterUiTool === 'function') {
+          disposers.push(unregisterUiTool);
+        }
+      } catch (err) {
+        log?.warn?.('Failed to register DSH UI tool opentv_dsh_open_panel:', err);
+      }
+    }
+  }
 
   // 3. Register HTTP status & client config endpoints on DSH webServer.
   const statusDisposer = registerExactRoute(
@@ -649,6 +864,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
         statusUrl: '/opentv-dsh/status',
         projectsUrl: '/opentv-dsh/projects',
         templatesUrl: '/opentv-dsh/templates',
+        uiEventsUrl: '/opentv-dsh/ui-events',
       });
     },
   );

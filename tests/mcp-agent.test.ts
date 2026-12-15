@@ -15,6 +15,7 @@ import {
   NATIVE_AGENT_TOOLS,
   stageAgySessionMcpPlugin,
 } from '../server/agents/runtime.ts';
+import { eventBus } from '../server/events.ts';
 import { createServer } from '../server/index.ts';
 import { handleMcpHttp } from '../server/mcp/http.ts';
 import {
@@ -88,6 +89,7 @@ const publishedTools = {
   opentv_list_projects: [],
   opentv_list_templates: [],
   opentv_local_h3_status: [],
+  opentv_open_preview: [],
   opentv_open_project: [],
   opentv_render_3d_views: ['glbRelativePath'],
   opentv_run_node: ['nodeId', 'projectId'],
@@ -1165,7 +1167,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     try {
       const { url } = await handle.listen(0, '127.0.0.1');
 
-      // 1. /api/mcp/config returns full 32-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3), 4 resources, and expanded hosts
+      // 1. /api/mcp/config returns full 33-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3 + 1 Preview), 5 resources, and expanded hosts
       const cfgRes = await fetch(`${url}/api/mcp/config`);
       assert.equal(cfgRes.status, 200);
       const cfg = (await cfgRes.json()) as {
@@ -1175,7 +1177,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         resources: Array<{ uri: string }>;
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
-      assert.equal(cfg.tools.length, 32);
+      assert.equal(cfg.tools.length, 33);
       assert.equal(cfg.resources.length, 5);
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'dsh', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
@@ -1208,7 +1210,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
-      assert.equal(doc.mcp.toolCount, 32);
+      assert.equal(doc.mcp.toolCount, 33);
       assert.equal(doc.mcp.resourceCount, 5);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
@@ -1233,6 +1235,49 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const created = await mcpCall('opentv_create_project', { name: 'Headless Parity Project' });
       const projectId = created.structuredContent!.project.id as string;
       const canvasId = created.structuredContent!.canvas.id as string;
+      assert.equal(typeof created.structuredContent!.studioUrl, 'string');
+      assert.ok((created.structuredContent!.studioUrl as string).includes(`/projects/${projectId}/canvas`));
+
+      // 4b. opentv_open_preview returns deep-link studioUrl and emits studio:open without spawning OS browser in test context
+      const previewNoSub = await mcpCall('opentv_open_preview', {
+        projectId,
+        canvasId,
+        view: 'canvas',
+      });
+      assert.notEqual(previewNoSub.isError, true);
+      assert.equal(previewNoSub.structuredContent!.ok, true);
+      assert.equal(previewNoSub.structuredContent!.mode, 'url-only');
+      assert.equal(previewNoSub.structuredContent!.activeClients, 0);
+      assert.ok((previewNoSub.structuredContent!.studioUrl as string).includes(`/projects/${projectId}/canvas`));
+      assert.ok((previewNoSub.structuredContent!.studioUrl as string).includes(`canvasId=${canvasId}`));
+
+      const receivedStudioOpen: Array<{ projectId?: string; canvasId?: string; view?: string }> = [];
+      const unsubPreview = eventBus.subscribe((ev) => {
+        if (ev.type === 'studio:open') {
+          receivedStudioOpen.push({
+            projectId: ev.projectId,
+            canvasId: ev.canvasId,
+            view: (ev.payload as { view?: string } | undefined)?.view,
+          });
+        }
+      });
+      try {
+        const previewWithSub = await mcpCall('opentv_open_preview', {
+          projectId,
+          canvasId,
+          view: 'canvas',
+        });
+        assert.notEqual(previewWithSub.isError, true);
+        assert.equal(previewWithSub.structuredContent!.ok, true);
+        assert.equal(previewWithSub.structuredContent!.mode, 'in-place-sse');
+        assert.equal(previewWithSub.structuredContent!.activeClients, 1);
+        assert.equal(receivedStudioOpen.length, 1);
+        assert.equal(receivedStudioOpen[0]?.projectId, projectId);
+        assert.equal(receivedStudioOpen[0]?.canvasId, canvasId);
+        assert.equal(receivedStudioOpen[0]?.view, 'canvas');
+      } finally {
+        unsubPreview();
+      }
 
       const { ffmpeg } = await resolveMediaBinaries();
       assert.ok(ffmpeg, 'ffmpeg must be available for headless media test');
@@ -1272,6 +1317,14 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const importedAsset = imported.structuredContent!.asset as { relativePath: string; kind: string };
       assert.equal(importedAsset.kind, 'video');
       assert.ok(importedNode.id);
+
+      // Importing a video into a coverless project auto-extracts a JPEG first-frame thumbnail cover
+      const projectAfterVideo = await handle.store.getProject(projectId);
+      assert.ok(
+        projectAfterVideo.coverAssetPath?.startsWith('assets/thumbnails/cover-') &&
+          projectAfterVideo.coverAssetPath?.endsWith('.jpg'),
+        `Expected auto-extracted video poster cover, got ${projectAfterVideo.coverAssetPath}`,
+      );
 
       // Attach existing assetRelativePath onto a second node
       const addedVideo = await mcpCall('opentv_add_node', {

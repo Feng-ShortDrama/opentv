@@ -51,6 +51,7 @@ export interface StitchAudioInput {
   path: string;
   role?: 'voiceover' | 'bgm' | 'sfx';
   startSec?: number;
+  clipIndex?: number;
   volume?: number;
   loop?: boolean;
 }
@@ -637,8 +638,10 @@ export async function alignSequentialAudioTracks(
     }
 
     if (track.role === 'sfx') {
-      const startSec = clipStartTimes[sfxIdx] ?? nextVoiceoverSec;
-      sfxIdx += 1;
+      const mappedStart =
+        track.clipIndex !== undefined ? clipStartTimes[track.clipIndex] : undefined;
+      const startSec = mappedStart ?? clipStartTimes[sfxIdx] ?? nextVoiceoverSec;
+      sfxIdx = track.clipIndex !== undefined ? Math.max(sfxIdx, track.clipIndex + 1) : sfxIdx + 1;
       aligned.push({
         ...track,
         startSec: Number(startSec.toFixed(3)),
@@ -647,7 +650,9 @@ export async function alignSequentialAudioTracks(
       continue;
     }
 
-    const slotStart = clipStartTimes[voiceoverIdx] ?? nextVoiceoverSec;
+    const mappedStart =
+      track.clipIndex !== undefined ? clipStartTimes[track.clipIndex] : undefined;
+    const slotStart = mappedStart ?? clipStartTimes[voiceoverIdx] ?? nextVoiceoverSec;
     const startSec = Math.max(nextVoiceoverSec, slotStart);
     let audioDur = 3;
     try {
@@ -659,7 +664,8 @@ export async function alignSequentialAudioTracks(
       // Keep default duration fallback
     }
     nextVoiceoverSec = startSec + Math.max(0.5, audioDur);
-    voiceoverIdx += 1;
+    voiceoverIdx =
+      track.clipIndex !== undefined ? Math.max(voiceoverIdx, track.clipIndex + 1) : voiceoverIdx + 1;
 
     aligned.push({
       ...track,
@@ -671,10 +677,55 @@ export async function alignSequentialAudioTracks(
   return aligned;
 }
 
+export async function extractVideoPosterFrame(
+  videoPath: string,
+  outputPath: string,
+): Promise<boolean> {
+  try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg || !existsSync(videoPath)) {
+      return false;
+    }
+    await mkdir(path.dirname(outputPath), { recursive: true });
+    const trySeek = async (seekSec: string): Promise<boolean> => {
+      try {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-ss',
+            seekSec,
+            '-i',
+            videoPath,
+            '-frames:v',
+            '1',
+            '-q:v',
+            '3',
+            outputPath,
+          ],
+          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+        );
+        const info = await stat(outputPath);
+        return info.isFile() && info.size > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    if (await trySeek('0.1')) {
+      return true;
+    }
+    return await trySeek('0');
+  } catch {
+    return false;
+  }
+}
+
 export const ffmpegMedia = {
   resolveMediaBinaries,
   getMediaToolStatus,
   probeMedia,
+  extractVideoPosterFrame,
   stitchClips,
   alignSequentialAudioTracks,
   buildSrtFromCues,

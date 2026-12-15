@@ -262,6 +262,9 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(serverCode.includes('/opentv-dsh/status'), 'server bundle registers status endpoint');
     assert.ok(serverCode.includes('/opentv-dsh/projects'), 'server bundle registers projects proxy endpoint');
     assert.ok(serverCode.includes('/opentv-dsh/templates'), 'server bundle registers templates endpoint');
+    assert.ok(serverCode.includes('/opentv-dsh/ui-events'), 'server bundle registers ui-events SSE endpoint');
+    assert.ok(serverCode.includes('opentv_dsh_open_panel'), 'server bundle registers DSH-native panel control tool');
+    assert.ok(serverCode.includes('OPENTV_HOST'), 'server bundle marks MCP stdio child with OPENTV_HOST=dsh');
     assert.ok(serverCode.includes('opentv'), 'server bundle wires opentv mcp serverName');
 
     const clientCode = await readFile(result.clientEntry, 'utf8');
@@ -285,6 +288,10 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(
       clientCode.includes('opentv:studio-ready'),
       'client bundle dispatches opentv:studio-ready event on iframe load',
+    );
+    assert.ok(
+      clientCode.includes('/opentv-dsh/ui-events'),
+      'client bundle subscribes to /opentv-dsh/ui-events for agent panel control',
     );
     assert.ok(
       clientCode.includes('一键复刻并在右屏打开画布'),
@@ -359,13 +366,14 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(loadedModule, 'client bundle should register exports via __ModuleLoader__');
     const clientExports = loadedModule as Record<string, any>;
 
-    // Verify buildStudioIframeUrl supports projectId, templateId, page, clone & loopback guard.
+    // Verify buildStudioIframeUrl supports projectId, canvasId, templateId, page, clone & loopback guard.
     assert.equal(
       clientExports.buildStudioIframeUrl('http://127.0.0.1:41730', 'dark', {
         projectId: 'proj-1',
+        canvasId: 'canvas-2',
         page: 'storyboard',
       }),
-      'http://127.0.0.1:41730/?hostChrome=1&theme=dark&projectId=proj-1&page=storyboard',
+      'http://127.0.0.1:41730/?hostChrome=1&theme=dark&projectId=proj-1&canvasId=canvas-2&page=storyboard',
     );
     assert.equal(
       clientExports.buildStudioIframeUrl('http://evil.example.com:9999', 'light', {

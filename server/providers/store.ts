@@ -9,6 +9,7 @@ import {
   findCuratedModel,
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
+import { matchOpenDesignModel } from '../../shared/model-capabilities.ts';
 import type {
   AccountStatus,
   ModelDescriptor,
@@ -52,8 +53,10 @@ import {
   generateOpenDesignVideo,
   getAccountStatus as getOpenDesignAccountStatus,
   listOpenDesignModels,
+  listOpenDesignTextModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
+  type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 
@@ -361,6 +364,10 @@ async function saveOutputIfRequested(
   return saved;
 }
 
+function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
+  return !agent || agent.agentId === 'builtin' ? { ...agent, agentId: 'opentv-native' } : agent;
+}
+
 export class ProviderService {
   readonly configPath: string;
   private writeQueue: Promise<void> = Promise.resolve();
@@ -500,7 +507,7 @@ export class ProviderService {
         ? s.telemetryEnabled
         : true;
     return {
-      defaultAgent: { ...rawDefault, agentId: normalizedDefaultId || 'opentv-native' },
+      defaultAgent: normalizeDefaultAgent(s.defaultAgent),
       defaultModels: {
         text: s.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
         image: s.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
@@ -526,16 +533,7 @@ export class ProviderService {
           ? prev.telemetryEnabled
           : true;
       const merged: UserSettingsConfig = {
-        defaultAgent:
-          patch.defaultAgent !== undefined
-            ? {
-                ...patch.defaultAgent,
-                agentId:
-                  patch.defaultAgent.agentId === 'builtin' || patch.defaultAgent.agentId === 'native'
-                    ? 'opentv-native'
-                    : patch.defaultAgent.agentId,
-              }
-            : (prev.defaultAgent ?? { agentId: 'opentv-native' }),
+        defaultAgent: normalizeDefaultAgent(patch.defaultAgent ?? prev.defaultAgent),
         defaultModels: {
           text: patch.defaultModels?.text ?? prev.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
           image: patch.defaultModels?.image ?? prev.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
@@ -641,8 +639,8 @@ export class ProviderService {
     };
   }
 
-  async startAccountLogin(): Promise<AccountStatus> {
-    const status = await startOpenDesignLogin();
+  async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+    const status = await startOpenDesignLogin(options);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
     return {
@@ -725,12 +723,19 @@ export class ProviderService {
     const providers = await this.loadInternalProviders();
     const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
 
+    return this.collectModels(enabledProviders, opts);
+  }
+
+  private async collectModels(
+    enabledProviders: ProviderConfig[],
+    opts: { modality?: ModelModality; query?: string; refresh?: boolean },
+  ): Promise<ModelDescriptor[]> {
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
         if (p.kind === 'opendesign-account') {
           const status = await getOpenDesignAccountStatus(false);
           if (!status.signedIn) return [];
-          return listOpenDesignModels(opts.refresh);
+          return listOpenDesignModels(opts.refresh, opts.modality);
         }
         if (p.kind === 'atlascloud') {
           return fetchAtlasCloudModels({
@@ -793,6 +798,7 @@ export class ProviderService {
     modelIdOrAlias?: string,
     fallbackModality: ModelModality = 'text',
     explicitProviderId?: string,
+    signal?: AbortSignal,
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
     const enabled = providers.filter((p) => p.enabled);
@@ -812,9 +818,24 @@ export class ProviderService {
     const rawId = modelIdOrAlias?.trim() || '';
     const resolvedId = rawId ? resolveModelAlias(rawId) : DEFAULT_MODEL_BY_MODALITY[fallbackModality];
 
-    const allModels = await this.listModels({
-      ...(explicitProviderId ? { providerId: explicitProviderId } : {}),
-    });
+    // Old canvases can pin both an AtlasCloud preset and its unconfigured provider.
+    // Resolve account text lazily so BYOK turns never wait on Link or media discovery.
+    const text = fallbackModality === 'text';
+    const needsKey = (p: ProviderConfig) =>
+      ['atlascloud', 'fal', 'wavespeed'].includes(p.kind) && !p.apiKey?.trim();
+    const pinned = pickProvider(explicitProviderId);
+    if (text && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
+      throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
+    }
+    if (pinned && needsKey(pinned)) explicitProviderId = undefined;
+    const candidates = enabled.filter((p) =>
+      (!explicitProviderId || p.id === explicitProviderId) &&
+      !needsKey(p) &&
+      (!text || p.kind !== 'opendesign-account'),
+    );
+    const allModels = text && resolvedId.startsWith('opendesign:')
+      ? []
+      : await this.collectModels(candidates, { modality: fallbackModality });
 
     const exact =
       allModels.find((m) => m.id === resolvedId && (!explicitProviderId || m.providerId === explicitProviderId)) ??
@@ -823,12 +844,13 @@ export class ProviderService {
 
     if (exact) {
       const provider = pickProvider(exact.providerId, exact.providerKind);
-      if (provider) return { model: exact, provider };
+      if (provider && !needsKey(provider)) return { model: exact, provider };
     }
 
     // Explicit provider prefix routing (e.g. `fal:...`, `wavespeed:...`, `opendesign:...`).
     if (resolvedId.startsWith('opendesign:')) {
       const provider = pickProvider('opendesign-account', 'opendesign-account');
+      if (!provider && text) throw new Error('OpenDesign is disabled. 请先启用 OpenDesign。');
       if (provider) {
         return {
           model: {
@@ -925,7 +947,7 @@ export class ProviderService {
 
     const curated = findCuratedModel(resolvedId) ?? CURATED_MODELS.find((m) => m.modality === fallbackModality);
     const atlas = pickProvider('atlascloud', 'atlascloud');
-    if (atlas && atlas.apiKey) {
+    if (atlas?.apiKey?.trim()) {
       const model = curated && rawId === '' ? curated : curated && curated.id === resolvedId ? curated : {
         id: resolvedId,
         name: resolvedId,
@@ -944,10 +966,43 @@ export class ProviderService {
     if (opendesign) {
       const odStatus = await getOpenDesignAccountStatus(false);
       if (odStatus.signedIn) {
-        const odModels = allModels.filter((m) => m.providerId === opendesign.id && m.modality === fallbackModality);
+        const odModels = text
+          ? await listOpenDesignTextModels(false, signal)
+          : allModels.filter((m) => m.providerId === opendesign.id);
         if (odModels.length > 0) {
-          return { model: odModels[0], provider: opendesign };
+          if (text) {
+            const preferred = (await this.getUserSettings()).defaultModels?.text;
+            const model = odModels.find((m) => m.id === preferred)
+              ?? odModels.find((m) => m.modality === 'text' && m.isDefault)
+              ?? odModels[0];
+            return { model, provider: opendesign };
+          }
+          if (!rawId) {
+            const userDefaults = (await this.getUserSettings()).defaultModels;
+            const preferred = userDefaults?.[fallbackModality];
+            const model =
+              odModels.find((m) => m.id === preferred) ??
+              matchOpenDesignModel('', DEFAULT_MODEL_BY_MODALITY[fallbackModality], fallbackModality, odModels) ??
+              odModels.find((m) => m.isDefault) ??
+              odModels[0];
+            return { model, provider: opendesign };
+          }
+          const matched = matchOpenDesignModel(rawId, resolvedId, fallbackModality, odModels);
+          if (matched) {
+            return { model: matched, provider: opendesign };
+          }
+          const label = curated?.displayName && curated.id === resolvedId
+            ? `${curated.displayName} (${resolvedId})`
+            : resolvedId;
+          const suggestions = odModels
+            .slice(0, 3)
+            .map((m) => `${m.displayName} (${m.id})`)
+            .join('、');
+          throw new Error(
+            `当前已登录 OpenDesign 账号目录不含模型「${label}」，且尚未配置 AtlasCloud API Key。请点击该节点切换为 OpenDesign 可用模型（如 ${suggestions}），或前往「设置 → 模型供应商」配置 AtlasCloud 密钥。`,
+          );
         }
+        if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
       }
     }
 
@@ -994,7 +1049,8 @@ export class ProviderService {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
-    const { model, provider } = await this.resolveModel(req.model, 'text', req.providerId);
+    const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
+    const { model, provider } = await this.resolveModel(requested, 'text', req.providerId, req.signal);
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey) throw new Error('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
@@ -1043,14 +1099,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'opendesign-account') {
-      const res = await generateOpenDesignText({
-        model: model.id,
-        messages: req.messages,
-        tools: req.tools,
-        temperature: req.temperature,
-        maxTokens: req.maxTokens,
-        signal: req.signal,
-      });
+      const res = await generateOpenDesignText({ ...req, model: model.id });
       return {
         ...res,
         modelId: model.id,
@@ -1491,6 +1540,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       return {
         text: res.content,
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },
@@ -1525,6 +1575,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },
@@ -1573,6 +1624,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },
@@ -1603,6 +1655,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           url: o.sourceUrl,
         })),
         model: res.modelId,
+        providerId: res.providerId,
         costUsd: res.estimatedCostUsd,
       };
     },

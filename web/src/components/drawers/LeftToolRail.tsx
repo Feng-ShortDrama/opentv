@@ -79,6 +79,7 @@ export const LeftToolRail: React.FC = () => {
             aria-label={isZh ? '设置' : 'Settings'}
             icon={<Settings size={16} strokeWidth={1.6} aria-hidden="true" />}
             onClick={() => openModal('settings', 'general')}
+            data-testid="rail-settings-btn"
           />
           <IconButton
             type="button"

@@ -9,8 +9,11 @@ import {
   HelpCircle,
   Home,
   Images,
+  Keyboard,
+  Languages,
   LogIn,
   LogOut,
+  Palette,
   Plug,
   Puzzle,
   Settings,
@@ -36,6 +39,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
+  const setLocale = useAppStore((s) => s.setLocale);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -125,7 +129,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             type="button"
             variant="plain"
             className="otv-nav-item otv-nav-item--member"
-            onClick={() => openModal('pricing')}
+            data-testid="sidebar-pricing-btn"
+            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
             <span className="otv-nav-item--member-left">
               <Gem size={15} strokeWidth={1.7} />
@@ -178,25 +183,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               arrow={false}
               sideOffset={6}
               positionerClassName="otv-od-positioner"
-              style={{
-                width: 228,
-                padding: 'var(--od-space-8)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 'var(--od-space-6)',
-              }}
+              className="otv-user-popover"
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 'var(--od-space-8)',
-                  padding: 'var(--od-space-2) var(--od-space-6)',
-                }}
-              >
-                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)', fontWeight: 500 }}>
-                  {isZh ? '外观' : 'Theme'}
+              <div className="otv-user-pref-row">
+                <span className="otv-user-pref-title">
+                  <Palette size={14} aria-hidden="true" />
+                  <span>{isZh ? '外观' : 'Theme'}</span>
                 </span>
                 <DarkMode
                   size="sm"
@@ -211,12 +203,40 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 />
               </div>
 
+              <div className="otv-user-pref-row">
+                <span className="otv-user-pref-title">
+                  <Languages size={14} aria-hidden="true" />
+                  <span>{t.app.language}</span>
+                </span>
+                <div className="otv-locale-segment" role="group" aria-label={t.app.language}>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className={`otv-locale-segment-btn ${locale === 'zh-CN' ? 'active' : ''}`}
+                    onClick={() => setLocale('zh-CN')}
+                    data-testid="locale-zh-btn"
+                  >
+                    中文
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className={`otv-locale-segment-btn ${locale === 'en-US' ? 'active' : ''}`}
+                    onClick={() => setLocale('en-US')}
+                    data-testid="locale-en-btn"
+                  >
+                    EN
+                  </Button>
+                </div>
+              </div>
+
               <Divider hairline="subtle" />
 
               <Button
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
+                data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('pricing');
@@ -236,6 +256,19 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               >
                 <Settings size={14} aria-hidden="true" />
                 <span>{t.app.settings}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                data-testid="sidebar-shortcuts-btn"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  openModal('shortcuts');
+                }}
+              >
+                <Keyboard size={14} aria-hidden="true" />
+                <span>{t.app.shortcuts}</span>
               </Button>
               <Divider hairline="subtle" />
               {accountStatus?.signedIn ? (
@@ -258,7 +291,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
-                    void loginOpenDesign();
+                    void loginOpenDesign({ hookId: 'sidebar_signin' });
                   }}
                 >
                   <LogIn size={14} aria-hidden="true" />

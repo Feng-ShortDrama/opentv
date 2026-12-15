@@ -55,7 +55,7 @@ interface WorkspaceState {
   reloadNonce: number;
   activeView: string;
   projectCount: number;
-  pendingNavigate: { view: string; projectId?: string; seq: number } | null;
+  pendingNavigate: { view: string; projectId?: string; canvasId?: string; seq: number } | null;
 }
 
 export interface ActionCardRegistration {
@@ -256,10 +256,11 @@ function createWorkspaceStore() {
         activeView: deepLink?.view ?? (deepLink?.projectId ? 'canvas' : state.activeView),
         reloadNonce: deepLink ? state.reloadNonce + 1 : state.reloadNonce,
       }),
-    navigateView: (view: string, projectId?: string) => {
+    navigateView: (view: string, projectId?: string, canvasId?: string) => {
       if (!state.fallbackOpen) {
         const nextLink: StudioDeepLink = {
           ...(projectId ? { projectId } : {}),
+          ...(canvasId ? { canvasId } : {}),
           view,
         };
         setState({
@@ -273,12 +274,12 @@ function createWorkspaceStore() {
       navSeq += 1;
       setState({
         activeView:
-          view === 'pricing' || view === 'settings'
+          view === 'pricing'
             ? state.activeView
             : view === 'new-project'
               ? 'canvas'
               : view,
-        pendingNavigate: { view, projectId, seq: navSeq },
+        pendingNavigate: { view, projectId, canvasId, seq: navSeq },
       });
     },
     syncViewFromStudio: (view: string) => {
@@ -682,6 +683,7 @@ const VIEW_LABELS: Record<string, string> = {
   academy: '学院',
   challenge: '创作者挑战赛',
   usage: '积分与成本',
+  settings: '设置',
   home: '首页',
 };
 
@@ -785,6 +787,7 @@ export function OpenTvWorkspacePanel({
           type: 'opentv:navigate',
           view: state.pendingNavigate.view,
           projectId: state.pendingNavigate.projectId,
+          canvasId: state.pendingNavigate.canvasId,
         },
         validateLoopbackOrigin(state.studioOrigin),
       );
@@ -1065,6 +1068,47 @@ export function apply(ctx: DshClientContextLike): void {
   }
   disposers.push(() => clearInterval(pollTimer));
 
+  // Subscribe to DSH host-scoped UI commands triggered by `opentv_dsh_open_panel`.
+  if (typeof EventSource === 'function') {
+    try {
+      const uiSource = new EventSource('/opentv-dsh/ui-events');
+      uiSource.addEventListener('ui', (event) => {
+        try {
+          const cmd = JSON.parse((event as MessageEvent).data || '{}') as {
+            action?: 'open' | 'close';
+            view?: string;
+            projectId?: string;
+            canvasId?: string;
+          };
+          if (cmd.action === 'close') {
+            if (typeof services.sidebarRight?.closeTab === 'function') {
+              void services.sidebarRight.closeTab(OPENTV_RIGHT_TAB_KIND);
+            } else {
+              store.closeFallback();
+            }
+            return;
+          }
+          const targetView = cmd.view || (cmd.projectId ? 'canvas' : 'canvas');
+          if (typeof services.sidebarRight?.openTab === 'function') {
+            void openRightStudioTab({
+              view: targetView,
+              ...(cmd.projectId ? { projectId: cmd.projectId } : {}),
+              ...(cmd.canvasId ? { canvasId: cmd.canvasId } : {}),
+            });
+          } else {
+            store.navigateView(targetView, cmd.projectId, cmd.canvasId);
+          }
+          void refreshStatus();
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+      disposers.push(() => uiSource.close());
+    } catch {
+      // Ignore EventSource errors in non-browser unit tests
+    }
+  }
+
   const ensureSessionMounted = async (initialPrompt?: string): Promise<string | undefined> => {
     const workspace = services.uiWorkspace;
     const conversation = services.conversation;
@@ -1337,17 +1381,42 @@ export function apply(ctx: DshClientContextLike): void {
               <path d="M6 9l6 6 6-6" />
             </svg>
           </button>
-          <button
-            type="button"
-            className="opentv-dsh-sidebar-quick-add"
-            title="新建短剧画布"
-            aria-label="新建短剧画布"
-            onClick={() => store.navigateView('new-project')}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </button>
+          <div className="opentv-dsh-sidebar-head-actions">
+            <button
+              type="button"
+              className="opentv-dsh-sidebar-quick-add"
+              data-active={state.fallbackOpen && state.activeView === 'settings' ? 'true' : 'false'}
+              title="OpenTV 设置（模型、本地 H3、Agent）"
+              aria-label="OpenTV 设置"
+              onClick={() => navigateOrToggle('settings')}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.09H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="opentv-dsh-sidebar-quick-add"
+              title="新建短剧画布"
+              aria-label="新建短剧画布"
+              onClick={() => store.navigateView('new-project')}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {!collapsed && (

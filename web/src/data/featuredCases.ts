@@ -1,52 +1,101 @@
-import type { AspectRatio, CanvasEdge, CanvasNode } from '@shared/types';
+import type { AspectRatio, CanvasEdge, CanvasNode, ProjectMetadata } from '@shared/types';
 
-export type FeaturedCategory = 'all' | 'short-drama' | 'comic-drama' | 'video';
+export type FeaturedCategory = 'recommended' | 'short-drama' | 'comic-drama' | 'workflow';
 
 export interface FeaturedCanvasCase {
   id: string;
   serverTemplateId?: string;
-  kind: Exclude<FeaturedCategory, 'all'>;
+  sample?: { poster: string; video: string };
+  category: Exclude<FeaturedCategory, 'recommended'>;
+  kind: ProjectMetadata['kind'];
   aspectRatio: AspectRatio;
   titleZh: string;
   titleEn: string;
   subtitleZh: string;
   subtitleEn: string;
-  cover: string;
+  badgeZh: string;
+  badgeEn: string;
+  nodeCount: number;
+  estCost: string;
+  posterGradient: string;
+  posterAccent: string;
+  posterTagZh: string;
+  posterTagEn: string;
+  coverImage?: string;
+  coverPosition?: string;
   buildGraph?: () => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
 export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   {
     id: 'case-neon-rain',
+    sample: {
+      poster: new URL('../../../examples/short-drama-neon-rain/thumb-2.png', import.meta.url).href,
+      video: new URL('../../../examples/short-drama-neon-rain/assets/videos/final-1797276721489.mp4', import.meta.url).href,
+    },
     serverTemplateId: 'tpl-short-drama-9x16',
+    category: 'short-drama',
     kind: 'short-drama',
     aspectRatio: '9:16',
-    cover: '/stills/neon-rain.webp',
-    titleZh: '霓虹雨夜',
-    titleEn: 'Neon Rain',
-    subtitleZh: '都市悬疑短剧',
-    subtitleEn: 'Mystery drama',
+    titleZh: '霓虹雨夜 · 都市悬疑短剧',
+    titleEn: 'Neon Rain · Cyber Suspense Drama',
+    subtitleZh: 'AI 导演拆镜 + 关键帧 + H3 推镜 + 配音成片',
+    subtitleEn: 'AI Director + Keyframe + H3 Motion + TTS + Stitch',
+    badgeZh: '热门范例',
+    badgeEn: 'Popular',
+    nodeCount: 6,
+    estCost: '~$0.21',
+    posterGradient: 'linear-gradient(135deg, #09131f 0%, #122a40 48%, #3c1238 100%)',
+    posterAccent: '#38bdf8',
+    posterTagZh: '悬疑短剧',
+    posterTagEn: 'NOIR DRAMA',
+    coverImage: '/covers/neon-rain.jpg',
+    coverPosition: 'center 22%',
   },
   {
     id: 'case-cyber-changan',
+    sample: {
+      poster: new URL('../../../examples/comic-drama-cyber-changan/thumb-2.png', import.meta.url).href,
+      video: new URL('../../../examples/comic-drama-cyber-changan/assets/videos/final-1797277420113.mp4', import.meta.url).href,
+    },
     serverTemplateId: 'tpl-comic-changan-16x9',
+    category: 'comic-drama',
     kind: 'comic-drama',
     aspectRatio: '16:9',
-    cover: '/stills/cyber-changan.webp',
-    titleZh: '赛博长安',
-    titleEn: "Cyber Chang'an",
-    subtitleZh: '国风漫剧',
-    subtitleEn: 'Historical sci-fi comic',
+    titleZh: '赛博长安 · 国风漫剧工作流',
+    titleEn: "Cyber Chang'an · Guofeng Motion Comic",
+    subtitleZh: '双漫剧画格 + H3 / MAGI-2 动效 + 旁白合成',
+    subtitleEn: '2 Comic Panels + H3 / MAGI-2 Motion + Voiceover',
+    badgeZh: '漫剧精选',
+    badgeEn: 'Comic',
+    nodeCount: 7,
+    estCost: '~$0.34',
+    posterGradient: 'linear-gradient(135deg, #12101a 0%, #271b3d 52%, #592616 100%)',
+    posterAccent: '#f0b429',
+    posterTagZh: '国风赛博',
+    posterTagEn: 'GUOFENG COMIC',
+    coverImage: '/covers/cyber-changan.jpg',
+    coverPosition: 'center 32%',
   },
   {
     id: 'case-xianxia-sword',
+    category: 'comic-drama',
     kind: 'comic-drama',
     aspectRatio: '9:16',
-    cover: '/stills/xianxia-sword.webp',
-    titleZh: '青锋破云',
-    titleEn: 'Cloudbreaker',
-    subtitleZh: '仙侠漫剧',
-    subtitleEn: 'Fantasy comic',
+    titleZh: '青锋破云 · 仙侠动态漫剧',
+    titleEn: 'Cloudbreaker · Xianxia Motion Comic',
+    subtitleZh: '悬崖御剑 + 万剑归宗双镜动态漫 + 剑修配音',
+    subtitleEn: 'Cliff Swordsman + Spirit Blade Array + Voiceover',
+    badgeZh: '国风漫剧',
+    badgeEn: 'Xianxia',
+    nodeCount: 7,
+    estCost: '~$0.26',
+    posterGradient: 'linear-gradient(135deg, #0a1b1f 0%, #143642 50%, #1f5c63 100%)',
+    posterAccent: '#2dd4bf',
+    posterTagZh: '古风仙侠',
+    posterTagEn: 'XIANXIA',
+    coverImage: '/covers/xianxia-sword.jpg',
+    coverPosition: 'center 28%',
     buildGraph: () => ({
       nodes: [
         {
@@ -166,13 +215,23 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   },
   {
     id: 'case-twist-revenge',
+    category: 'short-drama',
     kind: 'short-drama',
     aspectRatio: '9:16',
-    cover: '/stills/twist-revenge.webp',
-    titleZh: '黑卡归来',
-    titleEn: 'Black Card Reveal',
-    subtitleZh: '都市反转短剧',
-    subtitleEn: 'Drama with a twist',
+    titleZh: '黑卡归来 · 都市反转爽剧',
+    titleEn: 'Black Card Reveal · Urban Twist Drama',
+    subtitleZh: '黄金 3 秒钩子 + 身份揭晓双镜 + 强冲突对白',
+    subtitleEn: '3-Sec Hook + Identity Reveal + Dialogue Cut',
+    badgeZh: '竖屏爆款',
+    badgeEn: 'Vertical',
+    nodeCount: 7,
+    estCost: '~$0.24',
+    posterGradient: 'linear-gradient(135deg, #1b1210 0%, #3d2418 52%, #6e451e 100%)',
+    posterAccent: '#f59e0b',
+    posterTagZh: '反转爽剧',
+    posterTagEn: 'TWIST DRAMA',
+    coverImage: '/covers/twist-revenge.jpg',
+    coverPosition: 'center 18%',
     buildGraph: () => ({
       nodes: [
         {
@@ -293,34 +352,64 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   {
     id: 'case-digital-lipsync',
     serverTemplateId: 'tpl-digital-human-lipsync',
+    category: 'workflow',
     kind: 'video',
     aspectRatio: '9:16',
-    cover: '/stills/digital-lipsync.webp',
-    titleZh: '虚拟主播',
-    titleEn: 'Virtual Presenter',
-    subtitleZh: '口播视频',
-    subtitleEn: 'Talking head video',
+    titleZh: '数字人口型同步播报',
+    titleEn: 'Digital Human Lip-Sync',
+    subtitleZh: '主播定妆 + 自然动态底片 + TTS + Lip-Sync 对口型',
+    subtitleEn: 'Portrait + Base Motion + TTS + Lip-Sync Cut',
+    badgeZh: '口型同步',
+    badgeEn: 'Lip-Sync',
+    nodeCount: 5,
+    estCost: '~$0.18',
+    posterGradient: 'linear-gradient(135deg, #111326 0%, #1e2854 50%, #1d4e6b 100%)',
+    posterAccent: '#818cf8',
+    posterTagZh: '数字人',
+    posterTagEn: 'LIP-SYNC',
+    coverImage: '/covers/digital-lipsync.jpg',
+    coverPosition: 'center 18%',
   },
   {
     id: 'case-ab-compare',
     serverTemplateId: 'tpl-ab-compare-h3-happywan',
+    category: 'workflow',
     kind: 'video',
     aspectRatio: '9:16',
-    cover: '/stills/ab-compare.webp',
-    titleZh: '雨夜街巷',
-    titleEn: 'Rainy Alley',
-    subtitleZh: '镜头对比',
-    subtitleEn: 'Shot comparison',
+    titleZh: 'H3 vs HappyWan 同镜 A/B 盲测',
+    titleEn: 'H3 vs HappyWan A/B Compare',
+    subtitleZh: '单首帧分叉双模型并行对比动态表现与成本',
+    subtitleEn: '1 Keyframe -> Parallel H3 & HappyWan Comparison',
+    badgeZh: '1/10 成本',
+    badgeEn: 'A/B Test',
+    nodeCount: 4,
+    estCost: '~$0.31',
+    posterGradient: 'linear-gradient(135deg, #0d161a 0%, #163038 50%, #242142 100%)',
+    posterAccent: '#60a5fa',
+    posterTagZh: '双模型对比',
+    posterTagEn: 'A/B BENCHMARK',
+    coverImage: '/covers/ab-compare.jpg',
+    coverPosition: 'center center',
   },
   {
     id: 'case-mecha-wasteland',
+    category: 'comic-drama',
     kind: 'comic-drama',
     aspectRatio: '16:9',
-    cover: '/stills/mecha-wasteland.webp',
-    titleZh: '铁穹纪元',
-    titleEn: 'Iron Dome',
-    subtitleZh: '科幻漫剧',
-    subtitleEn: 'Sci-fi comic',
+    titleZh: '铁穹纪元 · 废土机甲漫剧',
+    titleEn: 'Iron Dome · Mecha Wasteland Comic',
+    subtitleZh: '宽银幕机甲定妆 + 沙暴对峙动态漫 + 音效合成',
+    subtitleEn: 'Widescreen Mecha Keyframe + Sandstorm Motion + SFX',
+    badgeZh: '16:9 宽屏',
+    badgeEn: 'Mecha',
+    nodeCount: 5,
+    estCost: '~$0.20',
+    posterGradient: 'linear-gradient(135deg, #1c130e 0%, #3d2314 48%, #1e242b 100%)',
+    posterAccent: '#fb923c',
+    posterTagZh: '科幻漫剧',
+    posterTagEn: 'MECHA SCI-FI',
+    coverImage: '/covers/mecha-wasteland.jpg',
+    coverPosition: 'center 30%',
     buildGraph: () => ({
       nodes: [
         {
@@ -404,13 +493,23 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   },
   {
     id: 'case-midnight-call',
+    category: 'short-drama',
     kind: 'short-drama',
     aspectRatio: '9:16',
-    cover: '/stills/midnight-call.webp',
-    titleZh: '午夜来电',
-    titleEn: 'Midnight Call',
-    subtitleZh: '惊悚短剧',
-    subtitleEn: 'Thriller',
+    titleZh: '午夜来电 · 心理惊悚短剧',
+    titleEn: 'Midnight Call · Psychological Thriller',
+    subtitleZh: '强氛围单镜推进 + 低语悬疑配音 + 竖屏成片',
+    subtitleEn: 'Atmospheric Push-In + Whisper VO + Vertical Cut',
+    badgeZh: '微短剧',
+    badgeEn: 'Thriller',
+    nodeCount: 5,
+    estCost: '~$0.14',
+    posterGradient: 'linear-gradient(135deg, #0b0e17 0%, #1c1933 50%, #3b1322 100%)',
+    posterAccent: '#f43f5e',
+    posterTagZh: '心理惊悚',
+    posterTagEn: 'THRILLER',
+    coverImage: '/covers/midnight-call.jpg',
+    coverPosition: 'center 24%',
     buildGraph: () => ({
       nodes: [
         {

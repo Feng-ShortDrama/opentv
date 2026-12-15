@@ -35,6 +35,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
@@ -154,19 +155,20 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         {hostChrome ? (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
-            <select
-              className="otv-select"
-              style={{ height: 28, fontSize: 'var(--od-text-sm)', maxWidth: 180, padding: '0 var(--od-space-8)' }}
+            <SelectDropdown
+              size="md"
+              variant="ghost"
+              style={{ maxWidth: 180 }}
+              menuStyle={{ maxWidth: 260 }}
               value={project.id}
-              onChange={(e) => void openProject(e.target.value)}
-              aria-label="Switch project"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
+              onValueChange={(nextId) => {
+                void openProject(nextId).then((res) => {
+                  void navigate(buildWorkspacePath(nextId, viewMode, res?.canvasId));
+                });
+              }}
+              options={projects.map((p) => ({ value: p.id, label: p.name }))}
+            />
             <IconButton
               type="button"
               variant="ghost"
@@ -174,13 +176,16 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
               icon={<Plus size={13} aria-hidden="true" />}
-              onClick={() =>
-                void createProject({
+              onClick={async () => {
+                const created = await createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
                   kind: 'short-drama',
                   aspectRatio: '9:16',
-                })
-              }
+                });
+                if (created) {
+                  void navigate(buildWorkspacePath(created.id, viewMode, created.activeCanvasId));
+                }
+              }}
             />
           </div>
         ) : (
@@ -524,7 +529,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="lg"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing')}
+          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
           title={t.workspace.openMembership}
           aria-label={t.workspace.openMembership}
           data-testid="open-pricing-btn"
@@ -611,7 +616,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             ) : (
               <DropdownItem
                 icon={<LogIn size={14} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign()}
+                onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
               >
                 {t.app.signIn}
               </DropdownItem>
