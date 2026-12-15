@@ -1,4 +1,4 @@
-import { productApiPrefix, type SessionAccount } from '@opendesignai/contracts';
+import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
 
@@ -8,66 +8,87 @@ interface ApiMount {
   account?: SessionAccount;
 }
 
+type SessionListener = (event: 'reset' | 'dispose') => void;
+
 interface HostedApi {
-  prefix: string;
   send: typeof shellFetch;
   session: ShellSdk['session'];
   requests: AbortController;
   paused: boolean;
-  streams: Set<() => void>;
-  disposed: boolean;
+  streams: Set<SessionListener>;
 }
 
-let mounted: HostedApi | undefined;
+// undefined means standalone. null keeps late callbacks from reaching the
+// shell's /api between teardown and the next hosted mount.
+let mounted: HostedApi | null | undefined;
+
+export function isApiMounted(): boolean {
+  return !!mounted;
+}
 
 function needsLogin(account?: SessionAccount) {
   return account?.state === 'reauth-required' || (account?.state === 'signed-out' && !account.guestMode);
 }
 
 // Called by mount after connectShell(ctx.bridge), before rendering the product.
-// The shell's router basename is independent of the gateway prefix.
+// Unmount the React root and stop the store before calling the returned disposer.
 export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
   if (mounted) throw new Error('OpenTV API already mounted');
   const prefix = productApiPrefix(manifest.name);
   if (prefix !== hostedApiPrefix) throw new Error('Unexpected OpenTV product name');
   const host: HostedApi = {
-    prefix, send: sdk.fetch ?? shellFetch, session: sdk.session,
-    requests: new AbortController(), paused: needsLogin(account), streams: new Set(), disposed: false,
+    send: sdk.fetch ?? shellFetch, session: sdk.session,
+    requests: new AbortController(), paused: needsLogin(account), streams: new Set(),
   };
   const off = sdk.session.on('accountChanged', (next) => {
+    if (mounted !== host) return;
     const previous = host.requests;
     host.requests = new AbortController();
     host.paused = needsLogin(next);
     previous.abort();
-    host.streams.forEach(reset => reset());
+    host.streams.forEach(listener => listener('reset'));
   });
   mounted = host;
   return () => {
     if (mounted !== host) return;
-    host.disposed = true;
+    mounted = null;
     off();
     host.requests.abort();
-    host.streams.forEach(reset => reset());
+    host.streams.forEach(listener => listener('dispose'));
     host.streams.clear();
-    mounted = undefined;
   };
 }
 
 export function apiUrl(path = ''): string {
-  const prefix = mounted?.prefix ?? standaloneApiPrefix;
+  const prefix = mounted === undefined ? standaloneApiPrefix : hostedApiPrefix;
   for (const base of [hostedApiPrefix, standaloneApiPrefix]) {
-    if (path === base || path.startsWith(base + '/')) {
+    if (path.startsWith(base) && /^[/?#]?$/.test(path.charAt(base.length))) {
       path = path.slice(base.length);
       break;
     }
   }
-  return path && !path.startsWith('/') ? prefix + '/' + path : prefix + path;
+  return path && !/^[/?#]/.test(path) ? prefix + '/' + path : prefix + path;
+}
+
+// A rejected operation does not necessarily mean the session expired. The
+// shell may keep the same account (including a guest) without emitting an event.
+async function reportFailure(host: HostedApi, failure: AuthFailure): Promise<void> {
+  const generation = host.requests.signal;
+  const result = await host.session.reportAuthFailure(failure);
+  if (generation.aborted || !result.ok || !result.data.handled || host.paused) return;
+  if (failure.status !== 401 || failure.code?.toLowerCase() === 'auth_unavailable' ||
+      result.data.kind === 'auth_unavailable') return;
+  const account = await host.session.getAccount();
+  if (generation.aborted || !account.ok || !needsLogin(account.data) || host.paused) return;
+  host.paused = true;
+  host.streams.forEach(listener => listener('reset'));
 }
 
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
   const url = apiUrl(path);
-  if (!host) return fetch(url, init);
+  if (host === undefined) return fetch(url, init);
+  if (host === null) throw new DOMException('OpenTV API unmounted', 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;
   signal.throwIfAborted();
   const response = await host.send(url, {
@@ -77,27 +98,24 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   if (response.status === 401 || response.status === 503) {
     const body = await response.clone().json().catch(() => null);
     signal.throwIfAborted();
-    const unavailable = (body?.code ?? body?.error?.code ?? body?.error) === 'AUTH_UNAVAILABLE';
-    if (response.status === 401 || unavailable) {
-      if (!unavailable && !host.paused) {
-        host.paused = true;
-        host.streams.forEach(reset => reset());
-      }
-      // Notify the shell, but preserve the original response and never replay a write.
-      void host.session.reportAuthFailure({
-        status: response.status, ...(unavailable ? { code: 'AUTH_UNAVAILABLE' } : {}),
-      }).catch(() => {});
+    // Only pass machine codes across the bridge, never a free-form error message.
+    const rawCode = body?.code ?? body?.error?.code ?? body?.error;
+    const code = typeof rawCode === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(rawCode) ? rawCode : undefined;
+    if (response.status === 401 || code?.toLowerCase() === 'auth_unavailable') {
+      // Return the original failure even when the shell is unavailable. Never replay writes.
+      void reportFailure(host, { status: response.status, ...(code ? { code } : {}) }).catch(() => {});
     }
   }
   return response;
 }
 
-export function watchApiSession(reset: () => void): () => void {
+export function watchApiSession(listener: SessionListener): (() => void) | null {
   const host = mounted;
-  host?.streams.add(reset);
-  return () => host?.streams.delete(reset);
+  if (host === null) return null;
+  host?.streams.add(listener);
+  return () => host?.streams.delete(listener);
 }
 
 export function canOpenEvents(): boolean {
-  return !mounted?.paused && !mounted?.disposed;
+  return mounted !== null && !mounted?.paused;
 }

@@ -1,4 +1,4 @@
-import { apiUrl, canOpenEvents, watchApiSession } from './transport';
+import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
 import type { AppEvent } from '@shared/types';
 
 // EventSource opens immediately and retries automatically. During reauthentication
@@ -12,6 +12,26 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
   let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
+  let failures = 0;
+  let probe: AbortController | undefined;
+
+  // EventSource hides HTTP status. Occasionally check the same gateway route
+  // with the shell transport and close the diagnostic stream after its headers.
+  const checkSession = async () => {
+    const controller = new AbortController();
+    probe = controller;
+    try {
+      const response = await apiFetch('/events', {
+        headers: { Accept: 'text/event-stream' },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      });
+      await response.body?.cancel();
+    } catch {
+      // A network failure leaves the normal reconnect timer in control.
+    } finally {
+      if (probe === controller) probe = undefined;
+    }
+  };
 
   const connect = () => {
     if (closed) return;
@@ -23,6 +43,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
+          failures = 0;
           onEvent(parsed);
         }
       } catch {
@@ -58,15 +79,25 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       source?.close();
       source = null;
       if (!closed && reconnectTimer === null) {
+        let delay = 2500;
+        if (isApiMounted()) {
+          // Add jitter even at the cap so tabs do not resynchronize.
+          const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
+          delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
+          failures++;
+          if (failures % 3 === 0 && !probe) void checkSession();
+        }
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           connect();
-        }, 2500);
+        }, delay);
       }
     };
   };
 
   const disconnect = () => {
+    probe?.abort();
+    probe = undefined;
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -75,23 +106,24 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     source = null;
   };
 
-  const unwatch = watchApiSession(() => {
+  const unwatch = watchApiSession((event) => {
+    if (event === 'dispose') return cleanup();
     disconnect();
+    failures = 0;
     connect();
   });
-  const cleanup = () => {
+  if (!unwatch) return () => {};
+  function cleanup() {
+    if (closed) return;
     closed = true;
-    unwatch();
+    unwatch?.();
     disconnect();
-  };
+    window.removeEventListener('beforeunload', cleanup);
+    window.removeEventListener('pagehide', cleanup);
+  }
   window.addEventListener('beforeunload', cleanup);
   window.addEventListener('pagehide', cleanup);
 
   connect();
-
-  return () => {
-    window.removeEventListener('beforeunload', cleanup);
-    window.removeEventListener('pagehide', cleanup);
-    cleanup();
-  };
+  return cleanup;
 }
