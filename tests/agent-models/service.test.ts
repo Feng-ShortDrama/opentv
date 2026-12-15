@@ -15,6 +15,12 @@ import { agentRoutes } from '../../server/agent-models/routes.ts';
 import type { AgentAdapter } from '../../server/agent-models/types.ts';
 
 async function fixture(t: TestContext) {
+  const previous = process.env.OPENTV_AGENT_MODELS;
+  process.env.OPENTV_AGENT_MODELS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENTV_AGENT_MODELS;
+    else process.env.OPENTV_AGENT_MODELS = previous;
+  });
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-switch-'));
   const file = path.join(home, 'settings.json');
   const old = randomUUID();
@@ -66,10 +72,39 @@ async function fixture(t: TestContext) {
     const text = JSON.stringify(data);
     assert.ok(!text.includes(old) && !text.includes(runtimeKey));
   }
-  return { fake, service, request, file, profile, old, redacted, home, calls: () => calls, expire: () => time += 121_000 };
+  return { fake, service, link, request, file, profile, old, redacted, home, calls: () => calls, expire: () => time += 121_000 };
 }
 
 const selection = { agent: 'codex', model: 'gpt-5.4' };
+
+test('default-off routes reject new changes but allow restoring a switch from an earlier run', async t => {
+  const { fake, home, service, file, link } = await fixture(t);
+  const original = await readFile(file, 'utf8');
+  const preview = await service.preview('codex', selection.model);
+  await service.enable('codex', selection.model, preview.previewId);
+  const switched = await readFile(file, 'utf8');
+  assert.ok(switched !== original);
+
+  delete process.env.OPENTV_AGENT_MODELS;
+  const app = agentRoutes(createAgentService({ home, adapters: [fake], link }));
+  const origin = 'http://127.0.0.1:41730';
+  const post = (route: string, body: object) => app.request(origin + route, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const status = await (await app.request(origin + '/status')).json();
+  assert.equal(status.enabled, false);
+  assert.equal(status.agents[0].state, 'switched');
+  for (const route of ['/preview', '/enable']) {
+    const response = await post(route, { ...selection, previewId: preview.previewId });
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).error.code, 'disabled');
+  }
+  assert.ok(await readFile(file, 'utf8') === switched);
+  const restored = await (await post('/restore', { agent: 'codex' })).json();
+  assert.deepEqual(restored.conflicts, []);
+  assert.equal(restored.agents[0].state, 'original');
+  assert.ok(await readFile(file, 'utf8') === original);
+});
 
 test('HTTP status, cached Link models, redacted preview, enable, drift and partial restore', async t => {
   const { file, request, home, calls, redacted, old } = await fixture(t);

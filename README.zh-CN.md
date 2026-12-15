@@ -85,6 +85,8 @@ cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置里一键
 npm run build && npm start   # 打开 http://127.0.0.1:41730（热更新开发用 npm run dev）
 ```
 
+将本机 Agent 切换到 OpenDesign GO 是实验功能，默认关闭。试用时请在启动服务前设置环境变量 `OPENTV_AGENT_MODELS=1`。关闭开关后，已有切换仍然生效，可随时在「设置 → 本机 Agent」中恢复原配置。使用 `npm run dev` 开发时，请通过本机 Vite 地址访问。
+
 <a id="agent-wall"></a>
 
 **支持 22 个本地 Agent（BYOA）** · [选择你的 Agent](#choose-agent)

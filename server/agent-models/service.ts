@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import os from 'node:os';
+import { AGENT_MODELS_ENABLED_BY_DEFAULT } from '../../shared/feature-flags.ts';
 import { ADAPTERS } from './adapters/index.ts';
 import { decode, permissionNotes, readBytes } from './engine/io.ts';
 import { locked, Transaction, type Agents } from './engine/transaction.ts';
@@ -17,6 +18,8 @@ export function createAgentService({
   link = createLink(),
   now = Date.now,
 } = {}) {
+  const enabled = process.env.OPENTV_AGENT_MODELS === undefined
+    ? AGENT_MODELS_ENABLED_BY_DEFAULT : process.env.OPENTV_AGENT_MODELS === '1';
   const ctx: AgentContext = {
     home,
     platform: process.platform as AgentContext['platform'],
@@ -80,12 +83,13 @@ export function createAgentService({
   }
 
   return {
+    enabled,
     async recover() {
       if (await ctx.exists(new Transaction(home).state)) await locked(home, async () => undefined);
     },
     async status(): Promise<AgentModelsStatus> {
       const account = await link.profile();
-      return { signedIn: !!account, keyReady: !!account?.runtimeKey, agents: await statuses() };
+      return { enabled, signedIn: !!account, keyReady: !!account?.runtimeKey, agents: await statuses() };
     },
     async models(agent: AgentId) {
       find(agent);
