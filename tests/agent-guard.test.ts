@@ -34,7 +34,7 @@ async function fixture(t: TestContext) {
   const post = (route: string, body: object) => app.request(url + route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  const send = (body: object) => post('/agent/sessions/' + session.id + '/messages', {
+  const send = (body: object, sessionId = session.id) => post('/agent/sessions/' + sessionId + '/messages', {
     content: '改这个镜头', canvasId, selectedNodeIds: ['two'], ...body,
   });
   const bind = (mode: AgentExecutionMode, executionScope?: AgentExplicitSettings['executionScope']) =>
@@ -85,12 +85,14 @@ test('a missing or unreadable target canvas rejects the draft before it reaches 
   const { store, server, providers, projectId, session, send } = await fixture(t);
   const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
   const deleted = await store.createCanvas(projectId, { name: 'Other window' });
+  const orphan = await server.agentRuntime.createSession(projectId, { canvasId: deleted.id });
   await store.deleteCanvas(projectId, deleted.id);
   for (const agentId of ['opentv-native', 'codex']) {
-    const res = await send({ agentId, canvasId: deleted.id });
+    const res = await send({ agentId, canvasId: deleted.id }, orphan.id);
     assert.equal(res.status, 409);
     assert.equal((await res.json() as { code: string }).code, 'agent_turn_not_saved');
   }
+  assert.deepEqual((await server.agentRuntime.getSession(projectId, orphan.id))?.messages, []);
   t.mock.method(store, 'getCanvas', async () => { throw new Error('Cannot read private project file'); });
   const res = await send({ agentId: 'agy' });
   assert.equal(res.status, 409);
@@ -299,7 +301,14 @@ test('manual compaction keeps sourced decisions, ignores inferred permissions an
   assert.equal((await send({ content: '下一幕' })).status, 200);
   assert.match(latest, /<confirmed_decision>.*opendesign-account/);
   const other = await store.createCanvas(projectId, { name: 'Other' });
-  assert.equal((await send({ canvasId: other.id, content: '初稿', selectedNodeIds: [] })).status, 200);
+  const request = { canvasId: other.id, content: '初稿', selectedNodeIds: [] };
+  const mismatch = await send(request);
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.json() as { code: string }).code, 'session_canvas_mismatch');
+  assert.match(latest, /<confirmed_decision>.*opendesign-account/);
+  const next = await server.agentRuntime.createSession(projectId, { canvasId: other.id, modelId: 'test' });
+  assert.equal((await send(request, next.id)).status, 200);
+  assert.match(latest, /<user_query>初稿<\/user_query>/);
   assert.doesNotMatch(latest, /confirmed_decision|history_summary|atlascloud|配乐|旁白/);
 });
 

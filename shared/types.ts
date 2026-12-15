@@ -493,6 +493,7 @@ export interface AccountStatus {
   activeWorkspace?: OpenDesignWorkspaceSummary;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
+  accountScope?: string;
   billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;

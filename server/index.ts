@@ -40,7 +40,14 @@ import {
 } from './agents/discovery.ts';
 import { parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentSettingsConflict } from './agents/turn-decisions.ts';
-import { AgentRuntime, AgentTurnNotSavedError, type SendAgentMessageInput, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
+import {
+  AgentRuntime,
+  AgentTurnNotSavedError,
+  type SendAgentMessageInput,
+  readSwitchedAgentModel,
+  SessionCanvasMismatchError,
+  StaleAgentSelectionError,
+} from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -223,6 +230,7 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
     || (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode))
     || (body.permissionMode !== undefined && !['auto', 'on-request'].includes(body.permissionMode))
     || (body.followUpMode !== undefined && !['queue', 'steer'].includes(body.followUpMode))
+    || (body.canvasId !== undefined && (typeof body.canvasId !== 'string' || !body.canvasId.trim()))
     || (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string')
     || (body.attachments !== undefined && !Array.isArray(body.attachments))
     || (body.mentions !== undefined && !Array.isArray(body.mentions))
@@ -403,6 +411,18 @@ export async function createServer(
           code: err.code,
           expectedRevision: err.expectedRevision,
           currentRevision: err.currentRevision,
+        },
+        409,
+      );
+    }
+    if (err instanceof SessionCanvasMismatchError) {
+      return c.json(
+        {
+          error: err.message,
+          code: err.code,
+          sessionId: err.sessionId,
+          sessionCanvasId: err.sessionCanvasId,
+          requestedCanvasId: err.requestedCanvasId,
         },
         409,
       );
@@ -889,6 +909,11 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const result = await store.deleteCanvas(projectId, canvasId);
+    try {
+      await agentRuntime.stopCanvasSessions(projectId, canvasId);
+    } catch {
+      // Canvas deletion already succeeded; keep cleanup failures non-fatal.
+    }
     const project = await store.getProject(projectId);
     emitEvent({
       type: 'project:updated',
@@ -1152,6 +1177,23 @@ export async function createServer(
   });
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
+
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
+    }
+    await next();
+  });
 
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
@@ -1810,6 +1852,7 @@ export async function createServer(
   });
 
   api.get('/account/status', async (c) => {
+    c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
@@ -1817,7 +1860,7 @@ export async function createServer(
 
   api.get('/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
+    return c.json({ availableUsd: await providers.getAccountBalanceUsd(c.req.header('X-OpenTV-Account-Scope')) });
   });
 
   api.post('/account/login', async (c) => {
@@ -2117,7 +2160,11 @@ export async function createServer(
   });
 
   api.get('/projects/:id/agent/sessions', async (c) => {
-    const sessions = await agentRuntime.listSessions(c.req.param('id'));
+    const canvasId = c.req.query('canvasId')?.trim() || undefined;
+    const sessions = await agentRuntime.listSessions(
+      c.req.param('id'),
+      canvasId ? { canvasId } : undefined,
+    );
     return c.json({ sessions });
   });
 

@@ -63,13 +63,13 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
   await saveActiveCanvas();
   // The turn still belongs to the original canvas after switching to another tab.
   store.setState({ activeCanvasId: 'b' });
-  const turn = sendAgentMessage('p', 'session', request);
+  const turn = sendAgentMessage('p', 'session-a', request);
   assert.deepEqual(calls, ['save a']);
   assert.equal(savedDocs[0], take);
   writes.resolve();
   await turn;
   assert.deepEqual(calls, ['save a', 'send a shot-a']);
-  await sendAgentMessage('p', 'session', request);
+  await sendAgentMessage('p', 'session-a', request);
   assert.deepEqual(calls, ['save a', 'send a shot-a', 'send a shot-a']);
 
   const next = { canvasId: 'b', selectedNodeIds: ['shot-b'], content: 'Redo this shot.' };
@@ -129,7 +129,7 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
   assert.ok(clientSaveId);
 
   const before = [{ id: 'original', role: 'user', content: 'Keep me' }];
-  store.setState({ sessions: { p: [{ id: 'session', messages: before }] } });
+  store.setState({ sessions: { p: [{ id: 'session', canvasId: 'b', messages: before }] } });
   let attempts = 0;
   api.sendAgentMessage = async () => {
     attempts++;
@@ -143,6 +143,10 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
   assert.equal(await sendAgentMessage('p', 'session', draft), false);
   assert.deepEqual(store.getState().sessions.p[0].messages, before);
   assert.deepEqual(store.getState().rejectedTurns['["p","b","session"]'], draft);
+  api.sendAgentMessage = async () => { throw new ApiError('wrong canvas', 409, { code: 'session_canvas_mismatch' }); };
+  assert.equal(await sendAgentMessage('p', 'session', next), false);
+  assert.deepEqual(store.getState().sessions.p[0].messages, before);
+  assert.deepEqual(store.getState().rejectedTurns['["p","b","session"]'], next);
   api.sendAgentMessage = async () => { throw new ApiError('other', 409); };
   assert.equal(await sendAgentMessage('p', 'session', next), true);
   assert.equal(store.getState().sessions.p[0].messages.length, 3);
@@ -190,15 +194,18 @@ test('capture the saved revision before session creation and preserve rejected t
 test('canvas and workflow requests require an explicit target and the captured revision', async (t) => {
   const { api } = await loadUi(t);
   const calls: unknown[] = [];
+  const scopes: (string | null)[] = [];
   t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+    scopes.push(new Headers(init.headers).get('X-OpenTV-Account-Scope'));
     calls.push(JSON.parse(String(init.body)));
     return Response.json({ canvas: {} });
   });
   await api.saveCanvas('p', { id: 'c', revision: 'r0' }, 'page');
-  await api.runNode('p', 'c', 'shot', { prompt: 'Rain' }, 'r1');
-  await api.runWorkflow('p', 'c', { all: true }, 'r2');
+  await api.runNode('p', 'c', 'shot', { prompt: 'Rain' }, 'r1', 'account-1');
+  await api.runWorkflow('p', 'c', { all: true }, 'r2', 'account-2');
   await api.runWorkflow('p', 'c', { nodeIds: ['shot'] }, 'r3');
   await api.selectNodeTake('p', 'c', 'shot', 0, 'r4');
+  assert.deepEqual(scopes.slice(1, 4), ['account-1', 'account-2', 'local']);
   assert.deepEqual(calls, [
     { id: 'c', revision: 'r0', clientSaveId: 'page', expectedRevision: 'r0' },
     { prompt: 'Rain', expectedRevision: 'r1' },
@@ -254,6 +261,7 @@ test('empty selection and save failure never start local generation', async (t) 
     refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
   });
   const calls: unknown[] = [];
+  store.setState({ accountStatus: { signedIn: true, accountScope: 'account-1' } });
   api.runNode = async (...args: unknown[]) => { calls.push(args); return {}; };
   api.runWorkflow = async (...args: unknown[]) => { calls.push(args); return {}; };
   api.saveCanvas = async () => { throw new Error('save failed'); };
@@ -268,9 +276,9 @@ test('empty selection and save failure never start local generation', async (t) 
   await runWorkflow({ all: true });
   await runNode('shot');
   assert.deepEqual(calls, [
-    ['p', 'a', { nodeIds: ['shot'] }, 'r1'],
-    ['p', 'a', { all: true }, 'r1'],
-    ['p', 'a', 'shot', undefined, 'r1'],
+    ['p', 'a', { nodeIds: ['shot'] }, 'r1', 'account-1'],
+    ['p', 'a', { all: true }, 'r1', 'account-1'],
+    ['p', 'a', 'shot', undefined, 'r1', 'account-1'],
   ]);
 });
 

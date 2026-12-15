@@ -198,7 +198,16 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     await agentRuntime.sendMessage(project.id, session.id, { agentId: 'codex', modelId: 'default', content: 'First CLI turn' });
     assert.doesNotMatch(await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8'), /Private native turn/);
     const other = await store.createCanvas(project.id, { name: 'Other' });
-    await agentRuntime.sendMessage(project.id, session.id, { canvasId: other.id, content: 'Other canvas' });
+    const request = { canvasId: other.id, content: 'Other canvas' };
+    await assert.rejects(agentRuntime.sendMessage(project.id, session.id, request), {
+      code: 'session_canvas_mismatch', sessionCanvasId: canvas.id, requestedCanvasId: other.id,
+    });
+    const original = await agentRuntime.getSession(project.id, session.id);
+    assert.equal(original?.canvasId, canvas.id);
+    assert.deepEqual(original?.messages.filter(m => m.role === 'user').map(m => m.content),
+      ['Private native turn', 'First CLI turn']);
+    const next = await agentRuntime.createSession(project.id, { canvasId: other.id, agentId: 'codex' });
+    await agentRuntime.sendMessage(project.id, next.id, request);
     const actual = await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8');
     assert.doesNotMatch(actual, /Private native turn|First CLI turn|user_focus|workspace_context/);
     assert.match(actual, /Other canvas/);

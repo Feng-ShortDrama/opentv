@@ -77,6 +77,7 @@ async function createWorkspaceFixture(t: TestContext) {
     summaryStatus: number;
     billingSummaryRequests: number;
     workspacesStatus: number;
+    beforeWorkspaces?: () => Promise<void>;
     imageActualCostUsd?: number;
     videoActualCostUsd?: number;
     audioActualCostUsd?: number;
@@ -168,6 +169,7 @@ async function createWorkspaceFixture(t: TestContext) {
 
     if (url === '/api/v1/workspaces') {
       if (!auth || !state.workspacesByToken[auth]) return json({ error: 'unauthorized' }, 401);
+      await state.beforeWorkspaces?.();
       if (state.workspacesStatus !== 200) return json({ error: 'ws_failed' }, state.workspacesStatus);
       const items = state.workspacesByToken[auth].map((w) => ({
         workspaceId: w.workspaceId,
@@ -384,7 +386,7 @@ async function createWorkspaceFixture(t: TestContext) {
   assert.ok(address && typeof address === 'object');
   const apiUrl = `http://127.0.0.1:${address.port}`;
 
-  const signInAs = async (which: 'amy' | 'bob') => {
+  const signInAs = async (which: 'amy' | 'bob', clearCache = true) => {
     const prod =
       which === 'amy'
         ? {
@@ -410,7 +412,7 @@ async function createWorkspaceFixture(t: TestContext) {
             },
           };
     await writeFile(path.join(amr, 'config.json'), JSON.stringify({ profiles: { prod } }));
-    clearOpenDesignCaches();
+    if (clearCache) clearOpenDesignCaches();
   };
 
   const signOut = async () => {
@@ -873,6 +875,15 @@ test('account status syncs workspaces and balances, switches to team workspace, 
   assert.equal(bobBody.account.workspaceId, 'ws_personal_bob');
   assert.equal(bobBody.account.workspaceType, 'personal');
   assert.equal(bobBody.account.billing.balanceUsd, 9.5);
+  for (const prefix of ['/api', '/api/opentv']) {
+    for (const action of ['run', 'nodes/stale/run']) {
+      const stale = await fetch(`${url}${prefix}/projects/stale/canvases/stale/${action}`, {
+        method: 'POST', headers: { 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
+      });
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).code, 'account_changed');
+    }
+  }
 
   // 7. Signed-out degrades cleanly with no errors.
   await signOut();
@@ -954,6 +965,142 @@ test('getAgentLinkProfile isolates accounts without user.id, reconciles revoked 
   assert.equal(reconciled.workspaceId, 'ws_personal_amy');
   const reconciledLink = await providers.getAgentLinkProfile();
   assert.equal(reconciledLink?.workspaceId, 'ws_personal_amy');
+});
+
+test('OPEND-7175: a delayed status response cannot restore a previous account or its balance', async (t) => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  state.beforeWorkspaces = async () => {
+    state.beforeWorkspaces = undefined;
+    started.resolve();
+    await release.promise;
+  };
+  const delayed = providers.getAccountStatus(true);
+  await started.promise;
+  await signInAs('bob', false);
+  const current = await providers.getAccountStatus(true);
+  release.resolve();
+  await assert.rejects(delayed, /account changed/i);
+  assert.equal(current.userId, 'bob-user-2');
+  assert.equal((await providers.getAccountStatus()).userId, current.userId);
+  assert.equal(await providers.getAccountBalanceUsd(), 9.5);
+});
+
+test('OPEND-7175: a rotated profile cannot use the previous cached Link workspace', async (t) => {
+  const { providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('bob');
+  await providers.setActiveOpenDesignWorkspace('ws_personal_bob');
+  await signInAs('amy');
+  await providers.setActiveOpenDesignWorkspace('ws_nexu_team');
+  await signInAs('bob', false);
+  assert.equal((await providers.getAgentLinkProfile())?.workspaceId, 'ws_personal_bob');
+});
+
+test('OPEND-7175: CLI fallback is bound to the signed-in account even when workspaces fail', async (t) => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { home, providers, state, signInAs } = await createWorkspaceFixture(t);
+  state.workspacesStatus = 503;
+  const bin = path.join(home, 'vela');
+  await writeFile(bin, `#!/bin/sh
+[ "$1" = whoami ] && [ -n "$TEST_USER" ] && echo "ID: $TEST_USER" && exit 0
+[ "$*" = "billing summary --format json" ] || exit 1
+printf '%s' "$TEST_SUMMARY"
+`, { mode: 0o700 });
+  process.env.OPENTV_VELA_BIN = bin;
+  await signInAs('amy');
+  const first = await providers.getAccountStatus(true);
+  assert.ok(first.accountScope);
+  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":"7.00"}';
+  assert.equal(await providers.getAccountBalanceUsd(first.accountScope), 7);
+  await signInAs('bob', false);
+  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":"0.50"}';
+  const second = await providers.getAccountStatus(true);
+  assert.ok(second.accountScope);
+  assert.equal(await providers.getAccountBalanceUsd(first.accountScope), null);
+  assert.equal(await providers.getAccountBalanceUsd(second.accountScope), 0.5);
+  process.env.TEST_USER = 'different-user';
+  await assert.rejects(providers.getAccountStatus(true), /account changed/i);
+  await rm(path.join(home, '.amr', 'config.json'));
+  const cliOnly = await providers.getAccountStatus(true);
+  assert.equal(cliOnly.userId, 'different-user');
+  process.env.TEST_USER = 'rotated-user';
+  assert.equal(await providers.getAccountBalanceUsd(cliOnly.accountScope), null);
+  assert.equal((await providers.getAccountStatus()).userId, 'rotated-user');
+});
+
+test('OPEND-7175: account scope guards return account_changed when credentials rotate during status refresh', async (t) => {
+  const { home, providers, state, signInAs } = await createWorkspaceFixture(t);
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { url } = await studio.listen(0, '127.0.0.1');
+
+  for (const action of ['run', 'nodes/stale/run']) {
+    await signInAs('amy');
+    const status = await providers.getAccountStatus(true);
+    assert.ok(status.accountScope);
+    clearOpenDesignCaches();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.beforeWorkspaces = async () => {
+      state.beforeWorkspaces = undefined;
+      started.resolve();
+      await release.promise;
+    };
+    const pending = fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
+      method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
+    });
+    await started.promise;
+    await signInAs('bob', false);
+    release.resolve();
+    const response = await pending;
+    assert.equal(response.status, 409, action);
+    assert.deepEqual(await response.json(), {
+      code: 'account_changed',
+      error: 'OpenDesign account changed. Check the account before running again.',
+    });
+  }
+});
+
+test('OPEND-7175: returning to home synchronizes the account, plan and balance without reloading', async (t) => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { home, providers, signInAs, signOut } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(async () => { await browser.close(); await studio.close(); });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6_000);
+  const expectSidebar = (...values: string[]) => page.waitForFunction((expected) => {
+    const text = document.querySelector('.otv-sidebar-footer')?.textContent;
+    return expected.every(value => text?.includes(value));
+  }, {}, values);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  const other = await browser.newPage();
+  await other.bringToFront();
+  await signInAs('bob');
+  await page.bringToFront();
+  await expectSidebar('Bob', 'PRO', '$9.50');
+  await other.bringToFront();
+  await signOut();
+  await page.bringToFront();
+  await page.waitForSelector('[data-testid="sidebar-quick-signin-btn"]');
+  assert.doesNotMatch(await page.$eval('[data-testid="account-usage"]', el => el.textContent ?? ''), /\$/);
+  await other.bringToFront();
+  await signInAs('amy');
+  await page.bringToFront();
+  await expectSidebar('Amy Shang', 'GO', '$0.4345');
 });
 
 test('headless browser verifies Account workspace switch, Usage cloud balance separation, and Canvas header billing popover', async (t) => {
