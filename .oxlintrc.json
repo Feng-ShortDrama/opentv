@@ -1,0 +1,38 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": [
+    "./node_modules/@opendesignai/harness/presets/base.json",
+    "./node_modules/@opendesignai/harness/presets/product.json"
+  ],
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/build/**",
+    "**/vendor/**",
+    "web/src/i18n/**",
+    "desktop/scripts/**/*.cjs",
+    "desktop/scripts/**/*.sh"
+  ],
+  "overrides": [
+    {
+      "files": ["web/src/api/client.ts"],
+      "rules": {
+        "od/no-raw-fetch": "off",
+        "od/no-api-path-literal": "off"
+      }
+    },
+    {
+      "files": ["desktop/src/sidecar.ts"],
+      "rules": {
+        "od/no-raw-fetch": "off"
+      }
+    },
+    {
+      "files": ["desktop/scripts/**/*.mjs"],
+      "rules": {
+        "od/no-raw-fetch": "off",
+        "od/no-api-path-literal": "off",
+        "od/no-process-env": "off"
+      }
+    }
+  ]
+}
