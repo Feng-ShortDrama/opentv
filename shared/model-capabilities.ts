@@ -498,6 +498,16 @@ const GENERIC_DEFAULT_MODES = new Set([
   'text-to-speech',
 ]);
 
+const SPECIALIZED_MEDIA_MODES = new Set([
+  'lipsync',
+  'lip-sync',
+  'lip_sync',
+  'video-extend',
+  'extend',
+  'video_extend',
+  'upscale',
+]);
+
 export function selectMediaModel(
   models: ModelDescriptor[],
   providers: Pick<ProviderConfig, 'kind' | 'enabled' | 'hasApiKey'>[],
@@ -512,6 +522,7 @@ export function selectMediaModel(
   const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
   const normalizedMode = (mode ?? '').trim().toLowerCase();
   const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
+  const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
 
   if (signedIn && !atlasHasKey) {
     const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
@@ -519,39 +530,44 @@ export function selectMediaModel(
       const modeMatches = normalizedMode
         ? odModels.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
         : odModels;
-      const scoped = modeMatches.length > 0 ? modeMatches : odModels;
+      // Preserve specialized presets when the OpenDesign account has no matching specialized model
+      // so missingAccountRequirement() surfaces the 'specialized' blocked-node guidance instead of
+      // falsely binding a general video/image model.
+      if (!(isSpecialized && modeMatches.length === 0)) {
+        const scoped = modeMatches.length > 0 ? modeMatches : odModels;
 
-      if (preferred) {
-        const exactPreferred = scoped.find((m) => m.id === preferred);
-        if (exactPreferred) return exactPreferred;
-        const matchedPreferred = matchOpenDesignModel(
-          preferred,
-          isGenericMode ? DEFAULT_MODEL_BY_MODALITY[modality] : preferred,
-          modality,
-          scoped,
-        );
-        if (matchedPreferred) return matchedPreferred;
-      }
+        if (preferred) {
+          const exactPreferred = scoped.find((m) => m.id === preferred);
+          if (exactPreferred) return exactPreferred;
+          const matchedPreferred = matchOpenDesignModel(
+            preferred,
+            isGenericMode ? DEFAULT_MODEL_BY_MODALITY[modality] : preferred,
+            modality,
+            scoped,
+          );
+          if (matchedPreferred) return matchedPreferred;
+        }
 
-      if (isGenericMode) {
-        const matchedDefault = matchOpenDesignModel(
-          '',
-          DEFAULT_MODEL_BY_MODALITY[modality],
-          modality,
-          scoped,
-        );
-        if (matchedDefault) return matchedDefault;
-      }
+        if (isGenericMode) {
+          const matchedDefault = matchOpenDesignModel(
+            '',
+            DEFAULT_MODEL_BY_MODALITY[modality],
+            modality,
+            scoped,
+          );
+          if (matchedDefault) return matchedDefault;
+        }
 
-      if (modality === 'video') {
-        const happywan = scoped.find((m) => m.id === 'opendesign:happywan');
-        if (happywan) return happywan;
+        if (modality === 'video') {
+          const happywan = scoped.find((m) => m.id === 'opendesign:happywan');
+          if (happywan) return happywan;
+        }
+        if (modality === 'audio' && isGenericMode) {
+          const tts = scoped.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+          if (tts) return tts;
+        }
+        return scoped.find((m) => m.isDefault) ?? scoped[0];
       }
-      if (modality === 'audio' && isGenericMode) {
-        const tts = scoped.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
-        if (tts) return tts;
-      }
-      return scoped.find((m) => m.isDefault) ?? scoped[0];
     }
   }
 

@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { missingAccountRequirement } from '../shared/account-models.ts';
 import {
   computeQuickSpawnPosition,
   getDefaultNodeDimensions,
@@ -323,18 +324,14 @@ describe('OPEND-7072 Quick-Connect positioning, clamping & provider-safe model r
       { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
     ];
 
-    // Signed-in OpenDesign without AtlasCloud key MUST NEVER leak AtlasCloud IDs
+    // Signed-in OpenDesign without AtlasCloud key MUST stay inside OpenDesign scope for supported modes
     const odModes: Array<['image' | 'video' | 'audio', string, string]> = [
       ['image', 'text-to-image', 'opendesign:nano-banana-3'],
       ['image', 'image-to-image', 'opendesign:nano-banana-3'],
-      ['image', 'upscale', 'opendesign:nano-banana-3'],
       ['video', 'text-to-video', 'opendesign:happywan'],
       ['video', 'image-to-video', 'opendesign:happywan'],
       ['video', 'first-last-frame', 'opendesign:happywan'],
       ['video', 'reference-to-video', 'opendesign:happywan'],
-      ['video', 'lipsync', 'opendesign:happywan'],
-      ['video', 'video-extend', 'opendesign:happywan'],
-      ['video', 'upscale', 'opendesign:happywan'],
       ['audio', 'text-to-speech', 'opendesign:elevenlabs-tts'],
       ['audio', 'text-to-music', 'opendesign:minimax-music'],
       ['audio', 'text-to-sfx', 'opendesign:elevenlabs-sfx'],
@@ -352,6 +349,42 @@ describe('OPEND-7072 Quick-Connect positioning, clamping & provider-safe model r
       assert.ok(picked, `Expected OpenDesign model for ${modality}/${mode}`);
       assert.equal(picked.providerKind, 'opendesign-account', `Must stay in OpenDesign scope for ${modality}/${mode}`);
       assert.equal(picked.id, expectedId, `Expected ${expectedId} for ${modality}/${mode}`);
+    }
+
+    // Specialized modes (lipsync/video-extend/upscale) with NO matching OpenDesign model preserve
+    // their specialized curated preset (providerId: 'atlascloud', never falsely bound to a general
+    // opendesign model) so #97's missingAccountRequirement cleanly reports 'specialized'.
+    const catalogWithoutHappywan = [
+      ...odModels.filter((m) => m.id !== 'opendesign:happywan'),
+      ...CURATED_MODELS,
+    ];
+    const unmatchedSpecialized: Array<['image' | 'video', string, string]> = [
+      ['image', 'upscale', 'atlascloud/image-upscaler'],
+      ['video', 'lipsync', 'veed/lipsync'],
+      ['video', 'video-extend', 'alibaba/happywan/video-extend'],
+      ['video', 'upscale', 'atlascloud/video-upscaler'],
+    ];
+    for (const [modality, mode, expectedId] of unmatchedSpecialized) {
+      const picked = selectMediaModel(
+        catalogWithoutHappywan,
+        noAtlasKeyProviders,
+        true,
+        modality,
+        undefined,
+        mode,
+      );
+      assert.ok(picked, `Expected specialized preset for ${modality}/${mode}`);
+      assert.equal(picked.id, expectedId);
+      assert.equal(picked.providerId, 'atlascloud');
+      assert.equal(
+        missingAccountRequirement(
+          modality,
+          { mode, model: picked.id, providerId: picked.providerId },
+          catalogWithoutHappywan,
+          noAtlasKeyProviders,
+        ),
+        'specialized',
+      );
     }
 
     // AtlasCloud / signed-out picks mode-compatible curated models and honors user defaults for generic modes
