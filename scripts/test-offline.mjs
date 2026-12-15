@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
-import { sep } from 'node:path';
+import { globSync, mkdirSync } from 'node:fs';
+import { join, sep } from 'node:path';
 
 // Live exclusions. Keep the two offline reference scenarios in CI.
 const liveFiles = new Set([
@@ -19,10 +19,19 @@ const files = globSync('tests/**/*.test.ts')
 
 if (!files.length) throw new Error('No offline tests found');
 console.log(`Running ${files.length} test files:\n${files.join('\n')}`);
+const diagnostics = [];
+const dir = process.env.OPENTV_TEST_ARTIFACTS;
+if (dir) {
+  mkdirSync(dir, { recursive: true });
+  diagnostics.push('--test-reporter=spec', '--test-reporter-destination=stdout',
+    '--test-reporter=tap', '--test-reporter-destination=' + join(dir, 'tests.tap'));
+  if (process.env.CHROME_PATH) diagnostics.push('--import=./scripts/test-browser-diagnostics.mjs');
+}
+
 const result = spawnSync(process.execPath, [
   '--experimental-strip-types', '--test',
   '--test-skip-pattern=' + liveCases.join('|'),
-  ...files,
+  ...diagnostics, ...files,
 ], { stdio: 'inherit' });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;
