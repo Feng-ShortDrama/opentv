@@ -138,6 +138,8 @@ export function HomeView() {
   const { selectedModelId: nativeOrCliFallbackModelId, canUseModel } = useAgentTextModels(
     selectedAgentId,
     persistedModelId,
+    undefined,
+    'session',
   );
   const selectedModelId = useMemo(() => {
     if (selectedAgentId === 'opentv-native') {

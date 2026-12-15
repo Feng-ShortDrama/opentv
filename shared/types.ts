@@ -696,6 +696,12 @@ export interface AgentToolCall {
   error?: string;
 }
 
+export interface AgentTurnError {
+  code?: string;
+  message?: string;
+  details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
@@ -706,6 +712,7 @@ export interface AgentMessage {
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
+  approvalDeclined?: boolean;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -736,6 +743,8 @@ export interface AgentQueuedMessage {
 }
 
 export interface AgentSession {
+  turnError?: AgentTurnError;
+  canUndoDeletion?: boolean;
   id: string;
   projectId: string;
   canvasId?: string;
@@ -829,6 +838,8 @@ export type AppEventType =
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'agent:thinking'
+  | 'agent:confirm'
   | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'

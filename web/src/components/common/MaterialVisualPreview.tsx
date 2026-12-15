@@ -13,7 +13,7 @@ import type { MaterialCategory, MaterialPreset } from '@shared/types';
 export interface MaterialVisualPreviewProps {
   preset?: MaterialPreset;
   category: MaterialCategory;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'dock' | 'md' | 'lg';
   variant?: 'thumb' | 'card';
   className?: string;
 }
@@ -21,6 +21,7 @@ export interface MaterialVisualPreviewProps {
 const SIZE_MAP: Record<NonNullable<MaterialVisualPreviewProps['size']>, { box: number; icon: number }> = {
   xs: { box: 24, icon: 13 },
   sm: { box: 32, icon: 16 },
+  dock: { box: 36, icon: 16 },
   md: { box: 44, icon: 20 },
   lg: { box: 64, icon: 26 },
 };
@@ -96,6 +97,56 @@ function renderCharacterSilhouetteSvg() {
         fillOpacity="0.72"
       />
       <circle cx="60" cy="28" r="14" fill="none" stroke="var(--otv-cyan)" strokeWidth="1" strokeDasharray="3 3" strokeOpacity="0.65" />
+    </svg>
+  );
+}
+
+function renderPaletteWheelSvg() {
+  return (
+    <svg viewBox="0 0 48 48" width="100%" height="100%" aria-hidden="true">
+      <rect x="0" y="0" width="48" height="48" fill="var(--otv-inset)" />
+      <circle cx="24" cy="18" r="10" fill="var(--otv-cyan)" fillOpacity="0.82" />
+      <circle cx="17" cy="29" r="10" fill="var(--otv-accent)" fillOpacity="0.8" />
+      <circle cx="31" cy="29" r="10" fill="var(--otv-gold)" fillOpacity="0.82" />
+      <circle cx="24" cy="25" r="4.5" fill="var(--otv-surface-2)" />
+    </svg>
+  );
+}
+
+function renderStyleThumbSvg() {
+  return (
+    <svg viewBox="0 0 48 48" width="100%" height="100%" aria-hidden="true">
+      <rect x="0" y="0" width="48" height="48" fill="var(--otv-inset)" />
+      <rect x="6" y="10" width="24" height="24" rx="5" fill="var(--otv-surface-3)" stroke="currentColor" strokeOpacity="0.3" strokeWidth="1.4" />
+      <rect x="16" y="14" width="26" height="24" rx="5" fill="var(--otv-accent-soft)" stroke="var(--otv-accent)" strokeWidth="1.5" />
+      <circle cx="24" cy="22" r="3.2" fill="var(--otv-cyan)" />
+      <path d="M18 35 L26 27 L31 31 L35 26 L40 35 Z" fill="var(--otv-accent)" fillOpacity="0.65" />
+    </svg>
+  );
+}
+
+function renderCompositionThumbSvg() {
+  return (
+    <svg viewBox="0 0 48 48" width="100%" height="100%" aria-hidden="true">
+      <rect x="0" y="0" width="48" height="48" fill="var(--otv-inset)" />
+      <rect x="7" y="9" width="34" height="30" rx="5" fill="var(--otv-surface-2)" stroke="currentColor" strokeOpacity="0.4" strokeWidth="1.4" />
+      <line x1="18.5" y1="9" x2="18.5" y2="39" stroke="currentColor" strokeOpacity="0.26" strokeDasharray="2 2" strokeWidth="1.2" />
+      <line x1="29.5" y1="9" x2="29.5" y2="39" stroke="currentColor" strokeOpacity="0.26" strokeDasharray="2 2" strokeWidth="1.2" />
+      <line x1="7" y1="19" x2="41" y2="19" stroke="currentColor" strokeOpacity="0.26" strokeDasharray="2 2" strokeWidth="1.2" />
+      <line x1="7" y1="29" x2="41" y2="29" stroke="currentColor" strokeOpacity="0.26" strokeDasharray="2 2" strokeWidth="1.2" />
+      <circle cx="18.5" cy="19" r="3.6" fill="var(--otv-accent)" />
+      <rect x="24" y="25" width="13" height="10" rx="2" fill="var(--otv-cyan)" fillOpacity="0.32" stroke="var(--otv-cyan)" strokeWidth="1.1" />
+    </svg>
+  );
+}
+
+function renderCameraThumbSvg() {
+  return (
+    <svg viewBox="0 0 48 48" width="100%" height="100%" aria-hidden="true">
+      <rect x="0" y="0" width="48" height="48" fill="var(--otv-inset)" />
+      <rect x="7" y="16" width="16" height="16" rx="4" fill="var(--otv-surface-3)" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.4" />
+      <path d="M23 21 L40 13 L40 35 L23 27 Z" fill="var(--otv-cyan)" fillOpacity="0.28" stroke="var(--otv-cyan)" strokeWidth="1.5" strokeLinejoin="round" />
+      <circle cx="15" cy="24" r="3" fill="var(--otv-accent)" />
     </svg>
   );
 }
@@ -397,16 +448,20 @@ export const MaterialVisualPreview: React.FC<MaterialVisualPreviewProps> = ({
     );
   }
 
-  if (category === 'style' && styleCover) {
+  if (category === 'style') {
     return (
       <span className={cn('otv-material-visual-preview', className)} aria-hidden="true" style={baseStyle}>
-        <img
-          src={styleCover}
-          alt=""
-          loading="lazy"
-          draggable={false}
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-        />
+        {styleCover ? (
+          <img
+            src={styleCover}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          renderStyleThumbSvg()
+        )}
       </span>
     );
   }
@@ -414,15 +469,15 @@ export const MaterialVisualPreview: React.FC<MaterialVisualPreviewProps> = ({
   if (category === 'palette') {
     return (
       <span className={cn('otv-material-visual-preview', className)} aria-hidden="true" style={baseStyle}>
-        {renderPaletteSvg(swatches)}
+        {swatches.length > 0 ? renderPaletteSvg(swatches) : renderPaletteWheelSvg()}
       </span>
     );
   }
 
-  if (category === 'composition' && preset?.id) {
+  if (category === 'composition') {
     return (
       <span className={cn('otv-material-visual-preview', className)} aria-hidden="true" style={baseStyle}>
-        {renderCompositionSvg(preset.id)}
+        {preset?.id ? renderCompositionSvg(preset.id) : renderCompositionThumbSvg()}
       </span>
     );
   }
@@ -435,10 +490,10 @@ export const MaterialVisualPreview: React.FC<MaterialVisualPreviewProps> = ({
     );
   }
 
-  if (category === 'camera' && preset?.id) {
+  if (category === 'camera') {
     return (
       <span className={cn('otv-material-visual-preview', className)} aria-hidden="true" style={baseStyle}>
-        {renderCameraSvg(preset.id)}
+        {preset?.id ? renderCameraSvg(preset.id) : renderCameraThumbSvg()}
       </span>
     );
   }

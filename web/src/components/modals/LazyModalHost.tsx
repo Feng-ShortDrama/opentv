@@ -7,6 +7,10 @@ const SettingsModal = lazyWithRetry(
   () => import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
   { name: 'SettingsModal' },
 );
+const PricingModal = lazyWithRetry(
+  () => import('./PricingModal').then((m) => ({ default: m.PricingModal })),
+  { name: 'PricingModal' },
+);
 const ExportModal = lazyWithRetry(
   () => import('./ExportModal').then((m) => ({ default: m.ExportModal })),
   { name: 'ExportModal' },
@@ -65,6 +69,7 @@ export function LazyModalHost() {
       }}
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
+      {modal.kind === 'pricing' && <PricingModal />}
       {modal.kind === 'export' && <ExportModal initialTab={modal.tab} />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}

@@ -202,7 +202,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(state().modelDefaults.text, undefined);
   assert.equal(state().userSettings.defaultModels.text, cloud.id);
   state().openModal('pricing');
-  assert.deepEqual(state().modal, { kind: 'settings', section: 'account' });
+  assert.deepEqual(state().modal, { kind: 'pricing' });
   assert.deepEqual(calls, [
     apiUrl('/account/login'), apiUrl('/models?refresh=true'), apiUrl('/settings'),
     apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true'), apiUrl('/account/logout'), apiUrl('/models'),

@@ -6,7 +6,9 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
-import { SessionCanvasMismatchError } from '../agents/runtime.ts';
+import { AgentImportError } from '../agents/turn-policy.ts';
+import { AgentTurnError } from '../agents/turn-error.ts';
+import { SessionCanvasMismatchError, SessionProviderMismatchError, TurnInProgressError } from '../agents/runtime.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
@@ -21,6 +23,14 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
       status: 409, code: error.code, sessionId: error.sessionId,
       sessionCanvasId: error.sessionCanvasId, requestedCanvasId: error.requestedCanvasId,
     };
+  }
+  if (error instanceof SessionProviderMismatchError) return { status: 409, code: 'session_provider_mismatch' };
+  if (error instanceof TurnInProgressError) return { status: 409 };
+  if (error instanceof AgentImportError) return { status: 400, code: 'invalid_agent_import' };
+  if (error instanceof AgentTurnError && (error.billing || error.linkStatus)) {
+    const status = error.billing?.code === 'insufficient_balance' ? 402 : error.linkStatus === 403 ? 403 : 400;
+    if (status === 403 && !error.billing) return { status, code: 'link_forbidden' };
+    return { status, billing: error.billing };
   }
   if (error instanceof NodeValidationError) {
     return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
@@ -175,7 +185,10 @@ export class HttpJobs {
     this.results.set(job.id, { result, size });
   }
 
-  async run(c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200) {
+  async run(
+    c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
+    prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId: string }>,
+  ) {
     if (this.closed || this.active.size >= (this.limits.concurrency ?? 8)) {
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
     }
@@ -190,6 +203,14 @@ export class HttpJobs {
       }
     }
 
+    // Reserve capacity before starting a turn that needs an immediate SSE correlation ID.
+    let receipt;
+    try {
+      if (prepareReceipt) receipt = await prepareReceipt(controller.signal);
+    } catch (error) {
+      this.active.delete(controller);
+      throw error;
+    }
     const id = randomUUID();
     const queued = this.executor.submitJob({
       // Imports have no project yet. Give them a private, unlisted scope.
@@ -197,7 +218,7 @@ export class HttpJobs {
       id, startedAt: new Date().toISOString(), status: 'queued', progress: 0,
     }, controller);
     setImmediate(() => void this.execute(queued, controller, work));
-    return c.json({ jobId: id, job: queued }, 202, { 'Cache-Control': 'no-store' });
+    return c.json({ jobId: id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
   }
 
   private async execute(queued: WorkflowJob, controller: AbortController, work: (operation: Operation) => Promise<unknown>) {

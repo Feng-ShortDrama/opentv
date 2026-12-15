@@ -207,7 +207,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       selected={selected}
       onPreview={finalUrl ? preview : undefined}
       mediaFrameless
-      widthOverride={Math.max(width, 440)}
+      widthOverride={finalUrl ? Math.max(width, 320) : Math.max(width, 400)}
       eyebrowRight={
         savedTimeline ? `${savedTimeline.aspectRatio} · ${savedTimeline.resolution}` : undefined
       }
@@ -302,7 +302,6 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ) : (
         <div
           className="otv-editor-empty nodrag"
-          style={{ minHeight: 168 }}
           onDoubleClick={(e) => {
             e.stopPropagation();
             openVideoEditor(id);

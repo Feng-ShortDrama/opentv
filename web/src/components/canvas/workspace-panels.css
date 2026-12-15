@@ -568,7 +568,7 @@
 
 /* ==================== Immersive LibTV-Style Canvas Nodes ==================== */
 .otv-node {
-  width: 360px;
+  width: 380px;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -576,20 +576,20 @@
 }
 
 .otv-node.wide {
-  width: 420px;
+  width: 440px;
 }
 
 /* Floating Eyebrow Header outside the card */
 .otv-node-eyebrow {
   position: absolute;
-  bottom: calc(100% + var(--od-space-8));
+  bottom: calc(100% + var(--od-space-10));
   left: var(--od-space-2);
   right: var(--od-space-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-8);
-  height: 24px;
+  height: 26px;
   pointer-events: auto;
   user-select: none;
 }
@@ -597,7 +597,7 @@
 .otv-node-eyebrow-left {
   display: flex;
   align-items: center;
-  gap: var(--od-space-5);
+  gap: var(--od-space-6);
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -616,7 +616,7 @@
 }
 
 .otv-node-eyebrow-title {
-  font-size: var(--od-text-sm);
+  font-size: var(--od-text-md);
   font-weight: 500;
   color: var(--otv-text-2);
   overflow: hidden;
@@ -636,7 +636,9 @@
   color: var(--otv-description);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 /* Bridge both gaps so the pointer can move from the image to the floating bar. */
@@ -651,11 +653,11 @@
 .otv-node-actions {
   display: flex;
   align-items: center;
-  gap: var(--od-space-2);
-  padding: var(--od-space-4);
+  gap: var(--od-space-4);
+  padding: var(--od-space-4) var(--od-space-6);
   border-radius: var(--otv-radius-md);
   background: var(--otv-elevated);
-  border: 1px solid var(--otv-border);
+  border: 1px solid var(--otv-border-subtle);
   box-shadow: var(--otv-shadow-md);
 }
 
@@ -681,11 +683,11 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-12);
-  padding: var(--od-space-16);
-  border-radius: var(--otv-radius-lg);
-  background: var(--otv-surface-1);
-  border: 1px solid var(--otv-border);
+  gap: var(--od-space-14);
+  padding: var(--od-space-20);
+  border-radius: var(--od-radius-step-18);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border-subtle);
   box-shadow: var(--otv-shadow-sm);
   overflow: hidden;
   transition: border-color 140ms ease, box-shadow 140ms ease;
@@ -694,12 +696,18 @@
 .otv-node-surface.frameless {
   padding: 0;
   gap: 0;
-  background: var(--otv-inset);
+  background: var(--otv-elevated);
+}
+
+.otv-node:hover .otv-node-surface {
+  border-color: var(--otv-border);
 }
 
 .otv-node.selected .otv-node-surface {
   border-color: var(--otv-node-selected);
-  box-shadow: 0 0 0 1px var(--otv-node-selected), var(--otv-shadow-md);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--otv-node-selected) 20%, transparent),
+    var(--otv-shadow-md);
 }
 
 .otv-node.running .otv-node-surface {
@@ -718,6 +726,11 @@
   background: var(--otv-inset);
   overflow: hidden;
   cursor: pointer;
+}
+
+.otv-node-surface .otv-media-stage {
+  aspect-ratio: auto;
+  border-bottom: 0;
 }
 
 .otv-media-stage img,
@@ -773,6 +786,9 @@
   font-variant-numeric: tabular-nums;
   color: var(--od-neutral-n1);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .otv-video-hud-scrubber {
@@ -787,6 +803,7 @@
   gap: var(--od-space-4);
   height: 24px;
   padding: 0 var(--od-space-8);
+  border: 0;
   border-radius: var(--od-radius-sm);
   background: var(--od-neutral-n1);
   color: var(--od-neutral-n11);
@@ -794,6 +811,7 @@
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
 .otv-editor-hud-action:hover:not(:disabled) {
@@ -803,15 +821,14 @@
 /* Clean Empty Frame for Image / Video / Editor */
 .otv-media-empty {
   width: 100%;
-  min-height: 210px;
-  padding: var(--od-space-20) var(--od-space-24);
-  background:
-    radial-gradient(circle at 50% 42%, var(--otv-surface-2) 0%, var(--otv-surface-1) 100%);
+  min-height: 240px;
+  padding: var(--od-space-24) var(--od-space-28);
+  background: var(--otv-elevated);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--od-space-12);
+  gap: var(--od-space-14);
   text-align: center;
   box-sizing: border-box;
 }
@@ -872,6 +889,7 @@
   align-items: center;
   gap: var(--od-space-8);
   padding-top: var(--od-space-4);
+  min-width: 0;
 }
 
 .otv-node-subtle-btn {
@@ -999,17 +1017,17 @@
 
 /* Subtle Handles: Hidden at rest, reveal on hover/select/connect */
 .otv-handle.react-flow__handle {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-elevated);
-  border: 1.5px solid var(--otv-border);
-  color: var(--otv-text-2);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border);
+  color: var(--otv-text-1);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--od-text-sm);
-  font-weight: 500;
+  font-size: var(--od-text-body);
+  font-weight: 400;
   line-height: 1;
   opacity: 0;
   transition: opacity 140ms ease, background 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -1074,26 +1092,41 @@
   min-width: 0;
 }
 
-/* ==================== LibTV-Style Compact Floating Node Param Dock ==================== */
+/* ==================== LibTV-Style Spacious Floating Node Param Dock ==================== */
 .otv-param-dock-wrap {
   position: absolute;
   left: 50%;
   bottom: var(--od-space-64);
   transform: translateX(-50%);
-  width: min(560px, calc(100% - var(--od-space-32)));
+  width: min(640px, calc(100% - var(--od-space-32)));
   z-index: 25;
   pointer-events: auto;
 }
 
 .otv-param-dock {
   background: var(--otv-elevated);
-  border: 1px solid var(--otv-border);
-  border-radius: var(--otv-radius-lg);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--od-radius-step-20);
   box-shadow: var(--otv-shadow-lg);
-  padding: var(--od-space-14) var(--od-space-16);
+  padding: var(--od-space-16) var(--od-space-18);
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-10);
+  gap: var(--od-space-12);
+}
+
+.otv-dock-composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-8);
+  padding: var(--od-space-12) var(--od-space-14) var(--od-space-10);
+  border-radius: var(--od-radius-step-14);
+  background: var(--otv-inset);
+  border: 1px solid transparent;
+  transition: border-color 140ms ease;
+}
+
+.otv-dock-composer-box:focus-within {
+  border-color: var(--otv-border);
 }
 
 .otv-dock-top-strip {
@@ -1179,17 +1212,16 @@
   justify-content: center;
   gap: var(--od-space-4);
   height: 28px;
-  padding: 0 var(--od-space-8);
-  border-radius: var(--od-radius-md);
-  border: 1px dashed var(--otv-border);
+  padding: 0 var(--od-space-10);
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid transparent;
   background: var(--otv-surface-2);
   color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
+  font-size: var(--od-text-sm);
   font-weight: 500;
 }
 
 .otv-dock-add-ref-btn:hover {
-  border-color: var(--otv-text-3);
   color: var(--otv-text-1);
   background: var(--otv-hover);
 }
@@ -1205,12 +1237,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--od-space-4);
-  height: 26px;
+  height: 28px;
   padding: 0 var(--od-space-8);
-  border-radius: var(--otv-radius-xs);
+  border-radius: var(--otv-radius-sm);
   background: transparent;
   color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
+  font-size: var(--od-text-sm);
   font-weight: 500;
 }
 
@@ -1236,14 +1268,14 @@
 
 .otv-dock-prompt-input {
   width: 100%;
-  min-height: 62px;
-  max-height: 140px;
-  padding: var(--od-space-6) var(--od-space-2) var(--od-space-18);
+  min-height: 76px;
+  max-height: 156px;
+  padding: var(--od-space-4) var(--od-space-2) var(--od-space-16);
   border: 0;
   background: transparent;
   color: var(--otv-text-1);
-  font-size: var(--od-text-sm);
-  line-height: 1.6;
+  font-size: var(--od-text-body);
+  line-height: 1.65;
   resize: none;
   outline: none;
   box-sizing: border-box;
@@ -1262,16 +1294,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--od-space-8);
-  padding-top: var(--od-space-10);
-  border-top: 1px solid var(--otv-border-subtle);
+  gap: var(--od-space-10);
+  padding-top: var(--od-space-2);
   flex-wrap: wrap;
 }
 
 .otv-dock-footer-controls {
   display: flex;
   align-items: center;
-  gap: var(--od-space-2);
+  gap: var(--od-space-4);
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -1279,12 +1310,12 @@
 .otv-dock-inline-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--od-space-4);
-  height: 28px;
-  padding: 0 var(--od-space-6);
-  border-radius: var(--otv-radius-xs);
+  gap: var(--od-space-5);
+  height: 32px;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-sm);
   color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
+  font-size: var(--od-text-md);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1295,7 +1326,7 @@
 }
 
 .otv-dock-inline-label {
-  max-width: 128px;
+  max-width: 156px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1303,8 +1334,8 @@
 
 .otv-dock-sep {
   width: 1px;
-  height: 12px;
-  background: var(--otv-border);
+  height: 14px;
+  background: var(--otv-border-subtle);
   margin: 0 var(--od-space-2);
   flex-shrink: 0;
 }
@@ -1324,9 +1355,11 @@
 }
 
 .otv-dock-run-btn {
-  height: 32px;
-  padding: 0 var(--od-space-14);
-  font-size: var(--od-text-sm);
+  height: 36px;
+  padding: 0 var(--od-space-18);
+  border-radius: var(--otv-radius-pill);
+  font-size: var(--od-text-md);
+  font-weight: 600;
 }
 
 .otv-popover-anchor {
@@ -1562,6 +1595,28 @@
   }
 }
 
+@container canvas-stage (max-width: 620px) {
+  .otv-param-dock {
+    padding: var(--od-space-12) var(--od-space-14);
+    gap: var(--od-space-10);
+  }
+  .otv-dock-composer-box {
+    padding: var(--od-space-10) var(--od-space-12) var(--od-space-8);
+  }
+  .otv-dock-inline-btn {
+    padding: 0 var(--od-space-6);
+    font-size: var(--od-text-sm);
+  }
+  .otv-dock-inline-label {
+    max-width: 110px;
+  }
+  .otv-dock-run-btn {
+    height: 32px;
+    padding: 0 var(--od-space-14);
+    font-size: var(--od-text-sm);
+  }
+}
+
 @container canvas-stage (max-width: 480px) {
   .otv-param-dock-wrap {
     bottom: var(--od-space-56);
@@ -1570,6 +1625,9 @@
   .otv-param-dock {
     padding: var(--od-space-8) var(--od-space-10);
     gap: var(--od-space-6);
+  }
+  .otv-dock-composer-box {
+    padding: var(--od-space-8) var(--od-space-10);
   }
   .otv-dock-inline-label {
     max-width: 84px;
@@ -1956,11 +2014,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
+  gap: var(--od-space-8);
+  padding: var(--od-space-6) var(--od-space-8);
   border-radius: var(--otv-radius-xs);
   text-align: left;
-  font-size: 12px;
+  font-size: var(--od-text-sm);
   color: var(--otv-text-1);
   cursor: pointer;
 }
@@ -2102,24 +2160,50 @@
   min-height: 362px;
 }
 
-.otv-editor-empty-summary {
-  font-size: var(--od-text-xs);
-  color: var(--otv-text-2);
-  line-height: 1.45;
-  max-width: 240px;
-}
-.otv-editor-templates {
+.otv-editor-empty {
+  width: 100%;
+  min-height: 204px;
+  padding: var(--od-space-24) var(--od-space-20);
+  background:
+    radial-gradient(circle at 50% 35%, var(--otv-surface-2) 0%, var(--otv-surface-1) 100%);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: var(--od-space-4);
+  gap: var(--od-space-14);
+  text-align: center;
+  box-sizing: border-box;
 }
-.otv-editor-tpl-pill {
-  height: 24px;
-  font-size: var(--od-text-xs);
+
+.otv-editor-empty-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--od-space-8);
+  width: 100%;
+  min-width: 0;
 }
-.otv-editor-card-actions {
+
+.otv-editor-empty-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-accent-soft);
+  color: var(--otv-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.otv-editor-empty-summary {
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+  color: var(--otv-text-2);
+  line-height: 1.45;
+  max-width: 100%;
+}
+.otv-editor-templates {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2127,9 +2211,22 @@
   gap: var(--od-space-6);
   width: 100%;
 }
+.otv-editor-tpl-pill {
+  height: 26px;
+  font-size: var(--od-text-xs);
+}
+.otv-editor-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-8);
+  width: 100%;
+  padding-top: var(--od-space-4);
+}
 .otv-editor-hud-group {
   display: inline-flex;
   align-items: center;
-  gap: var(--od-space-4);
+  gap: var(--od-space-6);
   flex-shrink: 0;
 }

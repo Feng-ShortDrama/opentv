@@ -101,6 +101,7 @@ function smokeMac(app) {
 
 // electron-builder afterPack, before signing.
 module.exports = ({ appOutDir, electronPlatformName, packager }) => {
+  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');

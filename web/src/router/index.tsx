@@ -17,6 +17,7 @@ import {
   ProjectsPage,
   SettingsPage,
   StoryboardPage,
+  UsagePage,
   WorkspaceLayout,
 } from './lazyPages';
 import { buildWorkspacePath } from './paths';
@@ -59,7 +60,10 @@ export const appRoutes: RouteObject[] = [
           { path: 'assets', element: <AssetsPage /> },
           { path: 'mcp-hub', element: <McpPage /> },
           { path: 'plugins', element: <PluginsPage /> },
-          { path: 'featured', element: <CommunityPage /> },
+          { path: 'usage', element: <UsagePage /> },
+          { path: 'academy', element: <CommunityPage mode="academy" /> },
+          { path: 'featured', element: <CommunityPage mode="featured" /> },
+          { path: 'challenge', element: <CommunityPage mode="challenge" /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },

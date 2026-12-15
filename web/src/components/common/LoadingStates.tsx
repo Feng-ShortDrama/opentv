@@ -10,6 +10,7 @@ export interface OpenTvBrandLoaderProps {
   label?: string;
   size?: 'sm' | 'md' | 'lg';
   compact?: boolean;
+  minimal?: boolean;
   className?: string;
 }
 
@@ -17,6 +18,7 @@ export const OpenTvBrandLoader: React.FC<OpenTvBrandLoaderProps> = ({
   label,
   size = 'md',
   compact = false,
+  minimal = false,
   className,
 }) => (
   <div
@@ -24,11 +26,12 @@ export const OpenTvBrandLoader: React.FC<OpenTvBrandLoaderProps> = ({
       'otv-brand-loader',
       `otv-brand-loader--${size}`,
       compact && 'otv-brand-loader--compact',
+      minimal && 'otv-brand-loader--minimal',
       className,
     )}
   >
     <div className="otv-brand-loader-emblem" aria-hidden="true">
-      <span className="otv-brand-loader-ring" />
+      {!minimal && <span className="otv-brand-loader-ring" />}
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox="-16 -16 323 323"
@@ -46,10 +49,12 @@ export const OpenTvBrandLoader: React.FC<OpenTvBrandLoaderProps> = ({
         />
       </svg>
     </div>
-    <div className="otv-brand-loader-bar" aria-hidden="true">
-      <div className="otv-brand-loader-shimmer" />
-    </div>
-    {label && <span className="otv-brand-loader-label">{label}</span>}
+    {!minimal && (
+      <div className="otv-brand-loader-bar" aria-hidden="true">
+        <div className="otv-brand-loader-shimmer" />
+      </div>
+    )}
+    {!minimal && label && <span className="otv-brand-loader-label">{label}</span>}
   </div>
 );
 

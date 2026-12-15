@@ -1,8 +1,12 @@
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useState } from 'react';
 import {
+  Award,
+  BookOpen,
   Cloud,
+  Coins,
   FolderKanban,
+  Gem,
   HelpCircle,
   Images,
   Keyboard,
@@ -43,26 +47,28 @@ function SidebarUsage({
   const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const signedIn = useAppStore(s => Boolean(s.accountStatus?.signedIn));
   const amount = !standalone ? hostBalance : balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const fallbackLabel = signedIn ? 'OpenDesign Cloud' : t.app.byokMode;
   const scopePrefix = workspaceLabel ? `${workspaceLabel} · ` : '';
   const description = amount
-    ? `${scopePrefix}${t.app.cloudBalance} ${amount}`
-    : `${scopePrefix}${fallbackLabel}`;
+    ? `${scopePrefix}${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
+    : `${scopePrefix}${t.app.usageDetails}`;
 
   return (
-    <span
+    <NavLink
+      to={homeTabToPath('usage')}
       className="otv-sidebar-usage"
       data-testid="account-usage"
       title={description}
+      aria-label={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
+      onMouseEnter={() => void preloadHomeTab('usage')}
+      onFocus={() => void preloadHomeTab('usage')}
     >
-      {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : fallbackLabel}
-    </span>
+      {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : t.app.usageDetails}
+    </NavLink>
   );
 }
 
@@ -83,6 +89,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const plan = useAppStore(planLabel);
   const standalone = useAppStore(s => s.standalone);
 
@@ -102,8 +109,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     { id: 'plugins', label: t.app.plugins, icon: Puzzle },
   ];
 
-  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof Sparkles }> = [
+  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof BookOpen }> = [
+    { id: 'academy', label: t.app.academy, icon: BookOpen },
     { id: 'featured', label: t.app.featured, icon: Sparkles },
+    { id: 'challenge', label: t.app.challenge, icon: Award },
   ];
 
   const isZh = locale === 'zh-CN';
@@ -158,6 +167,36 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
+          <NavLink
+            to={homeTabToPath('usage')}
+            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+            data-testid="nav-usage"
+            onMouseEnter={() => void preloadHomeTab('usage')}
+            onFocus={() => void preloadHomeTab('usage')}
+          >
+            <Coins size={15} strokeWidth={1.7} />
+            <span>{t.app.creditsCost}</span>
+          </NavLink>
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-nav-item otv-nav-item--member"
+            disabled={!pricing}
+            title={pricing ? undefined : t.app.hostBillingUnavailable}
+            data-testid="sidebar-pricing-btn"
+            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
+          >
+            <span className="otv-nav-item--member-left">
+              <Gem size={15} strokeWidth={1.7} />
+              <span>{t.app.memberCenter}</span>
+            </span>
+            <span className="otv-member-micro-pill">
+              {standalone ? accountStatus?.signedIn
+                ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
+                : '1/10' : plan}
+            </span>
+          </Button>
+
           {!accountStatus?.signedIn && (
             <Button
               type="button"
@@ -270,6 +309,21 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
               <Divider hairline="subtle" />
 
+              {pricing && (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  data-testid="sidebar-membership-btn"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    openModal('pricing');
+                  }}
+                >
+                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
+                  <span>{t.app.memberCenter}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="plain"
@@ -348,6 +402,27 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >
         <div className="otv-home-container">
+          {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', marginBottom: 'var(--od-space-14)' }}>
+              {communityNav.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    variant={matchedTab === item.id ? 'primary' : 'secondary'}
+                    size="md"
+                    onMouseEnter={() => void preloadHomeTab(item.id)}
+                    onFocus={() => void preloadHomeTab(item.id)}
+                    onClick={() => void navigate(homeTabToPath(item.id))}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           <LazyBoundary
             variant="content"
             resetKey={location.pathname}

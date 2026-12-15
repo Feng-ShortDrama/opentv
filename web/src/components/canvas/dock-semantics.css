@@ -5,30 +5,31 @@
 /* ==================== Node Empty States (LibTV-Inspired) ==================== */
 .otv-media-empty.otv-media-empty-rich {
   max-height: none;
-  min-height: 220px;
-  padding: var(--od-space-20) var(--od-space-24);
+  min-height: 240px;
+  height: auto;
+  padding: var(--od-space-24) var(--od-space-28);
   align-items: stretch;
   justify-content: space-between;
-  gap: var(--od-space-14);
+  gap: var(--od-space-16);
   text-align: left;
 }
 
 .otv-empty-stage-center {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--od-space-8);
+  gap: var(--od-space-10);
   width: 100%;
   min-width: 0;
-  padding: var(--od-space-8) 0;
+  padding: var(--od-space-10) 0;
   text-align: center;
 }
 
 .otv-empty-stage-glyph {
   color: var(--otv-text-3);
-  opacity: 0.65;
+  opacity: 0.45;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -50,13 +51,14 @@
   gap: var(--od-space-4);
   width: 100%;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .otv-empty-try-kicker {
-  font-size: var(--od-text-xs);
+  font-size: var(--od-text-sm);
   font-weight: 500;
   color: var(--otv-text-3);
-  padding-left: var(--od-space-6);
+  padding-left: var(--od-space-8);
   margin-bottom: var(--od-space-2);
 }
 
@@ -112,15 +114,15 @@
 }
 
 .otv-empty-try-row.otv-empty-try-row {
-  width: auto;
+  width: 100%;
   max-width: 100%;
   height: 30px;
   padding: 0 var(--od-space-8);
-  border-radius: var(--otv-radius-xs);
+  border-radius: var(--otv-radius-sm);
   background: transparent;
   border: 1px solid transparent;
   color: var(--otv-text-2);
-  font-size: var(--od-text-sm);
+  font-size: var(--od-text-md);
   font-weight: 500;
   justify-content: flex-start;
   gap: var(--od-space-8);
@@ -134,9 +136,13 @@
 }
 
 .otv-empty-try-row.otv-empty-try-row[data-active="true"] {
-  background: var(--otv-accent-soft);
-  border-color: color-mix(in srgb, var(--otv-accent) 20%, transparent);
+  background: transparent;
+  border-color: transparent;
   color: var(--otv-text-1);
+}
+
+.otv-empty-try-row.otv-empty-try-row[data-active="true"]:hover {
+  background: var(--otv-surface-2);
 }
 
 .otv-empty-try-label {
@@ -149,8 +155,14 @@
 
 .otv-empty-try-arrow {
   flex-shrink: 0;
+  margin-left: auto;
   color: var(--otv-text-3);
-  opacity: 0.7;
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.otv-empty-try-row:hover .otv-empty-try-arrow {
+  opacity: 0.78;
 }
 
 .otv-audio-empty.otv-audio-empty-rich {
@@ -159,6 +171,13 @@
   gap: var(--od-space-12);
   width: 100%;
   text-align: left;
+}
+
+.otv-audio-empty.otv-audio-empty-rich .otv-empty-header {
+  align-items: flex-start;
+  text-align: left;
+  padding-bottom: var(--od-space-8);
+  border-bottom: 1px solid var(--otv-border-subtle);
 }
 
 .otv-script-empty-header {
@@ -173,19 +192,19 @@
 .otv-dock-visual-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--od-space-8);
+  gap: var(--od-space-10);
 }
 
 .otv-dock-visual-card.otv-dock-visual-card {
-  height: 44px;
-  padding: 0 var(--od-space-12) 0 var(--od-space-10);
-  border-radius: var(--otv-radius-sm);
+  height: 54px;
+  padding: 0 var(--od-space-14) 0 var(--od-space-10);
+  border-radius: var(--otv-radius-md);
   background: var(--otv-surface-2);
   border: 1px solid transparent;
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: var(--od-space-8);
+  gap: var(--od-space-10);
   min-width: 0;
   text-align: left;
 }
@@ -217,7 +236,7 @@
 }
 
 .otv-dock-visual-card-value {
-  font-size: var(--od-text-sm);
+  font-size: var(--od-text-body);
   line-height: 1.25;
   font-weight: 500;
   color: var(--otv-text-1);
@@ -230,12 +249,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--od-space-4);
-  height: 26px;
+  height: 28px;
   padding: 0 var(--od-space-8);
-  border-radius: var(--otv-radius-xs);
+  border-radius: var(--otv-radius-sm);
   background: transparent;
   color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
+  font-size: var(--od-text-sm);
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;

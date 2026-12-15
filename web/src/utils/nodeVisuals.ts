@@ -44,11 +44,11 @@ export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: numb
     case '4:3':
       return { width: 460, cssAspect: '4 / 3' };
     case '1:1':
-      return { width: 400, cssAspect: '1 / 1' };
+      return { width: 420, cssAspect: '1 / 1' };
     case '3:4':
-      return { width: 344, cssAspect: '3 / 4' };
+      return { width: 356, cssAspect: '3 / 4' };
     case '9:16':
-      return { width: 300, cssAspect: '9 / 16' };
+      return { width: 312, cssAspect: '9 / 16' };
     default:
       return { width: 500, cssAspect: '16 / 9' };
   }

@@ -243,6 +243,7 @@ jobs:
           for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
+          node scripts/smoke-pi.cjs "$app"
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release

@@ -22,6 +22,9 @@ afterPack: scripts/smoke-sidecar.cjs
 extraResources:
   - from: .media
     to: app-server/media
+  # electron-builder excludes nested node_modules from the general copy.
+  - from: .stage/node_modules
+    to: app-server/node_modules
   - from: .stage
     filter:
       - "**/*"

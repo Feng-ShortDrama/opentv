@@ -10,7 +10,7 @@
   "author": "OpenTV Contributors",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test:updates": "node --experimental-strip-types --test scripts/updates.test.mjs",

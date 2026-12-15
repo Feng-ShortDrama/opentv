@@ -4,7 +4,10 @@ export type HomeTab =
   | 'assets'
   | 'mcp'
   | 'plugins'
-  | 'featured';
+  | 'usage'
+  | 'academy'
+  | 'featured'
+  | 'challenge';
 
 export type ViewMode = 'canvas' | 'storyboard';
 
@@ -14,7 +17,10 @@ export const HOME_TAB_PATHS: Record<HomeTab, string> = {
   assets: '/assets',
   mcp: '/mcp-hub',
   plugins: '/plugins',
+  usage: '/usage',
+  academy: '/academy',
   featured: '/featured',
+  challenge: '/challenge',
 };
 
 const PATH_TO_HOME_TAB: Record<string, HomeTab> = Object.fromEntries(

@@ -1678,6 +1678,7 @@ export async function listOpenDesignModelsWithWarnings(
   forceRefresh = false,
   modality?: ModelModality,
   options?: GetAccountStatusOptions,
+  signal?: AbortSignal,
 ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
   const warnings: ModelCatalogWarning[] = [];
   const wantsText = !modality || modality === 'text';
@@ -1702,11 +1703,12 @@ export async function listOpenDesignModelsWithWarnings(
         }
         try {
           const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, {
-            refresh: forceRefresh,
+            refresh: forceRefresh, signal,
             workspaceId: profile.workspaceId,
           });
           return data;
         } catch (error) {
+          signal?.throwIfAborted();
           warnings.push({
             providerId: 'opendesign-account',
             modality: 'text',

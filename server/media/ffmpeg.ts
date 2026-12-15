@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -194,7 +193,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -213,7 +212,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
       '-show_streams',
       filePath,
     ],
-    { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+    { signal, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
   );
 
   const parsed = JSON.parse(stdout) as {
@@ -260,18 +259,23 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
 }
 
 async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const running = execFileAsync(ffmpegBin, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+  // execFile's built-in abort rejects before exit. Wait for close before
+  // cleaning temporary files or letting the next writer use the same output.
+  const abort = () => running.child.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
   try {
+    const { stdout } = await running;
     signal?.throwIfAborted();
-    const { stdout } = await execFileAsync(ffmpegBin, args, {
-      signal,
-      timeout,
-      maxBuffer: 16 * 1024 * 1024,
-    });
     return stdout;
   } catch (error) {
+    signal?.throwIfAborted();
     const err = error as Error & { stderr?: string };
     const stderrTail = err.stderr ? err.stderr.slice(-1200) : err.message;
     throw new Error(`FFmpeg failed: ${stderrTail}`);
+  } finally {
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -364,6 +368,7 @@ function buildClipVideoFilter(
 }
 
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
+  options.signal?.throwIfAborted();
   if (!options.clips || options.clips.length === 0) {
     throw new Error('stitchClips requires at least one input clip');
   }
@@ -381,7 +386,10 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), `opentv-stitch-${randomUUID()}-`));
+  // Stage on the destination filesystem so publishing never copies a partial movie.
+  const tempDir = await mkdtemp(path.join(path.dirname(options.outputPath), '.opentv-stitch-'));
+  const stagedMovie = path.join(tempDir, 'final.mp4');
+  const srtPath = path.join(tempDir, 'subtitles.srt');
 
   try {
     const normalizedPaths: string[] = [];
@@ -432,7 +440,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         continue;
       }
 
-      const probe = await probeMedia(absClipPath);
+      const probe = await probeMedia(absClipPath, options.signal);
       if (!probe.hasVideo) {
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
@@ -652,7 +660,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
     if (hasExtraAudio) {
       const mixedPath = path.join(tempDir, 'mixed.mp4');
-      const stitchedProbe = await probeMedia(stitchedVideoPath);
+      const stitchedProbe = await probeMedia(stitchedVideoPath, options.signal);
       const totalVideoDur = Math.max(1, stitchedProbe.durationSec || 5);
 
       const mixArgs: string[] = ['-y', '-i', stitchedVideoPath];
@@ -728,7 +736,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     options.signal?.throwIfAborted();
     options.onProgress?.(85);
     if (hasSubtitles && resolvedSrt) {
-      const srtPath = path.join(tempDir, 'subtitles.srt');
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
@@ -762,6 +769,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         ]);
         currentVideoPath = subPath;
       } catch {
+        options.signal?.throwIfAborted();
         // Fallback silently to non-subtitled MP4 if mov_text muxing fails
       }
     }
@@ -769,7 +777,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     // Commit the final output without interrupting the destination write.
     options.signal?.throwIfAborted();
     options.onProgress?.(95);
-    await runFfmpeg(ffmpeg, [
+    await encode([
       '-y',
       '-i',
       currentVideoPath,
@@ -779,11 +787,32 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       'copy',
       '-movflags',
       '+faststart',
-      options.outputPath,
+      stagedMovie,
     ]);
 
-    if (savedSrtPath) await writeFile(savedSrtPath, resolvedSrt, 'utf8');
-    const finalProbe = await probeMedia(options.outputPath);
+    const finalProbe = await probeMedia(stagedMovie, options.signal);
+    const backup = path.join(tempDir, 'previous.srt');
+    let hadSidecar = false;
+    if (savedSrtPath) {
+      try {
+        await copyFile(savedSrtPath, backup);
+        hadSidecar = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    options.signal?.throwIfAborted();
+    if (savedSrtPath) await rename(srtPath, savedSrtPath);
+    try {
+      options.signal?.throwIfAborted();
+      await rename(stagedMovie, options.outputPath);
+    } catch (error) {
+      if (savedSrtPath) {
+        if (hadSidecar) await rename(backup, savedSrtPath);
+        else await rm(savedSrtPath, { force: true });
+      }
+      throw error;
+    }
     return {
       outputPath: options.outputPath,
       ...(savedSrtPath ? { srtPath: savedSrtPath } : {}),

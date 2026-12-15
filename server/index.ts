@@ -2383,10 +2383,27 @@ export async function createServer(
     return c.json({ session });
   });
 
+  api.post('/projects/:id/agent/sessions/:sid/undo-deletion', async (c) => {
+    const session = await agentRuntime.undoDeletion(c.req.param('id'), c.req.param('sid'));
+    return session ? c.json({ session }) : c.json({ error: 'Nothing to undo' }, 409);
+  });
+
+  api.post('/projects/:id/agent/sessions/:sid/abort', async (c) => {
+    const session = await agentRuntime.stopSession(c.req.param('id'), c.req.param('sid'));
+    return session ? c.json({ ok: true }) : c.json({ error: 'Session not found' }, 404);
+  });
+
+  api.post('/projects/:id/agent/sessions/:sid/confirm', async (c) => {
+    const body = await c.req.json() as { requestId: string; approved: boolean };
+    const session = await agentRuntime.approveAction(c.req.param('id'), c.req.param('sid'),
+      body.requestId, body.approved === true ? 'approve' : 'deny');
+    return session ? c.json({ ok: true }) : c.json({ error: 'Approval not found' }, 404);
+  });
+
   api.post('/projects/:id/agent/sessions/:sid/approve', async (c) => {
     const body = (await c.req.json()) as {
       approvalId: string;
-      decision: 'approve' | 'deny';
+      decision: 'approve' | 'deny' | 'session';
       alwaysAllow?: boolean;
     };
     const session = await agentRuntime.approveAction(
@@ -2524,7 +2541,7 @@ export async function createServer(
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         };
         push('snapshot', { session: initial });
-        unsubscribe = agentRuntime.subscribeSession(sessionId, (nextSession) => {
+        unsubscribe = agentRuntime.subscribeSession(projectId, sessionId, (nextSession) => {
           try {
             push('session', { session: nextSession });
           } catch {
@@ -2571,46 +2588,52 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    await agentRuntime.validateSessionCanvas(projectId, sessionId, body.canvasId);
-    return jobs.run(c, { kind: 'agent-message', projectId }, async () => {
-      const startedAt = Date.now();
-      const ctx = extractRequestTrackingContext(c.req.raw);
+    const input = await agentRuntime.validateMessage(projectId, sessionId, {
+      content: body.content,
+      agentId: body.agentId,
+      modelId: body.modelId,
+      reasoning: body.reasoning,
+      mode: body.mode,
+      permissionMode: body.permissionMode,
+      followUpMode: body.followUpMode,
+      mentions: body.mentions,
+      attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
+      selectedNodeIds: body.selectedNodeIds,
+      choiceCardResponse: body.choiceCardResponse,
+      canvasId: body.canvasId,
+      mcpUrl: `${origin}/mcp`,
+    });
+    const startedAt = Date.now();
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    const finished = (outcome: 'success' | 'failure', error?: unknown) => {
+      tracker.trackTurnFinished({
+        agentId: body.agentId, mode: body.mode, durationMs: Date.now() - startedAt, outcome, error, ctx,
+      });
+    };
+    const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
+    let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
+    return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
       try {
-        const session = await agentRuntime.sendMessage(projectId, sessionId, {
-          content: body.content,
-          agentId: body.agentId,
-          modelId: body.modelId,
-          reasoning: body.reasoning,
-          mode: body.mode,
-          permissionMode: body.permissionMode,
-          followUpMode: body.followUpMode,
-          mentions: body.mentions,
-          attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
-          selectedNodeIds: body.selectedNodeIds,
-          choiceCardResponse: body.choiceCardResponse,
-          canvasId: body.canvasId,
-          mcpUrl: `${origin}/mcp`,
-        });
-        tracker.trackTurnFinished({
-          agentId: body.agentId,
-          mode: body.mode,
-          durationMs: Date.now() - startedAt,
-          outcome: 'success',
-          ctx,
-        });
+        const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
+          ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
+        }));
+        finished('success');
         return { session };
       } catch (error) {
-        tracker.trackTurnFinished({
-          agentId: body.agentId,
-          mode: body.mode,
-          durationMs: Date.now() - startedAt,
-          outcome: 'failure',
-          error,
-          ctx,
-        });
+        finished('failure', error);
         throw error;
       }
-    });
+    }, 200, asyncReceipt ? async signal => {
+      try {
+        turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+        // The job observes this same promise on the next event loop tick.
+        void turn.completion.catch(() => {});
+        return { sessionId: turn.sessionId, messageId: turn.messageId };
+      } catch (error) {
+        finished('failure', error);
+        throw error;
+      }
+    } : undefined);
   });
 
   api.get('/mcp/config', async (c) => {
@@ -2947,6 +2970,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await agentRuntime.close();
     cancelPendingLogin();
     watcher.closeAll();
     await jobs.close();

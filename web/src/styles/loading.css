@@ -127,6 +127,29 @@
   height: 54px;
 }
 
+.otv-brand-loader--minimal .otv-brand-loader-emblem {
+  color: var(--otv-text-2);
+  animation: otv-loader-ring-pulse 1.8s ease-in-out infinite;
+}
+
+.otv-route-brand-loading {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--otv-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otv-brand-loader--minimal .otv-brand-loader-emblem {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
 .otv-brand-loader-ring {
   position: absolute;
   inset: -4px;

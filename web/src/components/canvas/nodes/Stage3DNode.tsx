@@ -10,8 +10,8 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
 import type {
   AssetRef,
   CanvasNode,
@@ -296,7 +296,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   return (
     <div className="otv-stage3d-wrap">
-      <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
+      <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide widthOverride={380}>
         {/* Connected Upstream Briefs & Ref Images */}
         {(upstreamPrompt || upstreamRefImages.length > 0) && (
           <div className="otv-node-inputs-strip nodrag nopan nowheel">
@@ -398,10 +398,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               ? `${stage.actors.length} 角色 · ${stage.cameras.length} 机位 · ${propsCount} 道具`
               : `${stage.actors.length} Actors · ${stage.cameras.length} Cams · ${propsCount} Props`}
           </span>
-          <Badge variant={stage.glbRelativePath ? 'success' : 'neutral'} size="sm">
+          <span className={cn('otv-badge', stage.glbRelativePath && 'otv-badge-accent')}>
             <Sparkles size={10} aria-hidden="true" />
             <span>{stage.glbRelativePath ? (isZh ? '已载白模' : 'GLB Ready') : presetLabel}</span>
-          </Badge>
+          </span>
         </div>
 
         {/* Primary Trigger: Open 3D Director Desk */}

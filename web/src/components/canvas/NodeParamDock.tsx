@@ -1396,9 +1396,28 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   if (node.type === 'editor') {
     const tl = node.data.editorTimeline;
     const ar = tl?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
-    const res = (tl?.resolution ?? node.data.resolution ?? '1080p').toUpperCase();
+    const res = (tl?.resolution ?? node.data.resolution ?? '720p').toUpperCase();
     const subCount = tl?.subtitles?.length ?? 0;
-    const clipCount = tl?.clips?.length ?? 0;
+    let clipCount = tl?.clips?.length ?? 0;
+    if (!tl && canvas) {
+      const upstreamIds = new Set(
+        canvas.edges.filter((e) => e.target === node.id).map((e) => e.source),
+      );
+      for (const up of canvas.nodes) {
+        if (!upstreamIds.has(up.id)) continue;
+        if (up.type === 'video' || up.type === 'editor') {
+          const vids = (up.data.outputAssets ?? []).filter((a) => a.kind === 'video');
+          clipCount +=
+            vids.length > 0
+              ? vids.length
+              : (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
+        } else if (up.type === 'image' || up.type === 'stage3d') {
+          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
+        } else if (up.type === 'audio') {
+          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'audio').length;
+        }
+      }
+    }
 
     return (
       <div
@@ -1474,8 +1493,148 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadToNode(e.target.files)}
         />
 
-        {/* Row 1 (LibTV-style compact reference slots + unified presets/more triggers) */}
-        <div className="otv-dock-top-strip">
+        {/* Row 1 (LibTV-style spacious visual quick-picker cards at the top for Image & Video nodes) */}
+        {(node.type === 'image' || node.type === 'video') && (
+          <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === 'style') || Boolean(selectedStylePreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab('style')}
+            >
+              <MaterialVisualPreview preset={selectedStylePreset} category="style" size="dock" />
+              <span className="otv-dock-visual-card-text">
+                {selectedStylePreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">{isZh ? '风格' : 'Style'}</span>
+                )}
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === 'palette') || Boolean(selectedPalettePreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab('palette')}
+            >
+              <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="dock" />
+              <span className="otv-dock-visual-card-text">
+                {selectedPalettePreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">{isZh ? '配色' : 'Palette'}</span>
+                )}
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === thirdPresetCategory) ||
+                Boolean(selectedThirdPreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab(thirdPresetCategory)}
+            >
+              <MaterialVisualPreview
+                preset={selectedThirdPreset}
+                category={thirdPresetCategory}
+                size="dock"
+              />
+              <span className="otv-dock-visual-card-text">
+                {selectedThirdPreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">
+                      {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
+                    </span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedThirdPreset.name : selectedThirdPreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">
+                    {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
+                  </span>
+                )}
+              </span>
+            </Button>
+          </div>
+        )}
+
+        {/* Semantic Mode Tabs for Audio Nodes */}
+        {isAudioNode && (
+          <div className="otv-dock-audio-tabs" data-testid="dock-audio-mode-tabs">
+            <Tabs
+              variant="pill"
+              size="mini"
+              value={audioMode}
+              onValueChange={(val) => handleSelectMode(String(val))}
+              style={{ flex: '1 1 auto' }}
+            >
+              <TabsList className="w-full" aria-label={isZh ? '音频模式' : 'Audio Mode'}>
+                <TabsIndicator />
+                <TabsTrigger value="text-to-speech" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <Mic size={12} aria-hidden="true" />
+                    <span>{isZh ? '配音旁白' : 'Voiceover'}</span>
+                    <Badge size="sm" variant="info" className="otv-dock-audio-tag">
+                      TTS
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="text-to-music" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <Music size={12} aria-hidden="true" />
+                    <span>{isZh ? '音乐配乐' : 'Music'}</span>
+                    <Badge size="sm" variant="warning" className="otv-dock-audio-tag">
+                      BGM
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="text-to-sfx" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <AudioLines size={12} aria-hidden="true" />
+                    <span>{isZh ? '音效' : 'SFX'}</span>
+                    <Badge size="sm" variant="neutral" className="otv-dock-audio-tag">
+                      SFX
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+        )}
+
+        {/* Row 2 (LibTV-style layered composer box: action pills + spacious prompt input) */}
+        <div className="otv-dock-composer-box">
+          <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
             {upstreamThumbs.slice(0, 12).map((refItem) => (
               <div
@@ -1987,146 +2146,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         </div>
 
-        {/* Visual Quick-Picker Strip for Image & Video Nodes */}
-        {(node.type === 'image' || node.type === 'video') && (
-          <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'style') || Boolean(selectedStylePreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('style')}
-            >
-              <MaterialVisualPreview preset={selectedStylePreset} category="style" size="xs" />
-              <span className="otv-dock-visual-card-text">
-                {selectedStylePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '风格' : 'Style'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'palette') || Boolean(selectedPalettePreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('palette')}
-            >
-              <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="xs" />
-              <span className="otv-dock-visual-card-text">
-                {selectedPalettePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '配色' : 'Palette'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === thirdPresetCategory) ||
-                Boolean(selectedThirdPreset)
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab(thirdPresetCategory)}
-            >
-              <MaterialVisualPreview
-                preset={selectedThirdPreset}
-                category={thirdPresetCategory}
-                size="xs"
-              />
-              <span className="otv-dock-visual-card-text">
-                {selectedThirdPreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">
-                      {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
-                    </span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedThirdPreset.name : selectedThirdPreset.nameEn}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">
-                    {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
-                  </span>
-                )}
-              </span>
-            </Button>
-          </div>
-        )}
-
-        {/* Semantic Mode Tabs for Audio Nodes */}
-        {isAudioNode && (
-          <div className="otv-dock-audio-tabs" data-testid="dock-audio-mode-tabs">
-            <Tabs
-              variant="pill"
-              size="mini"
-              value={audioMode}
-              onValueChange={(val) => handleSelectMode(String(val))}
-              style={{ flex: '1 1 auto' }}
-            >
-              <TabsList className="w-full" aria-label={isZh ? '音频模式' : 'Audio Mode'}>
-                <TabsIndicator />
-                <TabsTrigger value="text-to-speech" className="flex-1">
-                  <span className="otv-dock-audio-tab-inner">
-                    <Mic size={12} aria-hidden="true" />
-                    <span>{isZh ? '配音旁白' : 'Voiceover'}</span>
-                    <Badge size="sm" variant="info" className="otv-dock-audio-tag">
-                      TTS
-                    </Badge>
-                  </span>
-                </TabsTrigger>
-                <TabsTrigger value="text-to-music" className="flex-1">
-                  <span className="otv-dock-audio-tab-inner">
-                    <Music size={12} aria-hidden="true" />
-                    <span>{isZh ? '音乐配乐' : 'Music'}</span>
-                    <Badge size="sm" variant="warning" className="otv-dock-audio-tag">
-                      BGM
-                    </Badge>
-                  </span>
-                </TabsTrigger>
-                <TabsTrigger value="text-to-sfx" className="flex-1">
-                  <span className="otv-dock-audio-tab-inner">
-                    <AudioLines size={12} aria-hidden="true" />
-                    <span>{isZh ? '音效' : 'SFX'}</span>
-                    <Badge size="sm" variant="neutral" className="otv-dock-audio-tag">
-                      SFX
-                    </Badge>
-                  </span>
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-        )}
-
-        {/* Row 2: LibTV-style Inline Mention Prompt Area */}
+        {/* Inline Mention Prompt Area inside the composer box */}
         <div style={{ position: 'relative' }}>
           <PromptMentionEditor
             ref={promptEditorRef}
@@ -2171,6 +2191,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             placeholder={isZh ? '负向提示词（例如：低画质、畸形手指、水印）…' : 'Negative prompt (e.g. blurry, watermark)…'}
           />
         )}
+        </div>
 
         {!nodeModelCheck.ready && (
           <div

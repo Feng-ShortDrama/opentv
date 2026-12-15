@@ -8,6 +8,7 @@ import {
   ChevronDown,
   DollarSign,
   Download,
+  Gem,
   LogIn,
   LogOut,
   MoreHorizontal,
@@ -39,7 +40,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { flushCanvasSaves } from '../../store/canvasSaves';
-import { confirmCanvasLeave, showAccountAction, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -111,6 +112,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const standalone = useAppStore(s => s.standalone);
   const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
@@ -711,6 +713,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         >
           <Sparkles size={12} aria-hidden="true" />
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
+        </Button>
+
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
+          icon={<Gem size={14} aria-hidden="true" />}
+          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
+          disabled={!pricing}
+          title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
+          aria-label={t.workspace.openMembership}
+          data-testid="open-pricing-btn"
+        >
+          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
 
         <Popover

@@ -139,7 +139,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       nodeType="audio"
       data={nodeData}
       selected={selected}
-      widthOverride={380}
+      widthOverride={400}
       eyebrowRight={eyebrowRight}
     >
       {audioUrl ? (

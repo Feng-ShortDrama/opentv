@@ -12,9 +12,12 @@ if (!agents) {
   }
 }
 
+const isAgentTest = file => file.startsWith('tests/agent-models/') ||
+  file.startsWith('tests/agents/') || file === 'tests/agent-stream-ui.test.ts' || file.startsWith('tests/pi-');
+
 const files = globSync('tests/**/*.test.ts')
   .map(file => file.split(sep).join('/'))
-  .filter(file => !liveFiles.has(file) && file.startsWith('tests/agent-models/') === agents)
+  .filter(file => !liveFiles.has(file) && isAgentTest(file) === agents)
   .sort();
 
 if (!files.length) throw new Error('No offline tests found');

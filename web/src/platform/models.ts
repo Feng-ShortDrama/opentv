@@ -1,3 +1,4 @@
+import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
 import { isModelAvailable } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
@@ -65,21 +66,34 @@ export function selectTextModels(
   preferred?: string,
   selected?: string,
   choice?: string,
-  options: { hostDefaults?: Record<string, string>; native?: boolean } = {},
+  options: { hostDefaults?: Record<string, string>; native?: boolean; agentSession?: boolean } = {},
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const usable = scoped.filter(isModelAvailable);
+  // Keep host/default pins and canvas bindings on their catalog keys. A pi
+  // session also needs the endpoint encoded in its single persisted modelId.
+  const rawPin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
+  const rows = options.agentSession ? scoped.map(m => {
+    if (m.providerKind !== 'openai-compatible' && !(m.providerKind === 'atlascloud' && atlas)) return m;
+    const name = providers.find(p => p.id === m.providerId)?.name ?? m.providerId;
+    return { ...m, id: agentProviderModelId(m.providerId, m.id), displayName: m.displayName + ' · ' + name };
+  }) : scoped;
+  const pinned = rawPin && scoped.findIndex(m => modelKey(m) === rawPin);
+  const pin = typeof pinned === 'number' && pinned >= 0 ? modelKey(rows[pinned]) : rawPin;
+  const usable = rows.filter(isModelAvailable);
   // Standalone setup previews keyless presets. Execution still checks credentials.
   const preview = !signedIn && !options.hostDefaults && !usable.length && scoped.length > 0;
-  const available = preview ? scoped.map(m => ({ ...m, available: true })) : usable;
-  const textModels = preview ? available : [...available, ...scoped.filter(m => !isModelAvailable(m))];
+  const available = preview ? rows.map(m => ({ ...m, available: true })) : usable;
+  const textModels = preview ? available : [...available, ...rows.filter(m => !isModelAvailable(m))];
   const account = available.find(m => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find(m => m.providerKind === 'opendesign-account');
-  const pin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
   const session = available.find((m) => m.id === selected);
-  const saved = available.find((m) => pin ? modelKey(m) === pin : m.id === preferred);
+  if (options.agentSession && selected && selected !== 'default' && (!session || preview)) {
+    return { textModels, selectedKey: '', selectedModelId: '', unavailable: true };
+  }
+  const saved = available.find((m) => pin ? modelKey(m) === pin : m.id === preferred ||
+    (options.agentSession && preferred && m.id === agentProviderModelId(m.providerId, preferred)));
   // A missing explicit provider must not silently switch a native request to
   // another account. Unpinned presets retain the normal Link/Atlas fallback.
   if (options.native !== false && !session && !choice && pin && !saved) {

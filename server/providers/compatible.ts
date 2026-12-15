@@ -267,23 +267,28 @@ function parseCompatibleUsage(raw: unknown): AtlasTextResponse['usage'] | undefi
   };
 }
 
-export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
-  const baseUrl = cleanBaseUrl(opts.baseUrl);
-  const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
-  const url = new URL(`${baseUrl}/chat/completions`);
+export function applyOpenCodeSession(url: URL, headers: Headers, conversationKey?: string) {
   const isOpenCodeGo = url.href === 'https://opencode.ai/inference/go/openai/v1/chat/completions';
-  const headers = new Headers(compatHeaders(opts.apiKey, {
-    'Content-Type': 'application/json',
-    ...opts.headers,
-  }));
   if (isOpenCodeGo) {
-    const sessionId = opts.conversationKey
-      ? createHash('sha256').update(opts.conversationKey).digest('hex')
+    const sessionId = conversationKey
+      ? createHash('sha256').update(conversationKey).digest('hex')
       : randomUUID();
     headers.set('x-opencode-session', sessionId);
   } else {
     headers.delete('x-opencode-session');
   }
+  return isOpenCodeGo;
+}
+
+export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
+  const baseUrl = cleanBaseUrl(opts.baseUrl);
+  const useStream = Boolean(opts.stream || opts.onDelta);
+  const url = new URL(`${baseUrl}/chat/completions`);
+  const headers = new Headers(compatHeaders(opts.apiKey, {
+    'Content-Type': 'application/json',
+    ...opts.headers,
+  }));
+  const isOpenCodeGo = applyOpenCodeSession(url, headers, opts.conversationKey);
 
   const response = await fetch(url, {
     method: 'POST',

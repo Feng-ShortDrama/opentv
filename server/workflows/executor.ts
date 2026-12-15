@@ -176,6 +176,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  signal?: AbortSignal;
   jobId?: string;
   idempotencyKey?: string;
   conversationKey?: string;
@@ -2125,6 +2126,8 @@ export class WorkflowExecutor {
     const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;
     const startedAt = new Date().toISOString();
     const wfController = this.abortControllers.get(jobId) ?? new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, wfController.signal]) : wfController.signal;
+    signal.throwIfAborted();
     this.abortControllers.set(jobId, wfController);
 
     let job = this.upsertJob({
@@ -2164,25 +2167,26 @@ export class WorkflowExecutor {
 
     try {
       for (const level of levels) {
-        if (this.cancelledJobs.has(jobId) || wfController.signal.aborted) {
+        if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
         }
 
         for (let i = 0; i < level.length; i += concurrency) {
-          wfController.signal.throwIfAborted();
+          signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
           const results = await Promise.allSettled(
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 conversationKey: options.conversationKey,
                 autoCreateWorkflow: false,
+                signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
-                signal: wfController.signal,
                 beginStitchCommit,
               }),
             ),
           );
 
+          signal.throwIfAborted();
           for (const res of results) {
             completedCount += 1;
             if (res.status === 'fulfilled') {
@@ -2202,7 +2206,7 @@ export class WorkflowExecutor {
       }
 
       const finalCanvas = await this.store.getCanvas(project.id, initialCanvas.id);
-      wfController.signal.throwIfAborted();
+      signal.throwIfAborted();
       job = this.upsertJob({
         ...job,
         status: 'completed',
@@ -2214,7 +2218,7 @@ export class WorkflowExecutor {
       return { canvas: finalCanvas, job };
     } catch (error) {
       const isCancelled =
-        this.cancelledJobs.has(jobId) || wfController.signal.aborted;
+        this.cancelledJobs.has(jobId) || signal.aborted;
       const msg = isCancelled
         ? '工作流已取消'
         : error instanceof Error

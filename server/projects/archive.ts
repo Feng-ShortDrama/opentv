@@ -48,6 +48,7 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
   }
   if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
   delete session.billing;
+  delete session.turnError;
   for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));
@@ -68,11 +69,11 @@ const windowsRoot = /(?:[a-z]:[\\/]+|\\{2,4}[\w.-]+\\+(?=[^\s\\]))/;
 const pathWord = /[^\s\\/"'<>()[\]{},，。；：（）【】「」、]+/.source;
 const pathTail = String.raw`(?:${pathWord}(?: +${pathWord})*[\\/]+)*(?:${pathWord})?`;
 const localPath = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
+  String.raw`(?<![a-z0-9_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
   'giu',
 );
 
-async function archiveSerializer(projectRoot: string) {
+export async function createLocalPathRedactor(projectRoot: string) {
   const aliases = new Set<string>();
   for (const dir of [projectRoot, os.homedir()]) {
     for (const root of [dir, await realpath(dir).catch(() => dir)]) {
@@ -86,21 +87,27 @@ async function archiveSerializer(projectRoot: string) {
     new RegExp(root.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), process.platform === 'win32' ? 'gi' : 'g'),
   );
 
-  function redact(this: { kind?: string }, key: string, field: unknown) {
-    if (key === 'rootDir') return undefined;
-    if (typeof field !== 'string') return field;
-    const isPathField = pathField.test(key) || this.kind === 'file';
+  return (field: string, isPathField = false) => {
     if (isPathField && !field.startsWith('/api/') &&
         (path.win32.isAbsolute(field) || /^file:\/\//i.test(field))) {
       return '[local]';
     }
     return field.split(webLink).map((part, index) => {
       if (index % 2) return part;
+      part = part.replace(localPath, '[local]');
       for (const root of roots) part = part.replace(root, '[local]');
-      return part.replace(localPath, '[local]');
+      return part;
     }).join('');
-  }
+  };
+}
 
+async function archiveSerializer(projectRoot: string) {
+  const redactPath = await createLocalPathRedactor(projectRoot);
+  function redact(this: { kind?: string }, key: string, field: unknown) {
+    if (key === 'rootDir') return undefined;
+    if (typeof field !== 'string') return field;
+    return redactPath(field, pathField.test(key) || this.kind === 'file');
+  }
   return (value: unknown) => JSON.stringify(value, redact, 2);
 }
 

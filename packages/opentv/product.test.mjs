@@ -178,8 +178,8 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   const entry = await readFile(new URL('App.js', dist), 'utf8');
   assert.ok(entry.includes(`import "./${styles[0]}"`));
   const css = await readFile(new URL(styles[0], dist), 'utf8');
-  assert.match(css, /\.otv-stage3d-wrap/);
-  assert.match(css, /\.otv-stage3d-ai-input/);
+  assert.match(css, /\.otv-stage3d-section/);
+  assert.match(css, /\.otv-stage3d-chip/);
 });
 
 test('home previews use the product API and ship no media files', async (t) => {

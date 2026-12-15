@@ -109,6 +109,7 @@ export interface OpenTvConfigFile {
 }
 
 export interface TextGenerationRequest {
+  requireExactProvider?: boolean;
   model?: string;
   providerId?: string;
   conversationKey?: string;
@@ -714,6 +715,17 @@ export class ProviderService {
     return providers.map(sanitizeProviderForClient);
   }
 
+  // Server only. Re-check the full endpoint identity in case settings changed during discovery.
+  async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
+    if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
+    const providers = await this.loadInternalProviders();
+    const provider = providers.find((p) => p.enabled && p.id === expected.id &&
+      p.kind === expected.kind && p.baseUrl === expected.baseUrl);
+    // Empty string is an enabled keyless endpoint. A missing match means settings changed.
+    if (!provider || providerNeedsApiKey(provider)) return undefined;
+    return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
+  }
+
   async listProviderDiagnostics() {
     const providers = await this.loadInternalProviders();
     return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
@@ -1069,6 +1081,7 @@ export class ProviderService {
     providerId?: string;
     query?: string;
     refresh?: boolean;
+    signal?: AbortSignal;
   } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const odEpoch = getOpenDesignCacheEpoch();
     if (this.lastOpenDesignCacheEpoch !== odEpoch) {
@@ -1116,8 +1129,11 @@ export class ProviderService {
     providerId?: string;
     query?: string;
     refresh?: boolean;
+    signal?: AbortSignal;
   } = {}): Promise<ModelDescriptor[]> {
+    opts.signal?.throwIfAborted();
     const { models } = await this.listModelsWithWarnings(opts);
+    opts.signal?.throwIfAborted();
     return models;
   }
 
@@ -1157,7 +1173,7 @@ export class ProviderService {
 
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
-    opts: { modality?: ModelModality; query?: string; refresh?: boolean },
+    opts: { modality?: ModelModality; query?: string; refresh?: boolean; signal?: AbortSignal },
     onCatalogFailure?: () => void,
   ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const warnings: ModelCatalogWarning[] = [];
@@ -1167,7 +1183,7 @@ export class ProviderService {
           const scope = await this.getOpenDesignScopeOptions();
           const status = await getOpenDesignAccountStatus(false, scope);
           if (!status.signedIn) return [];
-          const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality, scope);
+          const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality, scope, opts.signal);
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);
         }
@@ -1177,7 +1193,8 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             forceRefresh: opts.refresh,
-          }).catch(() => CURATED_MODELS);
+            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(15_000)]),
+          }).catch(() => { opts.signal?.throwIfAborted(); return CURATED_MODELS; });
           return annotateProviderModels(p, models);
         }
         if (p.kind === 'openai-compatible' && p.baseUrl) {
@@ -1188,6 +1205,7 @@ export class ProviderService {
             apiKey: p.apiKey,
             customModels: p.customModels,
             forceRefresh: opts.refresh,
+            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
           });
           return annotateProviderModels(p, models);
         }
@@ -1207,6 +1225,7 @@ export class ProviderService {
       }),
     );
 
+    opts.signal?.throwIfAborted();
     const seen = new Set<string>();
     let combined: ModelDescriptor[] = [];
     for (const group of lists) {
@@ -2125,6 +2144,9 @@ export class ProviderService {
       }
     }
     const { model, provider } = resolved;
+    if (req.requireExactProvider && req.providerId && provider.id !== req.providerId) {
+      throw new MissingProviderCredentialsError('The selected provider is unavailable.');
+    }
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');

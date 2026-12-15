@@ -15,9 +15,9 @@ export function getDefaultNodeDimensions(
   aspectRatio?: AspectRatio,
 ): { width: number; height: number } {
   if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
-    if (aspectRatio === '9:16') return { width: 300, height: 534 };
-    if (aspectRatio === '3:4') return { width: 344, height: 459 };
-    if (aspectRatio === '1:1') return { width: 400, height: 400 };
+    if (aspectRatio === '9:16') return { width: 312, height: 555 };
+    if (aspectRatio === '3:4') return { width: 356, height: 475 };
+    if (aspectRatio === '1:1') return { width: 420, height: 420 };
     if (aspectRatio === '4:3') return { width: 460, height: 345 };
     if (aspectRatio === '16:9') return { width: 520, height: 293 };
     if (aspectRatio === 'auto') return { width: 500, height: 282 };
@@ -27,11 +27,11 @@ export function getDefaultNodeDimensions(
     nodeType === 'stage3d'
       ? 424
       : nodeType === 'director' || nodeType === 'script'
-        ? 420
+        ? 440
         : nodeType === 'audio'
-          ? 380
-          : 360;
-  return { width, height: 240 };
+          ? 400
+          : 380;
+  return { width, height: 248 };
 }
 
 function getNodeDimensions(

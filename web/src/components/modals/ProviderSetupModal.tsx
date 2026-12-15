@@ -13,7 +13,7 @@ import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { isOpenDesignAccountEnabled } from '../../utils/providerReadiness';
+import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 
 export type ProviderSetupPendingAction =
   | {
@@ -46,7 +46,8 @@ export type ProviderSetupPendingAction =
   | {
       kind: 'agent-message';
       projectId: string;
-      sessionId: string;
+      canvasId: string;
+      sessionId?: string;
       content: string;
       agentId?: string;
       modelId?: string;
@@ -107,6 +108,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const providerName = pendingAction && 'providerName' in pendingAction ? pendingAction.providerName : undefined;
   const ark = providerName === 'Volcengine Ark';
   const isSignedIn = !ark && (!forceSetup || reauthenticated) && openDesignReady;
+  const byokReady = pendingAction?.kind === 'agent-message' && providers.length > 0 && !!accountStatus &&
+    !needsProviderSetupForAgent(pendingAction.agentId, accountStatus, providers, true);
+  const ready = isSignedIn || byokReady;
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
@@ -201,6 +205,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         await runWorkflow(pendingAction.nodeIds);
       } else if (pendingAction.kind === 'agent-message') {
         await sendAgentMessage(pendingAction.projectId, pendingAction.sessionId, {
+          canvasId: pendingAction.canvasId,
           content: pendingAction.content,
           agentId: pendingAction.agentId,
           modelId: pendingAction.modelId,
@@ -219,7 +224,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     }
   };
 
-  const modalTitle = isSignedIn
+  const modalTitle = ready && !isSignedIn ? t.agentFeedback.providerReady : isSignedIn
     ? isZh
       ? '已登录 OpenDesign'
       : 'Signed in to OpenDesign'
@@ -273,7 +278,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         ? '先回画布看看'
         : 'Back to Canvas';
 
-  const modalSubtitle = isSignedIn
+  const modalSubtitle = ready
     ? pendingAction
       ? isZh
         ? `${targetSummary}已保留，确认后将立即继续。`
@@ -330,14 +335,14 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         </div>
 
         <div className="otv-modal-body otv-setup-body">
-          {isSignedIn ? (
+          {ready ? (
             <div className="otv-setup-ready" data-testid="provider-setup-ready">
               <div className="otv-setup-ready-account">
                 <span className="otv-badge otv-badge-success">
-                  {isZh ? '已登录' : 'Signed in'}
+                  {isSignedIn ? t.app.signedIn : t.app.localKeys}
                 </span>
                 <strong className="otv-setup-ready-name">
-                  {accountStatus?.displayName || accountStatus?.email || 'OpenDesign Cloud'}
+                  {isSignedIn && (accountStatus?.displayName || accountStatus?.email || 'OpenDesign Cloud')}
                 </strong>
               </div>
               <div className="otv-setup-ready-actions">
@@ -447,7 +452,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     variant="secondary"
                     size="sm"
                     onClick={() => {
-                      closeModal();
+                      if (pendingAction?.kind !== 'agent-message') closeModal();
                       openSettings('providers');
                     }}
                     data-testid="provider-setup-byok-btn"

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.18+"></a>
+  <a href="package.json"><img src="docs/assets/readme/badges/node.svg" alt="Node.js 22.19+"></a>
   <a href="LICENSE"><img src="docs/assets/readme/badges/license.ko.svg" alt="Apache 2.0 라이선스"></a>
   <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.ko.svg" alt="OpenDesign 제작"></a>
 </p>
@@ -41,7 +41,7 @@ OpenTV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **
 
 ## ⚡ 빠른 시작
 
-필수 환경: **Node.js `>= 22.18.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`).
+필수 환경: **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`).
 
 ### 1. 네이티브 데스크톱 앱 실행 (macOS / Windows / Linux)
 

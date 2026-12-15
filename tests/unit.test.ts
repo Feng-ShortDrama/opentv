@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -457,6 +457,38 @@ describe('OpenTV Stage B Unit Tests', () => {
 
     const badge = getCostSavingsBadge('budget-10x', 0.015, 'video');
     assert.equal(badge, '1/5~1/10 价');
+  });
+
+  it('cancels publication of staged video and restores any original subtitles', async (t) => {
+    const dir = await makeTempDir('opentv-abort-stitch-');
+    const clip = path.join(dir, 'clip.mp4');
+    const outputPath = path.join(dir, 'final.mp4');
+    const sidecar = path.join(dir, 'final.srt');
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=320x180:d=0.3', '-c:v', 'libx264', clip]);
+    for (const existing of [false, true]) {
+      if (existing) {
+        await writeFile(outputPath, 'previous movie');
+        await writeFile(sidecar, 'previous subtitles');
+      }
+      const controller = new AbortController();
+      const { signal } = controller;
+      const check = signal.throwIfAborted.bind(signal);
+      t.mock.method(signal, 'throwIfAborted', () => {
+        if (existsSync(sidecar) && readFileSync(sidecar, 'utf8').includes('new caption')) controller.abort();
+        check();
+      });
+      await assert.rejects(stitchClips({
+        clips: [{ path: clip }], subtitles: [{ startSec: 0, endSec: 0.2, text: 'new caption' }],
+        width: 320, height: 180, outputPath, signal,
+      }), { name: 'AbortError' });
+      assert.deepEqual(readdirSync(dir).sort(), existing ? ['clip.mp4', 'final.mp4', 'final.srt'] : ['clip.mp4']);
+      if (existing) {
+        assert.equal(await readFile(outputPath, 'utf8'), 'previous movie');
+        assert.equal(await readFile(sidecar, 'utf8'), 'previous subtitles');
+      }
+    }
   });
 
   it('stitches synthetic video + audio clips with FFmpeg and probes valid MP4 output', async () => {

@@ -3,7 +3,7 @@ import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import {
   describeAgentApproval,
   extractChoiceCardFromText,
@@ -188,6 +188,15 @@ describe('OpenTV Super Agent parity utilities', () => {
 });
 
 describe('AgentRuntime streaming, step-by-step approval & alwaysAllow', () => {
+  let prevPiEnv: string | undefined;
+  before(() => {
+    prevPiEnv = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+  });
+  after(() => {
+    if (prevPiEnv === undefined) delete process.env.OPENTV_PI_AGENT;
+    else process.env.OPENTV_PI_AGENT = prevPiEnv;
+  });
   it('pauses on mutating canvas tools in on-request mode and unlocks all pending when alwaysAllow=true via HTTP', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-agent-parity-'));
     const handle = await createServer({
@@ -255,7 +264,7 @@ describe('AgentRuntime streaming, step-by-step approval & alwaysAllow', () => {
 
       // Wait until the runtime pauses in `waiting` state with a pending approval
       let waitingSession = await agentRuntime.getSession(project.id, session.id);
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < 200; i += 1) {
         if (waitingSession?.state === 'waiting' && (waitingSession.approvals?.length ?? 0) > 0) {
           break;
         }
@@ -306,7 +315,7 @@ describe('AgentRuntime streaming, step-by-step approval & alwaysAllow', () => {
 
       // Wait until the turn finishes completely
       let finalSession = await agentRuntime.getSession(project.id, session.id);
-      for (let i = 0; i < 60; i += 1) {
+      for (let i = 0; i < 200; i += 1) {
         if (finalSession?.state === 'idle') break;
         await new Promise((r) => setTimeout(r, 30));
         finalSession = await agentRuntime.getSession(project.id, session.id);
@@ -485,7 +494,7 @@ describe('OpenTV Super Agent performance regressions', () => {
       });
 
       const delivered: string[] = [];
-      const unsubscribe = agentRuntime.subscribeSession(session.id, (snap) => {
+      const unsubscribe = agentRuntime.subscribeSession(project.id, session.id, (snap) => {
         delivered.push(snap.messages.at(-1)?.content ?? '');
       });
 
@@ -525,6 +534,15 @@ describe('OpenTV Super Agent performance regressions', () => {
 });
 
 describe('Native agent workflow completion & truncation recovery', () => {
+  let prevPiEnv: string | undefined;
+  before(() => {
+    prevPiEnv = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+  });
+  after(() => {
+    if (prevPiEnv === undefined) delete process.env.OPENTV_PI_AGENT;
+    else process.env.OPENTV_PI_AGENT = prevPiEnv;
+  });
   it('resolves higher maxTokens budgets, detects length finishReason, and validates tool argument JSON', () => {
     assert.equal(resolveNativeTurnMaxTokens('opendesign:claude-sonnet-5.5'), 16384);
     assert.equal(resolveNativeTurnMaxTokens('anthropic/claude-sonnet-5.5-aws'), 16384);

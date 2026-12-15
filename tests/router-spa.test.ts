@@ -243,7 +243,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         '/assets/',
         '/mcp-hub',
         '/plugins',
+        '/usage',
+        '/academy',
         '/featured',
+        '/challenge',
         '/projects/demo-proj',
         '/projects/demo-proj/canvas',
         '/projects/demo-proj/canvas/canvas-1',
@@ -353,6 +356,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     assert.ok(
       jsFiles.some((f) => f.startsWith('HelpModal-')),
       'Expected lazy HelpModal chunk',
+    );
+    assert.ok(
+      jsFiles.some((f) => f.startsWith('PricingModal-')),
+      'Expected lazy PricingModal chunk',
     );
 
     for (const file of jsFiles) {
@@ -1150,7 +1157,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  it('keeps HelpModal cards unclipped in short viewports and verifies removed commercialization entries', async (t) => {
+  it('keeps HelpModal cards unclipped in short viewports and verifies restored community & pricing entries', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromeBinary = resolveChromeBinary();
     if (!existsSync(indexPath) || !chromeBinary) {
@@ -1183,32 +1190,40 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Removed commercialization & community entries must not render in sidebar or user popover
-      for (const removedTestId of [
+      // Restored community & commercialization entries must render in sidebar and user popover
+      for (const restoredTestId of [
         'nav-academy',
         'nav-challenge',
         'nav-usage',
         'sidebar-pricing-btn',
       ]) {
-        assert.equal(
-          await page.$(`[data-testid="${removedTestId}"]`),
-          null,
-          `Expected ${removedTestId} to be removed`,
+        assert.ok(
+          await page.$(`[data-testid="${restoredTestId}"]`),
+          `Expected ${restoredTestId} to be present`,
         );
       }
       await page.click('[data-testid="sidebar-user-btn"]');
       await page.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
-      assert.equal(
+      assert.ok(
         await page.$('[data-testid="sidebar-membership-btn"]'),
-        null,
-        'Expected sidebar-membership-btn to be removed from user popover',
+        'Expected sidebar-membership-btn to be present in user popover',
       );
       await page.keyboard.press('Escape');
 
-      // Direct navigation to removed routes falls through to friendly 404
-      for (const removedRoute of ['/academy', '/challenge', '/usage']) {
-        await page.goto(`${url}${removedRoute}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await page.waitForSelector('[data-testid="not-found-page"]', { timeout: 10_000 });
+      // Clicking sidebar-pricing-btn opens PricingModal
+      await page.click('[data-testid="sidebar-pricing-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+      await page.keyboard.press('Escape');
+
+      // Direct navigation to restored routes renders their views cleanly
+      for (const [restoredRoute, expectedSelector] of [
+        ['/academy', 'main h1.otv-page-title'],
+        ['/challenge', 'main h1.otv-page-title'],
+        ['/usage', '[data-testid="usage-view"]'],
+      ] as const) {
+        await page.goto(`${url}${restoredRoute}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector(expectedSelector, { timeout: 10_000 });
+        assert.equal(await page.$('[data-testid="not-found-page"]'), null);
       }
 
       // Also verify modal cards (HelpModal) do not get vertically crushed in short viewports.

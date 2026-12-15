@@ -6,9 +6,9 @@ import { getTranslations } from '../i18n';
 import { agentSelection, modelKey, selectTextModels } from '../platform/models';
 import { useAppStore } from './useAppStore';
 
-export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string): ReturnType<typeof selectTextModels> & { defaultId: string; canUseModel: () => boolean };
-export function useAgentTextModels(agentId: string, selected?: string, choice?: string): { textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[]; defaultId: string; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
-export function useAgentTextModels(agentId: string, selected?: string, choice?: string) {
+export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string, scope?: 'session'): ReturnType<typeof selectTextModels> & { defaultId: string; canUseModel: () => boolean };
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string, scope?: 'session'): { textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[]; defaultId: string; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string, scope?: 'session') {
   const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
   const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
@@ -21,9 +21,9 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   const ready = useAppStore(s => s.bootstrapped && s.modelsLoaded);
   const initial = useMemo(
     () => selectTextModels(models, providers, signedIn && native, preferred, selected, undefined, {
-      native, hostDefaults: standalone ? undefined : defaults,
+      native, agentSession: native && scope === 'session', hostDefaults: standalone ? undefined : defaults,
     }),
-    [models, providers, signedIn, preferred, selected, native, standalone, defaults],
+    [models, providers, signedIn, preferred, selected, native, standalone, defaults, scope],
   );
 
   // Keep the first live provider for this composer. Presets are only placeholders.

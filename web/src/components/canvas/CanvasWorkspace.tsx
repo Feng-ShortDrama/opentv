@@ -329,22 +329,28 @@ const CanvasInner: React.FC = () => {
       const nodeW = measured?.width ?? fallback.width;
       const nodeH = measured?.height ?? fallback.height;
       const hasDock = target.type !== 'stage3d';
-      const dockExtraH =
+      const dockH =
         target.type === 'image' || target.type === 'video'
-          ? 248
+          ? 296
           : target.type === 'editor'
-            ? 88
+            ? 84
             : hasDock
-              ? 196
+              ? 224
               : 0;
-      const dockShiftY = dockExtraH / 2;
+      const dockGap = hasDock ? 18 : 0;
+      const dockTotalH = dockH + dockGap;
+      const topPad = 76;
+      const bottomPad = 60;
 
       const rect = stageRef.current?.getBoundingClientRect();
       const stageW = stageSize.w || rect?.width || 1000;
       const stageH = stageSize.h || rect?.height || 700;
-      const fitW = (stageW - 112) / Math.max(nodeW, 560);
-      const fitH = (stageH - 132) / (nodeH + dockExtraH + 40);
-      const targetZoom = Math.max(0.55, Math.min(1, fitW, fitH));
+      const availW = Math.max(240, stageW - 96);
+      const availNodeH = Math.max(140, stageH - topPad - bottomPad - dockTotalH);
+      const fitW = availW / Math.max(nodeW, 640);
+      const fitH = availNodeH / Math.max(nodeH, 160);
+      const targetZoom = Math.max(0.46, Math.min(1.12, fitW, fitH));
+      const dockShiftY = (dockTotalH + bottomPad - topPad) / (2 * targetZoom);
 
       void reactFlow.setCenter(
         target.position.x + nodeW / 2,
@@ -365,7 +371,7 @@ const CanvasInner: React.FC = () => {
       const rect = stageRef.current?.getBoundingClientRect();
       const hasDock = nodeType !== 'stage3d';
       const dockShiftY =
-        nodeType === 'image' || nodeType === 'video' ? 110 : hasDock ? 80 : 0;
+        nodeType === 'image' || nodeType === 'video' ? 148 : hasDock ? 104 : 0;
 
       let pos = { x: 240, y: 120 };
       if (rect && rect.width > 0 && rect.height > 0) {
@@ -1469,6 +1475,57 @@ const CanvasInner: React.FC = () => {
     return () => ro.disconnect();
   }, []);
 
+  // When selecting a single node whose bottom sits too close to the viewport bottom
+  // for the floating dock to fit cleanly below it, gently pan upward by just the needed
+  // clearance (when room above permits) so the dock never covers the selected node.
+  const lastDockClearanceNodeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nodeId = singleSelectedNode?.id ?? null;
+    if (!nodeId || !singleSelectedNode || singleSelectedNode.type === 'stage3d') {
+      lastDockClearanceNodeRef.current = null;
+      return;
+    }
+    if (lastDockClearanceNodeRef.current === nodeId) return;
+    lastDockClearanceNodeRef.current = nodeId;
+
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const stageW = stageSize.w || rect.width;
+    const stageH = stageSize.h || rect.height;
+    if (stageW < 360 || stageH < 360) return;
+
+    const vp = reactFlow.getViewport();
+    const measured = measuredRef.current[nodeId];
+    const fallbackDim = getDefaultNodeDimensions(
+      singleSelectedNode.type,
+      singleSelectedNode.data.aspectRatio,
+    );
+    const nodeHeight = measured?.height ?? fallbackDim.height;
+    const nodeTopY = singleSelectedNode.position.y * vp.zoom + vp.y;
+    const nodeBottomY = nodeTopY + nodeHeight * vp.zoom;
+
+    const estimatedDockH =
+      singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
+        ? 296
+        : singleSelectedNode.type === 'editor'
+          ? 84
+          : 224;
+    const bottomSafeEdge = stageH - 58;
+    const gap = 18;
+    const topClearance = Math.round(30 * vp.zoom) + 64;
+    const overlapBelow = nodeBottomY + gap + estimatedDockH - bottomSafeEdge;
+    if (overlapBelow <= 4) return;
+
+    const maxPanUp = nodeTopY - topClearance;
+    if (maxPanUp < 16) return;
+    const panUp = Math.min(overlapBelow, maxPanUp);
+    void reactFlow.setViewport(
+      { x: vp.x, y: Math.round(vp.y - panUp), zoom: vp.zoom },
+      { duration: 200 },
+    );
+  }, [singleSelectedNode, reactFlow, stageSize.h, stageSize.w]);
+
   // Position NodeParamDock cleanly below the selected node using its real measured height,
   // flipping above the node when near the bottom edge so it never obscures node content/errors.
   const dockAnchor = useMemo((): {
@@ -1498,7 +1555,7 @@ const CanvasInner: React.FC = () => {
     const nodeTopY = singleSelectedNode.position.y * viewport.zoom + viewport.y;
     const nodeBottomY = nodeTopY + nodeHeight * viewport.zoom;
 
-    const dockHalfW = Math.min(280, (stageW - 32) / 2);
+    const dockHalfW = Math.min(320, (stageW - 32) / 2);
     const clampedLeft = Math.min(
       Math.max(nodeCenterX, dockHalfW + 16),
       stageW - dockHalfW - 16,
@@ -1506,15 +1563,15 @@ const CanvasInner: React.FC = () => {
 
     const estimatedDockH =
       singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
-        ? 236
+        ? 296
         : singleSelectedNode.type === 'editor'
-          ? 76
-          : 190;
-    const bottomSafeEdge = stageH - 64;
-    const gap = 14;
-    // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
+          ? 84
+          : 224;
+    const bottomSafeEdge = stageH - 58;
+    const gap = 18;
+    // Leave clearance above the node for both the floating eyebrow title (~30px*zoom)
     // and the 36px NodeActions toolbar so a flipped dock never obscures them.
-    const topClearance = Math.round(28 * viewport.zoom) + 56;
+    const topClearance = Math.round(30 * viewport.zoom) + 56;
     const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
     const spaceAbove = nodeTopY - topClearance - 12;
 

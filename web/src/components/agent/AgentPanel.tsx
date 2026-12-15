@@ -63,6 +63,7 @@ import {
 } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
+import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
@@ -206,8 +207,18 @@ export const AgentPanel: React.FC = () => {
   const selection = useAgentTextModels(
     currentAgentId,
     activeSession?.modelId ?? persistedDefault?.modelId,
+    undefined,
+    'session',
   );
   const currentModelId = selection.selectedModelId;
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
+  const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
+  const previewModelId =
+    needsSelection && !signedIn
+      ? selection.textModels.find(
+          (m) => m.id === activeSession?.modelId && m.providerKind === 'atlascloud',
+        )?.id
+      : undefined;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
@@ -564,7 +575,37 @@ export const AgentPanel: React.FC = () => {
             : 'OpenTV Native'
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
-      if (ctx.activeProjectId && ctx.activeSession) {
+      if (ctx.activeProjectId && ctx.activeCanvasId) {
+        await saveAgentSelection(
+          ctx.activeProjectId,
+          ctx.activeCanvasId,
+          ctx.activeSession?.id,
+          next,
+          (id) =>
+            id
+              ? updateAgentSession(ctx.activeProjectId!, id, {
+                  agentId: next.agentId,
+                  modelId: next.modelId,
+                  reasoning: next.reasoning ?? '',
+                })
+              : createSession(ctx.activeProjectId!, {
+                  agentId: next.agentId,
+                  modelId: next.modelId,
+                  reasoning: next.reasoning,
+                  mode: ctx.currentMode,
+                  permissionMode: ctx.currentPermissionMode,
+                  canvasId: ctx.activeCanvasId ?? undefined,
+                }),
+        );
+        if (ctx.activeSession && switchingEngine && ctx.activeSession.messages.length > 0) {
+          pushToast(
+            ctx.isZh
+              ? `已切换至 ${nextAgentLabel}，下一轮将自动携带对话上下文`
+              : `Switched to ${nextAgentLabel} — conversation context will carry over`,
+            'info',
+          );
+        }
+      } else if (ctx.activeProjectId && ctx.activeSession) {
         await updateAgentSession(ctx.activeProjectId, ctx.activeSession.id, {
           agentId: next.agentId,
           modelId: next.modelId,
@@ -767,6 +808,33 @@ export const AgentPanel: React.FC = () => {
         }
       }
 
+      let targetSessionId: string | null = ctx.activeSession?.id ?? null;
+      let targetAgentId = ctx.currentAgentId;
+      let targetModelId = ctx.currentModelId;
+      let targetReasoning = ctx.currentReasoning;
+
+      if (ctx.activeCanvasId) {
+        const key = canvasKey(ctx.activeProjectId, ctx.activeCanvasId);
+        const pending = hasPendingSelection(key);
+        const resolved = await resolveAgentSend(
+          ctx.activeProjectId,
+          ctx.activeCanvasId,
+          ctx.activeSession,
+          {
+            content: finalContent,
+            reasoning: ctx.currentReasoning,
+            mode: ctx.currentMode,
+            permissionMode: ctx.currentPermissionMode,
+          },
+          ctx.currentModelId,
+        );
+        if (!resolved) return false;
+        targetSessionId = resolved.session.id;
+        targetAgentId = resolved.session.agentId;
+        targetModelId = resolved.modelId;
+        targetReasoning = pending ? resolved.session.reasoning : ctx.currentReasoning;
+      }
+
       const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
       if (extra?.clearInput !== false) {
         setInput('');
@@ -783,11 +851,11 @@ export const AgentPanel: React.FC = () => {
       sendingRef.current = true;
       setSending(true);
       try {
-        await startAgentTurn(ctx.activeProjectId, ctx.activeSession?.id ?? null, {
+        const accepted = await startAgentTurn(ctx.activeProjectId, targetSessionId, {
           content: finalContent,
-          agentId: ctx.currentAgentId,
-          modelId: ctx.currentModelId,
-          reasoning: ctx.currentReasoning,
+          agentId: targetAgentId,
+          modelId: targetModelId,
+          reasoning: targetReasoning,
           mode: ctx.currentMode,
           permissionMode: ctx.currentPermissionMode,
           followUpMode: ctx.followUpMode,
@@ -795,8 +863,13 @@ export const AgentPanel: React.FC = () => {
           attachments: currentAttachments.length ? currentAttachments : undefined,
           selectedNodeIds: ctx.selectedNodeIds,
           choiceCardResponse: finalChoiceResponse,
+          canvasId: ctx.activeCanvasId ?? undefined,
         });
-        return true;
+        if (!accepted && extra?.clearInput !== false) {
+          setInput((v) => v || textToSend);
+          setMentions((v) => (v.length ? v : currentMentions));
+        }
+        return accepted;
       } finally {
         sendingRef.current = false;
         setSending(false);
@@ -842,7 +915,7 @@ export const AgentPanel: React.FC = () => {
   }, [openModal]);
 
   const handleDockedApprove = useCallback(
-    async (approvalId: string, decision: 'approve' | 'deny', alwaysAllow?: boolean) => {
+    async (approvalId: string, decision: 'approve' | 'deny' | 'session', alwaysAllow?: boolean) => {
       const ctx = latestCtxRef.current;
       if (!ctx.activeProjectId || !ctx.activeSession) return;
       await approveAgentAction(
@@ -1820,7 +1893,7 @@ export const AgentPanel: React.FC = () => {
               />
               <AgentModelPicker
                 agentId={currentAgentId}
-                modelId={currentModelId}
+                modelId={currentModelId || previewModelId || ''}
                 reasoning={currentReasoning}
                 align="start"
                 compact

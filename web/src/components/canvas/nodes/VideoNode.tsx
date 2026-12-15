@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Film, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { ChevronRight, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
@@ -201,7 +201,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <Film size={44} strokeWidth={1.3} />
+              <Play size={46} strokeWidth={1.35} fill="currentColor" />
             </span>
             {nodeData.prompt && (
               <div className="otv-media-empty-prompt" data-has-prompt="true">

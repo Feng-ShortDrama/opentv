@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createWriteStream, existsSync } from 'node:fs';
 import {
+  type FileHandle,
   copyFile,
   lstat,
   mkdir,
@@ -1478,9 +1480,10 @@ export class ProjectStore {
     projectId: string,
     sourceAbsPath: string,
     opts: Omit<SaveAssetBufferOptions, 'buffer'>,
+    opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
-    const info = await stat(sourceAbsPath);
+    const info = opened ? await opened.handle.stat() : await stat(sourceAbsPath);
     if (!info.isFile()) {
       throw new Error(`Source path is not a regular file: ${sourceAbsPath}`);
     }
@@ -1496,7 +1499,22 @@ export class ProjectStore {
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
-    await copyFile(sourceAbsPath, absPath);
+    if (opened) {
+      const destination = path.dirname(absPath);
+      const root = await realpath(project.rootDir);
+      if (path.relative(root, await realpath(destination)) !== path.join('assets', subdir)) {
+        throw new Error('Invalid asset destination');
+      }
+      const output = createWriteStream(absPath, { flags: 'wx' });
+      try {
+        await pipeline(opened.handle.createReadStream({ autoClose: false }), output, { signal: opened.signal });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(absPath, { force: true });
+        throw error;
+      }
+    } else {
+      await copyFile(sourceAbsPath, absPath);
+    }
 
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,

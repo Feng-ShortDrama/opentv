@@ -34,6 +34,9 @@ function resolveChromeBinary(): string | null {
 }
 
 describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
+  // These fixtures mock the native generateText adapter directly.
+  const previousBackend = process.env.OPENTV_PI_AGENT;
+  process.env.OPENTV_PI_AGENT = '0';
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -43,6 +46,8 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
   }
 
   after(async () => {
+    if (previousBackend === undefined) delete process.env.OPENTV_PI_AGENT;
+    else process.env.OPENTV_PI_AGENT = previousBackend;
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -406,6 +411,11 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       providerKind: 'openai-compatible' as const,
       available: true,
     };
+    // A catalog entry alone does not configure a destination for a new canvas.
+    await handle.providers.upsertProvider({
+      id: 'mock', name: 'Offline', kind: 'openai-compatible', enabled: true,
+      baseUrl: baseUrl + '/mock', defaultTextModel: offlineTextFallback.id,
+    });
     const mockModels = [offlineTextFallback, ...CURATED_MODELS];
     handle.agentRuntime.providers.listModels = (async () =>
       mockModels) as typeof handle.agentRuntime.providers.listModels;

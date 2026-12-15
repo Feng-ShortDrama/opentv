@@ -86,6 +86,8 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       'node:updated',
       'job:progress',
       'agent:delta',
+      'agent:thinking',
+      'agent:confirm',
       'agent:tool',
       'agent:done',
       'agent:error',

@@ -49,10 +49,11 @@ async function nativeFixture(t: TestContext) {
         : 'Summary';
       return Response.json({ choices: [{ message: { content } }] });
     }
+    const embedded = body.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'opentv_get_canvas');
     const delta = body.messages.at(-1).role === 'tool'
       ? { content: 'Canvas read' }
-      : { tool_calls: [{ index: 0, id: 'call1', function: { name: 'get_canvas', arguments: '{}' } }] };
-    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+      : { tool_calls: [{ index: 0, id: 'call1', type: 'function', function: { name: embedded ? 'opentv_get_canvas' : 'get_canvas', arguments: '{}' } }] };
+    return new Response(`data: ${JSON.stringify({ id: 'reply', model, choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
   });
 
   return { projectStore, project, canvas, runtime, providers, sessions, catalogs, executor };
@@ -81,6 +82,15 @@ test('OpenCode Go lists models without a session and keeps native turns, tools a
   await send(other.project.id, first.id);
   assert.notEqual(sessions[7], sessions[0]);
   assert.ok(catalogs.length > 0 && catalogs.every(value => value === null));
+});
+
+test('legacy OpenCode Go turns keep their original session scope', async t => {
+  const { project, runtime, sessions } = await nativeFixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
+  const session = await runtime.createSession(project.id, { modelId: model });
+  await runtime.sendMessage(project.id, session.id, { content: 'Read canvas' });
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[0], sessions[1]);
 });
 
 test('OpenCode Go keeps model calls inside native tools in the originating session only', async t => {

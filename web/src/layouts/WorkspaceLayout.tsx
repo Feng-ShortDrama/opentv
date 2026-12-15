@@ -53,7 +53,18 @@ export function WorkspaceLayout() {
 
   const parsed = parseWorkspacePath(location.pathname);
   const viewMode = parsed?.viewMode ?? null;
-  const isTargetProjectActive = Boolean(projectId && activeProjectId === projectId && activeCanvasId);
+  const isTargetCanvasLoaded = useAppStore((s) =>
+    Boolean(
+      projectId &&
+        s.activeProjectId === projectId &&
+        s.activeCanvasId &&
+        (!canvasId || s.activeCanvasId === canvasId) &&
+        s.canvases[`${projectId}:${s.activeCanvasId}`],
+    ),
+  );
+  const isTargetProjectActive = Boolean(
+    projectId && activeProjectId === projectId && activeCanvasId && isTargetCanvasLoaded,
+  );
 
   const [errorState, setErrorState] = useState<{ projectId: string; message: string } | null>(null);
   const [savedAgentWidth, setSavedAgentWidth] = useState<number | null>(() => readSavedAgentWidth());

@@ -912,11 +912,18 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async undoAgentDeletion(projectId: string, sessionId: string) {
+    return request<{ session: AgentSession }>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/undo-deletion`,
+      { method: 'POST' },
+    );
+  },
+
   async approveAgentAction(
     projectId: string,
     sessionId: string,
     approvalId: string,
-    decision: 'approve' | 'deny',
+    decision: 'approve' | 'deny' | 'session',
     alwaysAllow?: boolean,
   ): Promise<AgentSession> {
     const data = await request<unknown>(

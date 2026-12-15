@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getTranslations } from '@/i18n';
+import { AgentErrorNotice } from './AgentFeedback';
+import { api } from '../../api/client';
 import {
   AlertTriangle,
   BookOpen,
@@ -85,7 +88,7 @@ export interface ExecutionTimelineProps {
   ) => Promise<boolean | void> | boolean | void;
   onChoiceCardDraftChange?: (draft: AgentChoiceCardDraft | null) => void;
   onContinueTurn: (promptText: string) => void;
-  onApprove?: (approvalId: string, decision: 'approve' | 'deny', alwaysAllow?: boolean) => Promise<void> | void;
+  onApprove?: (approvalId: string, decision: 'approve' | 'deny' | 'session', alwaysAllow?: boolean) => Promise<void> | void;
   onSwitchAgent?: (agentId: string) => void;
   onSignInAgent?: () => void;
   onCopyText?: (text: string) => void;
@@ -1220,7 +1223,7 @@ export interface ApprovalCardProps {
   queueIndex?: number;
   queueTotal?: number;
   sending?: boolean;
-  onApprove?: (approvalId: string, decision: 'approve' | 'deny', alwaysAllow?: boolean) => Promise<void> | void;
+  onApprove?: (approvalId: string, decision: 'approve' | 'deny' | 'session', alwaysAllow?: boolean) => Promise<void> | void;
 }
 
 export const ApprovalCard = React.memo<ApprovalCardProps>(({
@@ -1233,11 +1236,23 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
   sending = false,
   onApprove,
 }) => {
+  const copy = useAppStore((s) => getTranslations(s.locale).agentFeedback);
+  const titles = copy.toolTitles;
+  const localizedToolTitle =
+    (approval.kind === 'tool' || approval.kind === 'file') &&
+    approval.target &&
+    Object.hasOwn(titles, approval.target)
+      ? titles[approval.target as keyof typeof titles]
+      : undefined;
+  const paid =
+    approval.target === 'opentv_run_node' ||
+    approval.target === 'opentv_run_workflow' ||
+    approval.target === 'opentv_extract_entities';
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
   const display = useMemo(() => describeAgentApproval(approval, isZh), [approval, isZh]);
 
-  const act = async (decision: 'approve' | 'deny', alwaysAllow = false) => {
+  const act = async (decision: 'approve' | 'deny' | 'session', alwaysAllow = false) => {
     if (busy || sending) return;
     setBusy(true);
     try {
@@ -1270,7 +1285,7 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
         </span>
         <div className="otv-approval-copy">
           <div className="otv-approval-title-row">
-            <h4 className="otv-approval-title">{display.heading}</h4>
+            <h4 className="otv-approval-title">{localizedToolTitle || display.heading}</h4>
             {stepBadge && <span className="otv-approval-step-badge">{stepBadge}</span>}
             {display.target && (
               <span className="otv-approval-target" title={display.target}>
@@ -1278,7 +1293,15 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
               </span>
             )}
           </div>
-          <p className="otv-approval-summary">{display.summary}</p>
+          {paid && <strong className="otv-approval-charge">{copy.charge}</strong>}
+          <p className="otv-approval-summary">
+            {display.summary}
+            {approval.detail &&
+              approval.detail.length <= 160 &&
+              !display.summary.includes(approval.detail) && (
+                <> · <code>{approval.detail}</code></>
+              )}
+          </p>
         </div>
       </div>
 
@@ -1322,8 +1345,13 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
           disabled={busy || sending}
           onClick={() => void act('deny', false)}
         >
-          <span>{isZh ? '跳过此步' : 'Skip'}</span>
+          <span>{isZh ? '拒绝' : 'Deny'}</span>
         </Button>
+        {approval.target && (
+          <Button variant="secondary" size="sm" type="button" disabled={busy} onClick={() => act('session')}>
+            {paid ? copy.sessionCharge : copy.session}
+          </Button>
+        )}
       </div>
     </section>
   );
@@ -1653,7 +1681,10 @@ const TimelineTurnBlock = React.memo<TimelineTurnBlockProps>(
         />
 
         {turn.assistantItems.map((assistant) => {
-          const cleanedText = stripStreamingChoiceCardFence(assistant.content || '');
+          const declinedCopy = getTranslations(isZh ? 'zh-CN' : 'en-US').agentFeedback.declined;
+          const cleanedText = assistant.approvalDeclined
+            ? declinedCopy
+            : stripStreamingChoiceCardFence(assistant.content || '');
           return (
             <div key={assistant.id} className="otv-assistant-turn otv-msg-assistant">
               {cleanedText.trim() && (
@@ -1776,6 +1807,9 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
   const isSessionActive =
     session.state === 'running' || session.state === 'waiting' || sending;
   const hasPendingApproval = (session.approvals?.length ?? 0) > 0;
+  const copy = useAppStore((s) => getTranslations(s.locale).agentFeedback);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [undoing, setUndoing] = useState(false);
 
   const turns = useMemo(
     () => groupMessagesIntoTurns(session, isSessionActive),
@@ -1844,6 +1878,27 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
         );
       })}
 
+      {session.canUndoDeletion && !session.turnActivity && (
+        <Button
+          variant="secondary"
+          size="sm"
+          type="button"
+          disabled={undoing}
+          onClick={async () => {
+            setUndoing(true);
+            try {
+              await api.undoAgentDeletion(session.projectId, session.id);
+            } catch {
+              pushToast(copy.undoFailed, 'error');
+            } finally {
+              setUndoing(false);
+            }
+          }}
+        >
+          {copy.undo}
+        </Button>
+      )}
+
       {/* Inline fallback approvals when not docked above composer */}
       {!hideApprovals &&
         session.approvals?.map((apr, idx) => (
@@ -1860,14 +1915,53 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
           />
         ))}
 
+      {/* Structured turnError (billing / auth / etc.) */}
+      {session.state === 'failed' && session.turnError && (
+        <div className="otv-recovery-card is-failed" role="alert">
+          <div className="otv-recovery-icon" aria-hidden="true">
+            <AlertTriangle size={16} />
+          </div>
+          <div className="otv-recovery-copy">
+            <strong className="otv-recovery-title otv-recovery-header">
+              {session.turnError.code === 'insufficient_balance'
+                ? copy.balanceTitle
+                : session.turnError.code === 'tier_limit_exceeded'
+                  ? copy.tierTitle
+                  : session.turnError.code === 'not_signed_in'
+                    ? copy.authTitle
+                    : isZh
+                      ? '执行遇到错误'
+                      : 'Turn Failed'}
+            </strong>
+            <div className="otv-recovery-msg">
+              <AgentErrorNotice error={session.turnError} />
+            </div>
+            <div className="otv-recovery-actions">
+              <Button
+                variant="plain"
+                type="button"
+                className="otv-recovery-btn"
+                disabled={isSessionActive}
+                onClick={() =>
+                  onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')
+                }
+              >
+                <RefreshCw size={13} />
+                <span>{isZh ? '重新尝试' : 'Retry'}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Auth recovery card */}
-      {session.error && session.errorCode === 'AUTH_ERROR' && (
+      {!session.turnError && session.error && session.errorCode === 'AUTH_ERROR' && (
         <div className="otv-recovery-card is-auth" role="alert">
           <div className="otv-recovery-icon" aria-hidden="true">
             <Lock size={16} />
           </div>
           <div className="otv-recovery-copy">
-            <strong className="otv-recovery-title">
+            <strong className="otv-recovery-title otv-recovery-header">
               {isZh
                 ? `${authRecovery?.agentLabel || engineLabel || session.agentId} 尚未登录或凭证已失效`
                 : `${authRecovery?.agentLabel || engineLabel || session.agentId} is not signed in`}
@@ -1944,7 +2038,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
             {session.errorCode === 'TIMEOUT' ? <Clock size={16} /> : <AlertTriangle size={16} />}
           </div>
           <div className="otv-recovery-copy">
-            <strong className="otv-recovery-title">
+            <strong className="otv-recovery-title otv-recovery-header">
               {session.errorCode === 'TIMEOUT'
                 ? isZh
                   ? '本轮执行超时，可无缝继续'
@@ -1988,7 +2082,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
             <Pause size={16} />
           </div>
           <div className="otv-recovery-copy">
-            <strong className="otv-recovery-title">
+            <strong className="otv-recovery-title otv-recovery-header">
               {session.state === 'cancelled'
                 ? isZh
                   ? '已完成前序步骤并暂停'

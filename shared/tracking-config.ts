@@ -3,6 +3,8 @@
  * Strictly erasable TypeScript with zero Node-only imports so both server and web can share it.
  */
 
+import { safeRechargeUrl } from './link-billing.ts';
+
 export const OPENTV_PRODUCT = 'opentv' as const;
 export const DEFAULT_TRACERT_ENDPOINT = 'https://tracert-analytics.com/t/events' as const;
 export const TRACKING_RUNTIME_CONFIG_ELEMENT_ID = 'opentv-tracking-config' as const;
@@ -57,6 +59,8 @@ export const OPENTV_HOOK_IDS = [
   'sidebar_signin',
   'canvas_avatar_signin',
   'model_manager_signin',
+  'agent_topup',
+  'agent_upgrade',
   'node_402_topup',
   'node_403_upgrade',
   'model_picker_upgrade',
@@ -88,6 +92,7 @@ export interface UtmAttributionSnapshot {
 }
 
 export interface OutboundAttributionInput {
+  readonly billingUrl?: string;
   readonly target: OutboundConversionTarget;
   readonly hookId: OpenTvHookId;
   readonly entryId?: string;
@@ -737,7 +742,14 @@ function sanitizeSafeSegment(raw: string | undefined, fallback: string): string 
 export function buildOpenDesignOutboundUrl(
   input: OutboundAttributionInput,
 ): BuiltOutboundLink {
-  const cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
+  let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
+  if (input.billingUrl && (input.target === 'billing_plan' || input.target === 'billing_recharge')) {
+    const destination = new URL(safeRechargeUrl(input.billingUrl));
+    for (const key of new Set(destination.searchParams.keys())) {
+      if (/^(od_|utm_|hook_id$)/i.test(key)) destination.searchParams.delete(key);
+    }
+    cleanUrl = destination.href;
+  }
   const entryId = parseTrackingUuid(input.entryId) ?? generateTrackingUuid();
   const entryAt =
     input.occurredAt instanceof Date && Number.isFinite(input.occurredAt.getTime())

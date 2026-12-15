@@ -1,3 +1,4 @@
+import type { AgentContext, PendingSelection } from './agentSend';
 import { getHost, nativeTheme } from '../host';
 import type { BillingSummary, HostError } from '@opendesignai/contracts';
 import {
@@ -76,6 +77,7 @@ import type {
   ProjectMetadata,
   ProviderConfig,
   StoryEntity,
+  UsageAnalyticsSummary,
   UserSettingsConfig,
   WorkflowJob,
   WorkflowTemplate,
@@ -101,7 +103,6 @@ import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { classifyNodeError } from '../utils/monetization';
 import {
-  needsProviderSetupForAgent,
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
   setupProvider,
@@ -112,6 +113,7 @@ export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
   | 'account'
+  | 'usage'
   | 'providers'
   | 'local-h3'
   | 'defaults'
@@ -126,9 +128,10 @@ export type SettingsSection =
 export function normalizeSettingsSection(section?: string): SettingsSection {
   switch (section) {
     case 'account':
+      return 'account';
     case 'usage':
     case 'subscription':
-      return 'account';
+      return 'usage';
     case 'providers':
     case 'models':
       return 'providers';
@@ -174,6 +177,7 @@ export type ExportModalTab = 'video' | 'bundle';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
+  | { kind: 'pricing' }
   | { kind: 'export'; tab?: ExportModalTab }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
@@ -201,12 +205,12 @@ function parseLinkBilling(raw: unknown): LinkBilling | undefined {
   };
 }
 
-function linkBilling(error: unknown): LinkBilling | undefined {
+export function linkBilling(error: unknown): LinkBilling | undefined {
   if (!(error instanceof ApiError)) return;
   return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
 
-function showsBillingCard(state: AppState, projectId: string, sessionId: string): boolean {
+export function showsBillingCard(state: AppState, projectId: string, sessionId: string): boolean {
   if (state.route !== 'workspace' || state.activeProjectId !== projectId || !state.activeCanvasId
     || state.agentDock === 'closed' || isHostChromeMode()) return false;
   const legacyCanvasId = resolveLegacyCanvasId(state.projects.find((p) => p.id === projectId)?.canvases);
@@ -528,14 +532,14 @@ function sortSessionsDesc(list: AgentSession[]): AgentSession[] {
   });
 }
 
-function sortTasksDesc(list: AgentTaskSummary[]): AgentTaskSummary[] {
+export function sortTasksDesc(list: AgentTaskSummary[]): AgentTaskSummary[] {
   return [...list].sort((a, b) => {
     if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
     return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
   });
 }
 
-function upsertSessionInList(prevList: AgentSession[], next: AgentSession): AgentSession[] {
+export function upsertSessionInList(prevList: AgentSession[], next: AgentSession): AgentSession[] {
   const map = new Map<string, AgentSession>();
   for (const s of prevList) map.set(s.id, s);
   map.set(next.id, next);
@@ -742,6 +746,7 @@ export interface AppState {
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
   templates: WorkflowTemplate[];
+  usageAnalytics: UsageAnalyticsSummary | null;
 
   historyPast: Record<string, CanvasHistorySnapshot[]>;
   historyFuture: Record<string, CanvasHistorySnapshot[]>;
@@ -905,6 +910,7 @@ export interface AppState {
   deleteTemplate: (templateId: string) => Promise<void>;
   createProjectFromTemplate: (templateId: string, name?: string) => Promise<ProjectMetadata>;
   createCanvasFromTemplate: (templateId: string, name?: string) => Promise<CanvasDocument | undefined>;
+  refreshUsageAnalytics: () => Promise<void>;
 
   refreshProjectAssets: (projectId: string) => Promise<void>;
   refreshAllAssets: () => Promise<void>;
@@ -987,13 +993,13 @@ export interface AppState {
       choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   stopAgentSession: (projectId: string, sessionId: string) => Promise<void>;
   approveAgentAction: (
     projectId: string,
     sessionId: string,
     approvalId: string,
-    decision: 'approve' | 'deny',
+    decision: 'approve' | 'deny' | 'session',
     alwaysAllow?: boolean,
   ) => Promise<void>;
   enqueueAgentMessage: (
@@ -1033,7 +1039,7 @@ export interface AppState {
   closeFilePreview: () => void;
   sendAgentMessage: (
     projectId: string,
-    sessionId: string,
+    sessionId: string | undefined,
     payload: {
       content: string;
       agentId?: string;
@@ -1048,7 +1054,7 @@ export interface AppState {
       choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   setActiveDrawer: (drawer: DrawerKind) => void;
   toggleDrawer: (drawer: Exclude<DrawerKind, null>) => void;
@@ -1062,7 +1068,7 @@ export interface AppState {
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
   openModal: (
-    kind: NonNullable<ModalState>['kind'] | 'pricing',
+    kind: NonNullable<ModalState>['kind'],
     section?: string,
     hookId?: OpenTvHookId,
   ) => void;
@@ -1134,6 +1140,10 @@ export function useAppStore<T>(selector: (state: AppState) => T): T {
 useAppStore.getState = () => currentStore().getState();
 useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
 
+export function currentAgentContext() {
+  return currentStore().agentContext;
+}
+
 export function setCapabilities(next: Capabilities) {
   return currentStore().setCapabilities(next);
 }
@@ -1172,6 +1182,18 @@ function createAppStore(
     sessionLoadSeq.set(key, next);
     return next;
   }
+
+  // A response may be older than a snapshot received during the request even
+  // when both carry the same millisecond timestamp.
+  function staleSessionResponse(existing: AgentSession | undefined, incoming: AgentSession, before?: AgentSession) {
+    return isSessionSnapshotStale(existing, incoming) ||
+      (existing && existing !== before && existing.updatedAt === incoming.updatedAt &&
+        existing.messages.length === incoming.messages.length && existing.state !== 'running');
+  }
+
+  // Shared by the composer, inline stage prompt and provider-setup replay.
+  // Register synchronously so even Enter in the picker's click tick sees the PATCH.
+  const pendingSelections = new Map<string, PendingSelection>();
 
   const blockingAgentSessions = new Map<string, number>();
   const { hasUnsavedChanges } = canvasSaves;
@@ -1308,7 +1330,7 @@ function createAppStore(
 
   const standalone = createStandaloneCapabilities(
     api,
-    () => store.setState({ modal: { kind: 'settings', section: 'account' } }),
+    () => store.setState({ modal: { kind: 'pricing' } }),
     () => store.getState().userSettings.defaultModels,
   );
 
@@ -1391,6 +1413,7 @@ function createAppStore(
 
   const toastTimers = new Set<number>();
   signal.addEventListener('abort', () => {
+    pendingSelections.clear();
     workspaceNavSeq++;
     loginAttempt++;
     stopLoginPoll?.();
@@ -1473,6 +1496,7 @@ function createAppStore(
   jobs: [],
   mcpConfig: null,
   templates: [],
+  usageAnalytics: null,
 
   historyPast: {},
   historyFuture: {},
@@ -1623,6 +1647,8 @@ function createAppStore(
     } else if (homeTab === 'mcp' || homeTab === 'plugins') {
       void get().refreshAgents();
       void get().refreshMcpConfig();
+    } else if (homeTab === 'usage') {
+      void get().refreshUsageAnalytics();
     } else if (homeTab === 'featured') {
       void get().refreshTemplates();
     }
@@ -3406,6 +3432,15 @@ function createAppStore(
     }
   },
 
+  refreshUsageAnalytics: async () => {
+    try {
+      const usageAnalytics = await api.getUsageAnalytics();
+      if (!signal.aborted) set({ usageAnalytics });
+    } catch {
+      // ignore if backend not updated yet
+    }
+  },
+
   refreshProjectAssets: async (projectId) => {
     try {
       const assets = await api.listAssets(projectId);
@@ -3839,7 +3874,9 @@ function createAppStore(
         modal: null,
       });
     }
-    if (nextSection === 'mcp') {
+    if (nextSection === 'usage') {
+      void get().refreshUsageAnalytics();
+    } else if (nextSection === 'mcp') {
       void get().refreshMcpConfig();
     } else if (nextSection === 'local') {
       void get().refreshAgents();
@@ -3856,7 +3893,9 @@ function createAppStore(
     if (get().route === 'settings') {
       navigateApp(buildSettingsPath(section), { replace: true });
     }
-    if (section === 'mcp') {
+    if (section === 'usage') {
+      void get().refreshUsageAnalytics();
+    } else if (section === 'mcp') {
       void get().refreshMcpConfig();
     } else if (section === 'local') {
       void get().refreshAgents();
@@ -4002,11 +4041,12 @@ function createAppStore(
 
   updateAgentSession: async (projectId, sessionId, patch) => {
     try {
+      const before = get().sessions[projectId]?.find(item => item.id === sessionId);
       const session = await api.updateAgentSession(projectId, sessionId, patch);
       if (session.canvasId) bumpSessionLoadSeq(canvasKey(projectId, session.canvasId));
       bumpSessionLoadSeq(`project:${projectId}`);
       const existing = get().sessions[projectId]?.find((s) => s.id === session.id);
-      if (isSessionSnapshotStale(existing, session)) return existing!;
+      if (staleSessionResponse(existing, session, before)) return existing!;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -4179,7 +4219,7 @@ function createAppStore(
         });
         const msg = err instanceof Error ? err.message : '创建会话失败';
         get().pushToast(msg, 'error');
-        return;
+        return false;
       }
     } else if (existingSession && existingSession.state !== 'running' && existingSession.state !== 'waiting') {
       // Case B: 0ms optimistic turn on an idle/existing session
@@ -4269,6 +4309,7 @@ function createAppStore(
           });
         }
       }
+      return true;
     } catch (err) {
       if (rollbackSession) {
         const restored = rollbackSession;
@@ -4303,6 +4344,7 @@ function createAppStore(
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
       get().pushToast(msg, 'error', linkBilling(err));
+      return false;
     }
   },
 
@@ -4400,7 +4442,7 @@ function createAppStore(
       set((state) => ({
         sessions: {
           ...state.sessions,
-          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? res.session : s)),
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId && !(s.updatedAt > res.session.updatedAt) ? res.session : s)),
         },
       }));
     } catch (err) {
@@ -4525,135 +4567,14 @@ function createAppStore(
 
   closeFilePreview: () => set({ filePreview: null }),
 
-  sendAgentMessage: async (projectId, sessionId, payload) => {
-    const currentSession = (get().sessions[projectId] ?? []).find((s) => s.id === sessionId);
-    const effectiveAgentId = payload.agentId ?? currentSession?.agentId;
-    if (
-      needsProviderSetupForAgent(
-        effectiveAgentId,
-        get().accountStatus,
-        get().providers,
-        get().bootstrapped,
-      )
-    ) {
-      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
-      set({
-        modal: {
-          kind: 'provider-setup',
-          pendingAction: {
-            kind: 'agent-message',
-            projectId,
-            sessionId,
-            content: payload.content,
-            agentId: effectiveAgentId,
-            modelId: payload.modelId ?? currentSession?.modelId,
-            mode: payload.mode ?? currentSession?.mode,
-          },
-        },
-      });
-      return;
-    }
-    const now = new Date().toISOString();
-    const tempUserId = `msg-u-${Date.now()}`;
-    const tempAssistantId = `msg-a-${Date.now() + 1}`;
-
-    set((state) => {
-      const list = state.sessions[projectId] ?? [];
-      const updated = list.map((s) => {
-        if (s.id !== sessionId) return s;
-        return {
-          ...s,
-          agentId: payload.agentId ?? s.agentId,
-          modelId: payload.modelId ?? s.modelId,
-          mode: payload.mode ?? s.mode,
-          messages: [
-            ...s.messages,
-            {
-              id: tempUserId,
-              role: 'user' as const,
-              content: payload.content,
-              createdAt: now,
-              mentions: payload.mentions,
-              attachments: payload.attachments,
-            },
-            {
-              id: tempAssistantId,
-              role: 'assistant' as const,
-              content: '',
-              createdAt: now,
-              agentId: payload.agentId ?? s.agentId,
-              modelId: payload.modelId ?? s.modelId,
-              streaming: true,
-              toolCalls: [],
-            },
-          ],
-        };
-      });
-      return { sessions: { ...state.sessions, [projectId]: updated } };
-    });
-
-    const targetCanvasId =
-      payload.canvasId?.trim() ||
-      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId?.trim() ||
-      (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
-      get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
-      undefined;
-    if (targetCanvasId) bumpSessionLoadSeq(canvasKey(projectId, targetCanvasId));
-    bumpSessionLoadSeq(`project:${projectId}`);
-
-    blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
-    try {
-      const res = await api.sendAgentMessage(projectId, sessionId, {
-        ...payload,
-        canvasId: targetCanvasId,
-      });
-      if (res.session) {
-        const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
-        if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
-        bumpSessionLoadSeq(`project:${projectId}`);
-        const existing = get().sessions[projectId]?.find((s) => s.id === res.session.id);
-        if (!isSessionSnapshotStale(existing, res.session)) {
-          set((state) => ({
-            sessions: {
-              ...state.sessions,
-              [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], res.session),
-            },
-          }));
-        }
-      }
-      if (targetCanvasId) {
-        refreshRemoteCanvas(projectId, targetCanvasId);
-      }
-      void get().refreshProjectAssets(projectId);
-    } catch (err) {
-      // Discovery may have replaced the startup catalog while the picker was open.
-      // Read its cached result without re-running probes or replaying the user's turn.
-      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
-      const msg = err instanceof Error ? err.message : 'Agent request failed';
-      const billing = linkBilling(err);
-      if (billing) {
-        await get().loadSessions(projectId);
-        if (showsBillingCard(get(), projectId, sessionId)) return;
-      }
-      get().pushToast(msg, 'error', billing);
-      set((state) => {
-        const list = state.sessions[projectId] ?? [];
-        const updated = list.map((s) => {
-          if (s.id !== sessionId) return s;
-          return {
-            ...s,
-            messages: s.messages.map((m) =>
-              m.id === tempAssistantId ? { ...m, streaming: false, content: m.content || `Error: ${msg}` } : m,
-            ),
-          };
-        });
-        return { sessions: { ...state.sessions, [projectId]: updated } };
-      });
-    } finally {
-      const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
-      if (remaining <= 0) blockingAgentSessions.delete(sessionId);
-      else blockingAgentSessions.set(sessionId, remaining);
-    }
+  sendAgentMessage: async (projectId, requestedId, payload) => {
+    const expected = get().sessions[projectId]?.find(s => s.id === requestedId);
+    const targetCanvasId = payload.canvasId || expected?.canvasId || get().activeCanvasId;
+    if (!targetCanvasId || get().activeProjectId !== projectId || get().activeCanvasId !== targetCanvasId ||
+        (requestedId && !expected)) return false;
+    const pending = pendingSelections.get(canvasKey(projectId, targetCanvasId));
+    const { sendMessage } = await import('./agentSend');
+    return sendMessage(agentContext, projectId, targetCanvasId, expected, pending, payload);
   },
 
   setActiveDrawer: (activeDrawer) =>
@@ -4847,11 +4768,19 @@ function createAppStore(
       event.projectId &&
       event.sessionId
     ) {
+      // Managed turns send authoritative snapshots. Background billing errors
+      // still need a toast when their session's recovery card is not visible.
+      const managed = state.sessions[event.projectId]?.find(s => s.id === event.sessionId)?.state;
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
       const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
 
+      if (billing && !blockingAgentSessions.has(event.sessionId)
+        && !showsBillingCard(state, event.projectId, event.sessionId)) {
+        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
+      }
+      if (managed) return;
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
         const updated = list.map((sess) => {
@@ -4881,11 +4810,6 @@ function createAppStore(
         });
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
-
-      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)
-        && !showsBillingCard(state, event.projectId, event.sessionId)) {
-        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
-      }
 
       if (event.type === 'agent:done') {
         const sessCanvasId =
@@ -4988,7 +4912,10 @@ function createAppStore(
     if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
   });
   if (host) setCapabilities(initial);
-  return Object.assign(store, { setCapabilities });
+  const agentContext: AgentContext = {
+    store, signal, pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas,
+  };
+  return Object.assign(store, { setCapabilities, agentContext });
 }
 
 export function previewDefaultNodeAspectRatio(

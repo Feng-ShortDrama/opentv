@@ -1,11 +1,10 @@
-import React, { Component, Fragment, Suspense, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, Fragment, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, Home, RefreshCw, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
 import { navigateApp } from '../../router/navigation';
 import { useAppStore } from '../../store/useAppStore';
-import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   allocateLazyBoundaryEpoch,
   isChunkLoadError,
@@ -13,7 +12,6 @@ import {
   resetFailedLazyModuleForError,
   resetFailedLazyModules,
 } from '../../utils/lazyWithRetry';
-import { readSavedAgentWidth } from '../../utils/workspaceLayoutPrefs';
 import { OpenTvBrandLoader } from './LoadingStates';
 
 export type BoundaryVariant =
@@ -33,193 +31,8 @@ export interface RouteLoadingFallbackProps {
   testId?: string;
 }
 
-function StageSkeleton({ mode }: { mode: 'canvas' | 'storyboard' }) {
-  if (mode === 'storyboard') {
-    return (
-      <div className="otv-skel-storyboard" aria-hidden="true">
-        <div className="otv-skel-storyboard-sidebar">
-          <div className="otv-skel-sb-head">
-            <span className="otv-skeleton-line" style={{ width: '48%' }} />
-            <span className="otv-skeleton-block otv-skel-sb-tabs" />
-          </div>
-          <div className="otv-skel-sb-grid">
-            <span className="otv-skeleton-block otv-skel-sb-card" />
-            <span className="otv-skeleton-block otv-skel-sb-card" />
-            <span className="otv-skeleton-block otv-skel-sb-card" />
-            <span className="otv-skeleton-block otv-skel-sb-card" />
-          </div>
-        </div>
-        <div className="otv-skel-storyboard-main">
-          <div className="otv-skel-sb-toolbar">
-            <span className="otv-skeleton-line" style={{ width: 160, height: 14 }} />
-            <div className="otv-skel-sb-toolbar-actions">
-              <span className="otv-skeleton-block otv-skel-pill-sm" />
-              <span className="otv-skeleton-block otv-skel-pill-md" />
-            </div>
-          </div>
-          {[0, 1, 2].map((idx) => (
-            <div key={idx} className="otv-skel-shot-card">
-              <span className="otv-skeleton-block otv-skel-shot-thumb" />
-              <span className="otv-skeleton-block otv-skel-shot-thumb" />
-              <div className="otv-skel-shot-lines">
-                <span className="otv-skeleton-line" style={{ width: '44%', height: 12 }} />
-                <span className="otv-skeleton-line" style={{ width: '92%' }} />
-                <span className="otv-skeleton-line" style={{ width: '76%' }} />
-                <span className="otv-skeleton-line" style={{ width: '58%' }} />
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="otv-skel-canvas" aria-hidden="true">
-      <div className="otv-skel-canvas-nodes">
-        <div className="otv-skel-node-card otv-skel-node-card--a">
-          <span className="otv-skeleton-line" style={{ width: '56%' }} />
-          <span className="otv-skeleton-block otv-skel-node-body" />
-          <span className="otv-skeleton-line" style={{ width: '78%' }} />
-        </div>
-        <div className="otv-skel-node-card otv-skel-node-card--b">
-          <span className="otv-skeleton-line" style={{ width: '48%' }} />
-          <span className="otv-skeleton-block otv-skel-node-media" />
-        </div>
-        <div className="otv-skel-node-card otv-skel-node-card--c">
-          <span className="otv-skeleton-line" style={{ width: '62%' }} />
-          <span className="otv-skeleton-block otv-skel-node-media" />
-        </div>
-      </div>
-      <div className="otv-skel-canvas-dock">
-        <span className="otv-skeleton-block otv-skel-dock-chip" />
-        <span className="otv-skeleton-block otv-skel-dock-chip otv-skel-dock-chip--wide" />
-        <span className="otv-skeleton-block otv-skel-dock-chip" />
-      </div>
-    </div>
-  );
-}
-
-function AgentPanelSkeleton({
-  floating = false,
-  label,
-  testId,
-}: {
-  floating?: boolean;
-  label?: string;
-  testId?: string;
-}) {
-  return (
-    <aside
-      className={floating ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating' : 'otv-route-panel-skeleton'}
-      role={testId ? 'status' : undefined}
-      aria-busy={testId ? 'true' : undefined}
-      aria-hidden={testId ? undefined : 'true'}
-      data-testid={testId}
-    >
-      {testId && label && <span className="otv-sr-only">{label}</span>}
-      <div className="otv-skel-panel-header" aria-hidden="true">
-        <span className="otv-skeleton-line" style={{ width: '46%', height: 12 }} />
-        <div className="otv-skel-panel-actions">
-          <span className="otv-skeleton-block otv-skel-icon-dot" />
-          <span className="otv-skeleton-block otv-skel-icon-dot" />
-          <span className="otv-skeleton-block otv-skel-icon-dot" />
-        </div>
-      </div>
-      <div className="otv-skel-panel-stream" aria-hidden="true">
-        <span className="otv-skeleton-block otv-skel-user-bubble" />
-        <div className="otv-skel-assistant-lines">
-          <span className="otv-skeleton-line" style={{ width: '88%' }} />
-          <span className="otv-skeleton-line" style={{ width: '96%' }} />
-          <span className="otv-skeleton-line" style={{ width: '74%' }} />
-          <span className="otv-skeleton-line" style={{ width: '52%' }} />
-        </div>
-      </div>
-      <div className="otv-skel-panel-composer" aria-hidden="true">
-        <span className="otv-skeleton-line" style={{ width: '64%' }} />
-        <div className="otv-skel-composer-bar">
-          <span className="otv-skeleton-block otv-skel-pill-md" />
-          <span className="otv-skeleton-block otv-skel-send-dot" />
-        </div>
-      </div>
-    </aside>
-  );
-}
-
-function WorkspaceShellSkeleton({
-  stageMode = 'canvas',
-  label,
-  testId,
-}: {
-  stageMode?: 'canvas' | 'storyboard';
-  label: string;
-  testId: string;
-}) {
-  const hostChrome = isHostChromeMode();
-  const agentDock = useAppStore((s) => s.agentDock);
-  const showDockedAgent = !hostChrome && agentDock === 'sidebar';
-  const savedAgentWidth = showDockedAgent ? readSavedAgentWidth() : null;
-  const workspaceStyle =
-    savedAgentWidth !== null
-      ? ({ '--otv-agent-w': `${savedAgentWidth}px` } as CSSProperties)
-      : undefined;
-
-  return (
-    <div
-      className="otv-workspace-skeleton-shell"
-      role="status"
-      aria-busy="true"
-      data-testid={testId}
-    >
-      <span className="otv-sr-only">{label}</span>
-      {!hostChrome && (
-        <div className="otv-skel-subbar" aria-hidden="true">
-          <div className="otv-skel-subbar-left">
-            <span className="otv-skeleton-block otv-skel-subbar-logo" />
-            <span className="otv-skeleton-line" style={{ width: 96, height: 13 }} />
-            <span className="otv-skeleton-block otv-skel-pill-sm" />
-          </div>
-          <div className="otv-skel-subbar-right">
-            <span className="otv-skeleton-block otv-skel-pill-sm" />
-            <span className="otv-skeleton-block otv-skel-pill-sm" />
-            <span className="otv-skeleton-block otv-skel-pill-md" />
-            <span className="otv-skeleton-block otv-skel-pill-md" />
-          </div>
-        </div>
-      )}
-      <div className="otv-workspace" style={workspaceStyle}>
-        <div className="otv-skel-rail" aria-hidden="true">
-          <div className="otv-skel-rail-group">
-            <span className="otv-skeleton-block otv-skel-rail-item" />
-            <span className="otv-skeleton-block otv-skel-rail-item" />
-            <span className="otv-skeleton-block otv-skel-rail-item" />
-            <span className="otv-skel-rail-sep" />
-            <span className="otv-skeleton-block otv-skel-rail-item" />
-            <span className="otv-skeleton-block otv-skel-rail-item" />
-          </div>
-          <div className="otv-skel-rail-bottom">
-            <span className="otv-skeleton-block otv-skel-rail-dot" />
-            <span className="otv-skeleton-block otv-skel-rail-dot" />
-            <span className="otv-skeleton-block otv-skel-rail-dot" />
-          </div>
-        </div>
-        <div className="otv-canvas-stage">
-          <StageSkeleton mode={stageMode} />
-        </div>
-        {showDockedAgent && (
-          <>
-            <div className="otv-skel-splitter" aria-hidden="true" />
-            <AgentPanelSkeleton />
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function RouteLoadingFallback({
   variant = 'page',
-  stageMode = 'canvas',
   label,
   testId,
 }: RouteLoadingFallbackProps) {
@@ -243,94 +56,45 @@ export function RouteLoadingFallback({
 
   if (variant === 'panel' || variant === 'floating-panel') {
     return (
-      <AgentPanelSkeleton
-        floating={variant === 'floating-panel'}
-        label={text}
-        testId={testId ?? 'panel-loading'}
-      />
+      <aside
+        className={
+          variant === 'floating-panel'
+            ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating otv-route-brand-loading'
+            : 'otv-route-panel-skeleton otv-route-brand-loading'
+        }
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'panel-loading'}
+      >
+        <span className="otv-sr-only">{text}</span>
+        <OpenTvBrandLoader size="md" minimal />
+      </aside>
     );
   }
 
-  if (variant === 'workspace') {
-    return (
-      <WorkspaceShellSkeleton
-        stageMode={stageMode}
-        label={text}
-        testId={testId ?? 'route-loading'}
-      />
-    );
-  }
-
-  if (variant === 'canvas' || variant === 'storyboard') {
+  if (variant === 'workspace' || variant === 'canvas' || variant === 'storyboard' || variant === 'page') {
     return (
       <div
-        className="otv-skel-stage-wrap"
+        className="otv-route-brand-loading"
         role="status"
         aria-busy="true"
         data-testid={testId ?? 'route-loading'}
       >
         <span className="otv-sr-only">{text}</span>
-        <StageSkeleton mode={variant} />
-      </div>
-    );
-  }
-
-  if (variant === 'content') {
-    return (
-      <div
-        className="otv-skel-content"
-        role="status"
-        aria-busy="true"
-        data-testid={testId ?? 'route-loading'}
-      >
-        <span className="otv-sr-only">{text}</span>
-        <div className="otv-skel-content-head" aria-hidden="true">
-          <div className="otv-skel-content-titles">
-            <span className="otv-skeleton-line" style={{ width: 180, height: 18 }} />
-            <span className="otv-skeleton-line" style={{ width: 280, height: 11 }} />
-          </div>
-          <span className="otv-skeleton-block otv-skel-pill-md" />
-        </div>
-        <div className="otv-skel-content-grid" aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map((idx) => (
-            <div key={idx} className="otv-skel-content-card">
-              <span className="otv-skeleton-block otv-skel-content-thumb" />
-              <span className="otv-skeleton-line" style={{ width: '68%', height: 12 }} />
-              <span className="otv-skeleton-line" style={{ width: '44%' }} />
-            </div>
-          ))}
-        </div>
+        <OpenTvBrandLoader size="lg" minimal />
       </div>
     );
   }
 
   return (
     <div
-      className="otv-skel-page"
+      className="otv-route-brand-loading"
       role="status"
       aria-busy="true"
       data-testid={testId ?? 'route-loading'}
     >
       <span className="otv-sr-only">{text}</span>
-      <div className="otv-skel-page-inner" aria-hidden="true">
-        <div className="otv-skel-content-head">
-          <div className="otv-skel-content-titles">
-            <span className="otv-skeleton-line" style={{ width: 200, height: 18 }} />
-            <span className="otv-skeleton-line" style={{ width: 320, height: 11 }} />
-          </div>
-          <span className="otv-skeleton-block otv-skel-pill-md" />
-        </div>
-        <div className="otv-skel-page-card">
-          <span className="otv-skeleton-line" style={{ width: '42%', height: 14 }} />
-          <span className="otv-skeleton-line" style={{ width: '88%' }} />
-          <span className="otv-skeleton-line" style={{ width: '72%' }} />
-        </div>
-        <div className="otv-skel-page-card">
-          <span className="otv-skeleton-line" style={{ width: '36%', height: 14 }} />
-          <span className="otv-skeleton-line" style={{ width: '82%' }} />
-          <span className="otv-skeleton-line" style={{ width: '64%' }} />
-        </div>
-      </div>
+      <OpenTvBrandLoader size="lg" minimal />
     </div>
   );
 }

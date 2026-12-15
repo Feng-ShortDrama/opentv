@@ -99,9 +99,12 @@ async function fixture(t: TestContext) {
     if (state.chatGate) await state.chatGate;
     if (state.status !== 200) return json({ error: state.error }, state.status);
     if (body.stream) {
-      if (body.model !== 'one' || !body.tools?.length || body.tool_choice !== 'auto') return json({}, 400);
+      const embedded = body.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'opentv_get_canvas');
+      if (body.model !== 'one' || !body.tools?.length || (!embedded && body.tool_choice !== 'auto')) return json({}, 400);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      const send = (delta: unknown) => res.write('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n');
+      const send = (delta: unknown, finish_reason: string | null = null) => res.write('data: ' + JSON.stringify({
+        id: 'response', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }],
+      }) + '\n\n');
       res.write(': ping\r\n\r\n');
       send({ reasoning: 'hidden reasoning' });
       if (state.streamError) {
@@ -110,6 +113,10 @@ async function fixture(t: TestContext) {
         return res.end('data: ' + JSON.stringify({ error, choices: [{ delta: { content: 'ignored' } }] }));
       }
       const last = body.messages.at(-1);
+      if (embedded) {
+        send({ role: 'assistant', content: 'Hello world' }, 'stop');
+        return res.end('data: [DONE]\n\n');
+      }
       if (last.role !== 'tool') {
         send({ tool_calls: [{ index: 0, id: 'call1', function: { name: 'get_', arguments: '{' } }] });
         send({ tool_calls: [{ index: 0, function: { name: 'canvas', arguments: '}' } }] });
@@ -179,6 +186,7 @@ printf '%s' "$TEST_SUMMARY"
 
 test('native turns stream Link text and execute fragmented tool calls after sign-in', async t => {
   const { state, runtime, providers, project, signIn } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   const session = await runtime.createSession(project.id);
   const send = () => runtime.sendMessage(project.id, session.id, { content: 'Show canvas' });
   await assert.rejects(send, /AtlasCloud API key is missing/);
@@ -298,6 +306,7 @@ test('catalog metadata survives validation and caller cancellation stops discove
 
 test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
   const { signIn, runtime, project, state } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   await signIn();
   state.streamError = true;
   const events: string[] = [];
@@ -342,7 +351,7 @@ test('failed Link turns publish only safe billing data and clear it on the next 
   }));
   const snapshots: unknown[] = [];
   const reads: Promise<unknown>[] = [];
-  t.after(runtime.subscribeSession(session.id, current => {
+  t.after(runtime.subscribeSession(project.id, session.id, current => {
     snapshots.push(current.billing);
     if (current.state === 'running') reads.push(runtime.getSession(project.id, session.id));
   }));
@@ -366,12 +375,14 @@ test('failed Link turns publish only safe billing data and clear it on the next 
   const result = await restored.sendMessage(project.id, session.id, { content: 'Continue' });
   assert.equal(result.state, 'idle');
   assert.equal(result.billing, undefined);
+  assert.equal(result.messages.at(-1)?.content, 'Hello world');
 });
 
 test('edits during a turn and a late stop preserve the terminal billing error', { timeout: 10_000 }, async t => {
   const { signIn, runtime, project, providers } = await fixture(t);
   await signIn();
   const session = await runtime.createSession(project.id);
+  process.env.OPENTV_PI_AGENT = '0'; // This test blocks the legacy provider adapter.
   const release = Promise.withResolvers<void>();
   let sessionStarted = false;
   t.mock.method(providers, 'listModels', async () => {
@@ -380,7 +391,7 @@ test('edits during a turn and a late stop preserve the terminal billing error', 
   });
   const generate = t.mock.method(providers, 'generateText', async () => { throw new LinkError(402); });
   const failed = Promise.withResolvers<void>();
-  t.after(runtime.subscribeSession(session.id, current => {
+  t.after(runtime.subscribeSession(project.id, session.id, current => {
     if (current.state === 'running') sessionStarted = true;
     if (current.state === 'failed') failed.resolve();
   }));
@@ -758,7 +769,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const page = await accountPickerFixture(t, false);
-  const selected = '[data-testid="home-agent-picker"][data-value="studio-text"]';
+  const selected = '[data-testid="home-agent-picker"][data-value="byok:studio:studio-text"]';
   await page.waitForSelector(selected);
   const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
   await page.click('[data-testid="sidebar-user-btn"]');
@@ -792,11 +803,11 @@ test('signing out releases the implicit cloud default and sends with the availab
     return !!logout;
   });
   await refreshed;
-  await page.waitForSelector('[data-testid="home-agent-picker"]:enabled[data-value="studio-text"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"]:enabled[data-value="byok:studio:studio-text"]');
   await page.type('[data-testid="home-composer-input"]', 'Test');
   const turn = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
-  assert.equal(JSON.parse((await turn).postData()!).modelId, 'studio-text');
+  assert.equal(JSON.parse((await turn).postData()!).modelId, 'byok:studio:studio-text');
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
@@ -1001,7 +1012,17 @@ test('model picker keeps search visible and restores the selected model in a lon
     const row = document.querySelector(sel + ' .otv-picker-model-row[data-active="true"]')?.getBoundingClientRect();
     return list && row && row.top >= list.top && row.bottom <= list.bottom + 1;
   }, {}, results);
-  await page.click('[data-model="opendesign:before-0"]');
+  // Scrolling to another model must not trigger a second restore between
+  // hit testing the intended row and dispatching its click.
+  const first = '[data-model="opendesign:before-0"]';
+  assert.equal(await page.$eval(first, async row => {
+    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+    const { x, y, width, height } = row.getBoundingClientRect();
+    // Let the scroll handler render and any queued animation frame run.
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('[data-model]')?.getAttribute('data-model');
+  }), 'opendesign:before-0');
+  await page.click(first);
   await page.waitForSelector(trigger + '[data-value="opendesign:before-0"]');
 });
 
@@ -1161,6 +1182,7 @@ test('native graph tools preserve specialized modes and still bind a matching pr
 
 test('Super Agent omits disabled account models before limiting the tool and prompt catalogs', async t => {
   const { runtime, project, providers, state, signIn } = await fixture(t);
+  process.env.OPENTV_PI_AGENT = '0';
   const disabled = Array.from({ length: 36 }, (_, i) => ({
     model: 'disabled-voice-' + i, kind: 'audio_speech', available: false,
   }));

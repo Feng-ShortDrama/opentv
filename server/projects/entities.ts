@@ -188,7 +188,9 @@ export async function extractProjectEntities(
   let extracted: StoryEntity[] = [];
   try {
     const model = opts.model ? resolveModelAlias(opts.model) : undefined;
+    opts.signal?.throwIfAborted();
     const llmRes = await providers.generateText({
+      signal: opts.signal,
       model,
       conversationKey: opts.conversationKey,
       prompt: `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
@@ -199,10 +201,10 @@ ${sourceText}
       systemPrompt:
         '你是 OpenTV 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。',
       responseFormatJson: true,
-      signal: opts.signal,
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch (error) {
+    opts.signal?.throwIfAborted();
     if (error instanceof LinkError) throw error;
     extracted = deterministicFallbackEntities(sourceText);
   }
@@ -210,6 +212,7 @@ ${sourceText}
   opts.signal?.throwIfAborted();
   opts.onPersist?.();
   if (extracted.length === 0) {
+    opts.signal?.throwIfAborted();
     extracted = deterministicFallbackEntities(sourceText);
   }
 
@@ -270,6 +273,7 @@ ${sourceText}
     }
 
     if (newNodes.length > 0) {
+      opts.signal?.throwIfAborted();
       canvas = await store.updateCanvas(project.id, canvas.id, {
         nodes: [...canvas.nodes, ...newNodes],
       });
@@ -289,6 +293,7 @@ ${sourceText}
         (m) => m.name.toLowerCase() === ent.name.toLowerCase(),
       );
       if (!exists) {
+        opts.signal?.throwIfAborted();
         await store.createUserMaterial({
           category: 'character',
           name: ent.name,
@@ -307,6 +312,7 @@ ${sourceText}
     }
   }
 
+  opts.signal?.throwIfAborted();
   const updatedProject = await store.updateProject(project.id, {
     entities: merged,
   });

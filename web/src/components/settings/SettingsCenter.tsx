@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   Cpu,
+  CreditCard,
   Download,
   HelpCircle,
   Info,
@@ -51,6 +52,7 @@ import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
@@ -79,6 +81,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     titleEn: 'Personal',
     items: [
       { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: User },
+      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: CreditCard },
     ],
   },
   {
@@ -164,6 +167,7 @@ export function SettingsCenter() {
   const accountStatus = useAppStore((s) => s.accountStatus);
   const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
   const accountAction = useAppStore(showAccountAction);
+  const pricing = useAppStore(showPricing);
   const summary = useAppStore((s) => s.billing);
   const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
@@ -186,6 +190,7 @@ export function SettingsCenter() {
   const updateUserSettings = useAppStore((s) => s.updateUserSettings);
   const setDefaultModel = useAppStore((s) => s.setDefaultModel);
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
+  const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [navSearch, setNavSearch] = useState('');
@@ -628,6 +633,106 @@ export function SettingsCenter() {
                 </Button>
               </div>
             </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'usage') {
+      const scope = formatWorkspaceScope(accountStatus, isZh);
+      const usageHeadline = accountStatus?.signedIn
+        ? `${plan ? `OpenDesign ${plan}` : 'OpenDesign Cloud'} · ${scope.displayName}`
+        : isZh
+          ? 'OpenTV 开源社区版'
+          : 'OpenTV Open Source';
+      const usageSubdesc = accountStatus?.signedIn
+        ? accountStatus.billing
+          ? isZh
+            ? `当前计费工作区：${scope.kindLabel}「${scope.displayName}」· 云端可用余额 ${formatUsd(accountStatus.billing.balanceUsd)}（下方本地项目估算花费独立统计）。`
+            : `Active billing scope: ${scope.kindLabel} “${scope.displayName}” · Cloud balance ${formatUsd(accountStatus.billing.balanceUsd)} (tracked separately from local project estimates below).`
+          : isZh
+            ? `已连接 ${accountStatus.email ?? 'OpenDesign'}（${scope.kindLabel}），点击下方刷新同步最新云端余额。`
+            : `Connected as ${accountStatus.email ?? 'OpenDesign'} (${scope.kindLabel}). Refresh below to sync cloud balance.`
+        : isZh
+          ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
+          : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.';
+
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner otv-sc-page-inner--wide">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">
+                {isZh ? '订阅与用量' : 'Subscription & usage'}
+              </h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '查看 OpenDesign 云端工作区余额与本地项目估算花费，对比 1/10 成本模型与 Seedance 2.5 的费用。'
+                  : 'Inspect OpenDesign cloud workspace balance alongside estimated local spend and 1/10th-cost model savings.'}
+              </p>
+            </div>
+
+            {pricing && (
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label" data-testid="settings-usage-plan-label">
+                    {standalone ? usageHeadline : plan || t.app.memberCenter}
+                  </div>
+                  <div className="otv-sc-row-desc">{standalone ? usageSubdesc : `${t.app.balance} · ${summary.balance || '—'}`}</div>
+                </div>
+                <div className="otv-sc-row-actions">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => openModal('pricing', undefined, 'settings_usage_pricing')}
+                  >
+                    <span>{isZh ? '查看会员方案' : 'View plans'}</span>
+                  </Button>
+                </div>
+                {standalone && (
+                <div className="otv-sc-row-actions">
+                  <AttributedOutboundLink
+                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
+                    hookId="settings_subscription_manage"
+                    area="settings_usage"
+                    element="manage_subscription"
+                    variant="secondary"
+                    size="sm"
+                    testId="settings-subscription-plans-link"
+                    icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                  >
+                    <span>
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '升级 / 管理订阅'
+                          : 'Manage subscription'
+                        : isZh
+                          ? '官网套餐详情'
+                          : 'Official pricing'}
+                    </span>
+                  </AttributedOutboundLink>
+                  {accountStatus?.signedIn && (
+                    <AttributedOutboundLink
+                      targetKind="billing_recharge"
+                      hookId="settings_subscription_recharge"
+                      area="settings_usage"
+                      element="open_recharge"
+                      variant="secondary"
+                      size="sm"
+                      testId="settings-subscription-recharge-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                    </AttributedOutboundLink>
+                  )}
+                </div>
+                )}
+              </div>
+            </div>
+            )}
+
+            <UsageView embedded />
           </div>
         </div>
       );

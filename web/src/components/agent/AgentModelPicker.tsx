@@ -108,6 +108,7 @@ export interface AgentModelPickerProps {
   align?: 'start' | 'end';
   disabled?: boolean;
   compact?: boolean;
+  emptyLabel?: string;
   isZh?: boolean;
   testId?: string;
 }
@@ -122,12 +123,13 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   align = 'start',
   disabled = false,
   compact = false,
+  emptyLabel,
   isZh = true,
   testId,
 }) => {
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
-  const { textModels: nativeTextModels } = useAgentTextModels('opentv-native');
+  const { textModels: nativeTextModels } = useAgentTextModels('opentv-native', undefined, undefined, 'session');
   const accountStatus = useAppStore((s) => s.accountStatus);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
@@ -953,7 +955,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                     disabled={isDisabledModel}
                                     data-picker-model={item.id}
                                     data-model={item.id}
-                                    className="otv-picker-model-main"
+                                    className="otv-picker-model-main otv-picker-model-select"
                                     onClick={() => {
                                       if (!isDisabledModel) commitSelection(browsingAgent, item);
                                     }}

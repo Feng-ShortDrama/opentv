@@ -97,7 +97,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <ImageIcon size={44} strokeWidth={1.3} />
+              <ImageIcon size={50} strokeWidth={1.25} />
             </span>
             {nodeData.prompt && (
               <div className="otv-media-empty-prompt" data-has-prompt="true">

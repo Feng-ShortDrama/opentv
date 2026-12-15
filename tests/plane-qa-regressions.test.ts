@@ -964,6 +964,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     await mkdir(cfgDir, { recursive: true });
 
     const prevEnv = {
+      OPENTV_PI_AGENT: process.env.OPENTV_PI_AGENT,
       HOME: process.env.HOME,
       USERPROFILE: process.env.USERPROFILE,
       AMR_HOME: process.env.AMR_HOME,
@@ -987,6 +988,8 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       await rm(tmpRoot, { recursive: true, force: true });
     });
 
+    // This fixture models the unprefixed native batch_build_workflow protocol.
+    process.env.OPENTV_PI_AGENT = '0';
     process.env.HOME = tmpRoot;
     process.env.USERPROFILE = tmpRoot;
     process.env.AMR_HOME = amrDir;
@@ -1322,6 +1325,13 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       agentId: 'opentv-native',
       mode: 'canvas-only',
     });
+    const unsubscribe = handle.agentRuntime.subscribeSession(project.id, session.id, current => {
+      const request = current.approvals?.[0];
+      if (request?.target === 'opentv_batch_build_workflow') {
+        void handle.agentRuntime.approveAction(project.id, session.id, request.id, 'approve');
+      }
+    });
+    t.after(unsubscribe);
     await handle.agentRuntime.sendMessage(project.id, session.id, {
       content: '搭建 1 镜雨夜短剧全模态工作流（图、视频、TTS、SFX、BGM），只建图不运行',
       canvasId: canvas.id,

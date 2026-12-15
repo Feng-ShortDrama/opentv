@@ -422,6 +422,17 @@ select option {
   color: var(--otv-danger);
 }
 
+.otv-btn-gold {
+  background: var(--otv-gold-soft);
+  color: var(--otv-gold);
+  border-color: color-mix(in srgb, var(--otv-gold) 20%, transparent);
+}
+
+.otv-btn-gold:hover:not(:disabled) {
+  background: var(--otv-gold-soft-hover);
+  color: var(--otv-gold);
+}
+
 .otv-icon-btn:not([data-odui-component]) {
   display: inline-flex;
   align-items: center;
@@ -928,6 +939,37 @@ select optgroup {
   padding: var(--od-space-6) var(--od-space-8) var(--od-space-8);
 }
 
+.otv-nav-item--member {
+  justify-content: space-between;
+}
+
+.otv-nav-item--member-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-10);
+  min-width: 0;
+}
+
+.otv-nav-item--member svg {
+  color: var(--otv-member-ink);
+  flex-shrink: 0;
+}
+
+.otv-member-micro-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-member-pill-bg);
+  border: 1px solid var(--otv-member-pill-border);
+  color: var(--otv-member-ink);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
 .otv-nav-group {
   display: flex;
   flex-direction: column;
@@ -988,13 +1030,19 @@ select optgroup {
 .otv-sidebar-usage {
   grid-area: 2 / 2 / 3 / -1;
   z-index: 1;
-  pointer-events: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--otv-text-3);
   font-size: var(--od-text-xs);
   font-variant-numeric: tabular-nums;
+}
+
+.otv-sidebar-usage:hover,
+.otv-sidebar-usage:focus-visible,
+.otv-sidebar-usage[aria-current='page'] {
+  color: var(--otv-text-1);
+  text-decoration: none;
 }
 
 .otv-nav-item:hover {
@@ -1626,7 +1674,7 @@ select optgroup {
 .otv-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--od-space-14);
 }
 
 .otv-sidebar-scroll::-webkit-scrollbar {
@@ -1716,7 +1764,8 @@ select optgroup {
     );
   }
   .otv-nav-section-label,
-  .otv-sidebar-divider {
+  .otv-sidebar-divider,
+  .otv-nav-item--member {
     display: none;
   }
   .otv-sidebar-footer {
@@ -2121,8 +2170,8 @@ svg.otv-subtle {
 }
 
 .otv-page-subtitle {
-  margin: 4px 0 0;
-  font-size: 12.5px;
+  margin: var(--od-space-4) 0 0;
+  font-size: var(--od-text-sm);
   color: var(--otv-description);
   line-height: 1.45;
 }
@@ -2139,7 +2188,7 @@ svg.otv-subtle {
   font-size: 11px;
   font-weight: 500;
   opacity: 0.72;
-  margin-left: 2px;
+  margin-left: var(--od-space-2);
 }
 
 /* Media Stage & Type Badges (Projects & Assets) */
@@ -2349,6 +2398,677 @@ svg.otv-subtle {
   height: 26px;
   padding: 0 var(--od-space-8);
   font-size: var(--od-text-xs);
+}
+
+/* ==========================================================================
+   Luxury Membership Modal (Black-Card Pass + Tier Cards + Editorial Table)
+   ========================================================================== */
+.otv-modal-membership {
+  max-width: 780px;
+}
+
+.otv-member-pass {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-14);
+  padding: var(--od-space-18) var(--od-space-22);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-pass-bg);
+  border: 1px solid var(--otv-pass-border);
+  color: var(--otv-pass-text);
+  flex-shrink: 0;
+}
+
+.otv-member-pass-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--od-space-16);
+  flex-wrap: wrap;
+}
+
+.otv-member-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--otv-member-ink);
+}
+
+.otv-member-pass .otv-member-eyebrow,
+.otv-savings-pass .otv-member-eyebrow {
+  color: var(--otv-pass-gold);
+}
+
+.otv-member-pass-title {
+  margin: var(--od-space-6) 0 0;
+  font-size: var(--od-text-title);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--otv-pass-text);
+}
+
+.otv-member-pass-desc {
+  margin: var(--od-space-6) 0 0;
+  font-size: var(--od-text-sm);
+  line-height: 1.55;
+  color: var(--otv-pass-muted);
+  max-width: 540px;
+}
+
+.otv-member-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  height: 26px;
+  padding: 0 var(--od-space-10);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-member-pill-bg);
+  border: 1px solid var(--otv-member-pill-border);
+  color: var(--otv-member-ink);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.otv-member-pass .otv-member-status-pill {
+  background: var(--otv-pass-divider);
+  border-color: var(--otv-pass-border);
+  color: var(--otv-pass-text);
+}
+
+.otv-member-pass-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--otv-pass-divider);
+  padding-top: var(--od-space-14);
+}
+
+.otv-member-pass-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  padding-right: var(--od-space-16);
+}
+
+.otv-member-pass-metric + .otv-member-pass-metric {
+  padding-left: var(--od-space-16);
+  border-left: 1px solid var(--otv-pass-divider);
+}
+
+.otv-member-pass-metric-val {
+  font-size: var(--od-text-heading);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-pass-text);
+}
+
+.otv-member-pass-metric-label {
+  font-size: var(--od-text-xs);
+  color: var(--otv-pass-muted);
+}
+
+.otv-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--od-space-14);
+}
+
+.otv-plan-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--od-space-16);
+  padding: var(--od-space-18);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--otv-border);
+  min-width: 0;
+}
+
+.otv-plan-card--featured {
+  background: var(--otv-member-surface);
+  border-color: var(--otv-member-border-strong);
+}
+
+.otv-plan-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+}
+
+.otv-plan-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-10);
+}
+
+.otv-plan-name {
+  font-size: var(--od-text-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--otv-text-1);
+}
+
+.otv-plan-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  height: 22px;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.otv-plan-tag--member {
+  background: var(--otv-member-pill-bg);
+  border: 1px solid var(--otv-member-pill-border);
+  color: var(--otv-member-ink);
+}
+
+.otv-plan-desc {
+  margin: 0;
+  font-size: var(--od-text-sm);
+  line-height: 1.5;
+  color: var(--otv-text-2);
+}
+
+.otv-plan-perks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.otv-plan-perks li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--od-space-8);
+  font-size: var(--od-text-sm);
+  line-height: 1.45;
+  color: var(--otv-text-1);
+}
+
+.otv-plan-perk-icon {
+  margin-top: var(--od-space-2);
+  flex-shrink: 0;
+  color: var(--otv-text-3);
+}
+
+.otv-plan-card--featured .otv-plan-perk-icon {
+  color: var(--otv-member-ink);
+}
+
+.otv-plan-cta {
+  width: 100%;
+  height: 36px;
+  border-radius: var(--otv-radius-sm);
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+}
+
+.otv-plan-cta--secondary {
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
+}
+
+.otv-plan-cta--secondary:hover:not(:disabled) {
+  background: var(--otv-hover);
+}
+
+.otv-plan-cta--member {
+  background: var(--otv-member-cta-bg);
+  color: var(--otv-member-cta-text);
+}
+
+.otv-plan-cta--member:hover:not(:disabled) {
+  background: var(--otv-member-cta-hover);
+  color: var(--otv-member-cta-text);
+}
+
+/* Editorial Hairline Model Table (Zero Nested Boxes / Zero Rainbow Pills) */
+.otv-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--od-space-12);
+  flex-wrap: wrap;
+}
+
+.otv-section-title {
+  margin: 0;
+  font-size: var(--od-text-md);
+  font-weight: 600;
+  color: var(--otv-text-1);
+}
+
+.otv-section-meta {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-editorial-table {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--otv-border-subtle);
+}
+
+.otv-editorial-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--od-space-12);
+  padding: var(--od-space-8) var(--od-space-4);
+  border-bottom: 1px solid var(--otv-border-subtle);
+  font-size: var(--od-text-sm);
+}
+
+.otv-editorial-row--head {
+  padding: var(--od-space-8) var(--od-space-4);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-3);
+  letter-spacing: 0.02em;
+}
+
+.otv-editorial-model-name {
+  font-weight: 500;
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-editorial-model-tag {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-editorial-price {
+  font-family: var(--otv-font-mono);
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-text-1);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.otv-editorial-saving {
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-member-ink);
+  text-align: right;
+  min-width: 58px;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Credits & Cost Dashboard (Restrained Executive Ledger + Membership Pass)
+   ========================================================================== */
+.otv-usage-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-20);
+}
+
+.otv-usage-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: var(--od-space-14);
+}
+
+.otv-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--otv-border-subtle);
+  overflow: hidden;
+}
+
+.otv-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
+  min-width: 0;
+}
+
+.otv-kpi-cell + .otv-kpi-cell {
+  border-left: 1px solid var(--otv-border-subtle);
+}
+
+.otv-kpi-label {
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  color: var(--otv-text-3);
+}
+
+.otv-kpi-value {
+  font-size: var(--od-text-section);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-text-1);
+}
+
+.otv-kpi-sub {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-savings-pass {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-pass-bg);
+  border: 1px solid var(--otv-pass-border);
+  color: var(--otv-pass-text);
+  min-width: 0;
+}
+
+.otv-savings-pass-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+}
+
+.otv-savings-pass-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--od-space-10);
+  flex-wrap: wrap;
+}
+
+.otv-savings-pass-value {
+  font-size: var(--od-text-section);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-pass-text);
+}
+
+.otv-savings-pass-pct {
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-pass-gold);
+}
+
+.otv-savings-pass-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-10);
+  padding-top: var(--od-space-10);
+  border-top: 1px solid var(--otv-pass-divider);
+  font-size: var(--od-text-xs);
+  color: var(--otv-pass-muted);
+}
+
+.otv-savings-pass-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-pass-gold);
+  padding: 0;
+  white-space: nowrap;
+}
+
+.otv-savings-pass-link:hover {
+  color: var(--otv-pass-text);
+}
+
+/* Segmented Modality Distribution Bar (Zero Box-in-Box) */
+.otv-modality-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-16);
+  padding: var(--od-space-18) var(--od-space-20);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-modality-track {
+  display: flex;
+  align-items: stretch;
+  gap: var(--od-space-2);
+  width: 100%;
+  height: 7px;
+  border-radius: var(--otv-radius-pill);
+  overflow: hidden;
+  background: var(--otv-surface-2);
+}
+
+.otv-modality-seg {
+  min-width: 6px;
+  border-radius: var(--od-radius-xs);
+}
+
+.otv-modality-legend {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--od-space-14);
+}
+
+.otv-modality-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+  min-width: 0;
+}
+
+.otv-modality-item-head {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-sm);
+  color: var(--otv-text-2);
+}
+
+.otv-modality-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--otv-radius-pill);
+  flex-shrink: 0;
+}
+
+.otv-modality-item-val {
+  font-size: var(--od-text-body);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-text-1);
+  padding-left: var(--od-space-14);
+}
+
+.otv-modality-item-meta {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  padding-left: var(--od-space-14);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean Hairline Ledger Tables */
+.otv-ledger-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-12);
+  padding: var(--od-space-18) var(--od-space-20);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  border: 1px solid var(--otv-border-subtle);
+  min-width: 0;
+}
+
+.otv-ledger-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.otv-ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-14);
+  padding: var(--od-space-10) var(--od-space-8);
+  margin: 0 calc(-1 * var(--od-space-8));
+  border-radius: var(--otv-radius-sm);
+  border-bottom: 1px solid var(--otv-border-subtle);
+  transition: background 120ms ease;
+  min-width: 0;
+  text-align: left;
+  width: calc(100% + 16px);
+}
+
+.otv-ledger-row:last-child {
+  border-bottom: 0;
+}
+
+.otv-ledger-row--interactive {
+  cursor: pointer;
+}
+
+.otv-ledger-row--interactive:hover {
+  background: var(--otv-surface-2);
+}
+
+.otv-ledger-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.otv-ledger-title {
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-ledger-sub {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-ledger-bar-track {
+  width: 100%;
+  max-width: 180px;
+  height: 3px;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-surface-2);
+  overflow: hidden;
+}
+
+.otv-ledger-bar-fill {
+  height: 100%;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-viz-1);
+}
+
+.otv-ledger-right {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-12);
+  flex-shrink: 0;
+}
+
+.otv-ledger-count {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.otv-ledger-cost {
+  font-family: var(--otv-font-mono);
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--otv-text-1);
+  min-width: 68px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.otv-ledger-chevron {
+  color: var(--otv-text-3);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  flex-shrink: 0;
+}
+
+.otv-ledger-row--interactive:hover .otv-ledger-chevron {
+  opacity: 1;
+}
+
+@media (max-width: 960px) {
+  .otv-usage-top-grid,
+  .otv-plan-grid {
+    grid-template-columns: 1fr;
+  }
+  .otv-modality-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .otv-kpi-strip,
+  .otv-member-pass-metrics {
+    grid-template-columns: 1fr;
+  }
+  .otv-kpi-cell + .otv-kpi-cell,
+  .otv-member-pass-metric + .otv-member-pass-metric {
+    border-left: 0;
+    border-top: 1px solid var(--otv-border-subtle);
+    padding-left: 0;
+    padding-top: var(--od-space-12);
+  }
+  .otv-member-pass-metric + .otv-member-pass-metric {
+    border-top-color: var(--otv-pass-divider);
+  }
+  .otv-editorial-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .otv-editorial-model-tag {
+    display: none;
+  }
 }
 
 /* Route Suspense & Error States */
