@@ -124,7 +124,7 @@ export function modelUpdateModes(
 ) {
   const { mode, audioTrackKind, model } = patch;
   if (node.type === 'audio' && (mode || audioTrackKind || (model !== undefined && model !== node.data.model))) {
-    return { mode, audioTrackKind };
+    return { mode: mode?.trim() || canonicalizeAudioRequest(undefined, audioTrackKind), audioTrackKind };
   }
   return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
 }

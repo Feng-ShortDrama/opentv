@@ -485,7 +485,11 @@ test('OPEND-7130: registered native canvas tools create and replace a speech voi
 
 test('OPEND-7130: native and MCP model updates reconcile speech voices across models and providers', async t => {
   const { home, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
-  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  state.mediaModels = [
+    ...speechRows,
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' },
+    { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
+  ];
   await signIn();
   await providers.upsertProvider({
     id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
@@ -531,6 +535,14 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
     await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el1');
     const score = await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
     assert.deepEqual([score.mode, score.audioTrackKind], ['text-to-music', 'bgm']);
+    const fromMusic = await check({ audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    assert.deepEqual([fromMusic.mode, fromMusic.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    const effect = await check({ audioTrackKind: 'sfx' }, 'opendesign:elevenlabs-sound-v3', account);
+    assert.deepEqual([effect.mode, effect.audioTrackKind], ['text-to-sfx', 'sfx']);
+    const fromEffect = await check({ data: { audioTrackKind: 'voiceover' } }, eleven, account, 'el1');
+    assert.deepEqual([fromEffect.mode, fromEffect.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
     const spoken = await check({ model: byteplus, mode: 'text-to-speech', dialogueText: '你好！' }, byteplus, account, 'bp2');
     assert.deepEqual([spoken.mode, spoken.audioTrackKind], ['text-to-speech', 'voiceover']);
     await check({ model: 'opendesign:elevenlabs-music-v2' }, 'opendesign:elevenlabs-music-v2', account);
