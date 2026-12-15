@@ -1,7 +1,6 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, Sparkles, Wand2 } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { Image as ImageIcon } from 'lucide-react';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -11,7 +10,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const updateNode = useAppStore((s) => s.updateNode);
+  const models = useAppStore((s) => s.models);
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
@@ -20,60 +19,56 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
     : '';
 
+  const modelLabel = nodeData.model
+    ? models.find((m) => m.id === nodeData.model)?.displayName ?? nodeData.model.split('/').pop() ?? nodeData.model
+    : '';
+
+  const focusPrompt = () => {
+    selectNode(id);
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: id } }));
+    }, 30);
+  };
+
   return (
     <NodeFrame id={id} nodeType="image" data={nodeData} selected={selected}>
       {imgUrl ? (
-        <div className="otv-node-media">
+        <div
+          className="otv-node-media"
+          title={isZh ? '双击查看大图' : 'Double-click to preview'}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            window.dispatchEvent(
+              new CustomEvent('opentv:preview-media', {
+                detail: { kind: 'image', url: imgUrl, title: nodeData.label },
+              }),
+            );
+          }}
+        >
           <img src={imgUrl} alt={nodeData.label} />
         </div>
       ) : (
-        <div className="otv-node-placeholder">
-          <ImageIcon size={22} className="otv-subtle" />
+        <div
+          className="otv-node-placeholder"
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            focusPrompt();
+          }}
+        >
+          <ImageIcon size={20} className="otv-subtle" />
           <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
             {nodeData.prompt
               ? nodeData.prompt.slice(0, 90) + (nodeData.prompt.length > 90 ? '...' : '')
               : isZh
-                ? '选中后在下方输入提示词生成图片'
-                : 'Select node and enter prompt below'}
-          </div>
-          <div className="otv-node-quick-btns nodrag">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="rounded-full"
-              icon={<Sparkles size={11} aria-hidden="true" />}
-              onClick={() => {
-                updateNode(id, { mode: 'image-to-image' });
-                selectNode(id);
-              }}
-            >
-              <span>{isZh ? '图生图' : 'Img2Img'}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="rounded-full"
-              icon={<Wand2 size={11} aria-hidden="true" />}
-              onClick={() => {
-                updateNode(id, {
-                  mode: 'image-to-image',
-                  model: 'google/nano-banana-3/edit',
-                  resolution: '2k',
-                });
-                selectNode(id);
-              }}
-            >
-              <span>{isZh ? '图片高清' : 'HD Upscale'}</span>
-            </Button>
+                ? '双击输入提示词生成图片'
+                : 'Double-click to write prompt'}
           </div>
         </div>
       )}
 
-      {nodeData.model && (
+      {modelLabel && (
         <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {nodeData.model}
+          {modelLabel}
         </div>
       )}
     </NodeFrame>

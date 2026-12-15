@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -21,6 +21,7 @@ import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
 import type { CanvasInputMode } from '@/utils/canvasInput';
+import { useDismissable } from '@/utils/useDismissable';
 
 interface CanvasBottomBarProps {
   zoomPercent: number;
@@ -51,6 +52,15 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [inputMenuOpen, setInputMenuOpen] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  const closeMenus = useCallback(() => {
+    setViewMenuOpen(false);
+    setZoomMenuOpen(false);
+    setInputMenuOpen(false);
+  }, []);
+
+  useDismissable(viewMenuOpen || zoomMenuOpen || inputMenuOpen, closeMenus, barRef);
 
   const handleSwitchViewMode = (mode: ViewMode) => {
     setViewMenuOpen(false);
@@ -79,11 +89,12 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     );
 
   return (
-    <div className="otv-canvas-bottom-bar nowheel">
+    <div ref={barRef} className="otv-canvas-bottom-bar nowheel">
       <IconButton
         type="button"
-        variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
-        size="md"
+        variant="ghost"
+        size="sm"
+        className={cn(canvasToolMode === 'select' && 'otv-tool-active')}
         title={isZh ? '选择模式 (V)' : 'Select Mode (V)'}
         aria-label={isZh ? '选择模式' : 'Select Mode'}
         icon={<MousePointer2 size={14} aria-hidden="true" />}
@@ -91,8 +102,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       />
       <IconButton
         type="button"
-        variant={canvasToolMode === 'pan' ? 'primary' : 'ghost'}
-        size="md"
+        variant="ghost"
+        size="sm"
+        className={cn(canvasToolMode === 'pan' && 'otv-tool-active')}
         title={isZh ? '抓手平移 (H / Space)' : 'Pan Mode (H / Space)'}
         aria-label={isZh ? '抓手平移' : 'Pan Mode'}
         icon={<Hand size={14} aria-hidden="true" />}
@@ -104,7 +116,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           title={
             isZh
               ? '画布交互模式（触控板 / 鼠标）'
@@ -121,7 +133,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         />
 
         {inputMenuOpen && (
-          <div className="otv-popover otv-dock-popover" style={{ minWidth: 190 }}>
+          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 190 }}>
             <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }}>
               {isZh ? 'Mac / Win 操作方式' : 'Mac / Win Input Mode'}
             </div>
@@ -148,14 +160,14 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         )}
       </div>
 
-      <div style={{ width: 1, height: 16, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
+      <div style={{ width: 1, height: 14, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
 
       {/* View Switcher Popover (节点画布 <-> 故事板) */}
       <div className="otv-popover-anchor">
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => {
             setViewMenuOpen((v) => !v);
             setZoomMenuOpen(false);
@@ -163,16 +175,16 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           }}
         >
           {viewMode === 'storyboard' ? (
-            <Clapperboard size={14} aria-hidden="true" />
+            <Clapperboard size={13} aria-hidden="true" />
           ) : (
-            <Workflow size={14} aria-hidden="true" />
+            <Workflow size={13} aria-hidden="true" />
           )}
           <span>{viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}</span>
-          <ChevronDown size={12} aria-hidden="true" />
+          <ChevronDown size={11} aria-hidden="true" />
         </Button>
 
         {viewMenuOpen && (
-          <div className="otv-popover otv-dock-popover" style={{ minWidth: 180 }}>
+          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 180 }}>
             <Button
               type="button"
               variant="plain"
@@ -204,7 +216,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         title={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         aria-label={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         icon={<LayoutGrid size={14} aria-hidden="true" />}
@@ -214,7 +226,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         title={isZh ? '适应画布视图' : 'Fit View'}
         aria-label={isZh ? '适应画布视图' : 'Fit View'}
         icon={<Maximize2 size={14} aria-hidden="true" />}
@@ -226,7 +238,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => {
             setZoomMenuOpen((v) => !v);
             setViewMenuOpen(false);
@@ -238,7 +250,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         </Button>
 
         {zoomMenuOpen && (
-          <div className="otv-popover otv-dock-popover" style={{ minWidth: 180 }}>
+          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 180 }}>
             <div style={{ padding: '4px 6px 8px', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
                 <span className="otv-subtle">{isZh ? '缩放比例' : 'Zoom'}</span>
@@ -250,8 +262,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 min={25}
                 max={200}
                 step={5}
-                onPreview={(val) => onSetZoom(val / 100, true)}
-                onCommit={(val) => onSetZoom(val / 100, true)}
+                onPreview={(val: number) => onSetZoom(val / 100, true)}
+                onCommit={(val: number) => onSetZoom(val / 100, true)}
               />
             </div>
             <div className="otv-divider" style={{ margin: '2px 0 4px' }} />
@@ -286,16 +298,17 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 
       {nodeCount > 0 && (
         <>
-          <div style={{ width: 1, height: 16, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
+          <div style={{ width: 1, height: 14, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
           <Button
             type="button"
-            variant="primary"
-            size="md"
-            icon={<Play size={13} aria-hidden="true" />}
+            variant="secondary"
+            size="sm"
+            className="otv-bottom-run-btn"
+            icon={<Play size={12} aria-hidden="true" />}
             onClick={() => void runWorkflow()}
             title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
           >
-            <span>{isZh ? '运行工作流' : 'Run DAG'}</span>
+            <span>{isZh ? '运行' : 'Run'}</span>
           </Button>
         </>
       )}

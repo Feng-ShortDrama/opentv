@@ -16,14 +16,32 @@ import {
   type NodeTypes,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Film, FolderOpen, Image as ImageIcon, Music, Play } from 'lucide-react';
+import {
+  AudioLines,
+  Clapperboard,
+  Copy,
+  FolderPlus,
+  GitBranch,
+  Image as ImageIcon,
+  LayoutGrid,
+  Maximize2,
+  MousePointer2,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { cn } from 'open-design-ui/cn';
 import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import {
   createWheelClassifier,
   detectClientPlatform,
+  getModKeyLabel,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
 import { CanvasBottomBar } from './CanvasBottomBar';
@@ -48,6 +66,55 @@ const NODE_TYPES: NodeTypes = {
   audio: AudioNode,
 };
 
+function getOrderedSpawnMenu(sourceType?: NodeType) {
+  let order: NodeType[];
+  if (sourceType === 'text' || sourceType === 'script') {
+    order = ['image', 'video', 'director', 'audio', 'script', 'text', 'editor'];
+  } else if (sourceType === 'image') {
+    order = ['video', 'image', 'editor', 'audio', 'text', 'script', 'director'];
+  } else if (sourceType === 'video') {
+    order = ['editor', 'audio', 'video', 'image', 'text', 'script', 'director'];
+  } else if (sourceType === 'director') {
+    order = ['script', 'image', 'video', 'audio', 'editor', 'text', 'director'];
+  } else {
+    order = ['image', 'video', 'audio', 'text', 'script', 'director', 'editor'];
+  }
+  const byType = new Map(LIBTV_NODE_MENU.map((item) => [item.type, item]));
+  return order.map((t) => byType.get(t)!).filter(Boolean);
+}
+
+function extractClientCoords(ev: MouseEvent | TouchEvent): { x: number; y: number } | null {
+  if ('changedTouches' in ev && ev.changedTouches.length > 0) {
+    return { x: ev.changedTouches[0].clientX, y: ev.changedTouches[0].clientY };
+  }
+  if ('clientX' in ev) {
+    return { x: ev.clientX, y: ev.clientY };
+  }
+  return null;
+}
+
+type ContextMenuState =
+  | null
+  | {
+      kind: 'pane';
+      screenX: number;
+      screenY: number;
+      clientX: number;
+      clientY: number;
+    }
+  | {
+      kind: 'node';
+      screenX: number;
+      screenY: number;
+      nodeId: string;
+    };
+
+type LightboxMedia = {
+  kind: 'image' | 'video';
+  url: string;
+  title: string;
+} | null;
+
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const canvas = useAppStore((s) => s.getActiveCanvas());
@@ -59,6 +126,10 @@ const CanvasInner: React.FC = () => {
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const addNode = useAppStore((s) => s.addNode);
+  const runNode = useAppStore((s) => s.runNode);
+  const duplicateNode = useAppStore((s) => s.duplicateNode);
+  const branchNode = useAppStore((s) => s.branchNode);
+  const deleteNode = useAppStore((s) => s.deleteNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
   const selectNode = useAppStore((s) => s.selectNode);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
@@ -69,9 +140,13 @@ const CanvasInner: React.FC = () => {
   const reactFlow = useReactFlow();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
-  const lastPaneClickRef = useRef<number>(0);
+  const spawnMenuRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const lastPaneClickRef = useRef<{ at: number; x: number; y: number } | null>(null);
+  const lastSpawnAtRef = useRef<number>(0);
   const measuredRef = useRef<Record<string, { width?: number; height?: number }>>({});
   const clientPlatform = useMemo(() => detectClientPlatform(), []);
+  const modLabel = useMemo(() => getModKeyLabel(clientPlatform), [clientPlatform]);
   const classifyWheel = useMemo(() => createWheelClassifier(), []);
 
   const [spacePanning, setSpacePanning] = useState(false);
@@ -80,7 +155,12 @@ const CanvasInner: React.FC = () => {
     screenY: number;
     flowX: number;
     flowY: number;
+    connectFromId?: string;
+    sourceNodeType?: NodeType;
   } | null>(null);
+  const [spawnActiveIdx, setSpawnActiveIdx] = useState(0);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<LightboxMedia>(null);
 
   const isZh = locale === 'zh-CN';
 
@@ -273,6 +353,81 @@ const CanvasInner: React.FC = () => {
     window.setTimeout(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
   }, [canvasNodes, canvasEdges, setNodes, reactFlow]);
 
+  const addNodeAtViewportCenter = useCallback(
+    (nodeType: NodeType) => {
+      if (!stageRef.current) {
+        const created = addNode(nodeType);
+        if (created) {
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: created.id } }));
+          }, 40);
+        }
+        return;
+      }
+      const rect = stageRef.current.getBoundingClientRect();
+      const center = reactFlow.screenToFlowPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+      const created = addNode(nodeType, {
+        position: { x: Math.round(center.x - 140), y: Math.round(center.y - 80) },
+      });
+      if (created) {
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: created.id } }));
+        }, 40);
+      }
+    },
+    [addNode, reactFlow],
+  );
+
+  const openSpawnPickerAt = useCallback(
+    (clientX: number, clientY: number, opts?: { connectFromId?: string; sourceNodeType?: NodeType }) => {
+      if (!stageRef.current) return;
+      const now = Date.now();
+      if (!opts?.connectFromId && now - lastSpawnAtRef.current < 160) return;
+      lastSpawnAtRef.current = now;
+      const rect = stageRef.current.getBoundingClientRect();
+      const flowPos = reactFlow.screenToFlowPosition({ x: clientX, y: clientY });
+      setContextMenu(null);
+      setSpawnActiveIdx(0);
+      setSpawnPicker({
+        screenX: Math.min(Math.max(16, clientX - rect.left), Math.max(16, rect.width - 236)),
+        screenY: Math.min(Math.max(16, clientY - rect.top), Math.max(16, rect.height - 300)),
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+        connectFromId: opts?.connectFromId,
+        sourceNodeType: opts?.sourceNodeType,
+      });
+    },
+    [reactFlow],
+  );
+
+  const orderedSpawnMenu = useMemo(
+    () => getOrderedSpawnMenu(spawnPicker?.sourceNodeType),
+    [spawnPicker?.sourceNodeType],
+  );
+
+  const spawnNodeFromPicker = useCallback(
+    (nodeType: NodeType) => {
+      if (!spawnPicker) return;
+      const created = addNode(nodeType, {
+        position: {
+          x: spawnPicker.connectFromId ? spawnPicker.flowX : spawnPicker.flowX - 140,
+          y: spawnPicker.flowY - 80,
+        },
+        connectFromId: spawnPicker.connectFromId,
+      });
+      setSpawnPicker(null);
+      if (created) {
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: created.id } }));
+        }, 40);
+      }
+    },
+    [addNode, spawnPicker],
+  );
+
   useEffect(() => {
     const onFocusNode = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeId?: string }>).detail;
@@ -287,24 +442,95 @@ const CanvasInner: React.FC = () => {
 
     const onAddCenter = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeType?: NodeType }>).detail;
-      if (!detail?.nodeType || !stageRef.current) return;
-      const rect = stageRef.current.getBoundingClientRect();
-      const center = reactFlow.screenToFlowPosition({
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
+      if (!detail?.nodeType) return;
+      addNodeAtViewportCenter(detail.nodeType);
+    };
+
+    const onOpenSpawnFromNode = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        nodeId?: string;
+        nodeType?: NodeType;
+        clientX?: number;
+        clientY?: number;
+      }>).detail;
+      if (!detail?.nodeId || typeof detail.clientX !== 'number' || typeof detail.clientY !== 'number') return;
+      openSpawnPickerAt(detail.clientX + 18, detail.clientY - 24, {
+        connectFromId: detail.nodeId,
+        sourceNodeType: detail.nodeType,
       });
-      addNode(detail.nodeType, {
-        position: { x: Math.round(center.x - 140), y: Math.round(center.y - 90) },
+    };
+
+    const onPreviewMedia = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ kind?: 'image' | 'video'; url?: string; title?: string }>).detail;
+      if (!detail?.url || !detail.kind) return;
+      setLightboxMedia({
+        kind: detail.kind,
+        url: detail.url,
+        title: detail.title ?? '',
       });
     };
 
     const onAutoLayoutEv = () => handleAutoLayout();
 
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (lightboxMedia) {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          setLightboxMedia(null);
+        }
+        return;
+      }
+
+      if (spawnPicker) {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          setSpawnPicker(null);
+          return;
+        }
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          setSpawnActiveIdx((idx) => (idx + 1) % orderedSpawnMenu.length);
+          return;
+        }
+        if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          setSpawnActiveIdx((idx) => (idx - 1 + orderedSpawnMenu.length) % orderedSpawnMenu.length);
+          return;
+        }
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const chosen = orderedSpawnMenu[spawnActiveIdx];
+          if (chosen) spawnNodeFromPicker(chosen.type);
+          return;
+        }
+        const digit = Number(ev.key);
+        if (Number.isInteger(digit) && digit >= 1 && digit <= orderedSpawnMenu.length) {
+          ev.preventDefault();
+          spawnNodeFromPicker(orderedSpawnMenu[digit - 1].type);
+          return;
+        }
+      }
+
+      if (contextMenu && ev.key === 'Escape') {
+        ev.preventDefault();
+        setContextMenu(null);
+        return;
+      }
+
       const target = ev.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
+
+      if (ev.key === 'Escape') {
+        if (document.querySelector('.otv-param-dock .otv-dock-popover')) return;
+        if (selectedNodeId) {
+          ev.preventDefault();
+          selectNode(null);
+        }
+        return;
+      }
+
       if (ev.code === 'Space' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         ev.preventDefault();
         setSpacePanning(true);
@@ -312,6 +538,11 @@ const CanvasInner: React.FC = () => {
       }
       const isMod = ev.metaKey || ev.ctrlKey;
       if (isMod) {
+        if (ev.key.toLowerCase() === 'd' && selectedNodeId) {
+          ev.preventDefault();
+          duplicateNode(selectedNodeId);
+          return;
+        }
         if (ev.key === '0') {
           ev.preventDefault();
           void reactFlow.fitView({ padding: 0.18, duration: 220 });
@@ -350,21 +581,52 @@ const CanvasInner: React.FC = () => {
       setSpacePanning(false);
     };
 
+    const onOutsideMouseDown = (ev: MouseEvent) => {
+      const targetNode = ev.target as globalThis.Node | null;
+      if (spawnPicker && spawnMenuRef.current && targetNode && !spawnMenuRef.current.contains(targetNode)) {
+        setSpawnPicker(null);
+      }
+      if (contextMenu && contextMenuRef.current && targetNode && !contextMenuRef.current.contains(targetNode)) {
+        setContextMenu(null);
+      }
+    };
+
     window.addEventListener('opentv:focus-node', onFocusNode);
     window.addEventListener('opentv:add-node-center', onAddCenter);
+    window.addEventListener('opentv:open-spawn-from-node', onOpenSpawnFromNode);
+    window.addEventListener('opentv:preview-media', onPreviewMedia);
     window.addEventListener('opentv:auto-layout', onAutoLayoutEv);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('mousedown', onOutsideMouseDown);
     return () => {
       window.removeEventListener('opentv:focus-node', onFocusNode);
       window.removeEventListener('opentv:add-node-center', onAddCenter);
+      window.removeEventListener('opentv:open-spawn-from-node', onOpenSpawnFromNode);
+      window.removeEventListener('opentv:preview-media', onPreviewMedia);
       window.removeEventListener('opentv:auto-layout', onAutoLayoutEv);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('mousedown', onOutsideMouseDown);
     };
-  }, [canvasNodes, reactFlow, addNode, handleAutoLayout]);
+  }, [
+    canvasNodes,
+    reactFlow,
+    addNodeAtViewportCenter,
+    openSpawnPickerAt,
+    handleAutoLayout,
+    lightboxMedia,
+    spawnPicker,
+    orderedSpawnMenu,
+    spawnActiveIdx,
+    spawnNodeFromPicker,
+    contextMenu,
+    selectedNodeId,
+    selectNode,
+    duplicateNode,
+  ]);
 
   // Unified non-passive Mac/Windows wheel, trackpad two-finger pan & pinch zoom engine
   useEffect(() => {
@@ -453,34 +715,32 @@ const CanvasInner: React.FC = () => {
     };
   }, [reactFlow, canvasInputMode, clientPlatform, classifyWheel]);
 
-  const openSpawnPickerAt = (clientX: number, clientY: number) => {
-    if (!stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
-    const flowPos = reactFlow.screenToFlowPosition({ x: clientX, y: clientY });
-    setSpawnPicker({
-      screenX: Math.min(Math.max(16, clientX - rect.left), Math.max(16, rect.width - 240)),
-      screenY: Math.min(Math.max(16, clientY - rect.top), Math.max(16, rect.height - 320)),
-      flowX: Math.round(flowPos.x),
-      flowY: Math.round(flowPos.y),
-    });
-  };
-
   const selectedNode = useMemo(
     () => canvasNodes.find((n) => n.id === selectedNodeId),
     [canvasNodes, selectedNodeId],
   );
 
-  // Position NodeParamDock neatly below the selected node when within stage, clamped cleanly
+  // Anchor NodeParamDock below selected node (flipping above when near bottom edge)
   const dockAnchorStyle = useMemo((): React.CSSProperties | undefined => {
     if (!selectedNode || !stageRef.current) return undefined;
     const rect = stageRef.current.getBoundingClientRect();
     if (rect.width < 400 || rect.height < 300) return undefined;
-    const nodeScreenX = selectedNode.position.x * viewport.zoom + viewport.x + 140 * viewport.zoom;
-    const nodeScreenY = selectedNode.position.y * viewport.zoom + viewport.y + 240 * viewport.zoom;
-    const dockHalfW = Math.min(340, (rect.width - 36) / 2);
+    const dims = measuredRef.current[selectedNode.id];
+    const nodeW = dims?.width ?? 280;
+    const nodeH = dims?.height ?? 210;
+    const nodeScreenX = selectedNode.position.x * viewport.zoom + viewport.x + (nodeW * viewport.zoom) / 2;
+    const nodeTopScreenY = selectedNode.position.y * viewport.zoom + viewport.y;
+    const nodeBottomScreenY = nodeTopScreenY + nodeH * viewport.zoom;
+    const dockHalfW = Math.min(320, (rect.width - 36) / 2);
     const clampedLeft = Math.min(Math.max(nodeScreenX, dockHalfW + 18), rect.width - dockHalfW - 18);
-    const maxTop = Math.max(24, rect.height - 285);
-    const clampedTop = Math.min(Math.max(nodeScreenY + 14, 24), maxTop);
+    const estimatedDockH = 164;
+    const spaceBelow = rect.height - 66 - (nodeBottomScreenY + 12);
+    const preferredTop =
+      spaceBelow >= estimatedDockH || nodeTopScreenY < estimatedDockH + 28
+        ? nodeBottomScreenY + 12
+        : nodeTopScreenY - estimatedDockH - 12;
+    const maxTop = Math.max(20, rect.height - estimatedDockH - 64);
+    const clampedTop = Math.min(Math.max(preferredTop, 20), maxTop);
     return {
       left: `${Math.round(clampedLeft)}px`,
       top: `${Math.round(clampedTop)}px`,
@@ -495,7 +755,16 @@ const CanvasInner: React.FC = () => {
       className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
       onDoubleClick={(e) => {
         const el = e.target as HTMLElement;
-        if (el.closest('.react-flow__node') || el.closest('.otv-param-dock-wrap') || el.closest('.otv-canvas-bottom-bar')) {
+        if (
+          el.closest('.react-flow__node') ||
+          el.closest('.react-flow__edge') ||
+          el.closest('.otv-param-dock-wrap') ||
+          el.closest('.otv-canvas-bottom-bar') ||
+          el.closest('.otv-empty-card') ||
+          el.closest('.otv-glass-menu') ||
+          el.closest('.otv-media-lightbox-backdrop') ||
+          el.closest('.otv-popover')
+        ) {
           return;
         }
         openSpawnPickerAt(e.clientX, e.clientY);
@@ -508,17 +777,80 @@ const CanvasInner: React.FC = () => {
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={handleConnect}
+        onConnectEnd={(event, connectionState) => {
+          if (
+            connectionState.isValid ||
+            !connectionState.fromNode ||
+            connectionState.fromHandle?.type !== 'source'
+          ) {
+            return;
+          }
+          const coords = extractClientCoords(event);
+          if (!coords) return;
+          const targetEl = event.target as HTMLElement | null;
+          const flowEnd = reactFlow.screenToFlowPosition({ x: coords.x, y: coords.y });
+          const dist = Math.hypot(
+            flowEnd.x - connectionState.from.x,
+            flowEnd.y - connectionState.from.y,
+          );
+          if (!targetEl?.closest('.react-flow__pane') && dist < 18) return;
+          if (dist < 18) return;
+          openSpawnPickerAt(coords.x, coords.y, {
+            connectFromId: connectionState.fromNode.id,
+            sourceNodeType: connectionState.fromNode.type as NodeType,
+          });
+        }}
+        onEdgeDoubleClick={(_e, edge) => {
+          setEdges(
+            canvasEdges.filter((item) => item.id !== edge.id),
+            true,
+          );
+        }}
         onPaneClick={(e) => {
-          setSpawnPicker(null);
+          setContextMenu(null);
           selectNode(null);
           const now = Date.now();
-          if (now - lastPaneClickRef.current < 320) {
+          const prev = lastPaneClickRef.current;
+          const isSecondClick =
+            e.detail >= 2 ||
+            (prev !== null &&
+              now - prev.at < 360 &&
+              Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 14);
+          if (isSecondClick) {
+            lastPaneClickRef.current = null;
             openSpawnPickerAt(e.clientX, e.clientY);
-            lastPaneClickRef.current = 0;
           } else {
-            lastPaneClickRef.current = now;
+            lastPaneClickRef.current = { at: now, x: e.clientX, y: e.clientY };
+            setSpawnPicker(null);
           }
         }}
+        onPaneContextMenu={(e) => {
+          e.preventDefault();
+          if (!stageRef.current) return;
+          const rect = stageRef.current.getBoundingClientRect();
+          setSpawnPicker(null);
+          setContextMenu({
+            kind: 'pane',
+            screenX: Math.min(Math.max(16, e.clientX - rect.left), Math.max(16, rect.width - 210)),
+            screenY: Math.min(Math.max(16, e.clientY - rect.top), Math.max(16, rect.height - 190)),
+            clientX: e.clientX,
+            clientY: e.clientY,
+          });
+        }}
+        onNodeContextMenu={(e, node) => {
+          e.preventDefault();
+          if (!stageRef.current) return;
+          const rect = stageRef.current.getBoundingClientRect();
+          selectNode(node.id);
+          setSpawnPicker(null);
+          setContextMenu({
+            kind: 'node',
+            screenX: Math.min(Math.max(16, e.clientX - rect.left), Math.max(16, rect.width - 210)),
+            screenY: Math.min(Math.max(16, e.clientY - rect.top), Math.max(16, rect.height - 210)),
+            nodeId: node.id,
+          });
+        }}
+        deleteKeyCode={['Backspace', 'Delete']}
         panOnDrag={canvasToolMode === 'pan' || spacePanning ? true : [1]}
         selectionOnDrag={canvasToolMode === 'select' && !spacePanning}
         zoomOnScroll={false}
@@ -529,130 +861,321 @@ const CanvasInner: React.FC = () => {
         maxZoom={3}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="var(--otv-dot-color)" />
+        <Background
+          variant={BackgroundVariant.Dots}
+          gap={22}
+          size={1.35}
+          color="var(--otv-canvas-dot)"
+          bgColor="var(--otv-canvas-bg)"
+        />
       </ReactFlow>
 
-      {/* Empty Canvas Onboarding */}
+      {/* Empty Canvas Glass Onboarding */}
       {canvasNodes.length === 0 && (
         <div className="otv-empty-canvas-overlay">
           <div className="otv-empty-canvas-box">
-            <div className="otv-empty-hint-pill">
-              <Play size={12} />
-              <span>{isZh ? '双击画布 ▷ 创建节点' : 'Double-click canvas ▷ Create node'}</span>
+            <div className="otv-empty-hint">
+              <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
+              <MousePointer2 size={14} strokeWidth={1.7} aria-hidden="true" />
+              <span>{isZh ? '创建节点' : 'Create node'}</span>
             </div>
 
             <div className="otv-empty-cards-4">
-              <Button type="button" variant="plain" className="otv-empty-card" onClick={() => openModal('link-folder')}>
-                <span className="otv-menu-node-icon">
-                  <FolderOpen size={17} aria-hidden="true" />
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-empty-card"
+                onClick={() => openModal('link-folder')}
+              >
+                <span className="otv-empty-card-icon">
+                  <FolderPlus size={22} strokeWidth={1.5} aria-hidden="true" />
                 </span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    {isZh ? '连接本地文件夹' : 'Link Local Folder'}
-                  </span>
-                  <span className="otv-subtle" style={{ fontSize: 11.5 }}>
-                    {isZh ? '同步本地素材与脚本' : 'Sync local media & scripts'}
-                  </span>
-                </div>
+                <span className="otv-empty-card-label">
+                  {isZh ? '连接本地文件夹' : 'Link Local Folder'}
+                </span>
               </Button>
 
               <Button
                 type="button"
                 variant="plain"
                 className="otv-empty-card"
-                onClick={() => addNode('image', { position: { x: 240, y: 140 } })}
+                onClick={() => addNodeAtViewportCenter('image')}
               >
-                <span className="otv-menu-node-icon">
-                  <ImageIcon size={17} aria-hidden="true" />
+                <span className="otv-empty-card-icon">
+                  <ImageIcon size={22} strokeWidth={1.5} aria-hidden="true" />
                 </span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{isZh ? '生成图片' : 'Generate Image'}</span>
-                  <span className="otv-subtle" style={{ fontSize: 11.5 }}>
-                    Nano Banana 3 · GPT Image
-                  </span>
-                </div>
+                <span className="otv-empty-card-label">
+                  {isZh ? '生成图片' : 'Generate Image'}
+                </span>
               </Button>
 
               <Button
                 type="button"
                 variant="plain"
                 className="otv-empty-card"
-                onClick={() => addNode('video', { position: { x: 240, y: 140 } })}
+                onClick={() => addNodeAtViewportCenter('video')}
               >
-                <span className="otv-menu-node-icon">
-                  <Film size={17} aria-hidden="true" />
+                <span className="otv-empty-card-icon">
+                  <Clapperboard size={22} strokeWidth={1.5} aria-hidden="true" />
                 </span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{isZh ? '生成视频' : 'Generate Video'}</span>
-                  <span className="otv-subtle" style={{ fontSize: 11.5 }}>
-                    MiniMax H3 $0.015/s · HappyWan
-                  </span>
-                </div>
+                <span className="otv-empty-card-label">
+                  {isZh ? '生成视频' : 'Generate Video'}
+                </span>
               </Button>
 
               <Button
                 type="button"
                 variant="plain"
                 className="otv-empty-card"
-                onClick={() => addNode('audio', { position: { x: 240, y: 140 } })}
+                onClick={() => addNodeAtViewportCenter('audio')}
               >
-                <span className="otv-menu-node-icon">
-                  <Music size={17} aria-hidden="true" />
+                <span className="otv-empty-card-icon">
+                  <AudioLines size={22} strokeWidth={1.5} aria-hidden="true" />
                 </span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{isZh ? '生成音频' : 'Generate Audio'}</span>
-                  <span className="otv-subtle" style={{ fontSize: 11.5 }}>
-                    TTS · SFX · BGM
-                  </span>
-                </div>
+                <span className="otv-empty-card-label">
+                  {isZh ? '生成音频' : 'Generate Audio'}
+                </span>
               </Button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Double-Click Quick Node Picker */}
+      {/* Double-Click / Drag-End Glass Quick Node Picker */}
       {spawnPicker && (
         <div
-          className="otv-popover nowheel"
+          ref={spawnMenuRef}
+          className="otv-glass-menu nowheel"
           style={{
             position: 'absolute',
             left: spawnPicker.screenX,
             top: spawnPicker.screenY,
             width: 220,
-            zIndex: 50,
+            zIndex: 55,
           }}
         >
-          <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }}>
-            {isZh ? '在此位置创建节点' : 'Add Node Here'}
+          <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 8px 6px' }}>
+            {spawnPicker.connectFromId
+              ? isZh
+                ? '连接并创建节点'
+                : 'Connect & Add Node'
+              : isZh
+                ? '在此位置创建节点'
+                : 'Add Node Here'}
           </div>
-          {LIBTV_NODE_MENU.map((item) => (
+          {orderedSpawnMenu.map((item, idx) => (
             <Button
               key={item.type}
               type="button"
               variant="plain"
-              className="otv-mention-item"
-              onClick={() => {
-                addNode(item.type, { position: { x: spawnPicker.flowX, y: spawnPicker.flowY } });
-                setSpawnPicker(null);
-              }}
+              className={cn('otv-spawn-item', idx === spawnActiveIdx && 'active')}
+              onMouseEnter={() => setSpawnActiveIdx(idx)}
+              onClick={() => spawnNodeFromPicker(item.type)}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 {item.icon}
                 <span>{isZh ? item.labelZh : item.labelEn}</span>
               </span>
-              {item.isNew && (
-                <span className="otv-badge otv-badge-accent" style={{ height: 18, fontSize: 10 }}>
-                  NEW
-                </span>
-              )}
+              <span className="otv-spawn-kbd">{idx + 1}</span>
             </Button>
           ))}
         </div>
       )}
 
+      {/* Right-Click Glass Context Menu */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="otv-glass-menu nowheel"
+          style={{
+            position: 'absolute',
+            left: contextMenu.screenX,
+            top: contextMenu.screenY,
+            width: 196,
+            zIndex: 56,
+          }}
+        >
+          {contextMenu.kind === 'pane' ? (
+            <>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  const { clientX, clientY } = contextMenu;
+                  setContextMenu(null);
+                  openSpawnPickerAt(clientX, clientY);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Plus size={13} aria-hidden="true" />
+                  <span>{isZh ? '在此添加节点…' : 'Add Node Here…'}</span>
+                </span>
+              </Button>
+              <div className="otv-menu-sep" />
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  handleAutoLayout();
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <LayoutGrid size={13} aria-hidden="true" />
+                  <span>{isZh ? '自动整理布局' : 'Auto-Layout'}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  void reactFlow.fitView({ padding: 0.2, duration: 250 });
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Maximize2 size={13} aria-hidden="true" />
+                  <span>{isZh ? '适应画面' : 'Fit View'}</span>
+                </span>
+                <span className="otv-spawn-kbd">{modLabel}0</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  void reactFlow.zoomTo(1, { duration: 200 });
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ width: 13, textAlign: 'center', fontSize: 10 }}>1:1</span>
+                  <span>{isZh ? '重置为 100%' : 'Reset 100%'}</span>
+                </span>
+                <span className="otv-spawn-kbd">{modLabel}1</span>
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  void runNode(id);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Play size={13} aria-hidden="true" />
+                  <span>{isZh ? '运行节点' : 'Run Node'}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  branchNode(id);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <GitBranch size={13} aria-hidden="true" />
+                  <span>{isZh ? 'A/B 分支对比' : 'Branch A/B'}</span>
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  duplicateNode(id);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{isZh ? '复制节点' : 'Duplicate'}</span>
+                </span>
+                <span className="otv-spawn-kbd">{modLabel}D</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  window.dispatchEvent(new CustomEvent('opentv:rename-node', { detail: { nodeId: id } }));
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Pencil size={13} aria-hidden="true" />
+                  <span>{isZh ? '重命名' : 'Rename'}</span>
+                </span>
+              </Button>
+              <div className="otv-menu-sep" />
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-spawn-item"
+                style={{ color: 'var(--otv-danger)' }}
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  deleteNode(id);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{isZh ? '删除节点' : 'Delete'}</span>
+                </span>
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Floating Node Parameter Dock */}
       {selectedNode && <NodeParamDock key={selectedNode.id} node={selectedNode} anchorStyle={dockAnchorStyle} />}
+
+      {/* Media Double-Click Lightbox */}
+      {lightboxMedia && (
+        <div
+          className="otv-media-lightbox-backdrop nowheel"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div className="otv-media-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--otv-text-1)' }}>
+                {lightboxMedia.title || (lightboxMedia.kind === 'video' ? (isZh ? '视频预览' : 'Video Preview') : (isZh ? '图片预览' : 'Image Preview'))}
+              </span>
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={isZh ? '关闭预览' : 'Close preview'}
+                icon={<X size={15} aria-hidden="true" />}
+                onClick={() => setLightboxMedia(null)}
+              />
+            </div>
+            <div className="otv-media-lightbox-body">
+              {lightboxMedia.kind === 'video' ? (
+                <video src={lightboxMedia.url} controls autoPlay playsInline />
+              ) : (
+                <img src={lightboxMedia.url} alt={lightboxMedia.title} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mac-style Bidirectional Canvas Overlay Scrollbars */}
       <CanvasScrollbars

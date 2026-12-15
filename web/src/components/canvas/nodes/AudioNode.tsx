@@ -10,12 +10,20 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
   const output = nodeData.outputAssets?.[0];
   const audioUrl = output
     ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
     : '';
+
+  const focusPrompt = () => {
+    selectNode(id);
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: id } }));
+    }, 30);
+  };
 
   const modeLabel =
     nodeData.mode === 'text-to-music'
@@ -42,7 +50,14 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <audio src={audioUrl} controls preload="metadata" style={{ width: '100%', height: 34 }} />
         </div>
       ) : (
-        <div className="otv-node-placeholder" style={{ padding: '10px' }}>
+        <div
+          className="otv-node-placeholder"
+          style={{ padding: '10px' }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            focusPrompt();
+          }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             {[10, 18, 12, 22, 14, 19, 11, 16].map((h, idx) => (
               <span
@@ -59,7 +74,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <Music size={14} className="otv-subtle" style={{ marginLeft: 4 }} />
           </div>
           <div className="otv-muted" style={{ fontSize: 11.5 }}>
-            {nodeData.dialogueText || nodeData.prompt || (isZh ? '输入台词或音效描述生成音频' : 'Enter dialogue or audio prompt')}
+            {nodeData.dialogueText || nodeData.prompt || (isZh ? '双击输入台词或音效描述' : 'Double-click to write audio prompt')}
           </div>
         </div>
       )}
