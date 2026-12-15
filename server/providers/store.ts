@@ -370,20 +370,33 @@ export class ProviderService {
     this.configPath = configPath || getOpenTvConfigPath();
   }
 
-  private async readConfigFile(): Promise<OpenTvConfigFile> {
+  private async readConfigFileState(): Promise<{ config: OpenTvConfigFile; unreadable: boolean }> {
     try {
       const raw = await readFile(this.configPath, 'utf8');
-      const parsed = JSON.parse(raw) as OpenTvConfigFile;
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { config: {}, unreadable: true };
+      }
+      return { config: parsed as OpenTvConfigFile, unreadable: false };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { config: {}, unreadable: false };
+      }
+      return { config: {}, unreadable: true };
     }
   }
 
-  private async writeConfigFile(mutator: (current: OpenTvConfigFile) => OpenTvConfigFile): Promise<OpenTvConfigFile> {
+  private async readConfigFile(): Promise<OpenTvConfigFile> {
+    const { config } = await this.readConfigFileState();
+    return config;
+  }
+
+  private async writeConfigFile(
+    mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile,
+  ): Promise<OpenTvConfigFile> {
     const run = this.writeQueue.then(async () => {
-      const current = await this.readConfigFile();
-      const next = mutator(current);
+      const { config: current, unreadable } = await this.readConfigFileState();
+      const next = mutator(current, { unreadable });
       await mkdir(path.dirname(this.configPath), { recursive: true });
       const tmp = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
       await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -474,13 +487,18 @@ export class ProviderService {
   }
 
   async getUserSettings(): Promise<UserSettingsConfig> {
-    const cfg = await this.readConfigFile();
+    const { config: cfg, unreadable } = await this.readConfigFileState();
     const s = cfg.settings ?? {};
     const rawDefault = s.defaultAgent ?? { agentId: 'opentv-native' };
     const normalizedDefaultId =
       rawDefault.agentId === 'builtin' || rawDefault.agentId === 'native'
         ? 'opentv-native'
         : rawDefault.agentId;
+    const telemetryEnabled = unreadable
+      ? false
+      : typeof s.telemetryEnabled === 'boolean'
+        ? s.telemetryEnabled
+        : true;
     return {
       defaultAgent: { ...rawDefault, agentId: normalizedDefaultId || 'opentv-native' },
       defaultModels: {
@@ -491,7 +509,7 @@ export class ProviderService {
       },
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
-      telemetryEnabled: s.telemetryEnabled ?? true,
+      telemetryEnabled,
       defaultAspectRatio: s.defaultAspectRatio ?? '9:16',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
@@ -500,8 +518,13 @@ export class ProviderService {
 
   async updateUserSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
     let nextSettings: UserSettingsConfig = await this.getUserSettings();
-    await this.writeConfigFile((cfg) => {
+    await this.writeConfigFile((cfg, { unreadable }) => {
       const prev = cfg.settings ?? {};
+      const fallbackTelemetryEnabled = unreadable
+        ? false
+        : typeof prev.telemetryEnabled === 'boolean'
+          ? prev.telemetryEnabled
+          : true;
       const merged: UserSettingsConfig = {
         defaultAgent:
           patch.defaultAgent !== undefined
@@ -525,7 +548,7 @@ export class ProviderService {
             ? patch.autoGenerateMultimodal
             : (prev.autoGenerateMultimodal ?? true),
         telemetryEnabled:
-          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : (prev.telemetryEnabled ?? true),
+          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
         defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '9:16',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:

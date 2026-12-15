@@ -33,6 +33,7 @@ export interface TrackingConfigFile {
   environment?: string | null;
 }
 
+const INTEGER_STRING_RE = /^-?\d+$/;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_SPM_A_LENGTH = 256;
@@ -88,9 +89,10 @@ export function parseTracertSpmA(raw: unknown): string | number | null {
   }
   const value = trimOptional(raw);
   if (!value || value.length > MAX_SPM_A_LENGTH) return null;
-  if (POSITIVE_INT_RE.test(value)) {
+  if (INTEGER_STRING_RE.test(value)) {
+    if (!POSITIVE_INT_RE.test(value)) return null;
     const num = Number(value);
-    if (Number.isSafeInteger(num) && num > 0) return num;
+    return Number.isSafeInteger(num) && num > 0 ? num : null;
   }
   return value;
 }

@@ -93,6 +93,7 @@ async function main() {
     configPath: path.join(tempCfgDir, 'config.json'),
     templatesPath: path.join(tempCfgDir, 'templates.json'),
     enableWatcher: false,
+    tracking: { spmA: null },
   });
   const info = await handle.listen(0, '127.0.0.1');
   const baseUrl = info.url;

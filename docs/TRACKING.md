@@ -16,18 +16,20 @@
 
 | 环境变量 | 说明 | 生产建议值 | 测试建议值 |
 | --- | --- | --- | --- |
-| `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；覆盖 `shared/tracking-config.json` 的 `spmA`。**留空且配置文件为 `null` 时安全关闭（0 上报）** | Prism 分配编号（待申请） | 同左 |
+| `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；非空时覆盖 `shared/tracking-config.json`（默认 `9`）。留空沿用默认配置；如需停用请设 `OPENTV_TELEMETRY=0` 或 `DO_NOT_TRACK=1` | 留空（走默认 `9`） | 同左 |
 | `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，避免测试环境混入生产数仓） |
 | `OPENTV_TRACERT_ENDPOINT` | 可选，覆盖采集地址（服务端仅允许绝对 `https://` 或 loopback `http://`；浏览器额外允许同源相对路径如 `/t/events`） | 留空（走默认地址） | 留空或指向本地 Mock Collector |
 | `OPENTV_TELEMETRY` | 设为 `0` / `false` / `off` 时强制关闭全部端上报，并锁定设置页隐私开关 | 留空 | 留空 |
 | `DO_NOT_TRACK` | 设为 `1` / `true` 时同 `OPENTV_TELEMETRY=0`，强制关闭并锁定开关 | 留空 | 留空 |
 
-### 上线前 Prism 配置清单
+### Prism 站点配置状态
 
-当前线上 Prism `spm-a`（`v2.6.0`）已占用 `1–8`，尚未为 OpenTV 分配独立 `spmA`。正式开启上报前，需在 Prism `spm-a` 新增站点并更新 `shared/tracking-config.json`（或部署环境变量）：
+线上 Prism `spm-a`（`v2.7.0`）已为 OpenTV 正式分配站点并写入 [`shared/tracking-config.json`](../shared/tracking-config.json)：
 
-- 建议 `app_name`：`open-tv`（下一空闲编号如 `9`）
-- 建议 `allowed_origins`：`https://opendesign.tv`、`https://www.opendesign.tv`、`https://*.powerformer.net`、`http://localhost:*`、`http://[::1]:*`、`http://127.*.*.*:*` 及私网开发段
+- **`spmA`**：`9`
+- **`app_name`**：`open-tv`（`enabled: true`）
+- **当前 `allowed_origins`**：21 条本地及私网开发源（`http://localhost:*`、`http://[::1]:*`、`http://127.*.*.*:*`、`http://10.*.*.*:*`、`http://172.16.*.*:*`–`http://172.31.*.*:*`、`http://192.168.*.*:*`）
+- **后续公网域名待办**：正式 Web 域名确定后，在 Prism `spm-a` 的 `spmA=9` 节点直接追加对应 `https://` origin 即可，无需改动客户端配置。
 
 ---
 
@@ -69,7 +71,7 @@
 | `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
 | `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `GET .../export`） | 成片导出成功率与交付转化 |
 | `turn_finished` | 业务事实 | Node 服务端 | Agent 会话单轮对话到达终态（`success` / `failure`） | [`server/index.ts`](../server/index.ts)（`POST .../agent/sessions/:sid/messages`） | Agent 对话成功率与各 Agent/模式占比 |
-| `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 22 个 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
+| `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 全部 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
 
 ---
 
@@ -132,7 +134,7 @@
   - `outcome`: `'success' | 'failure'`（必填）
   - `error_category`: `string`（可选，同上）
 - **`tool_call_finished`**
-  - `tool_name`: `string`（必填，22 个 `opentv_*` MCP 工具名）
+  - `tool_name`: `string`（必填，全部 `opentv_*` MCP 工具名）
   - `transport`: `'http' | 'stdio'`（必填）
   - `duration_ms`: `number`（必填）
   - `outcome`: `'success' | 'failure'`（必填）
@@ -153,14 +155,14 @@ node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracki
 [`tests/tracert-tracking.test.ts`](../tests/tracert-tracking.test.ts) 使用本地临时 Mock Collector（完整校验 Collector v1 `schema_version: 1` + `request_id` ACK 协议），覆盖：
 
 1. 配置解析、敏感字段脱敏（含 `null`-prototype 对象）、HTML 注入转义与 `NODE_TEST_CONTEXT` 静默门禁；
-2. 未配置 `spmA` / 环境变量锁定 / 磁盘配置损坏时的 fail-closed 与零磁盘身份写入；
+2. 默认 `spmA: 9` 配置加载、空白 `.env` 占位符回退，以及显式未配置 / 环境变量锁定 / 自动化测试环境 / 磁盘配置损坏时的 fail-closed 与零磁盘身份写入；
 3. 服务端 & MCP 上报、跨端 `X-Tracert-*` 会话关联、DNT 请求头拦截与 `/api/settings` 开关动态启停；
 4. Headless Chrome 实测未配置时零加载 `vendor-tracking` chunk、配置后自动上报 `page_view`、前后端会话 ID 一致及设置页关闭开关后零上报。
 
-### 手动联调（分配 `spmA` 后）
+### 手动联调（使用默认 `spmA=9`）
 
 ```bash
-OPENTV_TRACERT_SPM_A=<分配的编号> OPENTV_TRACERT_ENV=test npm run dev
+OPENTV_TRACERT_ENV=test npm run dev
 ```
 
 打开 DevTools Network 过滤 `/t/events`，确认返回 HTTP `200` 且 `results[].status === "accepted"`，再从数仓回读 `context.environment = 'test'` 与 `properties.product = 'opentv'` 的入库记录。

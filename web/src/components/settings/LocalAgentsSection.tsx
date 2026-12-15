@@ -83,7 +83,8 @@ export function LocalAgentsSection() {
     localAgents.find((a) => a.id === selectedId) ?? filteredAgents[0] ?? localAgents[0] ?? null;
 
   const goId = activeAgent?.id === 'agy' ? 'antigravity' : activeAgent?.id;
-  const followsGo = goStatus?.agents.some(a => a.id === goId && a.state === 'switched' && !!a.model);
+  const goSelected = goStatus?.enabled && selectedId === null;
+  const followsGo = goStatus?.enabled && goStatus.agents.some(a => a.id === goId && a.state === 'switched' && !!a.model);
 
   const activeAgentSelectedModel = activeAgent
     ? selectedModelByAgent[activeAgent.id] ??
@@ -226,19 +227,21 @@ export function LocalAgentsSection() {
             <span className="otv-sc-pill otv-sc-pill--success">1</span>
           </div>
 
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-sc-list-item"
-            data-active={!creating && selectedId === null}
-            onClick={() => {
-              setCreating(false);
-              setSelectedId(null);
-            }}
-          >
-            <Cloud size={15} aria-hidden="true" />
-            <span className="otv-sc-list-item-name">OpenDesign GO</span>
-          </Button>
+          {goStatus?.enabled && (
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-sc-list-item"
+              data-active={!creating && goSelected}
+              onClick={() => {
+                setCreating(false);
+                setSelectedId(null);
+              }}
+            >
+              <Cloud size={15} aria-hidden="true" />
+              <span className="otv-sc-list-item-name">OpenDesign GO</span>
+            </Button>
+          )}
 
           <div className="otv-sc-list-search-row">
             <div className="otv-sc-search-wrap">
@@ -279,7 +282,7 @@ export function LocalAgentsSection() {
 
         <div className="otv-sc-list-scroll">
           {filteredAgents.map((agent) => {
-            const active = !creating && selectedId !== null && activeAgent?.id === agent.id;
+            const active = !creating && !goSelected && activeAgent?.id === agent.id;
             return (
               <Button
                 key={agent.id}
@@ -324,6 +327,9 @@ export function LocalAgentsSection() {
       {/* Right Column: Agent Setup & Model Picker */}
       <div className="otv-sc-detail-col">
         <div className="otv-sc-detail-inner">
+          {!creating && (!goStatus?.enabled || goSelected) && (
+            <AgentModelsPanel status={goStatus} setStatus={setGoStatus} />
+          )}
           {creating ? (
             <>
               <div className="otv-sc-page-header">
@@ -390,9 +396,7 @@ export function LocalAgentsSection() {
                 </div>
               </div>
             </>
-          ) : selectedId === null ? (
-            <AgentModelsPanel status={goStatus} setStatus={setGoStatus} />
-          ) : activeAgent ? (
+          ) : !goSelected && activeAgent ? (
             <>
               {/* Header */}
               <div className="otv-sc-detail-header">
