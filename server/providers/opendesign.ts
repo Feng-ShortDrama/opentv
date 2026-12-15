@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,7 @@ import {
 import type {
   AccountStatus,
   ModelCapabilities,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ModelOutputProfile,
@@ -30,7 +31,13 @@ import {
   pickClosestDuration,
 } from '../../shared/model-capabilities.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
-import { createLinkCatalog, LinkError, linkRoot } from './link.ts';
+import {
+  createLinkCatalog,
+  isLinkTextOutputModel,
+  LinkError,
+  linkRoot,
+  parseUpstreamAvailability,
+} from './link.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
@@ -90,12 +97,17 @@ interface PendingLoginState {
 }
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
-let cachedModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
+let loadCatalog = createLinkCatalog();
+
 export function clearOpenDesignCaches(): void {
+  cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
+  loadCatalog = createLinkCatalog();
 }
 
 export function getCachedAccountUserId(): string | null {
@@ -103,8 +115,13 @@ export function getCachedAccountUserId(): string | null {
   return cachedStatus.status.userId ?? null;
 }
 
+function resolveHomeDir(): string {
+  const envHome = process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME;
+  return envHome?.trim() || os.homedir();
+}
+
 function sharedOpenDesignCredentialsDir(): string {
-  const home = os.homedir();
+  const home = resolveHomeDir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'OpenDesign', 'account', 'credentials');
   }
@@ -148,7 +165,7 @@ async function resolveActiveCredentials(): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
-  const defaultAmrDir = process.env.AMR_HOME || path.join(os.homedir(), '.amr');
+  const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
   const defaultProfile = await readVelaConfigAt(defaultAmrDir);
   if (defaultProfile?.controlKey && !defaultProfile.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
@@ -710,10 +727,10 @@ function buildOpenDesignParamSpecs(
 }
 
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
-  if (row.enabled === false) return null;
   const modelId = typeof row.model === 'string' ? row.model.trim() : '';
   const kind = typeof row.kind === 'string' ? row.kind.trim() : '';
   if (!modelId) return null;
+  const { available, disabledReason } = parseUpstreamAvailability(row);
 
   let modality: ModelModality | null = null;
   const categories: string[] = [];
@@ -792,10 +809,9 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     ...(supportsAudioOutput ? { supportsAudioOutput: true } : {}),
     supportsReferenceImages,
     supportsFirstLastFrame,
+    ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
   };
 }
-
-const loadCatalog = createLinkCatalog();
 
 async function requireLinkProfile() {
   const profile = await getAgentLinkProfile();
@@ -803,43 +819,143 @@ async function requireLinkProfile() {
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
 
-export async function listOpenDesignTextModels(refresh = false, signal?: AbortSignal): Promise<ModelDescriptor[]> {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
-  try {
-    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
-    return data.map(({ id, name, default: isDefault }) => ({
-      id: 'opendesign:' + id,
-      name: name || id,
-      displayName: name || id,
+function buildOpenDesignTextModels(
+  data: Awaited<ReturnType<typeof loadCatalog>>['data'],
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+): ModelDescriptor[] {
+  const excluded = options?.excludeModelIds;
+  const failClosedUntyped = Boolean(options?.failClosedUntyped);
+  const models: ModelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const item of data) {
+    const rawId = item.id.trim();
+    if (!rawId) continue;
+    const prefixedId = `opendesign:${rawId}`;
+    if (seen.has(prefixedId)) continue;
+    if (!isLinkTextOutputModel(item)) continue;
+    if (excluded?.has(rawId) || excluded?.has(prefixedId)) continue;
+    const isUntyped = !item.architecture?.output_modalities?.length;
+    if (isUntyped && failClosedUntyped) continue;
+    seen.add(prefixedId);
+
+    const { available, disabledReason } = parseUpstreamAvailability(item as unknown as Record<string, unknown>);
+    models.push({
+      id: prefixedId,
+      name: item.name || rawId,
+      displayName: item.name || rawId,
       providerId: 'opendesign-account',
       providerKind: 'opendesign-account',
       modality: 'text',
-      isDefault,
+      ...(available && item.default ? { isDefault: true } : {}),
       categories: ['LLM'],
       costTier: 'standard',
       priceLabel: 'OpenDesign Cloud',
-    }));
+      ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
+    });
+  }
+  return models;
+}
+
+export async function listOpenDesignTextModels(
+  refresh = false,
+  signal?: AbortSignal,
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+): Promise<ModelDescriptor[]> {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    let excludeModelIds = options?.excludeModelIds;
+    let failClosedUntyped = Boolean(options?.failClosedUntyped);
+    const hasUntypedEntry = data.some((item) => !item.architecture?.output_modalities?.length);
+    if (!excludeModelIds && hasUntypedEntry) {
+      const mediaResult = await listOpenDesignMediaModelsDetailed(false);
+      if (mediaResult.warning) {
+        failClosedUntyped = true;
+      } else if (mediaResult.models.length > 0) {
+        excludeModelIds = new Set(mediaResult.models.map((m) => m.id));
+      }
+    }
+    return buildOpenDesignTextModels(data, { excludeModelIds, failClosedUntyped });
   } catch (error) {
     signal?.throwIfAborted();
     throw error instanceof LinkError ? error : new LinkError();
   }
 }
 
-export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
-  const [media, text] = await Promise.all([
-    modality === 'text' ? [] : listOpenDesignMediaModels(forceRefresh),
-    modality && modality !== 'text' ? [] : listOpenDesignTextModels(forceRefresh).catch(() => []),
-  ]);
-  return [...media, ...text];
-}
+export async function listOpenDesignModelsWithWarnings(
+  forceRefresh = false,
+  modality?: ModelModality,
+): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+  const warnings: ModelCatalogWarning[] = [];
+  const wantsText = !modality || modality === 'text';
 
-async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
-  if (!forceRefresh && cachedModels && Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS) {
-    return cachedModels.models;
+  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh);
+  const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
+    ? (async () => {
+        const profile = await getAgentLinkProfile();
+        if (!profile) return null;
+        if (!profile.runtimeKey) {
+          warnings.push({
+            providerId: 'opendesign-account',
+            modality: 'text',
+            code: 'missing_runtime_key',
+            message: 'OpenDesign credentials are missing runtimeKey; sign in again to sync text models.',
+          });
+          return null;
+        }
+        try {
+          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, { refresh: forceRefresh });
+          return data;
+        } catch (error) {
+          warnings.push({
+            providerId: 'opendesign-account',
+            modality: 'text',
+            code: 'text_catalog_failed',
+            message: error instanceof LinkError ? error.message : 'Failed to load OpenDesign text models.',
+          });
+          return null;
+        }
+      })()
+    : Promise.resolve(null);
+
+  const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
+  if (mediaResult.warning) {
+    warnings.push(mediaResult.warning);
   }
 
+  const mediaIds = new Set(mediaResult.models.map((m) => m.id));
+  const filteredText = linkData
+    ? buildOpenDesignTextModels(linkData, {
+        excludeModelIds: mediaIds,
+        failClosedUntyped: Boolean(mediaResult.warning),
+      })
+    : [];
+  const combined = modality === 'text'
+    ? filteredText
+    : wantsText
+      ? [...mediaResult.models, ...filteredText]
+      : mediaResult.models.filter((m) => m.modality === modality);
+
+  return { models: combined, warnings };
+}
+
+export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality);
+  return models;
+}
+
+async function listOpenDesignMediaModelsDetailed(
+  forceRefresh: boolean,
+): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
+  const epoch = cacheEpoch;
   const auth = await getOpenDesignBearer();
-  if (!auth) return [];
+  if (!auth) return { models: [] };
+
+  const key = createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.token])).digest('hex');
+  const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
+  if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
+    return { models: matchingCache.models };
+  }
 
   try {
     const res = await fetch(`${auth.apiUrl}${OPENDESIGN_MODELS_PATH}`, {
@@ -851,20 +967,46 @@ async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDe
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
-      return cachedModels?.models ?? [];
+      return {
+        models: matchingCache?.models ?? [],
+        warning: {
+          providerId: 'opendesign-account',
+          code: 'media_catalog_failed',
+          message: `Failed to load OpenDesign media models (HTTP ${res.status}).`,
+        },
+      };
     }
     const json = (await res.json()) as { models?: unknown[] };
     const rows = Array.isArray(json?.models) ? json.models : [];
-    const models = rows
-      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-      .map(normalizeOpenDesignRow)
-      .filter((m): m is ModelDescriptor => m !== null);
+    const seen = new Set<string>();
+    const models: ModelDescriptor[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const normalized = normalizeOpenDesignRow(row as Record<string, unknown>);
+      if (!normalized || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      models.push(normalized);
+    }
 
-    cachedModels = { fetchedAt: Date.now(), models };
-    return models;
+    if (epoch === cacheEpoch) {
+      cachedModels = { key, fetchedAt: Date.now(), models };
+    }
+    return { models };
   } catch {
-    return cachedModels?.models ?? [];
+    return {
+      models: matchingCache?.models ?? [],
+      warning: {
+        providerId: 'opendesign-account',
+        code: 'media_catalog_failed',
+        message: 'Failed to load OpenDesign media models.',
+      },
+    };
   }
+}
+
+async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh);
+  return models;
 }
 
 export function deriveOpenDesignUploadKeys(

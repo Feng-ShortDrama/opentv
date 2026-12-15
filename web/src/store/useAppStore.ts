@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -21,6 +21,7 @@ import type {
   LocalAgentInfo,
   MaterialPreset,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   NodeType,
@@ -329,6 +330,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
@@ -483,7 +485,7 @@ export interface AppState {
   saveProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
+  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
@@ -492,8 +494,8 @@ export interface AppState {
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
-  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
+  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
+  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
@@ -583,6 +585,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelWarnings: [],
   accountStatus: null,
   localAgents: [],
   customAgents: [],
@@ -1928,12 +1931,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshModels: async (opts) => {
     const request = ++modelRequest;
     try {
-      const models = await api.listModels(opts);
+      const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models });
+        set({ models, modelWarnings: warnings });
       }
+      return true;
     } catch {
       // keep existing catalog
+      return false;
     }
   },
 
@@ -1990,7 +1995,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
-      set({ accountStatus });
+      set((state) => ({
+        accountStatus,
+        modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
+      }));
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
@@ -2051,15 +2059,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
+      return true;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
     }
   },
 
   setDefaultModel: async (modality, modelId) => {
-    const prev = get().userSettings.defaultModels ?? {};
-    await get().updateUserSettings({
-      defaultModels: { ...prev, [modality]: modelId },
+    const target =
+      get().models.find((m) => m.id === modelId && m.modality === modality) ??
+      get().models.find((m) => m.id === modelId);
+    if (target && !isModelAvailable(target)) {
+      const isZh = get().locale === 'zh-CN';
+      get().pushToast(
+        target.disabledReason
+          || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
+        'warning',
+      );
+      return false;
+    }
+    return get().updateUserSettings({
+      defaultModels: { [modality]: modelId },
     });
   },
 
@@ -2512,14 +2533,17 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const model = textModels.find((m) => m.id === selected)
-    ?? textModels.find((m) => m.id === preferred)
-    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
-    ?? account ?? textModels[0];
+  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const available = scoped.filter(isModelAvailable);
+  const unavailable = scoped.filter((m) => !isModelAvailable(m));
+  const textModels = [...available, ...unavailable];
+  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? available.find((m) => m.providerKind === 'opendesign-account');
+  const model = available.find((m) => m.id === selected)
+    ?? available.find((m) => m.id === preferred)
+    ?? (atlas && available.find((m) => m.providerId === atlas.id))
+    ?? account ?? available[0];
   return { textModels, selectedModelId: model?.id ?? '' };
 }
 
@@ -2531,7 +2555,7 @@ function selectMediaModel(
   preferred?: string,
 ): ModelDescriptor | undefined {
   const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const pool = models.filter((m) => m.modality === modality);
+  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
   if (signedIn && !atlasHasKey) {
     const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
     if (odModels.length > 0) {

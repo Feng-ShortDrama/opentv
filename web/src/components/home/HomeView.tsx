@@ -13,6 +13,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
+import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -149,12 +150,20 @@ export function HomeView() {
               />
               <span>{t.home.model}</span>
               <SelectDropdown
-                disabled={!textModels.length} placeholder={noModels}
+                disabled={!textModels.some(isModelAvailable)} placeholder={noModels}
                 value={selectedModelId} onValueChange={setSelectedModelId}
                 ariaLabel={t.home.model} testId="home-model"
-                options={textModels.map(m => ({
-                  value: m.id, label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
-                }))}
+                options={textModels.map((m) => {
+                  const available = isModelAvailable(m);
+                  const baseLabel = m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
+                  return {
+                    value: m.id,
+                    disabled: !available,
+                    label: available
+                      ? baseLabel
+                      : `${baseLabel}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
+                  };
+                })}
               />
             </PopoverContent>
           </Popover>
