@@ -32,6 +32,10 @@ function setupWindow(t, path) {
 test('the built product mounts twice below the supplied basename and releases its resources', async (t) => {
   const basePath = '/studios/test-tv';
   const { window, streams, connectionCount } = setupWindow(t, basePath + '/projects?hostChrome=1');
+  const css = (await readdir(new URL('./dist/', import.meta.url))).find(name => name.endsWith('.css'));
+  const style = window.document.createElement('style');
+  style.textContent = await readFile(new URL('./dist/' + css, import.meta.url), 'utf8');
+  window.document.head.append(style);
   const report = await checkProduct({
     manifest,
     load: () => import('@opendesignai/opentv/App'),
@@ -64,6 +68,7 @@ test('the built product mounts twice below the supplied basename and releases it
   });
   console.log(formatReport(report));
   assertContract(report);
+  assert.equal(report.checks.find(check => check.id === 'globals.styles').status, 'pass');
   assert.equal(connectionCount(), 2);
   assert.equal(streams.size, 0);
   for (const id of ['mount.remount', 'unmount.releases-listeners', 'unmount.releases-timers']) {
@@ -101,6 +106,8 @@ test('the built product mounts twice below the supplied basename and releases it
   try {
     const boundary = await waitFor(() => el.querySelector('[data-testid="route-error-boundary"]'));
     assert.match(boundary.textContent, /Failed to load page module/);
+    assert.match(boundary.textContent, /Go back to Home/);
+    assert.doesNotMatch(boundary.textContent, /reload the page/i);
     const buttons = Array.from(boundary.querySelectorAll('button'));
     assert.ok(buttons.every((button) => !button.textContent.includes('Reload Page')));
     buttons.find((button) => button.textContent.includes('Back to Home')).click();

@@ -13,6 +13,17 @@ function isRoot(node) {
   return node.type === 'id' && node.value === 'root';
 }
 
+// Require a positive component or utility anchor. A tag with a pseudo-class,
+// an element chain and :not(.foo) are all still element defaults.
+function hasAnchor(selector) {
+  return selector.nodes.some(node => {
+    if (node.type === 'class' || node.type === 'id') return true;
+    if (node.type === 'attribute') return node.attribute.startsWith('data-');
+    return node.type === 'pseudo' && [':is', ':where', ':has'].includes(node.value) &&
+      node.nodes.length > 0 && node.nodes.every(hasAnchor);
+  });
+}
+
 function scopeSelectors(rule) {
   const scoped = new Set();
   const selectors = parser.astSync(rule.selector);
@@ -20,9 +31,6 @@ function scopeSelectors(rule) {
   for (const selector of selectors.nodes) {
     const first = selector.first;
     if (!first || first.type === 'combinator') throw rule.error('Expected an absolute selector');
-    // The shell owns global element defaults, including scrollbar resets.
-    if (first.type === 'universal' || (first.type === 'tag' && !isRoot(first) && selector.nodes.length === 1) ||
-        (first.type === 'pseudo' && first.value.startsWith('::'))) continue;
     const root = isRoot(first);
     selector.walk(node => {
       if (node.type === 'nesting') throw rule.error('Flatten nested selectors before scoping mounted CSS');
@@ -42,6 +50,8 @@ function scopeSelectors(rule) {
       if (selector.first.type !== 'combinator') throw rule.error('Unsupported document root modifier');
       if (![' ', '>'].includes(selector.first.value)) throw rule.error('A mounted root cannot target its siblings');
     }
+
+    if (!hasAnchor(selector)) continue;
 
     // Guard the subject, including descendants of a host slot. Pseudo-elements
     // must follow the guard, including the legacy :before and :after syntax.
@@ -65,7 +75,8 @@ function addUiStyles(root, result) {
     ['theme', 'base', 'utilities'].includes(node.params) && node.nodes);
   if (layers.length !== 3) throw root.error('Expected OpenDesign UI theme, base and utilities');
   for (const layer of layers) layer.params = '';
-  root.prepend(...layers);
+  const registrations = ui.nodes.filter(node => node.type === 'atrule' && node.name === 'property');
+  root.prepend(...layers, ...registrations);
   // The mounted entry inserts a theme root, then a viewport followed by a portal container.
   root.append(postcss.parse(`
     :root {
@@ -94,17 +105,28 @@ const mountedCss = {
     if (root.source?.input.file?.replaceAll('\\', '/').endsWith('/web/src/styles/tokens.css')) {
       addUiStyles(root, result);
     }
+    const properties = new Map();
     root.walkAtRules(at => {
       switch (at.name.toLowerCase()) {
         case 'font-face':
         case 'keyframes':
         case '-webkit-keyframes':
-        case 'property':
           at.remove();
           break;
+        case 'property': {
+          const name = at.params;
+          if (!/^--[\w-]+$/.test(name) || /^--(?:od|motion)-/.test(name)) {
+            throw at.error('Invalid product property name');
+          }
+          at.params = name.startsWith('--opentv-') ? name : '--opentv-' + name.slice(2);
+          properties.set(name, at.params);
+          at.walkDecls(/^inherits$/i, decl => { decl.remove(); });
+          at.append({ prop: 'inherits', value: 'false' });
+          break;
+        }
         case 'layer':
           if (!at.nodes) throw at.error('Layer ordering belongs to the shell');
-          if (['base', 'properties'].includes(at.params)) at.remove();
+          if (at.params === 'properties') at.remove();
           else at.params = '';
           break;
         case 'media':
@@ -121,11 +143,18 @@ const mountedCss = {
       }
       scopeSelectors(rule);
     });
+    root.walkAtRules('layer', layer => { if (!layer.nodes.length) layer.remove(); });
     root.walkDecls(decl => {
       if (/^--(?:od|motion)-/.test(decl.prop)) throw decl.error('Shell tokens are read-only');
       if (/^(?:--animate-|(?:-webkit-)?animation(?:-|$))/i.test(decl.prop)) {
         decl.remove();
         return;
+      }
+      decl.prop = properties.get(decl.prop) ?? decl.prop;
+      decl.value = decl.value.replace(/(var\(\s*)(--[\w-]+)/gi,
+        (_, start, name) => start + (properties.get(name) ?? name));
+      if (/^transition(?:-property)?$/.test(decl.prop)) {
+        decl.value = decl.value.replace(/--[\w-]+/g, name => properties.get(name) ?? name);
       }
       decl.value = decl.value.replace(/var\((--od-[\w-]+)\)/g, (value, token) => {
         if (token === '--od-space-22') return 'var(--od-space-22, calc(var(--od-space-20) + var(--od-space-2)))';

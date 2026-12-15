@@ -33,7 +33,7 @@ import { LazyBoundary } from '../common/RouteBoundary';
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
   const portalContainer = use(PortalContainer);
-  const hostChrome = !portalContainer && (hostChromeProp ?? isHostChromeMode());
+  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
   const t = useI18n();
   const location = useLocation();
   const navigate = useNavigate();

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
+import ts from 'typescript';
 import postcss from 'postcss';
 import parser from 'postcss-selector-parser';
 import config from '../packages/opentv/postcss.config.mjs';
@@ -37,44 +38,89 @@ test('product CSS handles document roots and rejects ambiguous root semantics', 
   assert.throws(() => transform('@page { margin: 0 }'), /Unsupported/);
 });
 
-test('product CSS drops preflight, registrations and animation declarations without changing icon color', () => {
+test('all mounted popovers and dropdowns specify a portal container', () => {
+  for (const file of globSync('web/src/**/*.tsx')) {
+    const source = readFileSync(file, 'utf8');
+    if (!/(Popover|Dropdown)Content/.test(source)) continue;
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+    function visit(node: ts.Node) {
+      if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+          /^(Popover|Dropdown)Content$/.test(node.tagName.getText(tree))) {
+        assert.ok(node.attributes.properties.some(prop => ts.isJsxAttribute(prop) &&
+          prop.name.getText(tree) === 'container' && prop.initializer), file);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(tree);
+  }
+});
+
+test('product CSS drops preflight and animation declarations without changing icon color', () => {
   const css = transform(`
     @layer base { button { color: red } }
     @layer properties { @supports (display: flex) { *, ::before { --tw-x: 0 } } }
     @font-face { font-family: Sample; src: url(sample.woff2) }
-    @property --test { syntax: "*"; inherits: false }
+    select option, input::placeholder, textarea::placeholder, abbr:where([title]),
+    input:where([type="button"]), :-moz-focusring { color: red }
     @-webkit-keyframes spin { to { transform: rotate(360deg) } }
     .otv-spin { --animate-spin: spin; -webkit-animation: spin 1s; animation-name: spin }
   `);
   assert.doesNotMatch(css, /@|animat|woff2|color|button/);
 });
 
-test('actual product, design system, stage and React Flow styles stay inside the mount', () => {
+test('property registrations preserve defaults and namespace declarations, transitions and nested references', () => {
+  const css = transform(`
+    @property --test { syntax: "<length>"; inherits: true; initial-value: 2px }
+    @property --opentv-ready { syntax: "*" }
+    .test { --test: 4px; margin: var(--outer, var(--test)); transition-property: --test }
+  `);
+  assert.match(css, /@property --opentv-test/);
+  assert.match(css, /initial-value: 2px/);
+  assert.match(css, /--opentv-test: 4px/);
+  assert.match(css, /var\(--opentv-test\)/);
+  assert.match(css, /transition-property: --opentv-test/);
+  assert.equal(css.match(/inherits:\s*false/g)?.length, 2);
+  assert.doesNotMatch(css, /--test|--opentv-opentv|inherits: true/);
+});
+
+test('all product, design system and React Flow styles stay inside the mount', () => {
   const files = [
-    '../web/src/styles/tokens.css',
-    '../web/src/styles/global.css',
-    '../web/src/components/canvas/workspace-panels.css',
-    '../web/src/components/canvas/nodes/Stage3DNode.css',
-    '../web/src/components/settings/settings-center.css',
+    ...globSync('web/src/**/*.css').map(file => path.resolve(file)),
     '@xyflow/react/dist/style.css',
   ];
   for (const file of files) {
     const from = createRequire(import.meta.url).resolve(file);
     const css = transform(readFileSync(from, 'utf8'), from);
-    if (file.endsWith('/tokens.css')) {
+    if (path.basename(file) === 'tokens.css') {
       assert.ok(css.includes('data-odui-component'));
       assert.ok(css.includes(scope + ' .inline-flex'));
       assert.ok(css.includes('--otv-compact-gap'));
       assert.doesNotMatch(css, /@(?:import|view-transition)|@layer\s+(?:properties|od)/);
       assert.ok(css.includes('var(--od-card, var(--od-panel))'));
     }
-    assert.doesNotMatch(css, /@(?:font-face|property|(?:-webkit-)?keyframes)/i);
+    assert.doesNotMatch(css, /@(?:font-face|(?:-webkit-)?keyframes)/i);
     const root = postcss.parse(css);
+    const registered = new Set<string>();
+    root.walkAtRules('property', at => {
+      assert.match(at.params, /^--opentv-[\w-]+$/);
+      assert.match(at.toString(), /inherits:\s*false/);
+      assert.doesNotMatch(at.toString(), /inherits:\s*true/);
+      registered.add(at.params);
+    });
+    if (path.basename(file) === 'tokens.css') {
+      assert.ok(registered.has('--opentv-tw-ring-shadow'));
+      assert.ok(registered.has('--opentv-tw-border-style'));
+      assert.doesNotMatch(css, /--tw-(?:ring-shadow|gradient-from|border-style)\b/);
+    }
     root.walkDecls(decl => {
       assert.doesNotMatch(decl.prop, /^(?:--od-|--motion-|--animate-|(?:-webkit-)?animation(?:-|$))/i);
     });
     root.walkRules(rule => {
-      for (const selector of rule.selectors) assert.ok(selector.startsWith(scope), selector);
+      for (const selector of rule.selectors) {
+        assert.ok(selector.startsWith(scope), selector);
+        const subject = selector.slice(scope.length).split(':where(:not([data-od-header-slot]')[0];
+        if (subject) assert.match(subject, /[.#]|\[data-/, selector);
+      }
       parser().astSync(rule.selector).walk(node => {
         if (node.type === 'tag') assert.doesNotMatch(node.value, /^(html|body)$/i);
         if (node.type === 'pseudo') assert.doesNotMatch(node.value, /^:(root|host)$/i);
