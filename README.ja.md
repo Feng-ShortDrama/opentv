@@ -34,7 +34,7 @@ OpenTV は、**オープンソース・ローカルファーストの Higgsfield
 
 - 🚀 **ネイティブ BYOA：手元のコーディング Agent でドラマ全編を演出。** **28 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
 - 🎬 **ヒット作のワークフローをワンクリックでリミックス。** ショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
-- 💰 **制作コストを 1/10 に圧縮。** **MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** を自由に組み合わせ、60 秒エピソードの制作コストを従来の 1/10 まで削減。
+- 💰 **1 本作って世界中で収益化：制作 → 多言語展開 → グローバル配信。** **MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
 
 <a id="quick-start"></a>
@@ -234,19 +234,21 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="publish-monetize"></a> <a id="roadmap"></a>
 
-## 🚀 グローバル配信プラットフォームとロードマップ
+## 🚀 1 本作って世界中で収益化
 
-### 主要ショートドラマ & ショート動画プラットフォーム対応
+脚本と絵コンテ制作は一度だけ。OpenTV で多言語吹き替え・リップシンク・字幕を一括展開し、世界の高収益ショートドラマ＆広告市場へ同時配信して、最初の **10 万ドル級ヒット作** を実現しましょう：
 
-| 地域・市場 | 主要プラットフォーム | コンテンツ & 書き出し適性 |
+### グローバル高収益プラットフォーム一覧
+
+| 地域・市場 | 主要プラットフォーム | 収益モデル & 海外展開 |
 | --- | --- | --- |
-| **🇯🇵 日本** | **NetShort**、**DramaBox**、**BUMP**、**Million（ミリオン）** | アニメ／モーションコミック・縦型恋愛／サスペンス劇、日本語吹き替え＆字幕 |
-| **🇰🇷 韓国** | **NetShort**、**DramaBox**、**DramaWave**、**Vigloo** | 縦型サスペンス・ロマンス短編ドラマ、多言語ローカライズ |
-| **🇺🇸 米国（世界最大 IAP 市場）** | **ReelShort**、**DramaBox**、**PineDrama** | 9:16 高フック連続ドラマ、英語マルチボイス TTS & SRT 埋め込み |
-| **🇬🇧🇨🇦🇦🇺🇪🇺 欧米・豪州** | **ReelShort**、**DramaBox**、**FlickReels** | 単一ストーリーボードから英・仏・独・西語吹き替え＆リップシンク展開 |
-| **🇨🇳 中国本土** | **紅果短劇（Hongguo）**、**Douyin**、**Kuaishou**、**Xiaohongshu**、**Bilibili** | 9:16 連続ショートドラマ＆長編モーションコミック |
-| **🇮🇩🇮🇳 東南アジア・インド** | **Melolo**、**PineDrama**、**FreeReels**、**Story TV**、**QuickTV**、**Kuku TV** | 1 話 `$1.50–$3.50` の圧倒的低コストで高成長市場へ量産展開 |
-| **🌍 SNS & 獲得広告** | **Instagram Reels**、**TikTok**、**YouTube Shorts**、**Meta / AppLovin** | 冒頭 3 秒フック広告・UGC 動画、**OpenTV × OpenGame** 獲得連携 |
+| **🇯🇵 日本** | **NetShort**、**DramaBox**、**BUMP**、**Million（ミリオン）** | **高 ARPU 課金・サブスク市場**：アニメ／モーションコミック＆縦型ドラマ |
+| **🇰🇷 韓国** | **NetShort**、**DramaBox**、**DramaWave**、**Vigloo** | **高単価ドラマ市場**：サスペンス・ロマンス縦型劇の韓国語ローカライズ |
+| **🇺🇸 米国（世界最大 IAP 市場）** | **ReelShort**、**DramaBox**、**PineDrama** | **世界最大のアプリ内課金市場**：英語吹き替え＋SRT で高単価ユーザーへ直結 |
+| **🇬🇧🇨🇦🇦🇺🇪🇺 欧米・豪州** | **ReelShort**、**DramaBox**、**FlickReels** | **単一キャンバスで多言語展開**：再撮影ゼロで英・仏・独・西語へ同時配信 |
+| **🇨🇳 中国本土** | **紅果短劇（Hongguo）**、**Douyin**、**Kuaishou**、**Xiaohongshu**、**Bilibili** | **広告レベニューシェア＋有料配信**：9:16 連続ショートドラマ＆長編漫劇 |
+| **🇮🇩🇮🇳 東南アジア・インド** | **Melolo**、**PineDrama**、**FreeReels**、**Story TV**、**QuickTV**、**Kuku TV** | **急成長市場への大量展開**：1/10 コストで多言語量産し高成長トラフィックを獲得 |
+| **🌍 SNS & 獲得広告** | **Instagram Reels**、**TikTok**、**YouTube Shorts**、**Meta / AppLovin** | **獲得広告・コマース収益**：冒頭 3 秒 UGC 広告＋**OpenTV × OpenGame** 連携 |
 
 ### 対応状況とロードマップ
 

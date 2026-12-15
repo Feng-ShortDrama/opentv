@@ -34,7 +34,7 @@ OpenTV is the **open-source, local-first alternative to Higgsfield & LibTV** —
 
 - 🚀 **Native BYOA — Direct Full Dramas with Your Coding Agent.** Drive script breakdown, infinite-canvas DAGs, keyframes, video, lip-sync, and FFmpeg mastering straight from **GPT-6.3 Astra** (frame reading / 3D / subtitles), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity**, or **WorkBuddy** over **28 Headless MCP tools**.
 - 🎬 **One-Click Remixable Drama Workflows.** Start from built-in drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
-- 💰 **10× Lower Production Cost.** Mix **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3** to cut 60s episode production costs by 10× for global short-drama & motion-comic hits.
+- 💰 **Make One Drama, Monetize Globally: Create → Localize → Distribute.** Produce at 1/10 cost with **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3**, then spin one master storyboard into EN/JA/KO/ES dubs, lip-sync & SRT — monetizing simultaneously across **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok & Instagram Reels**.
 - 💻 **Local-First & Uncapped Concurrency.** Plain local folders + native Electron desktop app. Run **100% login-free with BYOK** (`631+` models), or sign in with **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** for unified access to frontier LLMs and multimodal models.
 
 <a id="quick-start"></a>
@@ -265,18 +265,20 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 <a id="publish-monetize"></a> <a id="roadmap"></a>
 
-## 🚀 Global Short-Drama Platforms & Roadmap
+## 🚀 Make One Drama, Monetize Globally
 
-### Built for Top-Grossing Short-Drama & Short-Video Platforms
+Build the script and storyboard once — use OpenTV to spin out localized multi-language dubs, lip-sync, and subtitles to launch across top-grossing drama apps and ad networks simultaneously for your first **$100K hit series**:
 
-| Region | Top Platforms | Delivery Fit |
+### Global Monetization Platforms
+
+| Region | Top Platforms | Monetization & Global Distribution |
 | --- | --- | --- |
-| **🇺🇸 United States (#1 IAP Market)** | **ReelShort**, **DramaBox**, **PineDrama** | 9:16 high-hook serialized dramas with English multi-voice TTS & SRT |
-| **🇬🇧🇨🇦🇦🇺🇪🇺 UK, CA, AU & Europe** | **ReelShort**, **DramaBox**, **FlickReels** | Reuse one storyboard DAG for EN/FR/DE/ES dubbing & lip-sync |
-| **🇨🇳 Mainland China** | **Hongguo (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | 9:16 viral dramas & multi-episode motion comics with Chinese subtitles |
-| **🇯🇵🇰🇷 Japan & South Korea** | **NetShort**, **DramaBox**, **DramaWave**, **BUMP**, **Million**, **Vigloo** | Anime/comic dramas & vertical thrillers with JP/KR localization |
-| **🇮🇩🇮🇳 Southeast Asia & India** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | `$1.50–$3.50` per-episode economics for high-volume regional scale |
-| **🌍 Global Social & Ads** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | 3-second-hook ad creatives, UGC ads & **OpenTV × OpenGame** UA loops |
+| **🇺🇸 United States (#1 IAP Market)** | **ReelShort**, **DramaBox**, **PineDrama** | **#1 Global IAP Revenue Market**: one-click English dubs & SRT for high-LTV viewers |
+| **🇬🇧🇨🇦🇦🇺🇪🇺 UK, CA, AU & Europe** | **ReelShort**, **DramaBox**, **FlickReels** | **Multi-Language Arbitrage**: reuse one DAG for EN/FR/DE/ES dubbing & lip-sync with zero reshoot cost |
+| **🇨🇳 Mainland China** | **Hongguo (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | **Ad-Revenue Split & Paid Episodes**: 9:16 viral dramas & serialized motion comics |
+| **🇯🇵🇰🇷 Japan & South Korea** | **NetShort**, **DramaBox**, **DramaWave**, **BUMP**, **Million**, **Vigloo** | **High-ARPU Subscription Markets**: localized anime/comic dramas & vertical thrillers |
+| **🇮🇩🇮🇳 Southeast Asia & India** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | **High-Growth Scale**: 1/10-cost batch localization for rapid emerging-market reach |
+| **🌍 Global Social & Ads** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **Performance Ad & UA Revenue**: 3s-hook UGC ads + **OpenTV × OpenGame** playable ad loops |
 
 ### Shipped Today vs. Roadmap
 

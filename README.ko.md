@@ -34,7 +34,7 @@ OpenTV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **
 
 - 🚀 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **28개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
 - 🎬 **원클릭 리믹스 워크플로우.** 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
-- 💰 **제작 비용 10배 절감.** **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**를 자유롭게 조합해 60초 에피소드 제작 비용을 1/10 수준으로 낮춥니다.
+- 💰 **드라마 한 편으로 글로벌 수익화: 제작 → 다국어 현지화 → 글로벌 배포.** **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
 
 <a id="quick-start"></a>
@@ -234,19 +234,21 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 <a id="publish-monetize"></a> <a id="roadmap"></a>
 
-## 🚀 글로벌 숏드라마 플랫폼 & 로드맵
+## 🚀 드라마 한 편으로 글로벌 수익화
 
-### 글로벌 핵심 숏드라마 & 숏폼 플랫폼 대응
+대본과 스토리보드는 단 한 번만 만드세요. OpenTV로 다국어 더빙·립싱크·자막을 원클릭 생성해 전 세계 핵심 숏드라마 및 광고 플랫폼에 동시 배포하고, 첫 **10만 달러급 히트작**을 만들어 보세요:
 
-| 시장 권역 | 핵심 플랫폼 | 콘텐츠 & 배포 최적화 |
+### 글로벌 고수익 플랫폼 매트릭스
+
+| 시장 권역 | 핵심 플랫폼 | 수익 모델 & 글로벌 배포 |
 | --- | --- | --- |
-| **🇰🇷 한국** | **NetShort**, **DramaBox**, **DramaWave**, **Vigloo** | 재벌·로맨스·스릴러 9:16 세로형 숏드라마 및 한국어 더빙·자막 |
-| **🇯🇵 일본** | **NetShort**, **DramaBox**, **BUMP**, **Million (ミリオン)** | 애니메이션 모션 코믹 및 세로형 드라마, 일본어 현지화 |
-| **🇺🇸 미국 (글로벌 1위 IAP 시장)** | **ReelShort**, **DramaBox**, **PineDrama** | 9:16 고후킹 시리즈 드라마, 영어 멀티 보이스 TTS & SRT |
-| **🇬🇧🇨🇦🇦🇺🇪🇺 유럽·영미권** | **ReelShort**, **DramaBox**, **FlickReels** | 하나의 스토리보드 DAG로 영·불·독·스페인어 더빙 및 립싱크 일괄 생성 |
-| **🇨🇳 중국 본토** | **홍궈 숏드라마 (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | 9:16 바이럴 숏드라마 및 다회차 연재 모션 코믹 |
-| **🇮🇩🇮🇳 동남아·인도** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | 편당 `$1.50–$3.50` 초저비용 대량 현지화 제작 |
-| **🌍 글로벌 SNS & 퍼포먼스 광고** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | 3초 후킹 UGC 광고 및 **OpenTV × OpenGame** 플레이어블 광고 연계 |
+| **🇰🇷 한국** | **NetShort**, **DramaBox**, **DramaWave**, **Vigloo** | **고 ARPU 구독·결제 시장**: 재벌·로맨스·스릴러 9:16 숏드라마 현지화 출시 |
+| **🇯🇵 일본** | **NetShort**, **DramaBox**, **BUMP**, **Million (ミリオン)** | **프리미엄 구독·단건 결제 시장**: 애니메이션 모션 코믹 및 세로형 드라마 |
+| **🇺🇸 미국 (글로벌 1위 IAP 시장)** | **ReelShort**, **DramaBox**, **PineDrama** | **전 세계 1위 인앱결제(IAP) 시장**: 원클릭 영어 더빙 & SRT로 고단가 시장 공략 |
+| **🇬🇧🇨🇦🇦🇺🇪🇺 유럽·영미권** | **ReelShort**, **DramaBox**, **FlickReels** | **단일 캔버스 다국어 확장**: 재촬영 없이 영·불·독·스페인어 더빙 & 립싱크 동시 배포 |
+| **🇨🇳 중국 본토** | **홍궈 숏드라마 (红果短剧)**, **Douyin**, **Kuaishou**, **Xiaohongshu**, **Bilibili** | **광고 수익 분배 + 유료 에피소드**: 9:16 바이럴 숏드라마 및 연재 모션 코믹 |
+| **🇮🇩🇮🇳 동남아·인도** | **Melolo**, **PineDrama**, **FreeReels**, **Story TV**, **QuickTV**, **Kuku TV** | **신흥 시장 대량 스케일업**: 1/10 비용으로 대량 현지화해 고성장 트래픽 선점 |
+| **🌍 글로벌 SNS & 퍼포먼스 광고** | **Instagram Reels**, **TikTok**, **YouTube Shorts**, **Meta / AppLovin** | **퍼포먼스 광고·커머스 수익**: 3초 후킹 UGC 광고 + **OpenTV × OpenGame** 연계 |
 
 ### 현재 지원 & 로드맵
 

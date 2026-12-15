@@ -34,7 +34,7 @@ OpenTV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，也是�
 
 - 🚀 **原生 BYOA，用编程 Agent 执导整部短剧。** 通过 **28 个 Headless MCP 工具**，让 **GPT-6.3 Astra**（读帧 / 3D 理解 / 转字幕）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity** 或 **WorkBuddy** 直接编排无限画布、生图生视频、配音口型同步与 FFmpeg 字幕成片。
 - 🎬 **一键复刻爆款工作流。** 内置短剧、漫剧、数字人口型广告与同镜对比模板，几分钟完成换角色、换画风、换音色与多语种改版。
-- 💰 **成本直降 10 倍，直通全球短剧变现市场。** 自由混搭 **MiniMax H3**、**HappyWan**、**MAGI-2** 与 **Nano Banana 3**，将 60 秒单集制作成本直降 10 倍，轻松跑通海内外爆款短剧与漫剧生产。
+- 💰 **制作一部剧，全球分发赚钱：制作 → 多语种本地化 → 全球变现。** 自由混搭 **MiniMax H3**、**HappyWan**、**MAGI-2** 与 **Nano Banana 3** 以 1/10 成本完成成片，同一套分镜画布一键切换英/日/韩/西语配音、口型同步与字幕，同步分发到 **ReelShort、DramaBox、PineDrama、红果短剧、BUMP、Vigloo、TikTok 与 Instagram Reels**，一部剧赚遍全球高收入市场。
 - 💻 **本地优先，不限并发。** 透明本地目录 + 原生 Electron 桌面端，支持 **100% 免登录 BYOK**（631+ 模型），或一键登录 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh)** 统一调用前沿语言模型与多模态模型。
 
 <a id="quick-start"></a> <a id="快速开始"></a>
@@ -265,18 +265,20 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 <a id="publish-monetize"></a> <a id="roadmap"></a>
 
-## 🚀 全球短剧变现平台与产品路线图
+## 🚀 制作一部剧，全球分发赚钱
 
-### 适配全球高收入短剧与短视频平台
+一部剧的剧本与分镜只需做一次，用 OpenTV 一键生成多语种配音、口型同步与字幕，同时上架全球高收入短剧平台与买量渠道，跑通你的第一部 **10 万美金级爆款短剧**：
 
-| 市场区域 | 核心热门平台 | 内容与交付适配 |
+### 全球高收入短剧与变现平台矩阵
+
+| 市场区域 | 核心热门平台 | 变现方式与一键出海 |
 | --- | --- | --- |
-| **🇨🇳 中国大陆** | **红果短剧**、**抖音**、**快手**、**小红书**、**B 站** | 9:16 竖屏爽剧、多集连载漫剧，角色锁定与中文字幕直出 |
-| **🇺🇸 美国（全球收入第一）** | **ReelShort**、**DramaBox**、**PineDrama** | 9:16 强冲突欧美短剧，多角色英文配音 + 内嵌 SRT |
-| **🇬🇧🇨🇦🇦🇺🇪🇺 英 / 加 / 澳 / 欧洲** | **ReelShort**、**DramaBox**、**FlickReels** | 同一分镜画布一键英/法/德/西多语种配音与口型同步 |
-| **🇯🇵🇰🇷 日本 & 韩国** | **NetShort**、**DramaBox**、**DramaWave**、**BUMP**、**Million**、**Vigloo** | 二次元漫剧与都市悬疑竖屏剧，日韩语本地化配音 |
-| **🇮🇩🇮🇳 东南亚 & 印度** | **Melolo**、**PineDrama**、**FreeReels**、**Story TV**、**QuickTV**、**Kuku TV** | `$1.50–$3.50` 超低单集成本批量本地化量产 |
-| **🌍 全球社媒与买量** | **Instagram Reels**、**TikTok**、**YouTube Shorts**、**Meta / AppLovin** | 黄金三秒信息流买量短剧、UGC 口播广告 + **OpenTV × OpenGame** 联动 |
+| **🇨🇳 中国大陆** | **红果短剧**、**抖音**、**快手**、**小红书**、**B 站** | **免费广告分账 + 付费追剧**：9:16 竖屏爽剧与多集连载漫剧直出 |
+| **🇺🇸 美国（全球收入第一）** | **ReelShort**、**DramaBox**、**PineDrama** | **全球内购（IAP）收入第一市场**：一键英文配音与 SRT 抢占高付费用户 |
+| **🇬🇧🇨🇦🇦🇺🇪🇺 英 / 加 / 澳 / 欧洲** | **ReelShort**、**DramaBox**、**FlickReels** | **同一画布多语套利**：一键换英/法/德/西语配音与口型同步，零重复拍片成本 |
+| **🇯🇵🇰🇷 日本 & 韩国** | **NetShort**、**DramaBox**、**DramaWave**、**BUMP**、**Million**、**Vigloo** | **高 ARPU 精品订阅市场**：二次元漫剧与悬疑情感竖屏剧日韩本地化直发 |
+| **🇮🇩🇮🇳 东南亚 & 印度** | **Melolo**、**PineDrama**、**FreeReels**、**Story TV**、**QuickTV**、**Kuku TV** | **新兴市场规模放量**：1/10 成本批量本地化，低门槛抢占高增长流量 |
+| **🌍 全球社媒与买量** | **Instagram Reels**、**TikTok**、**YouTube Shorts**、**Meta / AppLovin** | **信息流买量与带货变现**：黄金三秒 UGC 广告 + **OpenTV × OpenGame** 短剧与试玩游戏联动 |
 
 ### 当前已支持与路线图
 
