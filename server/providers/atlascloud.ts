@@ -585,6 +585,7 @@ export interface AtlasTextResponse {
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
+    costUsd?: number;
   };
 }
 

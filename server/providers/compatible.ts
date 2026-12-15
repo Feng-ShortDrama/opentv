@@ -147,6 +147,7 @@ export async function listCompatibleModels(opts: {
 export interface CompatibleTextOptions {
   baseUrl: string;
   apiKey?: string;
+  headers?: Record<string, string>;
   model: string;
   messages: ChatMessage[];
   tools?: ChatToolDefinition[];
@@ -160,13 +161,51 @@ export interface CompatibleTextOptions {
   httpError?: (status: number | undefined, body: unknown) => Error;
 }
 
+function parseCompatibleUsage(raw: unknown): AtlasTextResponse['usage'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+    if (typeof v === 'string' && v.trim()) {
+      const n = Number(v.trim());
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return undefined;
+  };
+  const promptTokens = num(u.prompt_tokens) ?? num(u.input_tokens);
+  const completionTokens = num(u.completion_tokens) ?? num(u.output_tokens);
+  const totalTokens =
+    num(u.total_tokens) ??
+    (promptTokens !== undefined || completionTokens !== undefined
+      ? (promptTokens ?? 0) + (completionTokens ?? 0)
+      : undefined);
+  const costUsd = num(u.cost_usd) ?? num(u.costUsd) ?? num(u.total_cost) ?? num(u.cost);
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined &&
+    costUsd === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
+}
+
 export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const useStream = Boolean(opts.stream || opts.onDelta);
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
+    headers: compatHeaders(opts.apiKey, {
+      'Content-Type': 'application/json',
+      ...(opts.headers ?? {}),
+    }),
     body: JSON.stringify({
       model: opts.model,
       messages: opts.messages,
@@ -190,10 +229,12 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
     const json = (await response.json()) as any;
     if (json?.error != null && opts.httpError) throw opts.httpError(undefined, json);
     const choice = json?.choices?.[0];
+    const usage = parseCompatibleUsage(json?.usage);
     return {
       content: choice?.message?.content ?? '',
       toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
       finishReason: choice?.finish_reason,
+      ...(usage ? { usage } : {}),
     };
   }
 
@@ -203,6 +244,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   let buffer = '';
   let content = '';
   let finishReason: string | undefined;
+  let usage: AtlasTextResponse['usage'] | undefined;
   const toolMap = new Map<number, ChatToolCall>();
 
   while (true) {
@@ -226,6 +268,8 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
         void reader.cancel().catch(() => {});
         throw opts.httpError(undefined, chunk);
       }
+      const chunkUsage = parseCompatibleUsage(chunk?.usage);
+      if (chunkUsage) usage = chunkUsage;
       const choice = chunk?.choices?.[0];
       if (!choice) continue;
       if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
@@ -257,6 +301,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
     content,
     toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
     finishReason,
+    ...(usage ? { usage } : {}),
   };
 }
 
