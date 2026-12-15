@@ -36,7 +36,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { canvasKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -121,9 +122,10 @@ export const AgentPanel: React.FC = () => {
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const { textModels, selectedModelId: currentModelId } = useAgentTextModels(
-    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
+  const selection = useAgentTextModels(
+    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId, undefined, 'session',
   );
+  const { textModels, selectedModelId: currentModelId } = selection;
   const signedIn = useAppStore(s => s.accountStatus?.signedIn);
   const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
   // A signed-out preset can still be previewed in the picker. Only a
@@ -367,6 +369,7 @@ export const AgentPanel: React.FC = () => {
         (isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.'), 'warning');
       return;
     }
+    if (!pending && !selection.canUseModel()) return;
     if (pending) pending.sending = true;
     const sess = await (pending?.result ?? ensureSession(targetCanvasId));
     const latest = pendingSelections.current.get(key);
@@ -558,7 +561,7 @@ export const AgentPanel: React.FC = () => {
               type="button"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,

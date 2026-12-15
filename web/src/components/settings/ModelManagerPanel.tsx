@@ -18,7 +18,8 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
 
@@ -28,6 +29,8 @@ export function ModelManagerPanel() {
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const plan = useAppStore(planLabel);
+  const accountAction = useAppStore(showAccountAction);
   const saveProvider = useAppStore((s) => s.saveProvider);
   const deleteProvider = useAppStore((s) => s.deleteProvider);
   const testProvider = useAppStore((s) => s.testProvider);
@@ -159,7 +162,7 @@ export function ModelManagerPanel() {
             >
               <span>{t.app.refresh}</span>
             </Button>
-            {accountStatus?.signedIn ? (
+            {accountAction && (accountStatus?.signedIn ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -179,13 +182,14 @@ export function ModelManagerPanel() {
               >
                 <span>{t.app.signIn}</span>
               </Button>
-            )}
+            ))}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span className={`otv-badge ${accountStatus?.signedIn ? 'otv-badge-success' : ''}`}>
             {accountStatus?.signedIn ? 'OpenDesign Connected' : t.app.byokMode}
           </span>
+          {plan && <span className="otv-badge">{plan}</span>}
           <span className="otv-badge">
             vela CLI: {accountStatus?.connectorInstalled ? accountStatus.connectorVersion ?? 'Ready' : 'Not detected'}
           </span>

@@ -13,7 +13,9 @@ import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -39,6 +41,8 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
@@ -330,6 +334,8 @@ export function RootLayout() {
                 type="button"
                 variant="primary"
                 size="sm"
+                disabled={!canLogin}
+                title={canLogin ? undefined : t.app.hostSignInUnavailable}
                 icon={<LogIn size={12} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
@@ -368,7 +374,9 @@ export function RootLayout() {
             <Alert
               key={toast.id}
               variant={toast.kind}
-              description={toast.message}
+              description={toast.billing
+                ? <BillingNotice billing={toast.billing} zh={locale === 'zh-CN'} />
+                : toast.message}
               closable
               closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
               onClose={() => dismissToast(toast.id)}

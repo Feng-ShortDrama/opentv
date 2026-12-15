@@ -54,8 +54,9 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
-          // Keep the shared provider catalog independently cacheable as agent UI grows.
-          if (normalized.endsWith('/shared/model-presets.ts')) return 'model-presets';
+          if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
+            return 'model-catalog';
+          }
           // Keep the store's framework-independent canvas code out of the entry bundle.
           if (
             normalized.endsWith('/shared/canvas-graph.ts') ||

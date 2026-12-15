@@ -1,6 +1,11 @@
-import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { getHost, nativeTheme } from '../host';
-import { createElement, type ReactNode, useMemo, useSyncExternalStore } from 'react';
+import type { BillingSummary, HostError } from '@opendesignai/contracts';
+import {
+  accountSnapshot, accountStatus as toAccountStatus, catalogModels,
+  createStandaloneCapabilities, snapshotFor, type Capabilities,
+} from '../platform/capabilities';
+import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves, hasUnsavedChanges } from './canvasSaves';
@@ -10,7 +15,7 @@ import {
   sessionBelongsToCanvas,
   summarizeAgentSession,
 } from '@shared/agent-utils';
-import { selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { selectableAgents } from '@shared/agent-selection';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
   computeAlignedPositions,
@@ -57,7 +62,6 @@ import type {
   MentionItem,
   ModelCatalogWarning,
   ModelDescriptor,
-  ModelModality,
   NodeType,
   ProjectMetadata,
   ProviderConfig,
@@ -69,8 +73,8 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type HealthResponse, type McpConfigResponse } from '../api/client';
-import { BillingNotice } from '../components/common/BillingNotice';
-import { getTranslations, type Locale, type TranslationDict } from '../i18n';
+import { getTranslations, type Locale } from '../i18n';
+import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -172,7 +176,8 @@ export type ModalState =
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
-  message: ReactNode;
+  message: string;
+  billing?: LinkBilling;
 }
 
 function parseLinkBilling(raw: unknown): LinkBilling | undefined {
@@ -498,6 +503,7 @@ function makeDefaultNodeData(
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
     const pickedTextId = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
+      undefined, undefined, { hostDefaults: state.standalone ? undefined : state.modelDefaults },
     ).selectedModelId;
     if (pickedTextId) {
       base.model = pickedTextId;
@@ -643,7 +649,7 @@ async function flushBeforeMutation(projectId: string, canvasId: string, saveCurr
 
 let modelRequest = 0;
 let accountRequest = 0;
-let pendingAccountChange: Promise<AccountStatus> | undefined;
+let pendingAccountChange: Promise<unknown> | undefined;
 let loginAttempt = 0;
 let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
@@ -681,6 +687,11 @@ export interface AppState {
   modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
+  billing: BillingSummary;
+  standalone: boolean;
+  canLogin: boolean;
+  canLogout: boolean;
+  modelDefaults: Record<string, string>;
   localAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
@@ -865,7 +876,7 @@ export interface AppState {
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
-  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -873,7 +884,7 @@ export interface AppState {
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
+  setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
@@ -1014,13 +1025,84 @@ export interface AppState {
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
 
+const standalone = createStandaloneCapabilities(
+  api,
+  () => useAppStore.setState({ modal: { kind: 'pricing' } }),
+  () => useAppStore.getState().userSettings.defaultModels,
+);
+
+let capabilities = standalone;
+let unsubscribe: (() => void)[] = [];
+let billingVersion = 0;
+
+export const showPricing = (state: AppState) => state.standalone || state.billing.available;
+export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
+export const planLabel = (state: AppState) =>
+  state.standalone ? state.accountStatus?.plan ?? state.accountStatus?.billing?.planTier
+    : state.billing.available ? state.billing.plan : undefined;
+
+// Install before bootstrap. A mount owns its subscriptions until disposal.
+export function setCapabilities(next: Capabilities) {
+  for (const off of unsubscribe) off();
+  unsubscribe = [];
+  stopLoginPoll?.();
+  cancelCloudBalanceRefresh();
+  pendingAccountChange = undefined;
+  capabilities = next;
+  ++modelRequest;
+  ++loginAttempt;
+  ++accountRequest;
+  ++billingVersion;
+  const local = next === standalone;
+  useAppStore.setState({
+    standalone: local,
+    canLogin: Boolean(next.auth?.login),
+    canLogout: Boolean(next.auth?.logout),
+    accountStatus: null,
+    billing: { available: false },
+    modelsLoaded: false,
+    models: local ? CURATED_MODELS : [],
+    modelDefaults: local ? modelDefaults(CURATED_MODELS, useAppStore.getState().userSettings.defaultModels) : {},
+  });
+  const listeners = [
+    next.session.on?.('accountChanged', (account) => {
+      ++accountRequest;
+      const version = ++billingVersion;
+      const accountStatus = toAccountStatus(account);
+      useAppStore.setState(state => ({
+        ...accountUpdate(state, accountStatus), sessionExpired: false, billing: { available: false },
+      }));
+      syncTrackingIdentity(accountStatus);
+      void next.billing.getSummary({ refresh: true }).then((result) => {
+        if (version === billingVersion && result.ok) useAppStore.setState({ billing: result.data });
+      });
+      void useAppStore.getState().refreshModels({ refresh: true });
+    }),
+    next.billing.on?.('summaryChanged', (billing) => {
+      ++billingVersion;
+      useAppStore.setState({ billing });
+    }),
+    next.models?.on?.('catalogChanged', () => void useAppStore.getState().refreshModels({ refresh: true })),
+  ];
+  const owner = listeners.filter((off) => off !== undefined);
+  unsubscribe = owner;
+  return () => {
+    if (unsubscribe === owner) setCapabilities(standalone);
+  };
+}
+
+function reportCapabilityError(error: HostError) {
+  if (error.code !== 'ABORTED') useAppStore.getState().pushToast(error.message, 'error');
+}
+
 export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
 
 function notifyAccountChange() {
+  if (capabilities !== standalone) return;
   try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { return; }
 }
 
-function changingAccount(request: Promise<AccountStatus>) {
+function changingAccount<T>(request: Promise<T>) {
   const change = request.finally(() => {
     if (pendingAccountChange === change) pendingAccountChange = undefined;
   });
@@ -1109,6 +1191,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
+  standalone: true,
+  canLogin: true,
+  canLogout: true,
+  billing: { available: false },
+  modelDefaults: {},
   localAgents: [],
   customAgents: [],
   sessions: {},
@@ -1165,10 +1252,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           set({ projectsLoaded: true });
         });
 
-      const bootstrapAccountReq = ++accountRequest;
+      const accountAtStart = ++accountRequest;
+      const billingAtStart = billingVersion;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
-        api.getAccountStatus(),
+        accountSnapshot(capabilities),
         api.getSettings(),
         api.listProviders(),
       ]).then(([healthR, accountR, settingsR, providersR]) => {
@@ -1176,10 +1264,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            accountStatus:
-              accountR.status === 'fulfilled' && bootstrapAccountReq === accountRequest
-                ? accountR.value
-                : state.accountStatus,
+            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest
+              ? { accountStatus: accountR.value.data.accountStatus,
+                  billing: billingAtStart === billingVersion ? accountR.value.data.billing : state.billing }
+              : {}),
+            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -2567,7 +2656,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as { code?: string; modality?: ModelModality })
+          ? (err.body as { code?: string; modality?: ModelDescriptor['modality'] })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
@@ -3037,58 +3126,62 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshModels: async (opts) => {
     const request = ++modelRequest;
-    try {
-      const { models, warnings } = await api.listModelsWithWarnings(opts);
-      if (request === modelRequest && Array.isArray(models)) {
-        set({ models, modelsLoaded: true, modelWarnings: warnings });
-      }
-      return true;
-    } catch {
-      // keep existing catalog
-      return false;
-    }
+    if (!capabilities.models) return false;
+    const result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+    if (request !== modelRequest || !result.ok) return false;
+    const catalog = result.data;
+    if (catalog.status === 'unavailable' || catalog.status === 'auth-required') return false;
+    const query = opts?.q?.trim().toLowerCase();
+    const models = catalogModels(catalog).filter((m) =>
+      (!opts?.providerId || m.providerId === opts.providerId) &&
+      (!query || [m.id, m.name, m.displayName, ...m.categories, ...(m.aliases ?? []), m.description]
+        .some((label) => label?.toLowerCase().includes(query))));
+    set({ models, modelsLoaded: true, modelDefaults: catalog.defaults, modelWarnings: catalog.warnings ?? [] });
+    return true;
   },
 
   refreshAccount: async (refresh, opts) => {
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
-    const reqId = ++accountRequest;
-    try {
-      const accountStatus = await api.getAccountStatus(refresh);
-      if (reqId !== accountRequest) return get().accountStatus;
-      const changed = accountAccessChanged(get().accountStatus, accountStatus);
-      set((state) => accountUpdate(state, accountStatus));
-      syncTrackingIdentity(accountStatus);
-      if (changed || !opts?.skipModels) {
-        await get().refreshModels({ refresh });
-      }
-      return reqId === accountRequest ? accountStatus : get().accountStatus;
-    } catch {
-      return null;
-    }
+    const version = ++accountRequest;
+    const summary = billingVersion;
+    const result = await accountSnapshot(capabilities, refresh);
+    if (version !== accountRequest) return get().accountStatus;
+    if (!result.ok) return null;
+    const { accountStatus, billing } = result.data;
+    const changed = accountAccessChanged(get().accountStatus, accountStatus);
+    set(state => ({
+      ...accountUpdate(state, accountStatus),
+      billing: summary === billingVersion ? billing : state.billing,
+    }));
+    syncTrackingIdentity(accountStatus);
+    if (changed || !opts?.skipModels) await get().refreshModels({ refresh });
+    return version === accountRequest ? accountStatus : get().accountStatus;
   },
 
   selectOpenDesignWorkspace: async (workspaceId) => {
     cancelCloudBalanceRefresh();
     const reqId = ++accountRequest;
-    try {
-      const accountStatus = await changingAccount(api.selectAccountWorkspace(workspaceId));
-      notifyAccountChange();
-      if (reqId !== accountRequest) return get().accountStatus;
-      set((state) => accountUpdate(state, accountStatus));
-      syncTrackingIdentity(accountStatus);
-      await get().refreshModels({ refresh: true });
-      return accountStatus;
-    } catch (err) {
-      if (reqId === accountRequest) {
-        get().pushToast(err instanceof Error ? err.message : 'Failed to switch workspace', 'error');
-      }
+    if (!capabilities.auth?.selectWorkspace) return null;
+    const result = await changingAccount(capabilities.auth.selectWorkspace(workspaceId));
+    if (result.ok) notifyAccountChange();
+    if (reqId !== accountRequest) return get().accountStatus;
+    if (!result.ok) {
+      reportCapabilityError(result.error);
       return null;
     }
+    const snapshot = await snapshotFor(capabilities, result.data);
+    if (reqId !== accountRequest) return get().accountStatus;
+    set(state => ({ ...accountUpdate(state, snapshot.accountStatus), billing: snapshot.billing }));
+    syncTrackingIdentity(snapshot.accountStatus);
+    await get().refreshModels({ refresh: true });
+    return snapshot.accountStatus;
   },
 
   markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
   clearSessionExpired: () => set({ sessionExpired: false }),
   syncAccountOnReturn: async (fromOtherTab) => {
+    // The shell owns account changes. Only a checkout return needs a host refresh.
+    if (!get().standalone && (fromOtherTab || !get().pendingCheckoutRefresh)) return;
     if (fromOtherTab) {
       ++accountRequest;
       stopLoginPoll?.();
@@ -3109,6 +3202,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loginOpenDesign: async (opts) => {
+    if (!capabilities.auth?.login) return false;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
@@ -3121,19 +3215,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     stopLoginPoll?.();
     set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
-    const reqId = ++accountRequest;
-    const accountStatus = await changingAccount(api.startAccountLogin({
-      hookId,
-      entryId,
-      entryOccurredAt,
-    }));
-    if (accountStatus.signedIn) notifyAccountChange();
-    if (attempt !== loginAttempt || reqId !== accountRequest) return;
-    set((state) => accountUpdate(state, accountStatus));
+    const version = ++accountRequest;
+    const result = await changingAccount(capabilities.auth.login(
+      get().standalone ? { hookId, entryId, entryOccurredAt } : undefined,
+    ));
+    if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
+    if (attempt !== loginAttempt) return false;
+    if (!result.ok) {
+      reportCapabilityError(result.error);
+      return false;
+    }
+    const { account, started } = result.data;
+    if (!started || !account || version !== accountRequest) return started;
+    const snapshot = await snapshotFor(capabilities, account);
+    if (attempt !== loginAttempt || version !== accountRequest) return started;
+    const { accountStatus } = snapshot;
+    set(state => ({ ...accountUpdate(state, accountStatus), billing: snapshot.billing, sessionExpired: false }));
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
-    } else if (!accountStatus.error && accountStatus.connectorInstalled) {
+    } else if (get().standalone && !accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
       stopLoginPoll = pollBrowserLogin(() =>
         checkBrowserLoginOnce({
@@ -3142,9 +3243,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           nextAccountRequest: () => ++accountRequest,
           getAccountRequest: () => accountRequest,
           isSignedIn: () => Boolean(get().accountStatus?.signedIn),
-          fetchStatus: () => api.getAccountStatus(true),
-          onSignedIn: async (status) => {
-            set((state) => accountUpdate(state, status));
+          fetchStatus: async () => {
+            const result = await accountSnapshot(capabilities, true);
+            return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
+          },
+          onSignedIn: async ({ summary, ...status }) => {
+            set(state => ({ ...accountUpdate(state, status), billing: summary }));
             syncTrackingIdentity(status);
             notifyAccountChange();
             await get().refreshModels({ refresh: true });
@@ -3152,27 +3256,27 @@ export const useAppStore = create<AppState>((set, get) => ({
         }),
       );
     }
+    return started;
   },
 
   logoutOpenDesign: async () => {
+    if (!capabilities.auth?.logout) return;
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     ++loginAttempt;
-    const reqId = ++accountRequest;
+    const version = ++accountRequest;
     set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
-    try {
-      const accountStatus = await changingAccount(api.logoutAccount());
-      notifyAccountChange();
-      if (reqId !== accountRequest) return;
-      set((state) => accountUpdate(state, accountStatus));
-      syncTrackingIdentity(accountStatus);
-      await get().refreshModels();
-    } catch (err) {
-      if (reqId === accountRequest) {
-        get().pushToast(err instanceof Error ? err.message : 'Logout failed', 'error');
-      }
-    }
+    const result = await changingAccount(capabilities.auth.logout());
+    if (result.ok) notifyAccountChange();
+    if (version !== accountRequest) return;
+    if (!result.ok) return reportCapabilityError(result.error);
+    if (!result.data.account) return;
+    const snapshot = await snapshotFor(capabilities, result.data.account);
+    if (version !== accountRequest) return;
+    set(state => ({ ...accountUpdate(state, snapshot.accountStatus), billing: snapshot.billing }));
+    syncTrackingIdentity(snapshot.accountStatus);
+    await get().refreshModels();
   },
 
   refreshAgents: async (refresh) => {
@@ -3208,6 +3312,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.getSettings();
       set({
         userSettings,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -3222,6 +3327,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.updateSettings(patch);
       set({
         userSettings,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -3235,22 +3341,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setDefaultModel: async (modality, modelId) => {
-    const target =
-      get().models.find((m) => m.id === modelId && m.modality === modality) ??
-      get().models.find((m) => m.id === modelId);
-    if (target && !isModelAvailable(target)) {
+  setDefaultModel: async (model) => {
+    if (!isModelAvailable(model)) {
       const isZh = get().locale === 'zh-CN';
       get().pushToast(
-        target.disabledReason
+        model.disabledReason
           || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
         'warning',
       );
       return false;
     }
-    return get().updateUserSettings({
-      defaultModels: { [modality]: modelId },
-    });
+    const defaultModels = { ...get().userSettings.defaultModels, [model.modality]: model.id };
+    try {
+      const userSettings = await api.updateSettings({ defaultModels });
+      if (get().standalone) rememberProvider(model);
+      set({ userSettings, modelDefaults: { ...get().modelDefaults, [model.modality]: modelKey(model) } });
+      return true;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
+    }
   },
 
   setDefaultAgent: async (agentId, modelId, reasoning) => {
@@ -3954,6 +4064,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
+    } else if (kind === 'pricing') {
+      if (!showPricing(get())) return;
+      const mode = get().accountStatus?.signedIn ? 'upgrade' : 'guest';
+      const source = capabilities;
+      void source.billing.openUpgrade({ mode, hookId: hookId ?? 'opentv_pricing' }).then((result) => {
+        if (source !== capabilities) return;
+        if (!result.ok) reportCapabilityError(result.error);
+        else if (!result.data.opened) get().pushToast(pricingUnavailable[get().locale], 'error');
+      });
     } else if (kind === 'export') {
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
@@ -3966,8 +4085,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const description = billing ? createElement(BillingNotice, { billing, zh: get().locale === 'zh-CN' }) : message;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
     if (billing) return;
     window.setTimeout(() => {
       get().dismissToast(id);
@@ -4198,77 +4316,6 @@ useAppStore.subscribe((state, previous) => {
   if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
 });
 
-export function useAgentTextModels(agentId: 'opentv-native', selected?: string, scope?: 'canvas'): ReturnType<typeof selectTextModels>;
-export function useAgentTextModels(agentId: string, selected?: string): {
-  textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
-  selectedModelId: string;
-};
-export function useAgentTextModels(agentId: string, selected?: string, scope?: 'canvas') {
-  const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
-  const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
-  const models = useAppStore((s) => s.models);
-  const providers = useAppStore((s) => s.providers);
-  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
-  const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
-  return useMemo(
-    () => agentId === 'opentv-native'
-      ? selectTextModels(models, providers, signedIn, preferred, selected, scope !== 'canvas')
-      : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
-    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent, scope],
-  );
-}
-
-function selectTextModels(
-  models: ModelDescriptor[],
-  providers: ProviderConfig[],
-  signedIn?: boolean,
-  preferred?: string,
-  selected?: string,
-  agent = false,
-) {
-  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const qualify = (m: ModelDescriptor) => agent && (m.providerKind === 'openai-compatible' ||
-    (m.providerKind === 'atlascloud' && atlas)) ? agentProviderModelId(m.providerId, m.id) : m.id;
-  const rows = scoped.map((m) => {
-    const id = qualify(m);
-    if (id === m.id) return m;
-    const provider = providers.find(p => p.id === m.providerId);
-    return { ...m, id, displayName: m.displayName + ' · ' + (provider?.name ?? m.providerId) };
-  });
-  const available = rows.filter(isModelAvailable);
-  const unavailable = rows.filter((m) => !isModelAvailable(m));
-
-  // Signed-out first-run preview: retain native text presets in Home/Agent pickers until the user
-  // signs in or configures a BYOK key (the pre-run / send check still prompts for credentials).
-  if (!signedIn && available.length === 0 && unavailable.length > 0) {
-    const previewModels = unavailable.map((m) => ({ ...m, available: true }));
-    // Preview presets are not valid replacements for a saved conversation.
-    if (agent && selected && selected !== 'default') return { textModels: previewModels, selectedModelId: '' };
-    const model = previewModels.find((m) => m.id === selected)
-      ?? previewModels.find((m) => m.id === preferred)
-      ?? previewModels.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY.text)
-      ?? previewModels[0];
-    return { textModels: previewModels, selectedModelId: model?.id ?? '' };
-  }
-
-  const textModels = [...available, ...unavailable];
-  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? available.find((m) => m.providerKind === 'opendesign-account');
-  const resolve = (id?: string) => available.find(m => m.id === id)
-    ?? available.find(m => id && m.id === agentProviderModelId(m.providerId, id));
-  const current = agent ? available.find(m => m.id === selected) : resolve(selected);
-  // A saved endpoint can disappear or be disabled between turns. Do not
-  // silently send its next message to a different provider.
-  if (agent && selected && selected !== 'default' && !current) return { textModels, selectedModelId: '' };
-  const model = current
-    ?? resolve(preferred)
-    ?? (atlas && available.find((m) => m.providerId === atlas.id))
-    ?? account ?? available[0];
-  return { textModels, selectedModelId: model?.id ?? '' };
-}
-
 export function previewDefaultNodeAspectRatio(
   nodeType: NodeType,
   requestedMode?: string,
@@ -4281,11 +4328,6 @@ export function previewDefaultNodeAspectRatio(
     state,
     requestedMode,
   ).aspectRatio;
-}
-
-export function useI18n(): TranslationDict {
-  const locale = useAppStore((s) => s.locale);
-  return getTranslations(locale);
 }
 
 // Polling also drives the jobs menu when SSE is disconnected. A delayed

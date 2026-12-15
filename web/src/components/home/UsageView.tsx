@@ -3,8 +3,10 @@ import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } fr
 import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { Button } from 'open-design-ui/button';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatPlanTierLabel,
@@ -114,6 +116,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const topModels = summary.byModel.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
+  const pricing = useAppStore(showPricing);
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
   const billing = accountStatus?.billing;
@@ -124,7 +127,9 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
     workspaces[0]?.workspaceId ??
     '';
 
-  const tierLabel = accountStatus?.signedIn
+  const plan = useAppStore(selectPlan);
+  const standalone = useAppStore(s => s.standalone);
+  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
     ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
     : isZh
       ? '开源本地版'
@@ -148,14 +153,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-btn otv-btn-gold"
               onClick={() => openModal('pricing')}
             >
               <Gem size={13} />
               <span>{t.app.memberCenter}</span>
-            </Button>
+            </Button>)}
             <Button variant="plain"
               type="button"
               className="otv-btn"
@@ -170,7 +175,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {/* OpenDesign Cloud Workspace & Live Balance (Separate from Local Project Estimates) */}
-      {accountStatus?.signedIn && (
+      {!standalone && accountStatus?.signedIn && pricing && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <HostedBillingSummary balanceTestId="usage-cloud-balance" />
+        </section>
+      )}
+      {standalone && accountStatus?.signedIn && (
         <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
           <div
             className="otv-section-head"
@@ -376,14 +386,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
           <div className="otv-savings-pass-foot">
             <span>{tierLabel}</span>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
               onClick={() => openModal('pricing')}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <ArrowRight size={12} />
-            </Button>
+            </Button>)}
           </div>
         </div>
       </div>
