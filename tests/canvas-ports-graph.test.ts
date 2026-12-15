@@ -911,13 +911,13 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       id: 'legacy-a',
       type: 'image',
       position: { x: 100, y: 100 },
-      data: { label: 'A' },
+      data: { label: 'A', prompt: 'legacy start frame' },
     });
     const { node: imgB } = await store.addNode(project.id, canvas.id, {
       id: 'legacy-b',
       type: 'image',
       position: { x: 100, y: 400 },
-      data: { label: 'B' },
+      data: { label: 'B', prompt: 'legacy end frame' },
     });
     const { node: vid } = await store.addNode(project.id, canvas.id, {
       id: 'legacy-vid',
@@ -984,13 +984,13 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       id: 'role-upper',
       type: 'image',
       position: { x: 100, y: 80 },
-      data: { label: 'Upper Ref' },
+      data: { label: 'Upper Ref', prompt: 'upper reference frame' },
     });
     const { node: imgLower } = await store.addNode(project.id, canvas.id, {
       id: 'role-lower',
       type: 'image',
       position: { x: 100, y: 420 },
-      data: { label: 'Lower First' },
+      data: { label: 'Lower First', prompt: 'lower first frame' },
     });
     const { node: vid } = await store.addNode(project.id, canvas.id, {
       id: 'role-vid',

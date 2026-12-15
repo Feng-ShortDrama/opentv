@@ -54,7 +54,7 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
@@ -1734,6 +1734,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .object({
           model: z.string().optional(),
           prompt: z.string().optional(),
+          dialogueText: z.string().optional(),
           aspectRatio: ASPECT_RATIO_ENUM.optional(),
           resolution: RESOLUTION_ENUM.optional(),
           durationSec: z.number().positive().max(60).optional(),
@@ -2770,6 +2771,18 @@ export async function callOpenTvMcpTool(
       error,
       ctx: deps.trackingContext,
     });
+    if (error instanceof NodeValidationError) {
+      const payload = {
+        error: message,
+        code: 'node_validation_error',
+        ...(error.code ? { reason: error.code } : {}),
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: payload,
+      };
+    }
     if (error instanceof CanvasRevisionConflictError) {
       const payload = {
         error: message,
