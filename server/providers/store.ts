@@ -23,6 +23,7 @@ import {
   inferModeFromModelId,
   isModelAvailable,
   matchOpenDesignModel,
+  modelMatchesMediaMode,
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
@@ -376,6 +377,9 @@ export class ModelUnavailableError extends Error {
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
   if (provider.kind !== 'atlascloud') {
     throw new ModelUnavailableError(model.id, '当前视频通道无法提交唇形同步配音，请切换到支持音频输入的 AtlasCloud 模型。');
+  }
+  if (!modelMatchesMediaMode(model, 'video', 'lipsync')) {
+    throw new ModelUnavailableError(model.id, '当前模型不支持唇形同步，请选择支持唇形同步的模型。');
   }
 }
 

@@ -104,12 +104,17 @@ describe('OPEND-7202: lipsync input binding', () => {
   const reason = 'video_lipsync_input_conflict';
 
   it('keeps conflicts blocked when a historical take restores a different model', () => {
-    const restored = makeNode(lip.id, 'video', { mode: 'lipsync', model: 'atlascloud/video-upscaler' });
-    assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, [...edges, extra]), restored)?.code, reason);
-    assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, edges), restored)?.code, 'video_lipsync_model_conflict');
+    for (const model of ['atlascloud/video-upscaler', 'minimax/h3-developer/text-to-video', 'h3-dev']) {
+      const restored = makeNode(lip.id, 'video', { mode: 'lipsync', model });
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, [...edges, extra]), restored)?.code, reason);
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, edges), restored)?.code, 'video_lipsync_model_conflict');
+    }
+    for (const model of [undefined, 'lipsync-v3']) {
+      assert.equal(validateCanvasNodeInputs(makeCanvas(nodes, edges), makeNode(lip.id, 'video', { mode: 'lipsync', model })), null);
+    }
   });
 
-  it('rejects a video provider that would silently omit the selected audio', async context => {
+  it('rejects providers and resolved models that cannot use the selected lip-sync audio', async context => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7202-channel-'));
     context.after(() => rm(root, { recursive: true, force: true }));
     const service = new ProviderService(path.join(root, 'config.json'));
@@ -123,6 +128,13 @@ describe('OPEND-7202: lipsync input binding', () => {
     await assert.rejects(adapter.validateMediaBindings([target], undefined, inputs), ModelUnavailableError);
     await assert.rejects(service.generateVideo({
       mode: 'lipsync', model: model.id, prompt: '', video: video.relativePath, audio: audio.relativePath,
+    }), ModelUnavailableError);
+    const atlas = { id: 'atlascloud', name: 'AtlasCloud', kind: 'atlascloud', enabled: true } as const;
+    const incompatible = findCuratedModel('minimax/h3-developer/text-to-video')!;
+    context.mock.method(service, 'resolveModel', async () => ({ provider: atlas, model: incompatible }));
+    await assert.rejects(adapter.validateMediaBindings([target], undefined, inputs), ModelUnavailableError);
+    await assert.rejects(service.generateVideo({
+      mode: 'lipsync', model: incompatible.id, prompt: '', video: video.relativePath, audio: audio.relativePath,
     }), ModelUnavailableError);
   });
 

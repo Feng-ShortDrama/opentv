@@ -1,5 +1,5 @@
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
-import { getFrameReferenceConflictModel } from './model-capabilities.ts';
+import { getFrameReferenceConflictModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import type {
@@ -824,7 +824,9 @@ export function lipsyncInputConflict(
     counts[kind] += Math.max(1, assets.filter(asset => asset.kind === kind).length);
   }
   if (counts.video > 1 || counts.audio > 1) return lipsyncConflictIssue(node, locale);
-  if (normalizeVideoMode(node.data.mode, node.data.model) !== 'lipsync') {
+  const model = node.data.model && findCuratedModel(node.data.model);
+  if (normalizeVideoMode(node.data.mode, node.data.model) !== 'lipsync' ||
+    (model && !modelMatchesMediaMode(model, 'video', 'lipsync'))) {
     const code = 'video_lipsync_model_conflict';
     return { code, message: validationMessage(code, locale), nodeId: node.id, nodeType: node.type, mode: 'lipsync' };
   }
