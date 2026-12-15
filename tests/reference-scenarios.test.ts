@@ -388,7 +388,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
       };
       assert.ok(tplList.templates.length >= 4, 'Expected >=4 built-in templates');
 
-      const tplProjRes = await fetch(`${baseUrl}/api/projects/from-template`, {
+      const tplProjRes = await fetch(`${baseUrl}/api/projects/from-template?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ templateId: 'tpl-short-drama-9x16', name: 'Template Drama' }),

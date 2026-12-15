@@ -344,6 +344,12 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const { project, canvas } = await handle.store.createProject({ name: 'HTTP jobs' });
       const base = `/api/projects/${project.id}`;
       const canvasPath = `${base}/canvases/${canvas.id}`;
+      const template = { ...post, body: JSON.stringify({ templateId: 'tpl-short-drama-9x16' }) };
+      for (const route of ['/api/projects/from-template', `${base}/canvases/from-template`]) {
+        const ticket = await submit(route, template);
+        const result = await poll<{ canvas: { nodes: unknown[] } }>(url, ticket);
+        assert.ok(result.canvas.nodes.length > 0);
+      }
       const { node } = await handle.store.addNode(project.id, canvas.id, {
         type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'Offline' },
       });

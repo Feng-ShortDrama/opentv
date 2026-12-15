@@ -636,7 +636,7 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string; locale?: string } = {},
+    opts: { name?: string; locale?: string; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
@@ -647,14 +647,18 @@ export class TemplateStore {
       throw new Error(`Template not found: ${templateId}`);
     }
 
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
       const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
       return { project, canvas, template };
     }
 
+    opts.onPersist?.();
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const kind: ProjectMetadata['kind'] =
       template.kind ??
@@ -681,19 +685,23 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string } = {},
+    opts: { name?: string; locale?: string; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
     }
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
       const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
       return { canvas, template };
     }
+    opts.onPersist?.();
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,

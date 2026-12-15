@@ -1407,7 +1407,7 @@ export async function createServer(
   app.get('/api/jobs', (c) => {
     const projectId = c.req.query('projectId');
     if (!projectId || !allowed(c, projectId)) return c.notFound();
-    const visible = executor.listJobs(projectId).filter(job => job.kind !== 'import');
+    const visible = executor.listJobs(projectId).filter(job => job.kind !== 'import' && job.kind !== 'template-project');
     return c.json({ jobs: visible }, 200, { 'Cache-Control': 'no-store' });
   });
 
@@ -1415,7 +1415,7 @@ export async function createServer(
     const job = executor.getJob(id);
     if (!job || job.projectId !== c.req.query('projectId')) return;
     // Imports use a random, unlisted scope returned only to the submitting client.
-    if (job.kind === 'import' || allowed(c, job.projectId)) return job;
+    if (job.kind === 'import' || job.kind === 'template-project' || allowed(c, job.projectId)) return job;
   };
 
   app.get('/api/jobs/:jid', (c) => {
@@ -1484,27 +1484,33 @@ export async function createServer(
       name?: string;
       locale?: string;
     };
-    const result = await templateStore.instantiateProject(
-      store,
-      body.templateId,
-      { name: body.name, locale: body.locale },
-    );
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
-    emitEvent({
-      type: 'project:updated',
-      projectId: result.project.id,
-      payload: { project: result.project },
-    });
-    tracker.trackWorkCreated({
-      source: 'template',
-      kind: result.project.kind,
-      templateId: body.templateId,
-      aspectRatio: result.project.aspectRatio,
-      ctx: extractRequestTrackingContext(c.req.raw),
-    });
-    return c.json(result, 201);
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'template-project', message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+      const result = await templateStore.instantiateProject(
+        store,
+        body.templateId,
+        {
+          name: body.name, locale: body.locale, signal,
+          onPersist: () => progress(70, '正在保存模板', false),
+        },
+      );
+      if (options.enableWatcher !== false) {
+        watcher.watchProject(result.project);
+      }
+      emitEvent({
+        type: 'project:updated',
+        projectId: result.project.id,
+        payload: { project: result.project },
+      });
+      tracker.trackWorkCreated({
+        source: 'template',
+        kind: result.project.kind,
+        templateId: body.templateId,
+        aspectRatio: result.project.aspectRatio,
+        ctx,
+      });
+      return result;
+    }, 201);
   });
 
   app.post('/api/projects/:id/canvases/from-template', async (c) => {
@@ -1514,25 +1520,30 @@ export async function createServer(
       name?: string;
       locale?: string;
     };
-    const result = await templateStore.instantiateCanvas(
-      store,
-      projectId,
-      body.templateId,
-      { name: body.name, locale: body.locale },
-    );
-    const project = await store.getProject(projectId);
-    emitEvent({
-      type: 'project:updated',
-      projectId,
-      payload: { project },
-    });
-    emitEvent({
-      type: 'canvas:updated',
-      projectId,
-      canvasId: result.canvas.id,
-      payload: { canvas: result.canvas },
-    });
-    return c.json(result, 201);
+    return jobs.run(c, { kind: 'template-canvas', projectId, message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+      const result = await templateStore.instantiateCanvas(
+        store,
+        projectId,
+        body.templateId,
+        {
+          name: body.name, locale: body.locale, signal,
+          onPersist: () => progress(70, '正在保存模板', false),
+        },
+      );
+      const project = await store.getProject(projectId);
+      emitEvent({
+        type: 'project:updated',
+        projectId,
+        payload: { project },
+      });
+      emitEvent({
+        type: 'canvas:updated',
+        projectId,
+        canvasId: result.canvas.id,
+        payload: { canvas: result.canvas },
+      });
+      return result;
+    }, 201);
   });
 
   app.get('/api/analytics/usage', async (c) => {
@@ -1819,7 +1830,7 @@ export async function createServer(
         2,
       ),
     );
-    const summary = executor.listJobs().filter(job => job.kind !== 'import' && allowed(c, job.projectId))
+    const summary = executor.listJobs().filter(job => job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId))
       .slice(0, 50).map(({ kind, status, startedAt, finishedAt }) => ({ kind, status, startedAt, finishedAt }));
     zip.file('jobs.json', JSON.stringify(summary, null, 2));
 

@@ -1517,6 +1517,7 @@ export class AgentRuntime {
           return { error: 'WorkflowExecutor is not attached to AgentRuntime.' };
         }
         const jobId = String(rawArgs.jobId);
+        if (this.executor.getJob(jobId)?.projectId !== projectId) return { ok: false, jobId, cancelled: false };
         const cancelled = this.executor.cancelJob(jobId);
         const job = this.executor.getJob(jobId);
         return { ok: true, jobId, cancelled, job };

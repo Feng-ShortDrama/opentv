@@ -450,7 +450,7 @@ export const api = {
     templateId: string;
     name?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/api/projects/from-template', {
+    const data = await requestJob<Record<string, unknown>>('/api/projects/from-template', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -463,7 +463,7 @@ export const api = {
     projectId: string,
     input: { templateId: string; name?: string },
   ): Promise<CanvasDocument> {
-    const data = await request<unknown>(
+    const data = await requestJob<unknown>(
       `/api/projects/${encodeURIComponent(projectId)}/canvases/from-template`,
       {
         method: 'POST',
