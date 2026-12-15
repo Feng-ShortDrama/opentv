@@ -1,3 +1,6 @@
+import { compatibleMediaFallback } from '@shared/compatible-provider';
+import { missingAccountModelMessage } from '@shared/account-models';
+import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -454,7 +457,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode,
   ]);
 
+  const missingModality = useMissingAccountModel()(node);
   const nodeModelCheck = useMemo(() => {
+    if (missingModality) {
+      return { ready: false as const, reason: missingAccountModelMessage(missingModality, isZh) };
+    }
+    if (accountStatus?.signedIn && nodeModality === 'text' && node.data.model?.startsWith('opendesign:') &&
+        node.data.model !== selectedModelId && odModelsForModality.length && !boundTextModel) {
+      return {
+        ready: false as const,
+        suggestedModel: odModelsForModality[0],
+        reason: isZh ? '此文本模型已不在账号目录中。' : 'This text model is no longer in your account catalog.',
+      };
+    }
     if (node.type === 'editor' || node.type === 'stage3d' || !modelId) {
       return { ready: true as const };
     }
@@ -492,6 +507,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       (!provider.enabled || !provider.hasApiKey);
     if (!missingKey) return { ready: true as const };
     if (accountStatus?.signedIn) {
+      if (!odModelsForModality.length && compatibleMediaFallback(providers, nodeModality, modelId, node.data.providerId)) {
+        return { ready: true as const };
+      }
       if (nodeModality === 'text' && odModelsForModality.length > 0) {
         return { ready: true as const };
       }
@@ -511,6 +529,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     return { ready: true as const };
   }, [
     node.type,
+    missingModality,
+    boundTextModel,
+    node.data.model,
     node.data.providerId,
     modelId,
     currentModel,
@@ -1674,7 +1695,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     setOpenPop({ kind: 'models' });
                   }}
                 >
-                  {isZh ? '切换可用模型' : 'Switch Model'}
+                  {isZh ? '换一个可用模型' : 'Switch to an available model'}
                 </Button>
               )}
               <Button
@@ -1683,7 +1704,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 size="xs"
                 onClick={() => openSettings('providers')}
               >
-                {isZh ? '配置供应商密钥' : 'Configure API Key'}
+                {isZh ? '配置自带 Key' : 'Configure your own API key'}
               </Button>
             </div>
           </div>

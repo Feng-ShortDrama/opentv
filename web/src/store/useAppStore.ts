@@ -22,6 +22,7 @@ import {
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
+import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import {
@@ -432,6 +433,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   billing: BillingSummary;
@@ -871,6 +873,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
   standalone: true,
@@ -2290,12 +2293,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Node execution failed';
-      const isValidationError =
-        err instanceof ApiError &&
-        typeof err.body === 'object' &&
-        err.body !== null &&
-        (err.body as { code?: unknown }).code === 'node_validation_error';
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
+      if (missing) void get().refreshModels({ refresh: true });
+      const msg = missing
+        ? missingAccountModelMessage(missing, locale === 'zh-CN')
+        : err instanceof Error ? err.message : 'Node execution failed';
+      const isValidationError = detail?.code === 'node_validation_error';
       if (isValidationError) {
         get().updateNode(
           nodeId,
@@ -2734,7 +2738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       (!opts?.providerId || m.providerId === opts.providerId) &&
       (!query || [m.id, m.name, m.displayName, ...m.categories, ...(m.aliases ?? []), m.description]
         .some((label) => label?.toLowerCase().includes(query))));
-    set({ models, modelDefaults: catalog.defaults, modelWarnings: catalog.warnings ?? [] });
+    set({ models, modelsLoaded: true, modelDefaults: catalog.defaults, modelWarnings: catalog.warnings ?? [] });
     return true;
   },
 
