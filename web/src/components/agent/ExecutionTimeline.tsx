@@ -1915,9 +1915,9 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
           />
         ))}
 
-      {/* Structured turnError (billing / auth / etc.) */}
-      {session.state === 'failed' && session.turnError && (
-        <div className="otv-recovery-card is-failed" role="alert">
+      {/* Structured turnError (billing / auth / aborted / etc.) */}
+      {(session.state === 'failed' || session.state === 'cancelled') && session.turnError && (
+        <div className={`otv-recovery-card is-${session.state}`} role="alert">
           <div className="otv-recovery-icon" aria-hidden="true">
             <AlertTriangle size={16} />
           </div>
@@ -2029,7 +2029,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       )}
 
       {/* General failure / timeout recovery card */}
-      {!(session.state === 'failed' && session.turnError) && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
+      {!session.turnError && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
         <div
           className={`otv-recovery-card is-${session.state === 'cancelled' ? 'cancelled' : 'failed'}`}
           role="alert"
