@@ -6,6 +6,7 @@ import { Slider } from 'open-design-ui/slider';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
+import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
 
@@ -135,7 +136,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <Volume2 size={13} className="otv-subtle" style={{ marginLeft: 'var(--od-space-4)' }} />
           </div>
           <div className="otv-audio-dialogue">
-            {nodeData.dialogueText || nodeData.prompt || (isZh ? '选中后在下方输入台词或音效描述…' : 'Enter dialogue or SFX prompt below…')}
+            {audioEditorPrompt(nodeData) || (isZh ? '选中后在下方输入台词或音效描述…' : 'Enter dialogue or SFX prompt below…')}
           </div>
         </div>
       )}

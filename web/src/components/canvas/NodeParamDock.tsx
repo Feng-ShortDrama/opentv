@@ -42,6 +42,7 @@ import {
   validUpscaleSpec,
 } from '@shared/model-presets';
 import {
+  audioEditorPrompt,
   audioGenerationPrompt,
   connectedImageAssets,
   lipsyncInputConflict,
@@ -787,7 +788,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     if (promptEditorRef.current) {
       promptEditorRef.current.insertMention(token, { replaceTriggerQuery });
     } else {
-      const prev = node.data.prompt ?? '';
+      const prev = promptValue;
       const cleaned =
         replaceTriggerQuery !== null && prev.endsWith(`@${replaceTriggerQuery}`)
           ? prev.slice(0, prev.length - (`@${replaceTriggerQuery}`).length)
@@ -1142,9 +1143,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     [filteredRefAssets, attachedAssetPaths],
   );
 
-  const promptValue = isAudioNode
-    ? (node.data.prompt ?? node.data.dialogueText ?? '')
-    : (node.data.prompt ?? '');
+  const promptValue = isAudioNode ? audioEditorPrompt(node.data) : (node.data.prompt ?? '');
   const promptLength = useMemo(
     () => isAudioNode
       ? Array.from(audioGenerationPrompt(node, canvas)).length

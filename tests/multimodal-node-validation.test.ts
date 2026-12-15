@@ -7,6 +7,8 @@ import { reconcileEdgesForNodeMode, resolveConnectionPlan } from '../shared/canv
 import { findCuratedModel } from '../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  audioEditorPrompt,
+  audioGenerationPrompt,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -87,6 +89,43 @@ function makeAssetRef(
     createdAt: '2026-12-15T00:00:00.000Z',
   };
 }
+
+describe('OPEND-7213: voiceover input selection', () => {
+  it('shows raw editable dialogue when present and ignores stale dialogue outside TTS', () => {
+    const voice = makeNode('voice', 'audio', { prompt: '', dialogueText: ' 列车即将进站 ' });
+    assert.equal(audioEditorPrompt(voice.data), ' 列车即将进站 ');
+    assert.equal(audioGenerationPrompt(voice), '列车即将进站');
+    voice.data.prompt = 'rain';
+    assert.equal(audioEditorPrompt(voice.data), voice.data.dialogueText);
+    assert.equal(audioEditorPrompt({ ...voice.data, dialogueText: '  ' }), 'rain');
+    assert.equal(audioEditorPrompt({ ...voice.data, mode: 'text-to-sfx' }), 'rain');
+    assert.equal(audioEditorPrompt({ ...voice.data, audioTrackKind: 'bgm' }), 'rain');
+  });
+
+  it('does not let saved dialogue shadow a run override or leak into a cleared run', () => {
+    const voice = makeNode('voice', 'audio', { prompt: 'saved', dialogueText: 'original' });
+    const run = (overrides: Record<string, unknown>) => audioGenerationPrompt(applyNodeOverrides(voice, overrides));
+    assert.equal(run({ prompt: 'new', dialogueText: undefined }), 'new');
+    assert.equal(run({ prompt: 'new', dialogueText: 'explicit' }), 'explicit');
+    assert.equal(run({ prompt: undefined }), 'original');
+    assert.equal(run({ dialogueText: '  ' }), '');
+    assert.equal(validateCanvasNodeInputs(undefined, voice, { overrides: { prompt: '' } })?.code, 'audio_tts_missing_text');
+    assert.equal(run({ mode: 'text-to-sfx', prompt: 'rain' }), 'rain');
+    assert.equal(voice.data.dialogueText, 'original');
+    assert.equal(voice.data.prompt, 'saved');
+  });
+
+  it('uses a connected prompt when the output is blank, without duplicating the source', () => {
+    const voice = makeNode('voice', 'audio');
+    const source = makeNode('source', 'text', { outputText: ' \n ', prompt: '  列车即将进站  ' });
+    const canvas = makeCanvas([source, voice], ['first', 'second'].map(id => ({ id, source: source.id, target: voice.id })));
+    assert.equal(audioGenerationPrompt(voice, canvas), '列车即将进站');
+    assert.equal(validateCanvasNodeInputs(canvas, voice), null);
+    assert.equal(audioGenerationPrompt(applyNodeOverrides(voice, { prompt: '提示' }), canvas), '提示\n\n列车即将进站');
+    source.data.prompt = ' ';
+    assert.equal(validateCanvasNodeInputs(canvas, voice)?.code, 'audio_tts_missing_text');
+  });
+});
 
 describe('OPEND-7202: lipsync input binding', () => {
   const video = makeAssetRef('clip', 'video', 'assets/videos/clip.mp4');

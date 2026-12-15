@@ -438,6 +438,17 @@ export function normalizeAudioMode(
   return 'text-to-speech';
 }
 
+function explicitAudioDialogue(data: CanvasNodeData): string | undefined {
+  const { mode, audioTrackKind, model, dialogueText } = data;
+  return dialogueText?.trim() && normalizeAudioMode(mode, audioTrackKind, model) === 'text-to-speech'
+    ? dialogueText
+    : undefined;
+}
+
+export function audioEditorPrompt(data: CanvasNodeData): string {
+  return explicitAudioDialogue(data) ?? data.prompt ?? '';
+}
+
 export function applyNodeOverrides(
   node: CanvasNode,
   overrides?: Record<string, unknown>,
@@ -452,13 +463,15 @@ export function applyNodeOverrides(
     }
   }
   if (!hasAny) return node;
-  return {
-    ...node,
-    data: {
-      ...node.data,
-      ...definedPatch,
-    },
-  };
+  const data = { ...node.data, ...definedPatch };
+  if (node.type === 'audio' && normalizeAudioMode(data.mode, data.audioTrackKind, data.model) === 'text-to-speech') {
+    if (typeof definedPatch.dialogueText === 'string' && definedPatch.prompt === undefined) {
+      data.prompt = definedPatch.dialogueText;
+    } else if (typeof definedPatch.prompt === 'string' && definedPatch.dialogueText === undefined && data.dialogueText?.trim()) {
+      data.dialogueText = definedPatch.prompt;
+    }
+  }
+  return { ...node, data };
 }
 
 export function resolveFirstLastFrameEntries<
@@ -768,7 +781,7 @@ export function upstreamTextParts(
     if (source.type !== 'text' && source.type !== 'script' && source.type !== 'director') continue;
     if (seen.has(source.id)) continue;
     seen.add(source.id);
-    const text = (source.data.outputText || source.data.prompt || '').trim();
+    const text = source.data.outputText?.trim() || source.data.prompt?.trim();
     if (text) parts.push(text);
     else if (planned?.has(source.id)) parts.push(`__planned_text__:${source.id}`);
   }
@@ -776,13 +789,11 @@ export function upstreamTextParts(
 }
 
 export function audioGenerationPrompt(node: CanvasNode, canvas?: CanvasDocument, combinedPrompt?: string): string {
-  const { mode, audioTrackKind, model, dialogueText, prompt } = node.data;
-  if (normalizeAudioMode(mode, audioTrackKind, model) === 'text-to-speech' && dialogueText?.trim()) {
-    return dialogueText.trim();
-  }
+  const dialogue = explicitAudioDialogue(node.data);
+  if (dialogue) return dialogue.trim();
   if (combinedPrompt !== undefined) return combinedPrompt;
   const upstream = upstreamTextParts(getOrderedIncomingEntries(canvas, node.id));
-  return [prompt?.trim(), ...upstream].filter(Boolean).join('\n\n');
+  return [node.data.prompt?.trim(), ...upstream].filter(Boolean).join('\n\n');
 }
 
 function assetEntryKey(ref: AssetRef): string {
