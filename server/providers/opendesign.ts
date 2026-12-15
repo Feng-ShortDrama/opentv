@@ -26,7 +26,7 @@ import type {
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
-import { audioPrice, audioPriceUnit, findPricingModel, isLiteModelId } from '../../shared/model-presets.ts';
+import { audioPrice, audioPriceUnit, isLiteModelId } from '../../shared/model-presets.ts';
 import {
   canonicalizeVideoMode,
   findResolutionMatch,
@@ -802,7 +802,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
-export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Promise<{
+export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string): Promise<{
   token: string;
   apiUrl: string;
   email?: string;
@@ -811,6 +811,7 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Pr
 } | null> {
   const status = await getAccountStatus(false, options);
   if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
+  if (expectedScope && status.accountScope !== expectedScope) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
@@ -1486,31 +1487,15 @@ export function parseOpenDesignDescriptionPrice(
 ): CatalogPrice {
   if (!description) return {};
   if (modality === 'audio') return audioDescriptionPrice(description);
-  const perSec = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:s|sec|second)\b/i.exec(description);
-  if (perSec) {
-    const val = Number(perSec[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'second' };
-  }
-  const perMin = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*min(?:ute)?\b/i.exec(description);
-  if (perMin) {
-    const val = Number(perMin[1]);
-    if (Number.isFinite(val) && val > 0) {
-      return { priceUsd: Number((val / 60).toFixed(5)), priceUnit: 'second' };
-    }
-  }
-  const perImage = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:img|image)\b/i.exec(description);
-  if (perImage) {
-    const val = Number(perImage[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'image' };
-  }
-  const perTask = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*task\b/i.exec(description);
-  if (perTask) {
-    const val = Number(perTask[1]);
-    if (Number.isFinite(val) && val > 0) {
-      return { priceUsd: val, priceUnit: modality === 'image' ? 'image' : 'request' };
-    }
-  }
-  return {};
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*\/\s*(s|sec|second|min|minute|img|image|task)\b/i.exec(description);
+  if (!match) return {};
+  const priceUsd = Number(match[1]);
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0) return {};
+  const unit = match[2].toLowerCase();
+  if (unit.startsWith('min')) return { priceUsd: Number((priceUsd / 60).toFixed(5)), priceUnit: 'second' };
+  if (unit === 'task') return { priceUsd, priceUnit: modality === 'image' ? 'image' : 'request' };
+  return { priceUsd, priceUnit: unit.startsWith('s') ? 'second' : 'image' };
 }
 
 function parseMediaPrice(pricing: unknown, modality: ModelModality, resolutions?: string[]): CatalogPrice {
@@ -1550,15 +1535,13 @@ function catalogPrice(
 ): CatalogPrice {
   if (modality === 'audio' && pricing !== undefined) return parseAudioPrice(pricing);
   if (hasCatalogPricing(pricing)) return parseMediaPrice(pricing, modality, resolutions);
+  if (modelId === 'magi-2' || modelId === 'gpt-image-2') return {};
   const parsed = parseOpenDesignDescriptionPrice(description, modality);
   if (modality === 'audio') return parsed;
   if (isLiteModelId(modelId)) {
-    if (description && (description.indexOf('$') !== description.lastIndexOf('$') || /\$\d+(?:\.\d+)?\s*[-–]/.test(description))) return {};
     return parsed.priceUnit === (modality === 'image' ? 'image' : 'second') ? parsed : {};
   }
-  if (parsed.priceUsd !== undefined) return parsed;
-  const curated = findPricingModel(modelId);
-  return curated ? { priceUsd: curated.priceUsd, priceUnit: curated.priceUnit } : {};
+  return parsed;
 }
 
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
@@ -1831,6 +1814,22 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
   const video = model.modality === 'video';
   const duration = video ? durations?.[0] : 1;
   if (!duration || (video && durations?.length !== 1)) return;
+  const cost = await fetchExactMediaUsd(auth, {
+    model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
+  });
+  if (!cost) return;
+  model.priceUsd = cost / duration;
+  model.priceUnit = video ? 'second' : 'image';
+  model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
+  model.priceLabel = 'OpenDesign Cloud';
+}
+
+export async function fetchExactMediaUsd(
+  auth: { apiUrl: string; token: string; workspaceId?: string },
+  spec: { model: string; resolution: string } & Record<string, unknown>,
+  expectedScope?: string,
+) {
+  if (!auth.workspaceId || (expectedScope && cachedStatus?.status.accountScope !== expectedScope)) return;
   try {
     const response = await fetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
       method: 'POST',
@@ -1839,19 +1838,13 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
         'Content-Type': 'application/json',
         ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
       },
-      body: JSON.stringify({
-        model: stripProviderPrefix(model.id), mode: 'exact', resolution,
-        ...(video ? { duration } : { size: resolution }),
-      }),
+      body: JSON.stringify({ ...spec, mode: 'exact' }),
       redirect: 'error', signal: AbortSignal.timeout(3_000),
     });
-    if (!response.ok) return;
+    if (response.status !== 200) return;
     const { exact, credits, range } = await response.json();
     if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
-    model.priceUsd = credits / CREDITS_PER_USD / duration;
-    model.priceUnit = video ? 'second' : 'image';
-    model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
-    model.priceLabel = 'OpenDesign Cloud';
+    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
   } catch {
     return;
   }
@@ -2097,7 +2090,7 @@ export function buildOpenDesignImagePayload(
     uploadedAssetIds?: string[];
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> & { output?: { resolution: string }; size?: string } {
+): Record<string, unknown> & { output?: { resolution: string; aspect_ratio: string }; size?: string } {
   const uploaded = opts.uploadedAssetIds ?? [];
   const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
   const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);

@@ -544,10 +544,7 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
     priceUsd: 0.03,
     priceUnit: '1k-chars',
   });
-  assert.deepEqual(parseOpenDesignDescriptionPrice('Video ($0.048–$0.052/s).', 'video'), {
-    priceUsd: 0.048,
-    priceUnit: 'second',
-  });
+  assert.deepEqual(parseOpenDesignDescriptionPrice('Video ($0.048–$0.052/s).', 'video'), {});
   assert.deepEqual(parseOpenDesignDescriptionPrice('Image ($0.018/image).', 'image'), {
     priceUsd: 0.018,
     priceUnit: 'image',
@@ -560,14 +557,13 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
   assert.equal(resolveModelAlias('happywan-lite'), 'happywan-lite');
   assert.equal(resolveModelAlias('kling-4.5-preview'), 'kling-4.5-preview');
 
-  // OpenDesign normalized rows carry parsed/curated prices and never default to $0.0000 or NaN.
   const happywan = normalizeOpenDesignRow({
     model: 'happywan',
     kind: 'video',
     display_name: 'HappyWan',
   });
   assert.ok(happywan);
-  assert.equal(happywan.priceUsd, 0.045);
+  assert.equal(happywan.priceUsd, undefined);
   assert.equal(estimateModelGenerationCostUsd(happywan, { durationSec: 5 }), 0.225);
   assert.equal(
     estimateModelGenerationCostUsd(happywan, { durationSec: Number.NaN, count: Number.NaN }),
@@ -591,6 +587,23 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
       providerKind: 'opendesign-account',
     }) > 0,
   );
+});
+
+test('OPEND-7222: range endpoints and curated rates cannot stand in for workspace quotes', () => {
+  for (const [kind, model, description] of [
+    ['video', 'magi-2', 'Native 1080p video generation'],
+    ['video', 'magi-2', 'Cinematic video generation ($0.05/s).'],
+    ['image', 'gpt-image-2', ''],
+    ['video', 'magi-2', 'Video ($0.048–$0.052/s).'],
+    ['video', 'happywan', '$0.048 - 0.052/second'],
+    ['video', 'happywan', '$3 — $6/minute'],
+    ['image', 'nano-banana-2', '$0.08–$0.12/image'],
+    ['image', 'gpt-image-2', '$0.0091-$0.222/task'],
+  ]) {
+    const row = normalizeOpenDesignRow({ kind, model, description })!;
+    assert.equal(row.priceUsd, undefined, description);
+    assert.equal(quoteModelGenerationCostUsd(row, { durationSec: 4, resolution: '1080p' }), undefined);
+  }
 });
 
 test('OPEND-7217: Lite models never use standard, generic or ambiguous prices', () => {
