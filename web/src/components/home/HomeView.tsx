@@ -419,6 +419,7 @@ export function HomeView() {
             permissionMode,
             aspectRatio,
             mentions: activeMentions,
+            onAccepted: () => setPrompt(''),
           },
         },
       });

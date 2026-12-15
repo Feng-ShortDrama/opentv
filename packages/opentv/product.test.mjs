@@ -285,7 +285,7 @@ test('a host without chrome or billing access explains unavailable actions witho
   }
 });
 
-test('resuming a guest home launch clears the mounted draft only after project creation succeeds', async t => {
+test('resuming a guest home launch clears the mounted draft only after turn acceptance', async t => {
   const basePath = '/studios/test-tv';
   const { window } = setupWindow(t, basePath + '/');
   const key = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.homeDraft`;
@@ -299,7 +299,11 @@ test('resuming a guest home launch clears the mounted draft only after project c
   const fetch = window.fetch;
   const canvas = { id: 'canvas-1', projectId: 'test', nodes: [], edges: [] };
   const project = { id: 'test', name: 'Guest draft', activeCanvasId: canvas.id, canvases: [canvas] };
-  const session = { id: 's1', projectId: project.id, canvasId: canvas.id, messages: [] };
+  const session = {
+    id: 's1', projectId: project.id, canvasId: canvas.id, messages: [],
+    agentId: 'opentv-native', modelId: 'opendesign:director',
+  };
+  let turns = 0;
   let attempts = 0;
   globalThis.fetch = window.fetch = async (url, init) => {
     if (url === prefix + '/providers') return Response.json([{ kind: 'opendesign-account', enabled: true }]);
@@ -308,7 +312,10 @@ test('resuming a guest home launch clears the mounted draft only after project c
       return Response.json({ project, canvas });
     }
     if (url.endsWith('/agent/sessions') && init.method === 'POST') return Response.json({ session });
-    if (url.endsWith('/turn')) return Response.json({ session, queued: false });
+    if (url.endsWith('/turn')) {
+      if (++turns === 1) return Response.json({ error: 'busy' }, { status: 409 });
+      return Response.json({ session, queued: false });
+    }
     return fetch(url, init);
   };
   const { mount } = await import('@opendesignai/opentv/App');
@@ -319,6 +326,10 @@ test('resuming a guest home launch clears the mounted draft only after project c
     (await button('home-composer-launch')).click();
     (await button('provider-setup-signin-btn')).click();
     await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
+    host.state.models.models.push({
+      id: 'opendesign:director', provider: 'opendesign', modelId: session.modelId,
+      label: 'Director', kind: 'text', enabled: true,
+    });
     host.state.account = { state: 'signed-in', user: { id: 'test' } };
     host.emit('session@1', 'accountChanged', host.state.account);
     (await button('provider-setup-continue-btn')).click();
@@ -326,7 +337,13 @@ test('resuming a guest home launch clears the mounted draft only after project c
     const retry = await button('provider-setup-continue-btn');
     assert.equal(host.state.storage.session.get(key), 'Guest draft');
     retry.click();
+    await waitFor(() => turns === 1);
+    const retryTurn = await button('provider-setup-continue-btn');
+    assert.equal(host.state.storage.session.get(key), 'Guest draft');
+    retryTurn.click();
     await waitFor(() => window.location.pathname.includes('/projects/test/canvas/'));
+    assert.equal(attempts, 2);
+    assert.equal(turns, 2);
     assert.equal(host.state.storage.session.has(key), false);
   } finally {
     await handle.unmount();

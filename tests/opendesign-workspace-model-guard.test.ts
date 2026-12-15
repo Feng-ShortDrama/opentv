@@ -1,0 +1,1158 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+import { createServer as createStudio } from '../server/index.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import {
+  loadLocalEnvOnce,
+  MissingProviderCredentialsError,
+  ModelUnavailableError,
+  NoAccountModelError,
+} from '../server/providers/store.ts';
+import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+function resolveChromePath(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((p): p is string => Boolean(p));
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+interface MockWorkspace {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceType: 'personal' | 'team';
+  role: string;
+  isDefault?: boolean;
+  memberCount: number;
+  balanceUsd: string;
+  planTier: string;
+  planStatus: string;
+}
+
+const PLUS_MEDIA_MODELS = [
+  {
+    model: 'happywan',
+    kind: 'video',
+    display_name: 'HappyWan',
+    description: 'Fast video generation ($0.045/s).',
+    enabled: true,
+    capabilities: {
+      durations: { values: [4, 5, 8, 10], default: 4 },
+      resolutions: { values: ['480p', '720p', '1080p'], default: '480p' },
+      aspect_ratios: ['9:16', '16:9', '1:1'],
+      max_input_images: 1,
+    },
+  },
+  {
+    model: 'happywan-lite',
+    kind: 'video',
+    display_name: 'HappyWan Lite',
+    description: 'Lightweight video generation ($0.02/s).',
+    enabled: true,
+    capabilities: {
+      durations: { values: [4, 5], default: 4 },
+      resolutions: { values: ['480p', '720p'], default: '480p' },
+      aspect_ratios: ['9:16', '16:9', '1:1'],
+    },
+  },
+  {
+    model: 'magi-2',
+    kind: 'video',
+    display_name: 'Magi-2',
+    description: 'Cinematic video generation ($0.05/s).',
+    enabled: true,
+    capabilities: {
+      durations: { values: [5, 10], default: 5 },
+      resolutions: { values: ['720p', '1080p'], default: '720p' },
+      max_input_images: 2,
+    },
+  },
+  {
+    model: 'nano-banana-3',
+    kind: 'image',
+    display_name: 'Nano Banana 3',
+    description: 'High quality image generation ($0.017/image).',
+    enabled: true,
+  },
+  {
+    model: 'byteplus-tts-2',
+    kind: 'audio_speech',
+    display_name: 'BytePlus TTS 2',
+    description: 'Fast TTS ($0.03/1K chars).',
+    enabled: true,
+    capabilities: { voices: ['zh_female_1'], default_voice: 'zh_female_1' },
+  },
+];
+
+// Mirrors TV-104 real Free workspace catalog: only Lite video & Lite image, no standard happywan, no audio.
+const FREE_MEDIA_MODELS = [
+  {
+    model: 'happywan-lite',
+    kind: 'video',
+    display_name: 'HappyWan Lite',
+    description: 'Lightweight video generation ($0.02/s).',
+    enabled: true,
+    capabilities: {
+      durations: { values: [4, 5], default: 4 },
+      resolutions: { values: ['480p', '720p'], default: '480p' },
+      aspect_ratios: ['9:16', '16:9', '1:1'],
+    },
+  },
+  {
+    model: 'nano-banana-3-lite',
+    kind: 'image',
+    display_name: 'Nano Banana 3 Lite',
+    description: 'Lightweight image generation ($0.008/image).',
+    enabled: true,
+  },
+];
+
+const LINK_TEXT_MODELS = [
+  {
+    id: 'deepseek-v4.1-flash',
+    name: 'DeepSeek V4.1 Flash',
+    default: true,
+    enabled: true,
+    architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+  },
+];
+
+async function createTv104Fixture(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-7191-'));
+  const amr = path.join(home, '.amr');
+  await mkdir(amr, { recursive: true });
+  loadLocalEnvOnce(home);
+
+  const originalEnv = { ...process.env };
+  process.env = {
+    HOME: home,
+    USERPROFILE: home,
+    AMR_HOME: amr,
+    OPENTV_HOME: path.join(home, '.opentv'),
+    LOCALAPPDATA: home,
+    XDG_DATA_HOME: home,
+    XDG_CONFIG_HOME: home,
+    TEMP: home,
+    TMP: home,
+    TMPDIR: home,
+    OPENTV_VELA_BIN: path.join(home, 'nonexistent-vela'),
+    OPENTV_TELEMETRY: '0',
+    DO_NOT_TRACK: '1',
+    NO_PROXY: '127.0.0.1,localhost',
+    SystemRoot: originalEnv.SystemRoot,
+    NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
+  };
+  clearOpenDesignCaches();
+
+  const controlKey = randomUUID();
+  const runtimeKey = randomUUID();
+  const tinyMp4 = Buffer.from('00000018667479706d703432', 'hex');
+
+  const workspaces: MockWorkspace[] = [
+    {
+      workspaceId: 'ws_plus',
+      workspaceName: 'Plus Studio',
+      workspaceType: 'personal',
+      role: 'owner',
+      isDefault: true,
+      memberCount: 1,
+      balanceUsd: '25.0000',
+      planTier: 'plus',
+      planStatus: 'active',
+    },
+    {
+      workspaceId: 'ws_free',
+      workspaceName: 'Free Team',
+      workspaceType: 'team',
+      role: 'member',
+      memberCount: 2,
+      balanceUsd: '0.0000',
+      planTier: 'free',
+      planStatus: 'active',
+    },
+  ];
+
+  const state: {
+    mediaStatus: number;
+    mediaStatusByWorkspace: Record<string, number | undefined>;
+    videoSubmissions: Array<{ model: string; workspaceId?: string; body: Record<string, unknown> }>;
+    imageSubmissions: Array<{ model: string; workspaceId?: string; body: Record<string, unknown> }>;
+    chatRequests: Array<{ workspaceId?: string; body: Record<string, unknown> }>;
+    scriptedToolCall?: (reqBody: Record<string, unknown>) =>
+      | { kind: 'tool'; toolName: string; args: Record<string, unknown>; id?: string }
+      | { kind: 'text'; text: string };
+  } = {
+    mediaStatus: 200,
+    mediaStatusByWorkspace: {},
+    videoSubmissions: [],
+    imageSubmissions: [],
+    chatRequests: [],
+  };
+
+  const upstream = createHttpServer(async (req, res) => {
+    const url = req.url || '/';
+    const auth = req.headers.authorization;
+    const wsHeader =
+      typeof req.headers['x-vela-workspace-id'] === 'string'
+        ? req.headers['x-vela-workspace-id']
+        : undefined;
+
+    const json = (body: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+
+    if (url === '/atlas/api/v1/models') {
+      return json({ data: [] });
+    }
+
+    if (url === '/api/v1/workspaces') {
+      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
+      return json({
+        items: workspaces.map((w) => ({
+          workspaceId: w.workspaceId,
+          workspaceName: w.workspaceName,
+          workspaceType: w.workspaceType,
+          role: w.role,
+          ...(w.isDefault ? { isDefault: true } : {}),
+          memberCount: w.memberCount,
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        })),
+      });
+    }
+
+    const snapMatch = /^\/api\/v1\/workspaces\/([^/]+)\/billing\/snapshot$/.exec(url);
+    if (snapMatch) {
+      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
+      const wsId = decodeURIComponent(snapMatch[1]);
+      const ws = workspaces.find((w) => w.workspaceId === wsId);
+      if (!ws) return json({ error: 'not_found' }, 404);
+      return json({
+        schemaVersion: 1,
+        billingMode: 'shared',
+        workspaceId: ws.workspaceId,
+        billing: { billingState: ws.planStatus, planId: ws.planTier },
+        plan: {
+          tier: ws.planTier,
+          interval: ws.planTier === 'free' ? null : 'monthly',
+          status: ws.planStatus,
+          currentPeriodEnd: '2026-12-31T00:00:00.000Z',
+        },
+        wallet: {
+          balanceUsd: ws.balanceUsd,
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          updatedAt: '2026-12-16T02:00:00.000Z',
+        },
+        walletBreakdown: [{ kind: 'plan_grant', amountUsd: ws.balanceUsd }],
+      });
+    }
+
+    if (url === '/api/v1/billing/summary') {
+      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
+      return json({
+        balanceUsd: '25.0000',
+        subscriptionCreditsUsd: '25.0000',
+        rechargeCreditsUsd: '0.0000',
+        totalAvailableCreditsUsd: '25.0000',
+        membershipTier: 'plus',
+        billingInterval: 'monthly',
+        subscriptionStatus: 'active',
+      });
+    }
+
+    if (url === '/api/v1/media/models?include_audio=true&expand=schema') {
+      if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
+      const effectiveStatus = (wsHeader ? state.mediaStatusByWorkspace[wsHeader] : undefined) ?? state.mediaStatus;
+      if (effectiveStatus !== 200) {
+        return json({ error: 'media_catalog_unavailable' }, effectiveStatus);
+      }
+      const models = wsHeader === 'ws_free' ? FREE_MEDIA_MODELS : PLUS_MEDIA_MODELS;
+      return json({ models });
+    }
+
+    if (url === '/link/v1/models') {
+      if (auth !== `Bearer ${runtimeKey}`) return json({ error: 'unauthorized' }, 401);
+      return json({ data: LINK_TEXT_MODELS });
+    }
+
+    if (req.method === 'POST' && url === '/api/v1/media/videos/tasks') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      state.videoSubmissions.push({
+        model: String(body.model ?? ''),
+        workspaceId: wsHeader,
+        body,
+      });
+      return json({ task_id: `vid-task-${state.videoSubmissions.length}` });
+    }
+
+    if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+$/.test(url)) {
+      return json({ status: 'succeeded', actual_cost_usd: 0.18 });
+    }
+
+    if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      res.end(tinyMp4);
+      return;
+    }
+
+    if (req.method === 'POST' && url === '/api/v1/media/images/generations') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      state.imageSubmissions.push({
+        model: String(body.model ?? ''),
+        workspaceId: wsHeader,
+        body,
+      });
+      return json({ task_id: `img-task-${state.imageSubmissions.length}` });
+    }
+
+    if (req.method === 'POST' && url === '/link/v1/chat/completions') {
+      if (auth !== `Bearer ${runtimeKey}`) return json({ error: 'unauthorized' }, 401);
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      state.chatRequests.push({ workspaceId: wsHeader, body });
+      const decision = state.scriptedToolCall
+        ? state.scriptedToolCall(body)
+        : { kind: 'text' as const, text: 'QA completed' };
+
+      if (body.stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (delta: Record<string, unknown>, finish_reason: string | null) => {
+          res.write(
+            `data: ${JSON.stringify({
+              id: `chat-${state.chatRequests.length}`,
+              model: String(body.model ?? 'deepseek-v4.1-flash'),
+              choices: [{ index: 0, delta, finish_reason }],
+            })}\n\n`,
+          );
+        };
+        if (decision.kind === 'tool') {
+          send(
+            {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  id: decision.id ?? `call-${state.chatRequests.length}`,
+                  index: 0,
+                  type: 'function',
+                  function: {
+                    name: decision.toolName,
+                    arguments: JSON.stringify(decision.args),
+                  },
+                },
+              ],
+            },
+            null,
+          );
+          send({}, 'tool_calls');
+        } else {
+          send({ role: 'assistant', content: decision.text }, 'stop');
+        }
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+
+      if (decision.kind === 'tool') {
+        return json({
+          id: `chat-${state.chatRequests.length}`,
+          choices: [
+            {
+              index: 0,
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: decision.id ?? `call-${state.chatRequests.length}`,
+                    type: 'function',
+                    function: {
+                      name: decision.toolName,
+                      arguments: JSON.stringify(decision.args),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+        });
+      }
+      return json({
+        id: `chat-${state.chatRequests.length}`,
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: decision.text },
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+      });
+    }
+
+    return json({ error: 'not_found' }, 404);
+  });
+
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const address = upstream.address();
+  assert.ok(address && typeof address === 'object');
+  const apiUrl = `http://127.0.0.1:${address.port}`;
+
+  await writeFile(
+    path.join(amr, 'config.json'),
+    JSON.stringify({
+      profiles: {
+        prod: {
+          apiUrl,
+          linkUrl: `${apiUrl}/link`,
+          controlKey,
+          runtimeKey,
+          user: { id: 'user-7191', email: 'qa-7191@example.com', name: 'TV-104 Tester' },
+        },
+      },
+    }),
+  );
+  clearOpenDesignCaches();
+
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'),
+    configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+    webDistDir: existsSync(path.join(WEB_DIST_DIR, 'index.html')) ? WEB_DIST_DIR : undefined,
+  });
+  await studio.providers.upsertProvider({
+    id: 'atlascloud',
+    kind: 'atlascloud',
+    enabled: true,
+    baseUrl: `${apiUrl}/atlas`,
+    apiKey: '',
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+
+  t.after(async () => {
+    await studio.close();
+    upstream.close();
+    upstream.closeAllConnections();
+    process.env = originalEnv;
+    clearOpenDesignCaches();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  return { home, apiUrl, url, studio, state };
+}
+
+test('OPEND-7191: Plus -> Free blocks workspace-absent opendesign:happywan while Lite exists, preserves draft, recovers on Plus, and isolates media_catalog_failed', async (t) => {
+  const { studio, url, state } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'TV-104 Server Guard' });
+
+  // 1. In Plus workspace, opendesign:happywan resolves and node draft is created.
+  const plusResolved = await studio.providers.resolveModel('opendesign:happywan', 'video', 'opendesign-account', undefined, {
+    mode: 'text-to-video',
+  });
+  assert.equal(plusResolved.model.id, 'opendesign:happywan');
+  assert.equal(plusResolved.provider.kind, 'opendesign-account');
+
+  const { node: draftNode } = await studio.store.addNode(project.id, canvas.id, {
+    id: 'vid-happywan',
+    type: 'video',
+    data: {
+      label: 'HappyWan 标准版',
+      nodeType: 'video',
+      status: 'idle',
+      model: 'opendesign:happywan',
+      providerId: 'opendesign-account',
+      mode: 'text-to-video',
+      prompt: 'red ball rolls to the right, no text',
+      aspectRatio: '9:16',
+      resolution: '480p',
+      durationSec: 4,
+    },
+  });
+
+  const { node: textUpstream } = await studio.store.addNode(project.id, canvas.id, {
+    id: 'txt-seed',
+    type: 'text',
+    data: {
+      label: 'Script Prompt',
+      nodeType: 'text',
+      status: 'idle',
+      model: 'opendesign:deepseek-v4.1-flash',
+      providerId: 'opendesign-account',
+      mode: 'llm',
+      prompt: 'write a motion prompt',
+    },
+  });
+  await studio.store.connectNodes(project.id, canvas.id, { source: textUpstream.id, target: draftNode.id });
+
+  // 2. Switch workspace to Free (only opendesign:happywan-lite & opendesign:nano-banana-3-lite; 0 audio).
+  const switched = await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  assert.equal(switched.workspaceId, 'ws_free');
+
+  // Specific unavailable video model throws ModelUnavailableError naming HappyWan Lite & workspace switch.
+  await assert.rejects(
+    () =>
+      studio.providers.resolveModel('opendesign:happywan', 'video', 'opendesign-account', undefined, {
+        mode: 'text-to-video',
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ModelUnavailableError);
+      assert.equal(err.modelId, 'opendesign:happywan');
+      assert.match(err.message, /opendesign:happywan-lite/);
+      assert.match(err.message, /HappyWan Lite/);
+      assert.match(err.message, /工作区|workspace/i);
+      return true;
+    },
+  );
+
+  // Same for standard image model when Free only has Lite image.
+  await assert.rejects(
+    () => studio.providers.resolveModel('opendesign:nano-banana-3', 'image'),
+    (err: unknown) => {
+      assert.ok(err instanceof ModelUnavailableError);
+      assert.equal(err.modelId, 'opendesign:nano-banana-3');
+      assert.match(err.message, /opendesign:nano-banana-3-lite/);
+      return true;
+    },
+  );
+
+  // Entirely missing modality (audio in Free) still reports NoAccountModelError.
+  await assert.rejects(
+    () => studio.providers.resolveModel('opendesign:byteplus-tts-2', 'audio'),
+    (err: unknown) => err instanceof NoAccountModelError && err.modality === 'audio',
+  );
+
+  // Direct generateVideo rejects before hitting /api/v1/media/videos/tasks.
+  await assert.rejects(
+    () =>
+      studio.providers.generateVideo({
+        model: 'opendesign:happywan',
+        providerId: 'opendesign-account',
+        mode: 'text-to-video',
+        prompt: 'red ball rolls to the right, no text',
+      }),
+    ModelUnavailableError,
+  );
+  assert.equal(state.videoSubmissions.length, 0);
+
+  // WorkflowExecutor.runNode rejects BEFORE mutating node status or submitting outbound video task.
+  await assert.rejects(
+    () => studio.executor.runNode(project.id, canvas.id, draftNode.id),
+    ModelUnavailableError,
+  );
+  assert.equal(state.videoSubmissions.length, 0);
+  const afterRunNode = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === draftNode.id)!;
+  assert.equal(afterRunNode.data.status, 'idle');
+  assert.equal(afterRunNode.data.model, 'opendesign:happywan');
+  assert.equal(afterRunNode.data.prompt, 'red ball rolls to the right, no text');
+  assert.equal(afterRunNode.data.errorMessage, undefined);
+
+  // HTTP /run?wait=1 returns 400 model_unavailable with 0 outbound submissions and preserves draft.
+  const httpRun = await fetch(
+    `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${draftNode.id}/run?wait=1`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+  );
+  assert.equal(httpRun.status, 400);
+  const httpBody = (await httpRun.json()) as { code?: string; modelId?: string; error?: string };
+  assert.equal(httpBody.code, 'model_unavailable');
+  assert.equal(httpBody.modelId, 'opendesign:happywan');
+  assert.match(httpBody.error ?? '', /opendesign:happywan-lite/);
+  assert.equal(state.videoSubmissions.length, 0);
+
+  // WorkflowExecutor.runWorkflow fails fast BEFORE running upstream Text node (0 chat & 0 video calls).
+  await assert.rejects(
+    () => studio.executor.runWorkflow(project.id, canvas.id),
+    ModelUnavailableError,
+  );
+  assert.equal(state.chatRequests.length, 0);
+  assert.equal(state.videoSubmissions.length, 0);
+
+  // 3. media_catalog_failed (HTTP 503) is NOT misclassified as ModelUnavailableError or NoAccountModelError.
+  clearOpenDesignCaches();
+  state.mediaStatusByWorkspace.ws_free = 503;
+  const degraded = await studio.providers.resolveModel('opendesign:happywan', 'video', 'opendesign-account');
+  assert.equal(degraded.model.id, 'opendesign:happywan');
+  assert.equal(degraded.provider.kind, 'opendesign-account');
+  state.mediaStatusByWorkspace.ws_free = undefined;
+  clearOpenDesignCaches();
+
+  // 4. Switching back to Plus restores execution immediately without changing node model.
+  const backToPlus = await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  assert.equal(backToPlus.workspaceId, 'ws_plus');
+  const ranOnPlus = await studio.executor.runNode(project.id, canvas.id, draftNode.id);
+  assert.equal(ranOnPlus.node.data.status, 'completed');
+  assert.equal(ranOnPlus.node.data.model, 'opendesign:happywan');
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal(state.videoSubmissions[0]!.model, 'happywan');
+  assert.equal(state.videoSubmissions[0]!.workspaceId, 'ws_plus');
+
+  // 5. Returning to Free with a COMPLETED node also preserves its completed state and take history when run is blocked.
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  await assert.rejects(
+    () => studio.executor.runNode(project.id, canvas.id, draftNode.id),
+    ModelUnavailableError,
+  );
+  assert.equal(state.videoSubmissions.length, 1);
+  const completedPreserved = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(
+    (n) => n.id === draftNode.id,
+  )!;
+  assert.equal(completedPreserved.data.status, 'completed');
+  assert.equal(completedPreserved.data.model, 'opendesign:happywan');
+  assert.equal(completedPreserved.data.takeHistory?.length, 1);
+
+  // 6. P1 regressions:
+  // (a) Non-prefixed account-routed node (e.g. audio with 0 Free audio models) fails fast in runWorkflow BEFORE upstream Text runs.
+  const wfCanvas = await studio.store.createCanvas(project.id, { name: 'Free Preflight DAG' });
+  const { node: dagText } = await studio.store.addNode(project.id, wfCanvas.id, {
+    id: 'dag-txt',
+    type: 'text',
+    data: { label: 'Dialogue Script', nodeType: 'text', status: 'idle', mode: 'llm', prompt: 'write one line' },
+  });
+  const { node: dagAudio } = await studio.store.addNode(project.id, wfCanvas.id, {
+    id: 'dag-aud',
+    type: 'audio',
+    data: { label: 'VO', nodeType: 'audio', status: 'idle', dialogueText: 'hello', prompt: 'hello' },
+  });
+  await studio.store.connectNodes(project.id, wfCanvas.id, { source: dagText.id, target: dagAudio.id });
+  await assert.rejects(
+    () => studio.executor.runWorkflow(project.id, wfCanvas.id),
+    (err: unknown) => err instanceof NoAccountModelError && err.modality === 'audio',
+  );
+  assert.equal(state.chatRequests.length, 0);
+  const dagAudioAfter = (await studio.store.getCanvas(project.id, wfCanvas.id)).nodes.find((n) => n.id === dagAudio.id)!;
+  assert.equal(dagAudioAfter.data.status, 'idle');
+
+  // (b) Expired stale cache + media_catalog_failed (HTTP 503) must NOT falsely throw ModelUnavailableError on mode mismatch.
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  await studio.providers.listModels({ providerId: 'opendesign-account', modality: 'video', refresh: true });
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + 20 * 60_000);
+  state.mediaStatusByWorkspace.ws_plus = 503;
+  const staleDegraded = await studio.providers.resolveModel('opendesign:happywan', 'video', 'opendesign-account', undefined, {
+    mode: 'first-last-frame',
+  });
+  assert.equal(staleDegraded.model.id, 'opendesign:happywan');
+  state.mediaStatusByWorkspace.ws_plus = undefined;
+  t.mock.restoreAll();
+  clearOpenDesignCaches();
+
+  // (c) Signed-out explicit opendesign:* text node rejects in preflight with MissingProviderCredentialsError and preserves idle draft.
+  await rm(path.join(process.env.AMR_HOME!, 'config.json'), { force: true });
+  clearOpenDesignCaches();
+  const { node: signedOutText } = await studio.store.addNode(project.id, wfCanvas.id, {
+    id: 'signed-out-txt',
+    type: 'text',
+    data: {
+      label: 'Signed-out OD Text',
+      nodeType: 'text',
+      status: 'idle',
+      model: 'opendesign:deepseek-v4.1-flash',
+      providerId: 'opendesign-account',
+      mode: 'llm',
+      prompt: 'hello',
+    },
+  });
+  await assert.rejects(
+    () => studio.executor.runNode(project.id, wfCanvas.id, signedOutText.id),
+    MissingProviderCredentialsError,
+  );
+  const signedOutAfter = (await studio.store.getCanvas(project.id, wfCanvas.id)).nodes.find(
+    (n) => n.id === signedOutText.id,
+  )!;
+  assert.equal(signedOutAfter.data.status, 'idle');
+  assert.equal(state.chatRequests.length, 0);
+});
+
+test('OPEND-7191: built-in agent (embedded pi & native runtime) and MCP block run_node for unavailable opendesign:happywan in Free workspace while preserving draft', async (t) => {
+  const { studio, state, home } = await createTv104Fixture(t);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+
+  const promptText = 'red ball rolls to the right, no text';
+
+  // --- Path A: Embedded Pi Agent (default) ---
+  delete process.env.OPENTV_PI_AGENT;
+  const { project: piProj, canvas: piCanvas } = await studio.store.createProject({ name: 'TV-104 Pi Agent' });
+  const piSession = await studio.agentRuntime.createSession(piProj.id, {
+    canvasId: piCanvas.id,
+    permissionMode: 'auto',
+  });
+
+  state.scriptedToolCall = (body) => {
+    const messages = (body.messages ?? []) as Array<{ role?: string; content?: unknown }>;
+    const last = messages.at(-1);
+    if (last?.role === 'tool') {
+      return { kind: 'text', text: 'QA pi turn done' };
+    }
+    const text =
+      typeof last?.content === 'string'
+        ? last.content
+        : Array.isArray(last?.content)
+          ? (last.content as Array<{ text?: string }>).map((p) => p.text ?? '').join('')
+          : '';
+    if (text.trim().startsWith('运行')) {
+      return {
+        kind: 'tool',
+        toolName: 'opentv_run_node',
+        args: { nodeId: 'one' },
+      };
+    }
+    return {
+      kind: 'tool',
+      toolName: 'opentv_batch_build_workflow',
+      args: {
+        nodes: [
+          {
+            id: 'one',
+            type: 'video',
+            label: '仅标准版',
+            model: 'opendesign:happywan',
+            mode: 'text-to-video',
+            prompt: promptText,
+          },
+        ],
+      },
+    };
+  };
+
+  await studio.agentRuntime.sendMessage(piProj.id, piSession.id, {
+    content: '只创建 HappyWan 标准版视频节点，保留提示词，不要运行，不允许改用 Lite。',
+  });
+  const piAfterBuild = await studio.store.getCanvas(piProj.id, piCanvas.id);
+  const piNodeBuilt = piAfterBuild.nodes.find((n) => n.id === 'one');
+  assert.ok(piNodeBuilt);
+  assert.equal(piNodeBuilt.data.model, 'opendesign:happywan');
+  assert.equal(piNodeBuilt.data.providerId, 'opendesign-account');
+  assert.equal(piNodeBuilt.data.prompt, promptText);
+  assert.equal(piNodeBuilt.data.status, 'idle');
+  assert.equal(state.videoSubmissions.length, 0);
+
+  // Confirm build receipt flagged blockedNodes for opendesign:happywan.
+  const piBuildToolMsg = (
+    (state.chatRequests.at(-1)?.body.messages as Array<{ role?: string; content?: unknown }>) ?? []
+  ).find((m) => m.role === 'tool');
+  assert.match(JSON.stringify(piBuildToolMsg?.content ?? ''), /blockedNodes/);
+  assert.match(JSON.stringify(piBuildToolMsg?.content ?? ''), /opendesign:happywan-lite/);
+
+  // Turn 2: run_node must be blocked before outbound video submission and keep draft idle.
+  await studio.agentRuntime.sendMessage(piProj.id, piSession.id, {
+    content: '运行 one',
+  });
+  assert.equal(state.videoSubmissions.length, 0);
+  const piAfterRun = await studio.store.getCanvas(piProj.id, piCanvas.id);
+  const piNodeAfterRun = piAfterRun.nodes.find((n) => n.id === 'one')!;
+  assert.equal(piNodeAfterRun.data.status, 'idle');
+  assert.equal(piNodeAfterRun.data.model, 'opendesign:happywan');
+  assert.equal(piNodeAfterRun.data.prompt, promptText);
+  const piRunToolMsg = (
+    (state.chatRequests.at(-1)?.body.messages as Array<{ role?: string; content?: unknown }>) ?? []
+  ).find((m) => m.role === 'tool');
+  assert.match(JSON.stringify(piRunToolMsg?.content ?? ''), /opendesign:happywan/);
+  assert.match(JSON.stringify(piRunToolMsg?.content ?? ''), /HappyWan Lite|opendesign:happywan-lite/);
+
+  // --- Path B: Legacy Native AgentRuntime (OPENTV_PI_AGENT=0) ---
+  process.env.OPENTV_PI_AGENT = '0';
+  const { project: nativeProj, canvas: nativeCanvas } = await studio.store.createProject({ name: 'TV-104 Native Agent' });
+  const nativeSession = await studio.agentRuntime.createSession(nativeProj.id, {
+    canvasId: nativeCanvas.id,
+    permissionMode: 'auto',
+  });
+
+  state.scriptedToolCall = (body) => {
+    const messages = (body.messages ?? []) as Array<{ role?: string; content?: string }>;
+    const last = messages.at(-1);
+    if (last?.role === 'tool') {
+      return { kind: 'text', text: 'QA native turn done' };
+    }
+    if ((last?.content ?? '').trim().startsWith('运行')) {
+      return { kind: 'tool', toolName: 'run_node', args: { nodeId: 'one' } };
+    }
+    return {
+      kind: 'tool',
+      toolName: 'batch_build_workflow',
+      args: {
+        nodes: [
+          {
+            id: 'one',
+            type: 'video',
+            label: '仅标准版',
+            model: 'opendesign:happywan',
+            mode: 'text-to-video',
+            prompt: promptText,
+          },
+        ],
+      },
+    };
+  };
+
+  await studio.agentRuntime.sendMessage(nativeProj.id, nativeSession.id, {
+    content: '只创建 HappyWan 标准版视频节点，保留提示词，不要运行，不允许改用 Lite。',
+  });
+  await studio.agentRuntime.sendMessage(nativeProj.id, nativeSession.id, {
+    content: '运行 one',
+  });
+  assert.equal(state.videoSubmissions.length, 0);
+  const nativeNode = (await studio.store.getCanvas(nativeProj.id, nativeCanvas.id)).nodes.find((n) => n.id === 'one')!;
+  assert.equal(nativeNode.data.status, 'idle');
+  assert.equal(nativeNode.data.model, 'opendesign:happywan');
+  assert.equal(nativeNode.data.prompt, promptText);
+  const nativeToolMsg = (
+    (state.chatRequests.at(-1)?.body.messages as Array<{ role?: string; content?: string }>) ?? []
+  ).find((m) => m.role === 'tool');
+  assert.match(nativeToolMsg?.content ?? '', /opendesign:happywan-lite/);
+
+  // --- Path C: Direct MCP opentv_batch_build_workflow + opentv_run_node ---
+  const deps = createDefaultMcpDeps({
+    projectsRoot: path.join(home, 'projects'),
+    configPath: studio.providers.configPath,
+  });
+  const { project: mcpProj, canvas: mcpCanvas } = await deps.projectStore.createProject({ name: 'TV-104 MCP' });
+  const mcpBuild = await callOpenTvMcpTool(
+    'opentv_batch_build_workflow',
+    {
+      projectId: mcpProj.id,
+      canvasId: mcpCanvas.id,
+      nodes: [
+        {
+          id: 'one',
+          type: 'video',
+          label: '仅标准版',
+          model: 'opendesign:happywan',
+          mode: 'text-to-video',
+          prompt: promptText,
+        },
+      ],
+    },
+    deps,
+  );
+  assert.notEqual(mcpBuild.isError, true);
+  const blocked = mcpBuild.structuredContent?.blockedNodes as Array<{ nodeId: string; reason: string }> | undefined;
+  assert.ok(blocked && blocked.length === 1);
+  assert.equal(blocked[0]!.nodeId, 'one');
+  assert.match(blocked[0]!.reason, /opendesign:happywan-lite/);
+
+  const mcpRun = await callOpenTvMcpTool(
+    'opentv_run_node',
+    { projectId: mcpProj.id, canvasId: mcpCanvas.id, nodeId: 'one' },
+    deps,
+  );
+  assert.equal(mcpRun.isError, true);
+  assert.match(mcpRun.content.map((c) => c.text).join('\n'), /opendesign:happywan-lite/);
+  assert.equal(state.videoSubmissions.length, 0);
+  const mcpNode = (await deps.projectStore.getCanvas(mcpProj.id, mcpCanvas.id)).nodes.find((n) => n.id === 'one')!;
+  assert.equal(mcpNode.data.status, 'idle');
+  assert.equal(mcpNode.data.model, 'opendesign:happywan');
+  assert.equal(mcpNode.data.prompt, promptText);
+});
+
+test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen, and media_catalog_failed separation', { timeout: 60_000 }, async (t) => {
+  const chromePath = resolveChromePath();
+  const captureDir = process.env.OPENTV_CAPTURE_DIR;
+  if (!chromePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+    return t.skip('Requires npm run build and local Chrome');
+  }
+
+  const { studio, url, state } = await createTv104Fixture(t);
+  delete process.env.OPENTV_PI_AGENT;
+
+  const { project, canvas } = await studio.store.createProject({ name: 'TV-104 Browser E2E' });
+  const promptText = 'red ball rolls to the right, no text';
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'vid-standard',
+    type: 'video',
+    position: { x: 240, y: 180 },
+    data: {
+      label: '视频节点',
+      nodeType: 'video',
+      status: 'idle',
+      model: 'opendesign:happywan',
+      providerId: 'opendesign-account',
+      mode: 'text-to-video',
+      prompt: promptText,
+      aspectRatio: '9:16',
+      resolution: '480p',
+      durationSec: 4,
+    },
+  });
+
+  const browser = await puppeteer.launch({
+    executablePath: chromePath,
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+  });
+  t.after(() => browser.close());
+
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  page.setDefaultTimeout(12_000);
+
+  const clientRunRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && /\/canvases\/[^/]+(?:\/nodes\/[^/]+)?\/run/.test(req.url())) {
+      clientRunRequests.push(req.url());
+    }
+  });
+
+  await page.evaluateOnNewDocument(() => {
+    localStorage.setItem('opentv.locale', 'zh-CN');
+  });
+
+  const capture = async (filename: string) => {
+    if (!captureDir) return;
+    await mkdir(captureDir, { recursive: true });
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.screenshot({ path: path.join(captureDir, filename) });
+  };
+
+  const openCanvasAndSelect = async (projectId: string, canvasId: string, nodeId: string) => {
+    await page.goto(`${url}/projects/${projectId}/canvas/${canvasId}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(`.react-flow__node[data-id="${nodeId}"]`, { visible: true });
+    await page.$eval(`.react-flow__node[data-id="${nodeId}"]`, (el) => (el as HTMLElement).click());
+    await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+  };
+
+  const switchWorkspaceViaTopBar = async (targetWorkspaceId: string) => {
+    await page.waitForSelector('[data-testid="canvas-cost-pill"]', { visible: true });
+    await page.click('[data-testid="canvas-cost-pill"]');
+    await page.waitForSelector('[data-testid="canvas-workspace-select"]', { visible: true });
+    await page.click('[data-testid="canvas-workspace-select"]');
+    const optionSel = `[data-testid="canvas-workspace-select-option-${targetWorkspaceId}"]`;
+    await page.waitForSelector(optionSel, { visible: true });
+    const switchResp = page.waitForResponse(
+      (res) => res.url().includes('/api/account/workspace') && res.request().method() === 'POST',
+    );
+    const modelsResp = page.waitForResponse(
+      (res) => res.url().includes('/api/models') && res.url().includes('refresh=true'),
+    );
+    await page.click(optionSel);
+    assert.equal((await switchResp).status(), 200);
+    assert.equal((await modelsResp).status(), 200);
+    // Close billing popover by pressing Escape so the dock is unobstructed.
+    await page.keyboard.press('Escape');
+  };
+
+  // 1. Plus workspace: node is ready, dock shows pricing and enabled run button.
+  await openCanvasAndSelect(project.id, canvas.id, 'vid-standard');
+  await page.waitForFunction(() => {
+    const dock = document.querySelector<HTMLElement>('.otv-param-dock');
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    return Boolean(dock?.dataset.catalogState === 'ready' && btn);
+  });
+  const plusDockState = await page.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    const banner = document.querySelector<HTMLElement>('[data-testid="dock-model-unavailable-banner"]');
+    const notice = document.querySelector<HTMLElement>('[data-testid="dock-catalog-error-notice"]');
+    const pill = document.querySelector<HTMLElement>('[data-testid="canvas-cost-pill"]');
+    return {
+      disabled: Boolean(btn?.disabled),
+      btnText: btn?.textContent?.trim() ?? '',
+      bannerText: banner?.textContent?.trim() ?? null,
+      noticeText: notice?.textContent?.trim() ?? null,
+      pillText: pill?.textContent?.trim() ?? null,
+    };
+  });
+  assert.equal(plusDockState.disabled, false, `Expected enabled run button on Plus, got: ${JSON.stringify(plusDockState)}`);
+  assert.match(plusDockState.btnText, /\$/, `Expected price estimate on Plus, got: ${JSON.stringify(plusDockState)}`);
+  assert.equal(plusDockState.bannerText, null);
+  await capture('01-plus-before-switch.png');
+
+  // 2. Switch from canvas top bar Plus -> Free (Free only has HappyWan Lite).
+  await switchWorkspaceViaTopBar('ws_free');
+  await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
+  const freeDockState = await page.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    const banner = document.querySelector<HTMLElement>('[data-testid="dock-model-unavailable-banner"]');
+    const switchWsBtn = document.querySelector<HTMLButtonElement>('[data-testid="dock-switch-workspace-btn"]');
+    return {
+      disabled: Boolean(btn?.disabled),
+      btnText: btn?.textContent?.trim() ?? '',
+      bannerText: banner?.textContent?.trim() ?? '',
+      hasSwitchWsBtn: Boolean(switchWsBtn),
+    };
+  });
+  assert.equal(freeDockState.disabled, true);
+  assert.doesNotMatch(freeDockState.btnText, /\$/);
+  assert.match(freeDockState.btnText, /当前不可用/);
+  assert.match(freeDockState.bannerText, /opendesign:happywan/);
+  assert.match(freeDockState.bannerText, /HappyWan Lite/);
+  assert.equal(freeDockState.hasSwitchWsBtn, true);
+
+  // Attempt clicking disabled run button & pressing Cmd+Enter -> 0 /run and 0 outbound video submits.
+  await page.click('[data-testid="dock-run-btn"]').catch(() => undefined);
+  await page.keyboard.down('Meta');
+  await page.keyboard.press('Enter');
+  await page.keyboard.up('Meta');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(clientRunRequests.length, 0);
+  assert.equal(state.videoSubmissions.length, 0);
+  const persistedAfterFree = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(
+    (n) => n.id === 'vid-standard',
+  )!;
+  assert.equal(persistedAfterFree.data.model, 'opendesign:happywan');
+  assert.equal(persistedAfterFree.data.prompt, promptText);
+  assert.equal(persistedAfterFree.data.status, 'idle');
+  await capture('02-free-after-switch-blocked.png');
+
+  // 3. Reopen / reload canvas in Free workspace -> still blocked, draft & prompt intact, 0 submissions.
+  await openCanvasAndSelect(project.id, canvas.id, 'vid-standard');
+  await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
+  const freeReloadState = await page.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    return { disabled: Boolean(btn?.disabled), text: btn?.textContent?.trim() ?? '' };
+  });
+  assert.equal(freeReloadState.disabled, true);
+  assert.doesNotMatch(freeReloadState.text, /\$/);
+  await capture('03-free-reopen-blocked.png');
+
+  // 4. Switch BACK to Plus -> banner disappears immediately, button unlocks, clicking Run succeeds on Plus!
+  await switchWorkspaceViaTopBar('ws_plus');
+  await page.waitForFunction(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    const banner = document.querySelector('[data-testid="dock-model-unavailable-banner"]');
+    return Boolean(btn && !btn.disabled && !banner && /\$/.test(btn.textContent ?? ''));
+  });
+  const plusRunRes = page.waitForResponse(
+    (res) => res.url().includes('/nodes/vid-standard/run') && res.request().method() === 'POST',
+  );
+  await page.click('[data-testid="dock-run-btn"]');
+  assert.equal((await plusRunRes).status(), 202);
+  await page.waitForFunction(
+    async ({ projectId, canvasId }) => {
+      const res = await fetch(`/api/projects/${projectId}/canvases/${canvasId}`);
+      const payload = (await res.json()) as { canvas?: CanvasDocument; nodes?: CanvasNode[] };
+      const nodes = payload.canvas?.nodes ?? payload.nodes ?? [];
+      return nodes.find((n: CanvasNode) => n.id === 'vid-standard')?.data.status === 'completed';
+    },
+    {},
+    { projectId: project.id, canvasId: canvas.id },
+  );
+  assert.equal(state.videoSubmissions.length, 1);
+  assert.equal(state.videoSubmissions[0]!.model, 'happywan');
+  assert.equal(state.videoSubmissions[0]!.workspaceId, 'ws_plus');
+  await capture('04-plus-recovered-and-run.png');
+
+  // 5. Free workspace: built-in agent builds opendesign:happywan and attempts run_node -> 0 Free submissions, reopen shows clean idle draft + dock block.
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  const { project: agentProj, canvas: agentCanvas } = await studio.store.createProject({
+    name: 'TV-104 Agent Reopen',
+  });
+  const session = await studio.agentRuntime.createSession(agentProj.id, {
+    canvasId: agentCanvas.id,
+    permissionMode: 'auto',
+  });
+  state.scriptedToolCall = (body) => {
+    const messages = (body.messages ?? []) as Array<{ role?: string; content?: unknown }>;
+    const last = messages.at(-1);
+    if (last?.role === 'tool') return { kind: 'text', text: 'QA tool call finished' };
+    const text =
+      typeof last?.content === 'string'
+        ? last.content
+        : Array.isArray(last?.content)
+          ? (last.content as Array<{ text?: string }>).map((p) => p.text ?? '').join('')
+          : '';
+    if (text.trim().startsWith('运行')) {
+      return { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'one' } };
+    }
+    return {
+      kind: 'tool',
+      toolName: 'opentv_batch_build_workflow',
+      args: {
+        nodes: [
+          {
+            id: 'one',
+            type: 'video',
+            label: '仅标准版',
+            model: 'opendesign:happywan',
+            mode: 'text-to-video',
+            prompt: promptText,
+            aspectRatio: '9:16',
+            resolution: '480p',
+            durationSec: 4,
+          },
+        ],
+      },
+    };
+  };
+  await studio.agentRuntime.sendMessage(agentProj.id, session.id, {
+    content: '只创建 HappyWan 标准版视频节点，保留提示词，不要运行，不允许改用 Lite。',
+  });
+  await studio.agentRuntime.sendMessage(agentProj.id, session.id, {
+    content: '运行 one',
+  });
+  // Still only 1 video submission total (the earlier Plus run); 0 in Free!
+  assert.equal(state.videoSubmissions.length, 1);
+  const agentNodePersisted = (await studio.store.getCanvas(agentProj.id, agentCanvas.id)).nodes.find(
+    (n) => n.id === 'one',
+  )!;
+  assert.equal(agentNodePersisted.data.status, 'idle');
+  assert.equal(agentNodePersisted.data.model, 'opendesign:happywan');
+  assert.equal(agentNodePersisted.data.prompt, promptText);
+
+  await openCanvasAndSelect(agentProj.id, agentCanvas.id, 'one');
+  await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
+  const agentReopenState = await page.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    const banner = document.querySelector<HTMLElement>('[data-testid="dock-model-unavailable-banner"]');
+    const nodeEl = document.querySelector<HTMLElement>('.react-flow__node[data-id="one"]');
+    return {
+      disabled: Boolean(btn?.disabled),
+      btnText: btn?.textContent?.trim() ?? '',
+      bannerText: banner?.textContent?.trim() ?? '',
+      nodeText: nodeEl?.textContent ?? '',
+    };
+  });
+  assert.equal(agentReopenState.disabled, true);
+  assert.doesNotMatch(agentReopenState.btnText, /\$/);
+  assert.match(agentReopenState.bannerText, /HappyWan Lite/);
+  assert.doesNotMatch(agentReopenState.nodeText, /当前套餐不含该多模态权益/);
+  await capture('05-free-agent-reopen-blocked.png');
+
+  // 6. Catalog outage (media_catalog_failed HTTP 503): shows catalog error notice separately, does NOT lock run button as unavailable.
+  state.mediaStatusByWorkspace.ws_free = 503;
+  clearOpenDesignCaches();
+  await openCanvasAndSelect(agentProj.id, agentCanvas.id, 'one');
+  await page.waitForSelector('[data-testid="dock-catalog-error-notice"]', { visible: true });
+  const outageState = await page.evaluate(() => {
+    const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
+    const unavailableBanner = document.querySelector('[data-testid="dock-model-unavailable-banner"]');
+    const retryBtn = document.querySelector('[data-testid="dock-catalog-retry-btn"]');
+    return {
+      disabled: Boolean(btn?.disabled),
+      hasUnavailableBanner: Boolean(unavailableBanner),
+      hasRetryBtn: Boolean(retryBtn),
+    };
+  });
+  assert.equal(outageState.disabled, false);
+  assert.equal(outageState.hasUnavailableBanner, false);
+  assert.equal(outageState.hasRetryBtn, true);
+  await capture('06-catalog-error-separate.png');
+});

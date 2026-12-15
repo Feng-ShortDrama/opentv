@@ -815,6 +815,17 @@ export const AgentPanel: React.FC = () => {
       let targetModelId = ctx.currentModelId;
       let targetReasoning = ctx.currentReasoning;
 
+      const clearDraft = () => {
+        if (extra?.clearInput === false) return;
+        setInput((value) => (value === textToSend ? '' : value));
+        setMentions((value) => (value === ctx.mentions ? [] : value));
+        setAttachments([]);
+        setMentionOpen(false);
+        setSlashOpen(false);
+        setSettingsOpen(false);
+        setAttachOpen(false);
+      };
+
       if (ctx.activeCanvasId) {
         const key = canvasKey(ctx.activeProjectId, ctx.activeCanvasId);
         const pending = hasPendingSelection(key);
@@ -828,7 +839,7 @@ export const AgentPanel: React.FC = () => {
             mode: ctx.currentMode,
             permissionMode: ctx.currentPermissionMode,
           },
-          ctx.currentModelId,
+          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
         );
         if (!resolved) return false;
         targetSessionId = resolved.session.id;
@@ -838,15 +849,7 @@ export const AgentPanel: React.FC = () => {
       }
 
       const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
-      if (extra?.clearInput !== false) {
-        setInput('');
-        setMentions([]);
-        setAttachments([]);
-        setMentionOpen(false);
-        setSlashOpen(false);
-        setSettingsOpen(false);
-        setAttachOpen(false);
-      }
+      clearDraft();
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
       scheduleScrollToBottom(true);

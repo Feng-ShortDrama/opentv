@@ -1056,6 +1056,7 @@ export interface AppState {
       choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
+    onSetupAccepted?: () => void,
   ) => Promise<boolean>;
 
   setActiveDrawer: (drawer: DrawerKind) => void;
@@ -3069,6 +3070,7 @@ function createAppStore(
 
     const prevStatus = targetNode?.data.status ?? 'idle';
     const prevErrorMessage = targetNode?.data.errorMessage;
+    const prevErrorCode = targetNode?.data.errorCode;
     const prevStale = targetNode?.data.stale;
     const prevStaleReason = targetNode?.data.staleReason;
     const prevStaleSince = targetNode?.data.staleSince;
@@ -3111,30 +3113,50 @@ function createAppStore(
           ? (err.body as { code?: string; modality?: ModelDescriptor['modality']; providerId?: string })
           : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
-      if (missing) void get().refreshModels({ refresh: true });
+      const isModelUnavailable =
+        detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality';
+      if (isModelUnavailable) void get().refreshModels({ refresh: true });
       const msg = missing
         ? (await import('@shared/account-models')).missingAccountModelMessage(missing, locale === 'zh-CN')
         : err instanceof Error ? err.message : 'Node execution failed';
       if (detail?.code === 'account_changed') void get().refreshAccount(true);
-      const isValidationError = detail?.code === 'node_validation_error' || detail?.code === 'account_changed';
+      const isValidationError =
+        detail?.code === 'node_validation_error' ||
+        detail?.code === 'account_changed' ||
+        isModelUnavailable;
       if (isValidationError) {
-        get().updateNode(
-          nodeId,
-          {
-            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
-            errorMessage: prevErrorMessage,
-            stale: prevStale,
-            staleReason: prevStaleReason,
-            staleSince: prevStaleSince,
-          },
-          false,
-        );
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(
+            nodeId,
+            {
+              status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+              errorMessage: prevErrorMessage,
+              errorCode: prevErrorCode,
+              stale: prevStale,
+              staleReason: prevStaleReason,
+              staleSince: prevStaleSince,
+            },
+            false,
+          );
+        }
         get().pushToast(msg, 'warning');
         return;
       }
-      const errorCode = classifyNodeError(err);
-      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (detail?.code === 'missing_provider_credentials') {
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(
+            nodeId,
+            {
+              status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+              errorMessage: prevErrorMessage,
+              errorCode: prevErrorCode,
+              stale: prevStale,
+              staleReason: prevStaleReason,
+              staleSince: prevStaleSince,
+            },
+            false,
+          );
+        }
         trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
         set({
           modal: {
@@ -3156,6 +3178,8 @@ function createAppStore(
         get().pushToast(msg, 'warning');
         return;
       }
+      const errorCode = classifyNodeError(err);
+      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
@@ -3258,6 +3282,11 @@ function createAppStore(
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as { code?: unknown; providerId?: string })
           : undefined;
+      if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
+        void get().refreshModels({ refresh: true });
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (detail?.code === 'missing_provider_credentials') {
         trackUiClick('overlay', 'open_modal', {
           modal_kind: 'provider-setup',
@@ -4682,14 +4711,14 @@ function createAppStore(
 
   closeFilePreview: () => set({ filePreview: null }),
 
-  sendAgentMessage: async (projectId, requestedId, payload) => {
+  sendAgentMessage: async (projectId, requestedId, payload, onSetupAccepted) => {
     const expected = get().sessions[projectId]?.find(s => s.id === requestedId);
     const targetCanvasId = payload.canvasId || expected?.canvasId || get().activeCanvasId;
     if (!targetCanvasId || get().activeProjectId !== projectId || get().activeCanvasId !== targetCanvasId ||
         (requestedId && !expected)) return false;
     const pending = pendingSelections.get(canvasKey(projectId, targetCanvasId));
     const { sendMessage } = await import('./agentSend');
-    return sendMessage(agentContext, projectId, targetCanvasId, expected, pending, payload);
+    return sendMessage(agentContext, projectId, targetCanvasId, expected, pending, payload, onSetupAccepted);
   },
 
   setActiveDrawer: (activeDrawer) =>

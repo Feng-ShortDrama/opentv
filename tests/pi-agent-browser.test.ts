@@ -244,6 +244,8 @@ test('first stage messages and setup replay persist the actual session destinati
   for (const [scenario, modelId] of [
     ['account', 'opendesign:director'], ['compatible', 'byok:Mini-A:gpt-4o'],
     ['atlas', 'byok:atlascloud:' + preset], ['setup', 'opendesign:director'], ['empty', ''],
+    ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
+    ['setup-empty', ''], ['setup-retry', 'opendesign:director'],
     ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
   ] as const) {
     await t.test(scenario, async () => {
@@ -261,11 +263,15 @@ test('first stage messages and setup replay persist the actual session destinati
       let signedIn = scenario === 'account' || scenario === 'empty';
       const compatible = scenario.endsWith('compatible');
       let configured = !scenario.startsWith('setup');
+      const catalog = Promise.withResolvers<void>();
+      let projectsCreated = 0;
+      let rejectSend = scenario === 'setup-retry' || scenario === 'setup-home';
+      const homeLaunch = scenario === 'setup-home';
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
       page.setDefaultTimeout(10000);
       await page.setRequestInterception(true);
-      page.on('request', request => {
+      page.on('request', async request => {
         const { origin, pathname } = new URL(request.url());
         if (origin !== url) return request.abort();
         const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
@@ -278,10 +284,16 @@ test('first stage messages and setup replay persist the actual session destinati
         if (pathname === '/api/providers') return reply({ providers: [
           account, { ...atlas, hasApiKey: scenario === 'atlas' }, ...(compatible ? [{ ...mini, enabled: configured }] : []),
         ] });
+        if (pathname === '/api/projects' && request.method() === 'POST') projectsCreated++;
+        if (rejectSend && /\/(turn|messages)$/.test(pathname) && request.method() === 'POST') {
+          rejectSend = false;
+          return request.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Rejected' }) });
+        }
         if (pathname === '/api/models') {
+          if (signedIn && scenario === 'setup') await catalog.promise;
           const source = signedIn ? account : compatible && configured ? mini : atlas;
           const id = signedIn ? 'opendesign:director' : compatible && configured ? 'gpt-4o' : preset;
-          return reply({ models: scenario === 'empty' ? [] : [{
+          return reply({ models: scenario === 'empty' || (scenario === 'setup-empty' && signedIn) ? [] : [{
             id, name: id, displayName: id, modality: 'text', providerId: source.id, providerKind: source.kind,
             available: configured || signedIn, categories: [],
           }] });
@@ -290,11 +302,13 @@ test('first stage messages and setup replay persist the actual session destinati
       });
       try {
         await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
-        await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
+        await page.goto(homeLaunch ? url : url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
         const stage = '.otv-agent-composer textarea';
-        await page.waitForSelector(stage + ':enabled');
+        const composer = '.otv-agent-composer textarea';
+        const input = homeLaunch ? '[data-testid="home-composer-input"]' : scenario === 'setup-panel' ? composer : stage;
+        const draft = () => page.$eval(input, el => (el as HTMLTextAreaElement).value);
+        await page.waitForSelector(input + ':enabled');
         if (scenario === 'setup') {
-          const composer = '.otv-agent-composer textarea';
           await page.type(composer, 'draft');
           await page.keyboard.press('Enter');
           await page.waitForSelector('[data-testid="provider-setup-modal"]');
@@ -302,9 +316,11 @@ test('first stage messages and setup replay persist the actual session destinati
           await checkUnchanged();
           await page.click('[data-testid="provider-setup-modal"] .otv-modal-header button');
           await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
+          await page.$eval(composer, el => (el as HTMLTextAreaElement).select());
+          await page.keyboard.press('Backspace');
         }
         const poll = () => page.waitForResponse(res => (res.url().includes('/jobs/') || res.url().includes('/turn')) && res.ok());
-        await page.type(stage, 'Build stage');
+        await page.type(input, 'Build stage');
         if (scenario === 'empty' || scenario.startsWith('setup')) await page.keyboard.press('Enter');
         else await Promise.all([poll(), page.keyboard.press('Enter')]);
         if (scenario === 'empty') {
@@ -319,10 +335,29 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector(login);
           await checkUnchanged();
           assert.equal(sent.length, before);
-          if (scenario === 'setup' || scenario === 'setup-default') {
+          const confirm = '[data-testid="provider-setup-continue-btn"]';
+          if (!compatible && scenario !== 'setup-atlas') {
             const ready = page.waitForResponse(res => res.url().includes('/models?refresh=true'));
             await page.click(login);
-            await ready;
+            if (scenario === 'setup') {
+              await page.waitForSelector(confirm);
+              const early = await page.$eval(confirm, el => {
+                const button = el as HTMLButtonElement;
+                button.click();
+                return { disabled: button.disabled, busy: button.getAttribute('aria-busy') };
+              });
+              catalog.resolve();
+              await ready;
+              assert.deepEqual(early, { disabled: true, busy: 'true' }, 'early confirmation must be disabled while loading models');
+              assert.equal(await draft(), 'Build stage');
+            } else await ready;
+            if (scenario === 'setup-empty') {
+              await page.waitForFunction(() => document.querySelector('[data-testid="provider-setup-modal"]')?.textContent?.includes('unavailable'));
+              assert.ok(await page.$(confirm + ':disabled'));
+              assert.equal(await draft(), 'Build stage');
+              await checkUnchanged();
+              return;
+            }
           } else {
             await page.click('[data-testid="provider-setup-byok-btn"]');
             await page.waitForSelector('[data-testid="settings-providers-panel"] .otv-sc-list-item');
@@ -336,7 +371,31 @@ test('first stage messages and setup replay persist the actual session destinati
             await page.keyboard.press('Escape');
           }
           await checkUnchanged();
-          await Promise.all([poll(), page.locator('[data-testid="provider-setup-continue-btn"]').click()]);
+          if (rejectSend) {
+            const rejected = page.waitForResponse(res => res.status() === 409);
+            await page.locator(confirm).click();
+            await rejected;
+            await page.waitForSelector(confirm + ':enabled');
+            assert.equal(await draft(), 'Build stage');
+            assert.equal(sent.length, before);
+          }
+          await page.locator(confirm).click();
+          await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
+          if (homeLaunch) {
+            await page.waitForFunction(() => location.pathname.includes('/projects/'));
+            assert.equal(projectsCreated, 1);
+            const projectId = new URL(page.url()).pathname.split('/')[2];
+            const created = await runtime.listSessions(projectId);
+            assert.equal(created.length, 1);
+            assert.equal(created[0].modelId, modelId);
+            assert.equal(sent.length, before + 1);
+            assert.equal(sent[before].sessionId, created[0].id);
+            await page.goBack();
+            await page.waitForSelector(input);
+            assert.equal(await draft(), '');
+            return;
+          }
+          assert.equal(await draft(), '', 'clear the originating draft after acceptance');
         }
         const saved = await sessions();
         assert.equal(saved.length, 1);
