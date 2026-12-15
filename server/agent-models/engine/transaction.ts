@@ -1,48 +1,63 @@
 import path from 'node:path';
-import { rm } from 'node:fs/promises';
-import type { AgentId, FieldEdit, FileFormat } from '../types.ts';
+import { readdir, rm } from 'node:fs/promises';
+import { z } from 'zod';
+import type { AgentId } from '../types.ts';
 import { SwitchError } from '../error.ts';
-import { atomicWrite, decode, hash, readBytes, stateDir, withConfigLock } from './io.ts';
+import { assertLocked, atomicWrite, decode, hash, readBytes, stateDir, withConfigLock } from './io.ts';
 
-export interface Entry {
-  createdParents: FieldEdit['path'][];
-  path: FieldEdit['path'];
-  existed: boolean;
-  original?: unknown;
-  secret?: boolean;
-  backup?: string;
-  written: string;
-  time: string;
-}
-
-export interface SavedFile {
-  file: string;
-  format: FileFormat;
-  fields: Entry[];
-  partial?: boolean;
+const checksum = z.string().regex(/^[0-9a-f]{64}$/);
+const snapshotId = z.string().regex(/^[0-9a-f]{64}-[0-9a-f]{64}$/);
+const filePath = z.string().refine(file => path.isAbsolute(file) && !file.includes('\0'));
+const fieldPath = z.array(z.union([z.string(), z.number().int().nonnegative()])).min(1);
+const entry = z.object({
+  createdParents: z.array(fieldPath),
+  nullParents: z.array(fieldPath).optional(),
+  path: fieldPath,
+  existed: z.boolean(),
+  original: z.unknown().optional(),
+  secret: z.boolean().optional(),
+  backup: snapshotId.optional(),
+  written: checksum,
+  writtenValue: z.string().optional(),
+  time: z.string().datetime(),
+}).strict().refine(f => f.secret ? f.original === undefined && f.writtenValue === undefined
+  : f.existed === (f.original !== undefined));
+const savedFile = z.object({
+  file: filePath,
+  format: z.enum(['json', 'jsonc', 'toml', 'yaml']),
+  fields: z.array(entry).min(1),
+  partial: z.boolean().optional(),
+  private: z.boolean().optional(),
   // Missing baseline disables whole-file restore after an intervening user edit.
-  baseline?: string | null;
-  written: string;
-}
+  baseline: snapshotId.nullable().optional(),
+  written: checksum,
+}).strict();
+const agentState = z.object({ model: z.string().trim().min(1), files: z.array(savedFile).min(1) }).strict();
+const intent = z.object({
+  file: filePath,
+  before: checksum.nullable(),
+  after: checksum.nullable(),
+  snapshot: z.string(),
+  private: z.boolean().optional(),
+}).strict().refine(i => i.before === null ? i.snapshot === '' || i.snapshot === hash(i.file) + '-null'
+  : i.snapshot === hash(i.file) + '-' + i.before);
+const envelope = z.object({
+  version: z.literal(1),
+  agents: z.record(z.enum(['codex', 'claude', 'antigravity', 'opencode', 'hermes']), z.unknown()),
+  pending: z.array(intent).optional(),
+}).strict();
 
-export type Agents = Partial<Record<AgentId, { model: string; files: SavedFile[] }>>;
+export type Entry = z.infer<typeof entry>;
+export type SavedFile = z.infer<typeof savedFile>;
+export type Agents = Partial<Record<AgentId, z.infer<typeof agentState>>>;
+type Intent = z.infer<typeof intent>;
+type State = { agents: Agents; pending?: Intent[] };
+
 export interface Change {
   file: string;
   before: Buffer | null;
   after: Buffer | string | null;
-  keep?: boolean;
-}
-
-interface Intent {
-  file: string;
-  before: string | null;
-  after: string | null;
-  snapshot: string;
-}
-
-interface State {
-  agents: Agents;
-  pending?: Intent[];
+  private?: boolean;
 }
 
 export const digest = (bytes: Buffer | null) => bytes === null ? null : hash(bytes);
@@ -54,27 +69,44 @@ class Retry extends Error {}
 export class Transaction {
   dir: string;
   state: string;
+  // Preserve unparseable peers verbatim during a targeted restore.
+  invalid: Partial<Record<AgentId, unknown>> = {};
 
   constructor(home: string) {
     this.dir = stateDir(home);
     this.state = path.join(this.dir, 'state.json');
   }
 
-  async readState() {
+  async readState(isolate?: AgentId | 'status'): Promise<State> {
     const bytes = await readBytes(this.state);
-    const state: State = bytes === null ? { agents: {} } : JSON.parse(decode(bytes));
-    if (!state.agents || typeof state.agents !== 'object') throw new Error('Invalid state');
-    return state;
+    if (bytes === null) return { agents: {} };
+    try {
+      const state = envelope.parse(JSON.parse(decode(bytes)));
+      const agents: Agents = {};
+      for (const id of Object.keys(state.agents) as AgentId[]) {
+        const parsed = agentState.safeParse(state.agents[id]);
+        if (parsed.success) agents[id] = parsed.data;
+        else if (isolate && isolate !== id) this.invalid[id] = state.agents[id];
+        else throw new SwitchError('invalid_state');
+      }
+      return { agents, pending: state.pending };
+    } catch {
+      throw new SwitchError('invalid_state');
+    }
   }
 
-  async load() {
-    const state = await this.readState();
+  async load(isolate?: AgentId | 'status') {
+    const state = await this.readState(isolate);
     if (state.pending) await this.rollback(state);
     return state.agents;
   }
 
-  async save(state: State) {
-    await atomicWrite(this.state, JSON.stringify(state, null, 2) + '\n');
+  async save({ agents, pending }: State) {
+    const data = { version: 1, agents: { ...this.invalid, ...agents }, pending };
+    const before = digest(await readBytes(this.state));
+    await atomicWrite(this.state, JSON.stringify(data, null, 2) + '\n', async () => {
+      if (digest(await readBytes(this.state)) !== before) throw new SwitchError('conflict');
+    }, true);
   }
 
   backup(name: string) {
@@ -87,28 +119,56 @@ export class Transaction {
     return bytes;
   }
 
-  async rollback({ agents, pending = [] }: State) {
-    for (const record of pending.slice().reverse()) {
-      const current = digest(await readBytes(record.file));
-      // Never clobber a concurrent external edit during recovery.
-      if (current !== record.after || current === record.before) continue;
-      if (record.before === null) {
-        await rm(record.file, { force: true });
-      } else {
-        const bytes = await readBytes(this.backup(record.snapshot));
-        if (!bytes || hash(bytes) !== record.before) throw new Error('Invalid recovery snapshot');
-        await atomicWrite(record.file, bytes, async () => {
-          if (digest(await readBytes(record.file)) !== current) throw new SwitchError('conflict');
-        });
+  // Only sweep engine snapshots after the referencing state is durable.
+  async collect({ agents, pending }: State) {
+    if (Object.keys(this.invalid).length) return;
+    const keep = new Set(pending?.map(i => i.snapshot));
+    for (const agent of Object.values(agents)) {
+      for (const file of agent.files) {
+        if (file.baseline) keep.add(file.baseline);
+        for (const field of file.fields) if (field.backup) keep.add(field.backup);
       }
     }
-    await this.save({ agents });
+    for (const name of await readdir(this.backup('')).catch(() => [])) {
+      if (!keep.has(name) && snapshotId.safeParse(name).success) {
+        assertLocked();
+        await rm(this.backup(name), { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  async rollback({ agents, pending = [] }: State) {
+    const failed: Intent[] = [];
+    for (const record of pending.slice().reverse()) {
+      assertLocked();
+      try {
+        const current = digest(await readBytes(record.file));
+        // Never clobber a concurrent external edit during recovery.
+        if (current !== record.after || current === record.before) continue;
+        const check = async () => {
+          if (digest(await readBytes(record.file)) !== current) throw new SwitchError('conflict');
+          assertLocked();
+        };
+        if (record.before === null) {
+          await check();
+          await rm(record.file, { force: true });
+        } else {
+          const bytes = await this.snapshot(record.snapshot);
+          await atomicWrite(record.file, bytes, check, record.private);
+        }
+      } catch {
+        failed.unshift(record);
+      }
+    }
+    const state = { agents, pending: failed.length ? failed : undefined };
+    await this.save(state);
+    await this.collect(state);
+    if (failed.length) throw new SwitchError('recovery_failed');
   }
 
   async commit(agents: Agents, next: Agents, changes: Change[], verify?: () => Promise<boolean>) {
     const pending: Intent[] = [];
-    const transient: string[] = [];
-    const cleanup = () => Promise.all(transient.map(file => rm(file, { force: true }).catch(() => undefined)));
+    let intentSaved = false;
     let applied = 0;
     try {
       for (const change of changes) {
@@ -119,42 +179,48 @@ export class Transaction {
           const existing = await readBytes(target);
           if (existing && !existing.equals(before)) throw new Error('Invalid backup');
           if (!existing) {
-            await atomicWrite(target, before);
-            if (!change.keep) transient.push(target);
+            await atomicWrite(target, before, async () => {
+              if (await readBytes(target)) throw new SwitchError('conflict');
+            }, true);
           }
         }
-        pending.push({ file, before: digest(before), after: after === null ? null : hash(after), snapshot });
+        pending.push({ file, before: digest(before), after: after === null ? null : hash(after),
+          snapshot, private: change.private });
       }
       await this.save({ agents, pending });
-      for (const { file, before, after } of changes) {
+      intentSaved = true;
+      for (const { file, before, after, private: isPrivate } of changes) {
         const check = async () => {
           if (digest(await readBytes(file)) !== digest(before)) throw new Retry();
+          assertLocked();
         };
         if (after === null) {
           await check();
           await rm(file, { force: true });
         } else {
-          await atomicWrite(file, after, check);
+          await atomicWrite(file, after, check, isPrivate);
         }
         applied++;
       }
       if (verify && !await verify()) throw new SwitchError('write_failed');
       await this.save({ agents: next });
     } catch (error) {
-      await this.rollback({ agents, pending: pending.slice(0, applied) });
-      await cleanup();
+      assertLocked();
+      if (intentSaved) await this.rollback({ agents, pending: pending.slice(0, applied) });
+      else await this.collect({ agents });
       throw error;
     }
-    await cleanup();
+    await this.collect({ agents: next });
   }
 }
 
-export function locked<T>(home: string, work: (tx: Transaction, agents: Agents) => Promise<T>) {
+export function locked<T>(home: string, work: (tx: Transaction, agents: Agents) => Promise<T>,
+  isolate?: AgentId | 'status') {
   return withConfigLock(home, async () => {
     const tx = new Transaction(home);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return await work(tx, await tx.load());
+        return await work(tx, await tx.load(isolate));
       } catch (error) {
         if (!(error instanceof Retry)) throw error;
       }

@@ -576,6 +576,7 @@ async function applyManagedSkillCopies(
 let setupQueue: Promise<unknown> = Promise.resolve();
 
 export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupMcpHostResult> {
+  if (options.dryRun) return setupMcpHostUnlocked(options);
   const env = options.env ?? process.env;
   const home = env.HOME || env.USERPROFILE || os.homedir();
   const run = setupQueue.catch(() => undefined).then(() =>

@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import lockfile from 'proper-lockfile';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { enable, preview, restore } from '../../server/agent-models/engine/index.ts';
+import { drifted, enable, preview, restore } from '../../server/agent-models/engine/index.ts';
 import { atomicWrite, hash, readBytes, restrictWindows } from '../../server/agent-models/engine/io.ts';
 import { parseConfig, patch } from '../../server/agent-models/engine/patch.ts';
 import { locked, snapshotName, Transaction } from '../../server/agent-models/engine/transaction.ts';
@@ -177,4 +178,186 @@ test('Windows permissions use the current SID and pass paths as literal argument
     ['whoami.exe', '/user', '/fo', 'csv', '/nh'],
     ['icacls.exe', file, '/inheritance:r', '/grant:r', '*S-1-5-21-123:F'],
   ]);
+});
+
+test('deleted config drifts even for deletions alone and restore never resurrects it', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'settings.json');
+  await writeFile(file, '{"model":"old"}');
+  await apply(home, [{ file, format: 'json', edits: [{ path: ['model'], value: undefined }] }]);
+  await rm(file);
+  assert.equal(await drifted((await new Transaction(home).readState()).agents.codex!.files), true);
+  const conflicts = await restore(home, 'all');
+  assert.deepEqual(conflicts.map(c => [c.field, c.written]), [['model', '(deleted)']]);
+  assert.equal(await readBytes(file), null);
+});
+
+test('deletion does not claim an empty container created later by the user', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'settings.json');
+  await writeFile(file, '{}');
+  await apply(home, [{ file, format: 'json', edits: [{ path: ['env', 'old'], value: undefined }] }]);
+  await writeFile(file, '{"env":{}}');
+  assert.deepEqual(await restore(home, 'all'), []);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { env: {} });
+});
+
+test('restore all isolates invalid input and still restores another agent', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'broken.json');
+  const other = path.join(home, 'other.json');
+  const edits = [{ path: ['model'], value: 'go' }];
+  await apply(home, [{ file, format: 'json', edits }]);
+  const plan = async (): Promise<FileEdit[]> => [{ file: other, format: 'json', edits }];
+  const { signature } = await preview(home, 'claude', plan, 'fixture');
+  await enable(home, 'claude', 'go', plan, 'fixture', signature, async () => true);
+  await writeFile(file, '{');
+  assert.deepEqual(await restore(home, 'all'), [{ agent: 'codex', file, field: 'model', written: 'go' }]);
+  assert.equal(await readBytes(other), null);
+  assert.equal(await readFile(file, 'utf8'), '{');
+});
+
+test('a shared file staged for deletion stays deleted during restore all', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'shared.json');
+  const plan = async (): Promise<FileEdit[]> => [{ file, format: 'json', edits: [{ path: ['a'], value: 1 }] }];
+  await apply(home, await plan());
+  const { signature } = await preview(home, 'claude', plan, 'fixture');
+  await enable(home, 'claude', 'go', plan, 'fixture', signature, async () => true);
+  assert.deepEqual((await restore(home, 'all')).map(c => c.agent), ['claude']);
+  assert.equal(await readBytes(file), null);
+});
+
+test('field restore recovers deleted headers and tokens and overwritten TOML secrets then removes backups', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'settings.json');
+  const config = path.join(home, 'config.toml');
+  const original = { gateway: { customHeaders: { auth: 'original-header' } },
+    env: { ANTHROPIC_API_KEY: 'original-key', ANTHROPIC_AUTH_TOKEN: 'original-token' } };
+  const toml = '[model_providers.opendesign]\nexperimental_bearer_token = "original-token"\n[model_providers]\n';
+  await writeFile(file, JSON.stringify(original));
+  await writeFile(config, toml);
+  const provider = ['model_providers', 'opendesign'];
+  await apply(home, [
+    { file, format: 'json', private: true, edits: [
+      ['gateway', 'customHeaders'], ['env', 'ANTHROPIC_API_KEY'], ['env', 'ANTHROPIC_AUTH_TOKEN'],
+    ].map(path => ({ path, secret: true, value: undefined })) },
+    { file: config, format: 'toml', private: true, edits: [
+      { path: [...provider, 'experimental_bearer_token'], value: 'fixture', secret: true },
+      { path: [...provider, 'name'], value: 'go' },
+    ] },
+  ]);
+  const tx = new Transaction(home);
+  assert.doesNotMatch(await readFile(tx.state, 'utf8'), /original-|fixture/);
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), user: true }));
+  await writeFile(config, 'user = true\n' + await readFile(config, 'utf8'));
+  assert.deepEqual(await restore(home, 'all'), []);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...original, user: true });
+  assert.deepEqual(parseConfig('toml', await readFile(config, 'utf8')), parseConfig('toml', 'user = true\n' + toml));
+  assert.deepEqual(await readdir(tx.backup('')), []);
+});
+
+test('missing secret snapshot keeps the entire file and its state for retry', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'settings.json');
+  await writeFile(file, '{"token":"old","model":"old"}');
+  await apply(home, [{ file, format: 'json', edits: [
+    { path: ['model'], value: 'go' }, { path: ['token'], secret: true, value: undefined },
+  ] }]);
+  const tx = new Transaction(home);
+  const original = await tx.readState();
+  await rm(tx.backup(original.agents.codex!.files[0].baseline!));
+  const changed = '{"model":"go","user":true}';
+  await writeFile(file, changed);
+  assert.deepEqual((await restore(home, 'all')).map(c => c.written), ['go', '••••••']);
+  assert.equal(await readFile(file, 'utf8'), changed);
+  assert.deepEqual(await tx.readState(), original);
+});
+
+test('TOML table replacements preserve prefixes, empty headers and unrelated siblings', () => {
+  const input = '[a.b]\r\nx=1\r\n[other]\r\nz=3\r\n[a.b.child]\r\ny=2\r\n';
+  const replace = (value: unknown) => patch('toml', input, [{ path: ['a', 'b'], value }]);
+  assert.match(replace({ nested: { flag: true } }), /\[a\.b\.nested\]\r\nflag = true/);
+  assert.match(replace({}), /\[a\.b\]\r\n/);
+  assert.deepEqual(parseConfig('toml', replace(undefined)), parseConfig('toml', '[other]\nz=3'));
+  assert.throws(() => patch('toml', '[[a]]\nx=1\n', [{ path: ['a', 0, 'x'], value: 2 }]), /array of TOML/);
+  const inline = patch('toml', 'a = {}', [{ path: ['a'], value: { x: 1, omit: undefined } }]);
+  assert.equal(inline, 'a = { x = 1 }');
+});
+
+test('whole TOML table edit restores nested original after unrelated changes', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config.toml');
+  const before = '[a.b]\nx=1\n[a.b.child]\ny=2\n';
+  await writeFile(file, before);
+  await apply(home, [{ file, format: 'toml', edits: [{ path: ['a', 'b'], value: {} }] }]);
+  await writeFile(file, 'user = 1\n' + await readFile(file, 'utf8'));
+  assert.deepEqual(await restore(home, 'all'), []);
+  assert.deepEqual(parseConfig('toml', await readFile(file, 'utf8')), parseConfig('toml', 'user = 1\n' + before));
+});
+
+test('YAML promotes null parents, tolerates warnings and restores null around user edits', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config.yaml');
+  await writeFile(file, '\uFEFFproviders:\r\nlegacy: !custom value\r\n');
+  await apply(home, [{ file, format: 'yaml', edits: [
+    { path: ['providers', 'go', 'model'], value: 'go' },
+    { path: ['providers', 'go', 'url'], value: 'local' },
+  ] }]);
+  const changed = await readFile(file, 'utf8');
+  assert.match(changed, /^\uFEFFproviders:\r\n/);
+  assert.doesNotMatch(changed, /\r\r/);
+  await writeFile(file, changed + 'user: true\r\n');
+  assert.deepEqual(await restore(home, 'all'), []);
+  assert.deepEqual(parseConfig('yaml', await readFile(file, 'utf8')), { providers: null, legacy: 'value', user: true });
+});
+
+test('rollback continues past a missing snapshot and retains only failed intents for retry', async t => {
+  const home = await sandbox(t);
+  const tx = new Transaction(home);
+  const before = Buffer.from('before');
+  const pending = await Promise.all(['one', 'two'].map(async name => {
+    const file = path.join(home, name);
+    await writeFile(file, 'after');
+    return { file, before: hash(before), after: hash('after'), snapshot: snapshotName({ file, before, after: 'after' }) };
+  }));
+  await atomicWrite(tx.backup(pending[0].snapshot), before);
+  await tx.save({ agents: {}, pending });
+  await assert.rejects(tx.load(), { code: 'recovery_failed' });
+  assert.equal(await readFile(pending[0].file, 'utf8'), 'before');
+  assert.deepEqual((await tx.readState()).pending, [pending[1]]);
+  await atomicWrite(tx.backup(pending[1].snapshot), before);
+  await tx.load();
+  assert.equal(await readFile(pending[1].file, 'utf8'), 'before');
+  assert.equal((await tx.readState()).pending, undefined);
+});
+
+test('failure before intent publication cleans snapshots without rewriting state', async t => {
+  const home = await sandbox(t);
+  const tx = new Transaction(home);
+  const file = path.join(home, 'config');
+  const save = t.mock.method(tx, 'save', async () => { throw new Error('disk full'); });
+  await assert.rejects(tx.commit({}, {}, [{ file, before: Buffer.from('before'), after: 'after' }]), /disk full/);
+  assert.equal(save.mock.callCount(), 1);
+  assert.deepEqual(await readdir(tx.backup('')), []);
+});
+
+test('compromised lock cannot publish or roll back under a lost lease', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config');
+  let compromise: (() => void) | undefined;
+  t.mock.method(lockfile, 'lock', async (_dir: string, options: lockfile.LockOptions) => {
+    compromise = () => options.onCompromised!(new Error('lost'));
+    return async () => {};
+  });
+  await assert.rejects(locked(home, async (tx, agents) => {
+    await tx.commit(agents, {}, [{ file, before: null, after: 'new' }], async () => {
+      assert.doesNotThrow(() => compromise!());
+      return true;
+    });
+  }), { code: 'lock_lost' });
+  const tx = new Transaction(home);
+  assert.equal((await tx.readState()).pending?.length, 1);
+  await tx.load();
+  assert.equal(await readBytes(file), null);
 });

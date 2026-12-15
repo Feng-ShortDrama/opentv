@@ -23,12 +23,15 @@ Separately licensed programs retain their own terms.
    - Apache-2.0: typescript, puppeteer-core
    - MIT: @hono/node-server, @modelcontextprotocol/sdk, @vitejs/plugin-react,
      @xyflow/react, concurrently, electron, electron-builder, electron-updater,
-     hono, react, react-dom, zod, zustand, vite
-   - ISC: lucide-react
+     hono, react, react-dom, zod, zustand, vite, jsonc-parser, proper-lockfile,
+     toml-eslint-parser
+   - BSD-3-Clause: smol-toml
+   - ISC: lucide-react, yaml
    - Dual-Licensed (used strictly under MIT): jszip ("MIT OR GPL-3.0-or-later")
      is elected and used solely under the MIT license option.
 
 2. Transitive Dependencies:
+   - BlueOak-1.0.0: graceful-fs
    - Permissive licenses including MIT, ISC, Apache-2.0, BSD-2-Clause,
      BSD-3-Clause, 0BSD, CC-BY-4.0, and MIT/Zlib.
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import os from 'node:os';
 import { ADAPTERS } from './adapters/index.ts';
-import { decode, readBytes } from './engine/io.ts';
+import { decode, permissionNotes, readBytes } from './engine/io.ts';
 import { locked, Transaction, type Agents } from './engine/transaction.ts';
 import * as engine from './engine/index.ts';
 import { SwitchError } from './error.ts';
@@ -23,7 +23,7 @@ export function createAgentService({
     env: process.env,
     async readText(file) {
       const bytes = await readBytes(file);
-      return bytes === null ? null : decode(bytes);
+      return bytes === null ? null : decode(bytes).replace(/^\uFEFF/, '');
     },
     exists: file => access(file).then(() => true, () => false),
   };
@@ -35,19 +35,31 @@ export function createAgentService({
     return adapter;
   }
 
-  async function statusFor(adapter: AgentAdapter, agents: Agents): Promise<AgentStatus> {
+  async function statusFor(adapter: AgentAdapter, agents: Agents, issue?: string): Promise<AgentStatus> {
     const { id, displayName, restartHint } = adapter;
-    const { installed, version, unsupportedReason, notes } = await adapter.detect(ctx);
+    const { installed, version, unsupportedReason, notes } = await adapter.detect(ctx).catch(error => ({
+      installed: true, version: undefined, notes: [],
+      unsupportedReason: error instanceof SwitchError ? error.message : 'Could not inspect agent configuration.',
+    }));
     const saved = agents[id];
     return {
-      id, displayName, restartHint, installed, version, model: saved?.model,
-      notes: unsupportedReason ? [...notes, unsupportedReason] : notes,
-      state: !installed ? 'not-installed' : unsupportedReason ? 'unsupported' : !saved ? 'original'
+      id, displayName, restartHint, installed, version, model: installed && !unsupportedReason ? saved?.model : undefined,
+      notes: [...notes, ...(unsupportedReason ? [unsupportedReason] : []), ...(issue ? [issue] : []), ...permissionNotes(home)],
+      state: !installed ? 'not-installed' : unsupportedReason ? 'unsupported' : issue ? 'drifted' : !saved ? 'original'
         : await engine.drifted(saved.files) ? 'drifted' : 'switched',
     };
   }
 
-  const statuses = () => locked(home, (_, agents) => Promise.all(adapters.map(a => statusFor(a, agents))));
+  async function statuses(list = adapters) {
+    try {
+      const { agents, invalid } = await locked(home, async (tx, agents) => ({ agents, invalid: tx.invalid }), 'status');
+      return Promise.all(list.map(a => statusFor(a, agents,
+        Object.hasOwn(invalid, a.id) ? new SwitchError('invalid_state').message : undefined)));
+    } catch (error) {
+      const issue = error instanceof SwitchError ? error.message : 'Could not read agent configuration state.';
+      return Promise.all(list.map(a => statusFor(a, {}, issue)));
+    }
+  }
 
   async function prepare(agent: AgentId, model: string) {
     const adapter = find(agent);
@@ -81,7 +93,7 @@ export function createAgentService({
       for (const [id, saved] of previews) if (saved.expires <= now()) previews.delete(id);
       if (previews.size >= 128) previews.delete(previews.keys().next().value!);
       previews.set(previewId, { agent, model, signature, expires: now() + 120_000 });
-      return { previewId, files, warnings: [] };
+      return { previewId, files, warnings: permissionNotes(home) };
     },
     async enable(agent: AgentId, model: string, previewId: string) {
       const saved = previews.get(previewId);
@@ -92,7 +104,7 @@ export function createAgentService({
       const { plan, adapter, target } = await prepare(agent, model);
       await engine.enable(home, agent, model, plan, target.apiKey, saved.signature,
         async () => (await adapter.verify(ctx, target)).ok);
-      return locked(home, (_, agents) => statusFor(adapter, agents));
+      return (await statuses([adapter]))[0];
     },
     async restore(agent: AgentId | 'all'): Promise<RestoreResult> {
       const conflicts = await engine.restore(home, agent);
