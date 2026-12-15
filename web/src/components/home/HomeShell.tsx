@@ -252,10 +252,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
       </aside>
       )}
 
-      <main className="otv-home-main" style={hostChrome ? { padding: '18px 20px' } : undefined}>
+      <main
+        className="otv-home-main"
+        style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
+      >
         <div className="otv-home-container">
           {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', marginBottom: 'var(--od-space-14)' }}>
               {communityNav.map((item) => {
                 const Icon = item.icon;
                 return (
