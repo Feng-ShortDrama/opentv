@@ -21,6 +21,9 @@ const HelpModal = lazy(() =>
 const LinkFolderModal = lazy(() =>
   import('./LinkFolderModal').then((m) => ({ default: m.LinkFolderModal })),
 );
+const ScultaStudioModal = lazy(() =>
+  import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
+);
 
 export function LazyModalHost() {
   const navigate = useNavigate();
@@ -44,6 +47,9 @@ export function LazyModalHost() {
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}
       {modal.kind === 'link-folder' && <LinkFolderModal />}
+      {modal.kind === 'sculta-3d' && (
+        <ScultaStudioModal initialAssetPath={modal.initialAssetPath} />
+      )}
     </LazyBoundary>
   );
 }

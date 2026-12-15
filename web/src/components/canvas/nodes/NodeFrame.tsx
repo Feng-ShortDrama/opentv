@@ -1,11 +1,10 @@
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
-import { Copy, GitBranch, Loader2, Play, Trash2 } from 'lucide-react';
+import { AlertCircle, Copy, GitBranch, Loader2, Play, Trash2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { cn } from 'open-design-ui/cn';
-import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { formatNodeSpecSummary } from '@/utils/nodeVisuals';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 
 interface NodeFrameProps {
@@ -14,6 +13,9 @@ interface NodeFrameProps {
   data: CanvasNodeData;
   selected?: boolean;
   wide?: boolean;
+  mediaFrameless?: boolean;
+  widthOverride?: number;
+  eyebrowRight?: string;
   children: React.ReactNode;
 }
 
@@ -23,6 +25,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   data,
   selected,
   wide,
+  mediaFrameless = false,
+  widthOverride,
+  eyebrowRight,
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
@@ -38,28 +43,108 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const takes = data.takeHistory ?? [];
   const activeTakeIndex = data.activeTakeIndex ?? (takes.length > 0 ? takes.length - 1 : 0);
 
-  const statusPill = () => {
-    if (isRunning) {
-      return (
-        <span className="otv-badge otv-badge-cyan">
-          <Loader2 size={10} style={{ animation: 'spin 1s linear infinite' }} />
-          {data.status === 'queued' ? (isZh ? '排队中' : 'Queued') : isZh ? '生成中' : 'Running'}
-        </span>
-      );
-    }
-    if (data.status === 'completed') {
-      return <span className="otv-badge otv-badge-success">{isZh ? '已完成' : 'Done'}</span>;
-    }
-    if (isError) {
-      return <span className="otv-badge otv-badge-danger">{isZh ? '失败' : 'Error'}</span>;
-    }
-    return null;
-  };
+  const primaryOutput = data.outputAssets?.[0];
+  const dimsLabel =
+    primaryOutput?.width && primaryOutput?.height
+      ? `${primaryOutput.width} × ${primaryOutput.height}`
+      : '';
+  const rightMeta = eyebrowRight || dimsLabel || formatNodeSpecSummary(data, nodeType);
 
   return (
     <div
-      className={`otv-node ${wide ? 'wide' : ''} ${selected ? 'selected' : ''} ${isRunning ? 'running' : ''} ${isError ? 'error' : ''}`}
+      className={`otv-node ${mediaFrameless ? 'otv-node-frameless' : ''} ${wide ? 'wide' : ''} ${selected ? 'selected' : ''} ${isRunning ? 'running' : ''} ${isError ? 'error' : ''}`}
+      style={widthOverride ? { width: widthOverride } : undefined}
     >
+      {/* LibTV-style Floating Eyebrow Header outside the card */}
+      <div className="otv-node-eyebrow">
+        <div className="otv-node-eyebrow-left">
+          <span className="otv-node-eyebrow-icon">
+            {isRunning ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+          </span>
+          <span className="otv-node-eyebrow-title" title={data.label}>
+            {data.label}
+          </span>
+        </div>
+
+        <div className="otv-node-eyebrow-right">
+          {rightMeta && <span className="otv-node-eyebrow-meta">{rightMeta}</span>}
+
+          <div className="otv-node-actions nodrag">
+            {takes.length > 1 && (
+              <div className="otv-node-takes">
+                {takes.map((tk, idx) => (
+                  <Button
+                    key={tk.id}
+                    type="button"
+                    variant="plain"
+                    className={`otv-node-take-btn ${idx === activeTakeIndex ? 'active' : ''}`}
+                    title={isZh ? `切换到版本 v${idx + 1}` : `Switch to take v${idx + 1}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void selectNodeTake(id, idx);
+                    }}
+                  >
+                    v{idx + 1}
+                  </Button>
+                ))}
+              </div>
+            )}
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-node-icon-btn"
+              title={isZh ? '运行此节点' : 'Run node'}
+              aria-label={isZh ? '运行此节点' : 'Run node'}
+              onClick={(e) => {
+                e.stopPropagation();
+                void runNode(id);
+              }}
+            >
+              <Play size={11} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-node-icon-btn"
+              title={isZh ? 'A/B 分支对比（保留上游连线）' : 'Branch A/B Compare'}
+              aria-label={isZh ? 'A/B 分支对比' : 'Branch A/B Compare'}
+              onClick={(e) => {
+                e.stopPropagation();
+                branchNode(id);
+              }}
+            >
+              <GitBranch size={11} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-node-icon-btn"
+              title={isZh ? '复制节点' : 'Duplicate'}
+              aria-label={isZh ? '复制节点' : 'Duplicate'}
+              onClick={(e) => {
+                e.stopPropagation();
+                duplicateNode(id);
+              }}
+            >
+              <Copy size={11} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-node-icon-btn"
+              title={isZh ? '删除节点' : 'Delete'}
+              aria-label={isZh ? '删除节点' : 'Delete'}
+              onClick={(e) => {
+                e.stopPropagation();
+                deleteNode(id);
+              }}
+            >
+              <Trash2 size={11} aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      </div>
+
       <Handle
         type="target"
         position={Position.Left}
@@ -70,111 +155,26 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         +
       </Handle>
 
-      <div className="otv-node-header">
-        <div className="otv-node-title-wrap">
-          <span className="otv-node-icon">{getNodeTypeIcon(nodeType)}</span>
-          <span className="otv-node-title" title={data.label}>
-            {data.label}
-          </span>
-        </div>
-
-        <div className="otv-node-actions nodrag">
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            title={isZh ? '运行此节点' : 'Run node'}
-            aria-label={isZh ? '运行此节点' : 'Run node'}
-            icon={<Play size={12} aria-hidden="true" />}
-            onClick={(e) => {
-              e.stopPropagation();
-              void runNode(id);
-            }}
-          />
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            title={isZh ? 'A/B 分支对比（保留上游连线）' : 'Branch A/B Compare'}
-            aria-label={isZh ? 'A/B 分支对比' : 'Branch A/B Compare'}
-            icon={<GitBranch size={12} aria-hidden="true" />}
-            onClick={(e) => {
-              e.stopPropagation();
-              branchNode(id);
-            }}
-          />
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            title={isZh ? '复制节点' : 'Duplicate'}
-            aria-label={isZh ? '复制节点' : 'Duplicate'}
-            icon={<Copy size={12} aria-hidden="true" />}
-            onClick={(e) => {
-              e.stopPropagation();
-              duplicateNode(id);
-            }}
-          />
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            title={isZh ? '删除节点' : 'Delete'}
-            aria-label={isZh ? '删除节点' : 'Delete'}
-            icon={<Trash2 size={12} aria-hidden="true" />}
-            onClick={(e) => {
-              e.stopPropagation();
-              deleteNode(id);
-            }}
-          />
-        </div>
-      </div>
-
-      <div className="otv-node-meta">
-        {data.aspectRatio && data.aspectRatio !== 'auto' && (
-          <span className="otv-badge">{data.aspectRatio}</span>
-        )}
-        {data.durationSec ? <span className="otv-badge">{data.durationSec}s</span> : null}
-        {data.resolution && nodeType !== 'text' && nodeType !== 'audio' && (
-          <span className="otv-badge">{data.resolution.toUpperCase()}</span>
-        )}
-        {typeof data.lastCostUsd === 'number' && data.lastCostUsd > 0 && (
-          <span className="otv-badge otv-badge-gold">${data.lastCostUsd.toFixed(4)}</span>
-        )}
-        {takes.length > 1 && (
-          <div className="nodrag" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-            {takes.map((tk, idx) => (
-              <Button
-                key={tk.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-badge otv-badge-btn', idx === activeTakeIndex && 'otv-badge-accent')}
-                style={{ padding: '0 7px', height: 20, fontSize: 10.5 }}
-                title={isZh ? `切换到版本 v${idx + 1}` : `Switch to take v${idx + 1}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void selectNodeTake(id, idx);
-                }}
-              >
-                v{idx + 1}
-              </Button>
-            ))}
-          </div>
-        )}
-        {statusPill()}
-      </div>
-
-      <div className="otv-node-body">
+      {/* Main Immersive Card Surface */}
+      <div className={`otv-node-surface ${mediaFrameless ? 'frameless' : ''}`}>
         {children}
-        {isError && data.errorMessage && (
-          <div
-            className="otv-badge otv-badge-danger"
-            style={{ height: 'auto', padding: '5px 8px', whiteSpace: 'normal', borderRadius: 'var(--otv-radius-xs)' }}
-          >
-            {data.errorMessage}
+
+        {isRunning && (
+          <div className="otv-node-running-veil">
+            <div className="otv-node-running-pill">
+              <Loader2 size={13} className="otv-spin" />
+              <span>{data.status === 'queued' ? (isZh ? '排队中…' : 'Queued…') : isZh ? '生成中…' : 'Generating…'}</span>
+            </div>
           </div>
         )}
       </div>
+
+      {isError && data.errorMessage && (
+        <div className="otv-node-error-strip nodrag" title={data.errorMessage}>
+          <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
+          <span>{data.errorMessage}</span>
+        </div>
+      )}
 
       <Handle
         type="source"

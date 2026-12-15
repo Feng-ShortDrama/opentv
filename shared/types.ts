@@ -5,7 +5,8 @@ export type NodeType =
   | 'video'
   | 'director'
   | 'editor'
-  | 'audio';
+  | 'audio'
+  | 'stage3d';
 
 export type NodeStatus = 'idle' | 'queued' | 'running' | 'completed' | 'error';
 
@@ -15,7 +16,7 @@ export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
 export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4';
 
-export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'other';
+export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
 
 export type AssetCategory =
   | 'character'
@@ -26,6 +27,7 @@ export type AssetCategory =
   | 'final'
   | 'audio'
   | 'script'
+  | 'model3d'
   | 'other';
 
 export type AssetRole =
@@ -51,6 +53,7 @@ export interface CanvasRef {
 }
 
 export interface ProjectMetadata {
+  schemaVersion?: number;
   id: string;
   name: string;
   description?: string;
@@ -142,6 +145,38 @@ export interface NodeStylePresets {
   characterIds?: string[];
 }
 
+export interface Stage3DCameraPin {
+  id: string;
+  label: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+  linkedNodeId?: string;
+  lastCaptureUrl?: string;
+  lastCapturePath?: string;
+}
+
+export interface Stage3DActor {
+  id: string;
+  label: string;
+  color: string;
+  position: [number, number, number];
+  rotationY?: number;
+  height?: number;
+}
+
+export interface Stage3DState {
+  glbRelativePath?: string;
+  presetId?: string;
+  lightingPreset?: 'studio' | 'cyber' | 'golden';
+  showGrid?: boolean;
+  activeCameraId?: string;
+  startCameraId?: string;
+  endCameraId?: string;
+  cameras: Stage3DCameraPin[];
+  actors: Stage3DActor[];
+}
+
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   nodeType: NodeType;
@@ -175,6 +210,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   activeTakeIndex?: number;
   speakerVoice?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  stage3d?: Stage3DState;
 }
 
 export interface CanvasNode {
@@ -203,6 +239,7 @@ export interface CanvasViewport {
 }
 
 export interface CanvasDocument {
+  schemaVersion?: number;
   id: string;
   projectId: string;
   name: string;
@@ -263,7 +300,8 @@ export type ProviderKind =
   | 'atlascloud'
   | 'openai-compatible'
   | 'fal'
-  | 'wavespeed';
+  | 'wavespeed'
+  | 'local-video';
 
 export interface ProviderConfig {
   id: string;
@@ -478,4 +516,70 @@ export interface AppEvent {
   jobId?: string;
   payload?: Record<string, unknown>;
   timestamp: string;
+}
+
+export interface ScultaStatus {
+  available: boolean;
+  mode: 'native' | 'npx' | 'missing';
+  binaryPath?: string;
+  version?: string;
+  npxAvailable: boolean;
+  hint?: string;
+}
+
+export interface ScultaPreset {
+  id: string;
+  name: string;
+  nameEn: string;
+  category: 'scene' | 'prop' | 'architecture';
+  description: string;
+  unit?: 'm' | 'mm';
+  code: string;
+}
+
+export interface ScultaBuildResult {
+  glbAsset: AssetItem;
+  previewAsset?: AssetItem;
+  blueprintAsset?: AssetItem;
+  durationMs: number;
+  lintSummary?: string;
+  stdout?: string;
+}
+
+export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
+
+export interface LocalH3HardwareInfo {
+  platform: 'darwin' | 'win32' | 'linux';
+  arch: string;
+  cpuModel?: string;
+  totalRamGb: number;
+  freeDiskGb: number;
+  gpuVendor: 'nvidia' | 'apple' | 'amd' | 'intel' | 'unknown';
+  gpuName?: string;
+  vramGb?: number;
+  appleSilicon: boolean;
+  computeCapability?: string;
+}
+
+export interface LocalH3ServiceInfo {
+  engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
+  running: boolean;
+  installed: boolean;
+  endpoint?: string;
+  binaryPath?: string;
+  detail?: string;
+}
+
+export interface LocalH3DoctorReport {
+  checkedAt: string;
+  hardware: LocalH3HardwareInfo;
+  services: LocalH3ServiceInfo[];
+  recommendedEngine: LocalH3EngineKind;
+  canRunLocally: boolean;
+  summary: string;
+  setupCommand: string;
+  startCommand: string;
+  cnSetupCommand: string;
+  activeEndpoint?: string;
+  activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
 }

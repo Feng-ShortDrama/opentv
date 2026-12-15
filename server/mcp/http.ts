@@ -322,6 +322,33 @@ export function getClientConfigs(
       httpConfigText: cursorHttp,
     },
     {
+      id: 'dsh',
+      hostId: 'dsh',
+      name: 'DeepSeek Harness (DSH)',
+      format: 'json',
+      pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
+      setupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
+      stdioSetupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
+      httpSetupCommand: 'node --experimental-strip-types integrations/dsh/start.ts',
+      supportsOneClickSetup: false,
+      configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
+# npm run pack --prefix ${path.join(repoDir, 'integrations', 'dsh')}
+# dsh plugin --profile web add ${path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz')}
+#
+# 2) Add to cordis.patch.yml:
+- insert:
+    - id: opentv-workspace
+      name: opentv-dsh
+      config:
+        root: ${JSON.stringify(repoDir)}`,
+      stdioConfigText: `node --experimental-strip-types ${path.join(repoDir, 'integrations', 'dsh', 'start.ts')}`,
+      httpConfigText: `- insert:
+    - id: opentv-workspace
+      name: opentv-dsh
+      config:
+        root: ${JSON.stringify(repoDir)}`,
+    },
+    {
       id: 'opencode',
       hostId: 'opencode',
       name: 'OpenCode',
@@ -438,7 +465,7 @@ function parseHostnameFromHostHeader(hostHeader: string): string | null {
   }
 }
 
-function validateLoopbackRequest(req: Request): {
+export function validateLoopbackRequest(req: Request): {
   ok: true;
   allowedOrigin?: string;
 } | {

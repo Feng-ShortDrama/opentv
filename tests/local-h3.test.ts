@@ -1,0 +1,496 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { LocalH3DoctorReport, ProviderConfig } from '../shared/types.ts';
+import {
+  clearLocalH3DoctorCache,
+  detectLocalVideoEngine,
+  generateLocalVideo,
+  listLocalVideoModels,
+  runLocalH3Doctor,
+  testLocalVideoConnection,
+} from '../server/providers/local-video.ts';
+
+const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+const SYNTHETIC_MP4 = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, // ....ftyp
+  0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, // isom....
+  0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31, // isommp41
+]);
+
+const SYNTHETIC_PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+
+describe('Local MiniMax H3 Deployment & Provider Suite', () => {
+  const tempDirs: string[] = [];
+  const servers: http.Server[] = [];
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  async function startMockServer(
+    handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  ): Promise<{ server: http.Server; baseUrl: string }> {
+    const server = http.createServer(handler);
+    servers.push(server);
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    return { server, baseUrl: `http://127.0.0.1:${addr.port}` };
+  }
+
+  after(async () => {
+    for (const s of servers) {
+      await new Promise<void>((resolve) => s.close(() => resolve()));
+    }
+    for (const dir of tempDirs) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('doctor-h3.mjs --json returns a valid LocalH3DoctorReport', async () => {
+    const doctorPath = path.join(REPO_ROOT, 'scripts', 'local-h3', 'doctor-h3.mjs');
+    const { stdout } = await execFileAsync(process.execPath, [doctorPath, '--json'], {
+      cwd: REPO_ROOT,
+      timeout: 10_000,
+    });
+
+    const report = JSON.parse(stdout) as LocalH3DoctorReport;
+    assert.ok(typeof report.checkedAt === 'string' && report.checkedAt.includes('T'));
+    assert.ok(['darwin', 'win32', 'linux'].includes(report.hardware.platform));
+    assert.ok(typeof report.hardware.arch === 'string' && report.hardware.arch.length > 0);
+    assert.ok(typeof report.hardware.totalRamGb === 'number' && report.hardware.totalRamGb > 0);
+    assert.ok(typeof report.hardware.freeDiskGb === 'number' && report.hardware.freeDiskGb >= 0);
+    assert.ok(['nvidia', 'apple', 'amd', 'intel', 'unknown'].includes(report.hardware.gpuVendor));
+    assert.equal(typeof report.hardware.appleSilicon, 'boolean');
+
+    assert.ok(Array.isArray(report.services) && report.services.length === 4);
+    const engines = report.services.map((s) => s.engine).sort();
+    assert.deepEqual(engines, ['comfyui', 'freevideo', 'h3c', 'sglang']);
+
+    assert.ok(
+      ['freevideo', 'comfyui', 'sglang', 'h3c', 'cloud-fallback'].includes(report.recommendedEngine),
+    );
+    assert.equal(typeof report.canRunLocally, 'boolean');
+    assert.ok(report.summary.length > 10);
+    assert.ok(report.setupCommand.includes('setup-h3'));
+    assert.ok(report.cnSetupCommand.includes('cn'));
+    assert.ok(report.startCommand.includes('start-h3'));
+
+    // Also verify runLocalH3Doctor wrapper
+    clearLocalH3DoctorCache();
+    const viaModule = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
+    assert.equal(viaModule.hardware.platform, report.hardware.platform);
+    assert.equal(viaModule.services.length, 4);
+  });
+
+  it('register-h3.mjs upserts local-minimax-h3 while preserving existing providers, API keys, and customAgents', async () => {
+    const tmp = await makeTempDir('opentv-reg-h3-');
+    const cfgPath = path.join(tmp, 'config.json');
+    const registerPath = path.join(REPO_ROOT, 'scripts', 'local-h3', 'register-h3.mjs');
+
+    const initialConfig = {
+      providers: [
+        {
+          id: 'atlascloud',
+          kind: 'atlascloud',
+          name: 'AtlasCloud',
+          enabled: true,
+          baseUrl: 'https://api.atlascloud.ai',
+          apiKey: 'secret-atlas-key-123',
+        },
+        {
+          id: 'fal',
+          kind: 'fal',
+          name: 'fal.ai',
+          enabled: true,
+          apiKey: 'secret-fal-key-456',
+        },
+      ],
+      customAgents: [
+        {
+          id: 'my-agent',
+          label: 'My Custom Agent',
+          bin: '/usr/local/bin/my-agent',
+        },
+      ],
+      extraFlag: 'preserve-me',
+    };
+    await writeFile(cfgPath, JSON.stringify(initialConfig, null, 2), 'utf8');
+
+    // First registration (freevideo)
+    await execFileAsync(process.execPath, [
+      registerPath,
+      '--config',
+      cfgPath,
+      '--base-url',
+      'http://127.0.0.1:8188',
+      '--engine',
+      'freevideo',
+    ]);
+
+    const afterFirst = JSON.parse(await readFile(cfgPath, 'utf8')) as {
+      providers: ProviderConfig[];
+      customAgents: Array<{ id: string; bin: string }>;
+      extraFlag: string;
+    };
+
+    assert.equal(afterFirst.extraFlag, 'preserve-me');
+    assert.equal(afterFirst.customAgents.length, 1);
+    assert.equal(afterFirst.customAgents[0].id, 'my-agent');
+    assert.equal(afterFirst.providers.length, 3);
+
+    const atlas = afterFirst.providers.find((p) => p.id === 'atlascloud');
+    const fal = afterFirst.providers.find((p) => p.id === 'fal');
+    const localH3 = afterFirst.providers.find((p) => p.id === 'local-minimax-h3');
+
+    assert.equal(atlas?.apiKey, 'secret-atlas-key-123');
+    assert.equal(fal?.apiKey, 'secret-fal-key-456');
+    assert.ok(localH3);
+    assert.equal(localH3.kind, 'local-video');
+    assert.equal(localH3.name, 'Local MiniMax H3 (Free)');
+    assert.equal(localH3.enabled, true);
+    assert.equal(localH3.baseUrl, 'http://127.0.0.1:8188');
+    assert.equal(localH3.notes, 'engine=freevideo');
+
+    // Second registration (idempotent upsert switching to h3c with extra flags)
+    await execFileAsync(process.execPath, [
+      registerPath,
+      '--config',
+      cfgPath,
+      '--base-url',
+      'h3c:///tmp/models/MiniMax-H3',
+      '--engine',
+      'h3c',
+      '--h3c-bin',
+      '/tmp/h3.c/h3',
+      '--h3c-model-dir',
+      '/tmp/models/MiniMax-H3',
+    ]);
+
+    const afterSecond = JSON.parse(await readFile(cfgPath, 'utf8')) as {
+      providers: ProviderConfig[];
+    };
+    assert.equal(afterSecond.providers.length, 3);
+    const updated = afterSecond.providers.find((p) => p.id === 'local-minimax-h3');
+    assert.equal(updated?.baseUrl, 'h3c:///tmp/models/MiniMax-H3');
+    assert.ok(updated?.notes?.includes('engine=h3c'));
+    assert.ok(updated?.notes?.includes('h3cBin=/tmp/h3.c/h3'));
+    assert.ok(updated?.notes?.includes('h3cModelDir=/tmp/models/MiniMax-H3'));
+  });
+
+  it('listLocalVideoModels returns $0 local MiniMax H3 models and detectLocalVideoEngine classifies engines', () => {
+    const provider: ProviderConfig = {
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (Free)',
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:8188',
+      notes: 'engine=freevideo',
+    };
+
+    const models = listLocalVideoModels(provider);
+    assert.equal(models.length, 3);
+    for (const m of models) {
+      assert.equal(m.priceUsd, 0);
+      assert.equal(m.priceLabel, 'Local · Free');
+      assert.equal(m.costTier, 'budget-10x');
+      assert.equal(m.providerKind, 'local-video');
+    }
+
+    const fl2va = models.find((m) => m.id === 'local/minimax-h3-fl2va');
+    const ref2va = models.find((m) => m.id === 'local/minimax-h3-ref2va');
+    const img = models.find((m) => m.id === 'local/minimax-h3-image');
+    assert.ok(fl2va?.supportsAudioOutput && fl2va?.supportsFirstLastFrame);
+    assert.ok(fl2va?.aliases?.includes('local-h3'));
+    assert.ok(ref2va?.supportsReferenceImages && ref2va?.supportsAudioOutput);
+    assert.equal(img?.modality, 'image');
+
+    assert.equal(detectLocalVideoEngine({ baseUrl: 'http://127.0.0.1:8188', notes: 'engine=freevideo' }), 'freevideo');
+    assert.equal(detectLocalVideoEngine({ baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui' }), 'comfyui');
+    assert.equal(detectLocalVideoEngine({ baseUrl: 'http://127.0.0.1:30000' }), 'sglang');
+    assert.equal(detectLocalVideoEngine({ baseUrl: 'h3c:///models/h3' }), 'h3c');
+  });
+
+  it('Completes ComfyUI/FreeVideo full round-trip (/system_stats + /upload/image + /prompt + /history + /view)', async () => {
+    let uploadCount = 0;
+    let historyCalls = 0;
+    let submittedWorkflow: Record<string, unknown> | null = null;
+
+    const { baseUrl } = await startMockServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+      if (req.method === 'GET' && url.pathname === '/system_stats') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            system: { comfyui_version: '0.3.20-freevideo' },
+            devices: [{ name: 'Mock NVIDIA RTX 4090' }],
+          }),
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/object_info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            FreeVideoMiniMaxH3: { input: { required: {} } },
+            SaveVideo: { input: { required: {} } },
+          }),
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/upload/image') {
+        uploadCount++;
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: `uploaded_${uploadCount}.png`, subfolder: '' }));
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/prompt') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            prompt: Record<string, unknown>;
+          };
+          submittedWorkflow = parsed.prompt;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ prompt_id: 'mock-prompt-42' }));
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/history/mock-prompt-42') {
+        historyCalls++;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (historyCalls === 1) {
+          res.end(JSON.stringify({}));
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            'mock-prompt-42': {
+              status: { status_str: 'success', completed: true },
+              outputs: {
+                '4': {
+                  gifs: [
+                    {
+                      filename: 'opentv_h3_0001.mp4',
+                      subfolder: '',
+                      type: 'output',
+                      format: 'video/h264-mp4',
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/view') {
+        assert.equal(url.searchParams.get('filename'), 'opentv_h3_0001.mp4');
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(SYNTHETIC_MP4);
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    const provider: ProviderConfig = {
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (Free)',
+      enabled: true,
+      baseUrl,
+      notes: 'engine=freevideo',
+    };
+
+    const testRes = await testLocalVideoConnection(provider);
+    assert.equal(testRes.ok, true);
+    assert.ok(testRes.message.includes('FreeVideo'));
+    assert.equal(testRes.modelCount, 3);
+
+    const progressMsgs: string[] = [];
+    const genRes = await generateLocalVideo({
+      baseUrl,
+      notes: 'engine=freevideo',
+      model: 'local/minimax-h3-fl2va',
+      prompt: 'Neon rain alley, heroine turns toward camera',
+      image: SYNTHETIC_PNG,
+      lastImage: SYNTHETIC_PNG,
+      duration: 5,
+      aspectRatio: '16:9',
+      resolution: '720p',
+      seed: 12345,
+      onProgress: (msg) => {
+        progressMsgs.push(msg);
+      },
+    });
+
+    assert.equal(uploadCount, 2);
+    assert.ok(historyCalls >= 2);
+    assert.ok(submittedWorkflow !== null);
+    assert.equal(genRes.predictionId, 'mock-prompt-42');
+    assert.equal(genRes.outputs.length, 1);
+    assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
+    assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
+    assert.ok(progressMsgs.length >= 2);
+  });
+
+  it('Completes SGLang /v1/videos async polling round-trip', async () => {
+    let pollCount = 0;
+
+    const { baseUrl } = await startMockServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+      if (req.method === 'GET' && url.pathname === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'minimax-h3' }] }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/videos') {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: 'sgl-job-99', status: 'queued' }));
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/videos/sgl-job-99') {
+        pollCount++;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (pollCount < 2) {
+          res.end(JSON.stringify({ id: 'sgl-job-99', status: 'in_progress' }));
+        } else {
+          res.end(
+            JSON.stringify({
+              id: 'sgl-job-99',
+              status: 'completed',
+              video_url: '/files/sgl-job-99.mp4',
+            }),
+          );
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/files/sgl-job-99.mp4') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(SYNTHETIC_MP4);
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    const provider: ProviderConfig = {
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (SGLang)',
+      enabled: true,
+      baseUrl,
+      notes: 'engine=sglang',
+    };
+
+    const testRes = await testLocalVideoConnection(provider);
+    assert.equal(testRes.ok, true);
+    assert.ok(testRes.message.includes('SGLang'));
+
+    const genRes = await generateLocalVideo({
+      baseUrl,
+      notes: 'engine=sglang',
+      model: 'local/minimax-h3-fl2va',
+      prompt: 'Drone shot over misty mountains at sunrise',
+      duration: 4,
+      resolution: '720p',
+      aspectRatio: '16:9',
+    });
+
+    assert.ok(pollCount >= 2);
+    assert.equal(genRes.predictionId, 'sgl-job-99');
+    assert.equal(genRes.outputs.length, 1);
+    assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
+    assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
+  });
+
+  it('Completes h3.c CLI adapter round-trip using a mock executable', async () => {
+    if (process.platform === 'win32') return;
+
+    const tmp = await makeTempDir('opentv-h3c-mock-');
+    const mockModelDir = path.join(tmp, 'MiniMax-H3');
+    const mockBin = path.join(tmp, 'h3');
+
+    await writeFile(
+      mockBin,
+      [
+        '#!/usr/bin/env node',
+        'import { writeFileSync } from "node:fs";',
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--help")) { console.log("mock h3.c usage"); process.exit(0); }',
+        'const outIdx = args.indexOf("-o");',
+        'if (outIdx < 0 || !args[outIdx + 1]) process.exit(2);',
+        `writeFileSync(args[outIdx + 1], Buffer.from(${JSON.stringify([...SYNTHETIC_MP4])}));`,
+        'console.error("step 1/1 done");',
+      ].join('\n'),
+      'utf8',
+    );
+    await chmod(mockBin, 0o755);
+
+    const provider: ProviderConfig = {
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (h3.c)',
+      enabled: true,
+      baseUrl: `h3c://${mockModelDir}`,
+      notes: `engine=h3c; h3cBin=${mockBin}; h3cModelDir=${mockModelDir}`,
+    };
+
+    const connRes = await testLocalVideoConnection(provider);
+    assert.equal(connRes.ok, true);
+    assert.ok(connRes.message.includes('h3.c'));
+
+    const genRes = await generateLocalVideo({
+      baseUrl: provider.baseUrl,
+      notes: provider.notes,
+      model: 'local/minimax-h3-fl2va',
+      prompt: 'A glowing paper lantern drifting over a quiet lake',
+      image: SYNTHETIC_PNG,
+      duration: 2,
+      aspectRatio: '16:9',
+      resolution: '480p',
+    });
+
+    assert.equal(genRes.outputs.length, 1);
+    assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
+    assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
+  });
+});

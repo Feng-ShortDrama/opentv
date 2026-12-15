@@ -1,0 +1,39 @@
+declare module '@deepseek-ai/dsh-mcp-client' {
+  export interface StdioConfig {
+    transport: 'stdio';
+    serverName: string;
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+    cwd: string;
+    toolCallTimeoutMs: number;
+    failOnStartupError: boolean;
+  }
+
+  export function apply(ctx: unknown, config: StdioConfig): Promise<void>;
+}
+
+declare module '@deepseek-ai/dsh-client-ui-sidebar-right' {
+  export interface SidebarRightTabNavigation {
+    params?: {
+      projectId?: string;
+      templateId?: string;
+      page?: string;
+      clone?: boolean;
+    };
+  }
+
+  export interface SidebarRightTabSnapshot {
+    id?: string;
+    kind?: string;
+    visible?: boolean;
+    navigation?: SidebarRightTabNavigation;
+  }
+
+  export function useTabInfo(): { tab?: SidebarRightTabSnapshot } | undefined;
+}
+
+declare module '*.css' {
+  const cssText: string;
+  export default cssText;
+}

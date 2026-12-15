@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
+import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -33,6 +35,7 @@ import {
 } from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import { discoverLocalAgents, resolveCliBinary, resolveDiscoveredAgentBinary } from './discovery.ts';
+import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
@@ -475,10 +478,29 @@ export interface LocalCliInvocation {
   requiresAgyMcpPlugin: boolean;
 }
 
+export async function readSwitchedAgentModel(
+  agentId: string,
+  home = process.env.HOME || process.env.USERPROFILE || homedir(),
+): Promise<string | undefined> {
+  const id = agentId === 'agy' ? 'antigravity' : agentId;
+  if (id !== 'codex' && id !== 'claude' && id !== 'antigravity') return;
+  const model = await readCommittedModel(home, id);
+  if (model && id === 'antigravity') {
+    try {
+      const settings = await readFile(path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8');
+      if (JSON.parse(settings.replace(/^\uFEFF/, ''))?.modelProvider === 'gemini') return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    }
+  }
+  return model;
+}
+
 export function buildLocalCliInvocation(options: {
   agentId: string;
   mode: AgentExecutionMode;
   modelId?: string;
+  switchedModel?: string;
   agentInfo?: Pick<LocalAgentInfo, 'models' | 'argsTemplate'>;
   projectRootDir: string;
   instructions: string;
@@ -497,8 +519,9 @@ export function buildLocalCliInvocation(options: {
     mcpUrl,
   } = options;
   const fullPrompt = `${instructions}\n\nUser request:\n${latestUserMsg}`;
+  // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
-    modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+    !options.switchedModel && modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
   const env: NodeJS.ProcessEnv = {
     ...(options.baseEnv ?? process.env),
     ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
@@ -531,8 +554,7 @@ export function buildLocalCliInvocation(options: {
           : []),
         '-C',
         projectRootDir,
-        '-m',
-        codexModel,
+        ...(options.switchedModel ? [] : ['-m', codexModel]),
         '-',
       ],
       stdinPayload: fullPrompt,
@@ -591,6 +613,24 @@ export function buildLocalCliInvocation(options: {
         instructions,
         latestUserMsg,
       ],
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  if (agentId === 'dsh') {
+    const dshModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+    return {
+      args: buildDshHeadlessArgs({
+        prompt: fullPrompt,
+        model: dshModel,
+        mode,
+        mcpUrl: mountSessionMcp ? mcpUrl : undefined,
+        cwd: projectRootDir,
+      }),
       env,
       requiresAgyMcpPlugin: false,
     };
@@ -1640,10 +1680,13 @@ export class AgentRuntime {
       .filter(Boolean)
       .join('\n');
 
+    const switchedModel = await readSwitchedAgentModel(session.agentId);
+    if (switchedModel) assistantMsg.modelId = switchedModel;
     const invocation = buildLocalCliInvocation({
       agentId: session.agentId,
       mode: session.mode,
       modelId: session.modelId,
+      switchedModel,
       agentInfo,
       projectRootDir: project.rootDir,
       instructions,
@@ -1725,6 +1768,17 @@ export class AgentRuntime {
       timeout.unref();
 
       const processLine = (line: string) => {
+        if (session.agentId === 'dsh') {
+          const parsed = parseDshOutputLine(line);
+          if (parsed.kind === 'delta' && parsed.text) {
+            emitDelta(parsed.text);
+          } else if (parsed.kind === 'tool' && parsed.toolCall) {
+            upsertTool(parsed.toolCall);
+          } else if (parsed.kind === 'error' && parsed.text) {
+            lastCliError = parsed.text;
+          }
+          return;
+        }
         const trimmed = line.trim();
         if (!trimmed) return;
         let ev: any;

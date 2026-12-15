@@ -48,6 +48,7 @@ export type SettingsSection =
   | 'account'
   | 'usage'
   | 'providers'
+  | 'local-h3'
   | 'defaults'
   | 'local'
   | 'mcp'
@@ -67,6 +68,9 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
     case 'providers':
     case 'models':
       return 'providers';
+    case 'local-h3':
+    case 'h3':
+      return 'local-h3';
     case 'defaults':
     case 'default-models':
       return 'defaults';
@@ -109,7 +113,8 @@ export type ModalState =
   | { kind: 'export' }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
-  | { kind: 'link-folder' };
+  | { kind: 'link-folder' }
+  | { kind: 'sculta-3d'; initialAssetPath?: string };
 
 export interface ToastItem {
   id: string;
@@ -181,6 +186,12 @@ function applyThemeToDom(theme: ThemeMode) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved;
+  const desktopBridge = (
+    window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
+  ).__OPENTV_DESKTOP__;
+  if (typeof desktopBridge?.setTheme === 'function') {
+    void desktopBridge.setTheme(resolved).catch(() => {});
+  }
 }
 
 function canvasKey(projectId: string, canvasId: string): string {
@@ -198,6 +209,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
         director: 'AI 导演台',
         editor: '视频剪辑器',
         audio: '音频配音',
+        stage3d: '3D 虚拟片场',
       }
     : {
         text: 'Text Node',
@@ -207,6 +219,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
         director: 'AI Director',
         editor: 'FFmpeg Editor',
         audio: 'Audio & TTS',
+        stage3d: '3D Director Stage',
       };
 
   const base: CanvasNodeData = {
@@ -545,18 +558,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (bootstrapPromise) return bootstrapPromise;
 
     const run = (async () => {
+      // Load projects immediately without blocking on slower remote account checks,
+      // and merge non-destructively so projects created mid-bootstrap are never wiped.
+      const projectsPromise = api
+        .listProjects((message) => get().pushToast(message, 'error'))
+        .then((fetchedProjects) => {
+          set((state) => {
+            const localOnly = state.projects.filter(
+              (p) => !fetchedProjects.some((fp) => fp.id === p.id),
+            );
+            return {
+              projectsLoaded: true,
+              projects: [...localOnly, ...fetchedProjects],
+            };
+          });
+        })
+        .catch(() => {
+          set({ projectsLoaded: true });
+        });
+
       const fastPromise = Promise.allSettled([
-        api.listProjects(),
         api.getHealth(),
         api.getAccountStatus(),
         api.getSettings(),
         api.listProviders(),
-      ]).then(([projectsR, healthR, accountR, settingsR, providersR]) => {
+      ]).then(([healthR, accountR, settingsR, providersR]) => {
         set((state) => {
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
-            projectsLoaded: true,
-            projects: projectsR.status === 'fulfilled' ? projectsR.value : state.projects,
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
             accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
@@ -576,7 +605,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       });
 
-      const slowPromises = [
+      // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
+      void Promise.allSettled([
         api.listModels().then((models) => {
           if (Array.isArray(models) && models.length > 0) {
             set({ models });
@@ -594,9 +624,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.listTemplates().then((templates) => {
           set({ templates });
         }).catch(() => undefined),
-      ];
+      ]);
 
-      await Promise.allSettled([fastPromise, ...slowPromises]);
+      await Promise.allSettled([projectsPromise, fastPromise]);
       set({ bootstrapped: true, projectsLoaded: true });
     })().finally(() => {
       if (bootstrapPromise === run) {
@@ -678,7 +708,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshProjects: async () => {
     try {
-      const projects = await api.listProjects();
+      const projects = await api.listProjects((message) => get().pushToast(message, 'error'));
       set({ projects, projectsLoaded: true });
     } catch (err) {
       set({ projectsLoaded: true });
@@ -2151,6 +2181,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     trackUiClick('overlay', 'open_modal', { modal_kind: kind });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
+    } else if (kind === 'sculta-3d') {
+      set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {
       set({ modal: { kind } as ModalState });
     }

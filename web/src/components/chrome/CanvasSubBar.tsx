@@ -36,11 +36,14 @@ import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
-export function CanvasSubBar() {
+export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
+  const openProject = useAppStore((s) => s.openProject);
+  const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
@@ -108,8 +111,14 @@ export function CanvasSubBar() {
   const avatarTitle = accountStatus?.email ?? t.app.byokMode;
 
   return (
-    <div ref={setRow2El} className="otv-row2" data-testid="canvas-sub-bar">
+    <div
+      ref={setRow2El}
+      className="otv-row2"
+      data-testid="canvas-sub-bar"
+      style={hostChrome ? { height: 38, padding: '0 10px' } : undefined}
+    >
       <div className="otv-row2-left">
+        {!hostChrome && (
         <div
           className="otv-brand-emblem"
           title="OpenTV Studio"
@@ -136,18 +145,52 @@ export function CanvasSubBar() {
             />
           </svg>
         </div>
+        )}
 
-        <input
-          className="otv-inline-title"
-          value={titleDraft}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-          }}
-          aria-label="Project title"
-          data-testid="project-title-input"
-        />
+        {hostChrome ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
+            <select
+              className="otv-select"
+              style={{ height: 28, fontSize: 'var(--od-text-sm)', maxWidth: 180, padding: '0 var(--od-space-8)' }}
+              value={project.id}
+              onChange={(e) => void openProject(e.target.value)}
+              aria-label="Switch project"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="md"
+              title={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              icon={<Plus size={13} aria-hidden="true" />}
+              onClick={() =>
+                void createProject({
+                  name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
+                  kind: 'short-drama',
+                  aspectRatio: '9:16',
+                })
+              }
+            />
+          </div>
+        ) : (
+          <input
+            className="otv-inline-title"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            }}
+            aria-label="Project title"
+            data-testid="project-title-input"
+          />
+        )}
 
         <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
@@ -425,7 +468,7 @@ export function CanvasSubBar() {
           <span>{(project.totalCostUsd ?? 0).toFixed(4)}</span>
         </span>
 
-        {agentDock === 'closed' && (
+        {!hostChrome && agentDock === 'closed' && (
           <Button
             type="button"
             variant="secondary"
@@ -438,6 +481,7 @@ export function CanvasSubBar() {
           </Button>
         )}
 
+        {!hostChrome && (
         <Dropdown>
           <DropdownTrigger
             render={
@@ -490,6 +534,7 @@ export function CanvasSubBar() {
             )}
           </DropdownContent>
         </Dropdown>
+        )}
 
         <div className="otv-hide-narrow">
           <Popover
@@ -577,23 +622,25 @@ export function CanvasSubBar() {
         <Button
           type="button"
           variant="secondary"
-          size="lg"
+          size={hostChrome ? 'md' : 'lg'}
           icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export')}
           data-testid="export-settings-btn"
         >
-          <span>{t.workspace.exportSettings}</span>
+          <span>{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
 
-        <Button
-          type="button"
-          variant="primary"
-          size="lg"
-          icon={<Share2 size={14} aria-hidden="true" />}
-          onClick={() => void handlePublishShare()}
-        >
-          <span>{t.workspace.publishShare}</span>
-        </Button>
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            icon={<Share2 size={14} aria-hidden="true" />}
+            onClick={() => void handlePublishShare()}
+          >
+            <span>{t.workspace.publishShare}</span>
+          </Button>
+        )}
       </div>
     </div>
   );

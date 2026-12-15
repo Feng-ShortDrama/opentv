@@ -22,6 +22,10 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
+      '^/api/agent-models(?:/|$)': {
+        target: 'http://127.0.0.1:41730',
+        changeOrigin: false,
+      },
       '^/api(?:/|$)': {
         target: 'http://127.0.0.1:41730',
         changeOrigin: true,
@@ -76,6 +80,15 @@ export default defineConfig({
           }
           if (normalized.includes('/node_modules/lucide-react/')) {
             return 'vendor-icons';
+          }
+          if (normalized.includes('/node_modules/three/examples/')) {
+            return 'vendor-three-addons';
+          }
+          if (normalized.includes('/node_modules/three/build/three.core')) {
+            return 'vendor-three-core';
+          }
+          if (normalized.includes('/node_modules/three/')) {
+            return 'vendor-three';
           }
           if (
             normalized.includes('/node_modules/@powerformer/tracert/') ||
