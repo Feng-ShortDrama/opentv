@@ -281,7 +281,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: srcAudNode.id, target: lipsyncNode.id });
     await executor.runNode(project.id, 'canvas-1', lipsyncNode.id);
     const lipCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(lipCall.payload.model, 'veed/lipsync');
+    assert.equal(lipCall.payload.model, undefined);
+    assert.equal(lipCall.payload.mode, 'lipsync');
     assert.ok(lipCall.payload.videoPath);
     assert.ok(lipCall.payload.audioPath);
 
@@ -292,7 +293,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: imgNode.id, target: upscaleNode.id });
     await executor.runNode(project.id, 'canvas-1', upscaleNode.id);
     const upCall = recordedCalls.filter((c) => c.op === 'image').pop()!;
-    assert.equal(upCall.payload.model, 'atlascloud/image-upscaler');
+    assert.equal(upCall.payload.model, undefined);
+    assert.equal(upCall.payload.mode, 'upscale');
 
     const { node: extendNode } = await store.addNode(project.id, 'canvas-1', {
       type: 'video',
@@ -301,7 +303,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: srcVidNode.id, target: extendNode.id });
     await executor.runNode(project.id, 'canvas-1', extendNode.id);
     const extCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(extCall.payload.model, 'alibaba/happywan/video-extend');
+    assert.equal(extCall.payload.model, undefined);
+    assert.equal(extCall.payload.mode, 'video-extend');
     assert.ok(extCall.payload.videoPath);
 
     const { node: imgEndNode } = await store.addNode(project.id, 'canvas-1', {
@@ -316,9 +319,18 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: imgEndNode.id, target: flfNode.id });
     await executor.runNode(project.id, 'canvas-1', flfNode.id);
     const flfCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(flfCall.payload.model, 'black-forest-labs/flux-3/first-last-frame-to-video');
+    assert.equal(flfCall.payload.model, undefined);
+    assert.equal(flfCall.payload.mode, 'first-last-frame');
     assert.ok(flfCall.payload.firstFramePath);
     assert.ok(flfCall.payload.lastFramePath);
+
+    // ProviderService.resolveModel selects mode-specific AtlasCloud defaults when AtlasCloud BYOK is configured
+    const modeProviders = new ProviderService(path.join(tmp, 'mode-providers.json'));
+    await modeProviders.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'test-atlas-key' });
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'lipsync' })).model.id, 'veed/lipsync');
+    assert.equal((await modeProviders.resolveModel(undefined, 'image', undefined, undefined, { mode: 'upscale' })).model.id, 'atlascloud/image-upscaler');
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'extend' })).model.id, 'alibaba/happywan/video-extend');
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'first_last_frame', hasFirstFrame: true, hasLastFrame: true })).model.id, 'black-forest-labs/flux-3/first-last-frame-to-video');
 
     // AbortController job cancellation
     const { node: cancelNode } = await store.addNode(project.id, 'canvas-1', {

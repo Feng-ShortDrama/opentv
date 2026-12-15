@@ -63,6 +63,12 @@ export async function loadGraphModels(service: ProviderService) {
 
 export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
 
+export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
+  const role = data.audioTrackKind;
+  if (role === 'voiceover' || role === 'bgm' || role === 'sfx') return role;
+  if (!data.mode && (data.dialogueText || data.voiceId || data.speakerVoice)) return 'voiceover';
+}
+
 export async function prepareAudioModelUpdate(
   service: AudioModelSource,
   getCanvas: () => Promise<CanvasDocument>,
@@ -83,11 +89,23 @@ export function reconcileAudioNodeModelUpdate(
   patch: Partial<CanvasNodeData>,
   models: readonly ModelDescriptor[],
 ): void {
-  const voice = patch.voiceId ?? patch.speakerVoice;
+  const take = patch.activeTakeIndex === undefined ? undefined
+    : (patch.takeHistory ?? current.takeHistory)?.[patch.activeTakeIndex];
+  if (take && patch.model === current.model && !patch.providerId) patch.providerId = current.providerId;
+  const role = take?.outputAssets?.[0]?.role;
+  if ((role === 'voiceover' || role === 'bgm' || role === 'sfx') && !patch.mode && !patch.audioTrackKind) {
+    patch.audioTrackKind = role;
+    patch.mode = role === 'bgm' ? 'text-to-music' : role === 'sfx' ? 'text-to-sfx' : 'text-to-speech';
+  }
+  const voice = patch.voiceId ?? patch.speakerVoice ?? take?.voiceId;
   if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
+  if (Object.hasOwn(patch, 'model') && patch.model === undefined) {
+    if (voice === undefined) patch.voiceId = patch.speakerVoice = undefined;
+    return;
+  }
   const modelChanged = patch.model !== undefined && patch.model !== current.model;
   const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
-  if (!modelChanged && !providerChanged) return;
+  if (!modelChanged && !providerChanged && !take?.voiceId) return;
 
   const id = resolveModelAlias(patch.model ?? current.model ?? '');
   const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&

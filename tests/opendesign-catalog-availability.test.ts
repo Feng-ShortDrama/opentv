@@ -11,10 +11,15 @@ import puppeteer from 'puppeteer-core';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
+import {
+  isModelAvailable,
+  matchOpenDesignModel,
+  pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '../shared/model-capabilities.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
   clearOpenDesignCaches,
@@ -373,10 +378,19 @@ test('OPEND-7130: a disabled or removed audio provider cannot redirect dialogue 
   for (const id of ['private-a', 'private-b']) {
     await providers.upsertProvider({
       id, kind: 'openai-compatible', enabled: id === 'private-b', baseUrl: `${apiUrl}/${id}`, defaultAudioModel: 'custom-tts',
+      customModels: [{
+        id: 'custom-tts', name: 'Custom TTS', displayName: 'Custom TTS', providerId: id,
+        providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+      }],
     });
   }
-  for (const providerId of ['private-a', 'removed']) {
-    await assert.rejects(providers.generateAudio({ model: 'custom-tts', providerId, prompt: '对白' }),
+  await providers.upsertProvider({
+    id: 'openai', kind: 'openai-compatible', enabled: true, apiKey: '', baseUrl: `${apiUrl}/openai`,
+  });
+  for (const providerId of ['private-a', 'removed', 'openai']) {
+    const binding = await providers.resolveNodeModelBinding({ nodeType: 'audio', model: 'custom-tts', providerId });
+    assert.deepEqual(binding, { model: 'custom-tts', providerId });
+    await assert.rejects(providers.generateAudio({ ...binding, prompt: '对白' }),
       MissingProviderCredentialsError);
   }
   assert.ok(!state.requests.some(request => request.startsWith('POST /private-b/')));
@@ -507,7 +521,11 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
     await check({ model: eleven }, eleven, account, 'el1');
     await check({ data: { model: byteplus } }, byteplus, account, 'bp2');
     await check({ data: { model: eleven, speakerVoice: 'el2' } }, eleven, account, 'el2');
+    await check({ mode: 'text-to-music', audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: randomUUID() });
     await check({ model: gemini }, gemini, 'atlascloud', 'Zephyr');
+    await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
     await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok');
     await check({ model: byteplus, voiceId: 'bp1' }, byteplus, account, 'bp1');
     await check({ model: 'custom-voice', providerId: 'byok', voiceId: 'custom-nova' }, 'custom-voice', 'byok', 'custom-nova');
@@ -657,6 +675,15 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   const activeModel = '.otv-dock-popover-models .otv-mention-item.active';
   await page.waitForSelector(activeModel);
   assert.match(await page.$eval(activeModel, item => item.textContent), /Private TTS/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await providers.upsertProvider({ id: 'byok', enabled: false });
+  await page.reload({ waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-modes-btn"]');
+  await chooseMode('语音配音');
+  await page.click('[data-testid="dock-models-btn"]');
+  await page.waitForSelector('.otv-dock-popover-models .otv-mention-item');
+  assert.equal(await page.$(activeModel), null);
   await page.click('[data-testid="dock-models-btn"]');
   const checkMode = async (label: string, mode: string, model?: string, voice?: string) => {
     await Promise.all([
@@ -1325,7 +1352,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
 
 test('OPEND-7130: REST take switch restores the audio provider and reconciles both voices on disk', async t => {
   const { home, providers, state, signIn } = await createCatalogFixture(t);
-  state.mediaModels = speechRows;
+  state.mediaModels = [...speechRows, { model: 'minimax-music', kind: 'audio_music' }];
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1355,6 +1382,11 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
         { id: 'take-gemini', createdAt: '2026-01-01T00:00:01.000Z', modelId: gemini, providerId: 'atlascloud', prompt: 'gemini' },
         { id: 'take-bp', createdAt: '2026-01-01T00:00:02.000Z', modelId: byteplus, providerId: 'opendesign-account', prompt: 'bp' },
         { id: 'take-private', createdAt: '2026-01-01T00:00:03.000Z', modelId: gemini, providerId: 'byok', prompt: 'private' },
+        { id: 'legacy-private', createdAt: '2026-01-01T00:00:04.000Z', modelId: gemini, prompt: 'private' },
+        { id: 'music', createdAt: '2026-01-01T00:00:05.000Z', modelId: 'opendesign:minimax-music', providerId: 'opendesign-account', prompt: 'music',
+          outputAssets: [{ id: 'score', name: 'score', relativePath: 'score.mp3', kind: 'audio', role: 'bgm', createdAt: new Date().toISOString() }] },
+        { id: 'dialogue', createdAt: '2026-01-01T00:00:06.000Z', modelId: eleven, providerId: 'opendesign-account', prompt: 'el', voiceId: 'el2',
+          outputAssets: [{ id: 'voice', name: 'voice', relativePath: 'voice.mp3', kind: 'audio', role: 'voiceover', createdAt: new Date().toISOString() }] },
       ],
     },
   });
@@ -1391,9 +1423,183 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
   await assertAudio(0, eleven, 'opendesign-account', 'el1');
   await assertAudio(1, gemini, 'atlascloud', 'Zephyr');
   await assertAudio(3, gemini, 'byok');
+  await assertAudio(4, gemini, 'byok');
+  const score = await postTake(audioNode.id, 5);
+  assert.deepEqual([score.mode, score.audioTrackKind, score.voiceId, score.speakerVoice], ['text-to-music', 'bgm', undefined, undefined]);
+  const dialogue = await postTake(audioNode.id, 6);
+  assert.deepEqual([dialogue.mode, dialogue.audioTrackKind, dialogue.voiceId, dialogue.speakerVoice], ['text-to-speech', 'voiceover', 'el2', 'el2']);
   await assertAudio(2, byteplus, 'opendesign-account', 'bp2');
   await assertAudio(0, eleven, 'opendesign-account', 'el1');
   const imageData = await postTake(imageNode.id, 0);
   assert.equal(imageData.model, 'google/nano-banana-3-lite/text-to-image');
-  assert.equal(imageData.providerId, 'atlascloud');
+  assert.equal(imageData.providerId, 'byok');
+});
+
+test('OpenDesign family matching and capability pools honor requested sub-modality modes', async (t) => {
+  const { providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'nano-banana-3', kind: 'image', capabilities: {} },
+    { model: 'happywan', kind: 'video', capabilities: { max_input_images: 1 } },
+    { model: 'text-only-video', kind: 'video', capabilities: {} },
+    { model: 'magi-2', kind: 'video', capabilities: { max_input_images: 2 } },
+    { model: 'byteplus-tts-2', kind: 'audio_speech', capabilities: {} },
+    { model: 'minimax-music', kind: 'audio_music', capabilities: {} },
+  ];
+  await signIn();
+  const models = await providers.listModels({ providerId: 'opendesign-account' });
+  const images = models.filter((m) => m.modality === 'image');
+  const videos = models.filter((m) => m.modality === 'video');
+  const musicOnly = models.filter((m) => m.id === 'opendesign:minimax-music');
+  const ttsOnly = models.filter((m) => m.id === 'opendesign:byteplus-tts-2');
+  const audioAll = models.filter((m) => m.modality === 'audio');
+
+  // Strict sub-modality capability pools never fall back to an incompatible model.
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-to-image' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'i2i' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-upscale' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('video', videos, { mode: 'lip_sync' }), undefined);
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), { mode: 'flf' }),
+    undefined,
+  );
+  assert.equal(pickPreferredOpenDesignModel('audio', audioAll, { mode: 'bgm' })?.id, 'opendesign:minimax-music');
+  assert.equal(pickPreferredOpenDesignModel('audio', ttsOnly, { mode: 'bgm' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'text-to-speech' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { audioTrackKind: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly)?.id, 'opendesign:minimax-music');
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), {
+      mode: 'first-last-frame',
+    }),
+    undefined,
+  );
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:text-only-video'), {
+      mode: 'reference-to-video',
+    }),
+    undefined,
+  );
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos, { mode: 'first-last-frame' })?.id,
+    'opendesign:magi-2',
+  );
+
+  // Family matches obey the requested mode instead of bypassing capability checks.
+  assert.equal(
+    matchOpenDesignModel(
+      'google/nano-banana-3/text-to-image',
+      'google/nano-banana-3/text-to-image',
+      'image',
+      images,
+      { mode: 'upscale' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    matchOpenDesignModel(
+      'alibaba/happywan/text-to-video',
+      'alibaba/happywan/text-to-video',
+      'video',
+      videos,
+      { mode: 'video-extend' },
+    ),
+    undefined,
+  );
+  const lipsync = normalizeOpenDesignRow({ model: 'lipsync-v3', kind: 'video' });
+  assert.ok(lipsync);
+  assert.equal(
+    matchOpenDesignModel('sync/lipsync-v3', 'sync/lipsync-v3', 'video', [lipsync], { mode: 'lipsync' })?.id,
+    'opendesign:lipsync-v3',
+  );
+
+  await assert.rejects(
+    () =>
+      providers.resolveModel('google/nano-banana-3/text-to-image', 'image', undefined, undefined, {
+        mode: 'upscale',
+      }),
+    ModelUnavailableError,
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('alibaba/happywan/text-to-video', 'video', undefined, undefined, {
+        mode: 'video-extend',
+      }),
+    ModelUnavailableError,
+  );
+  // Exact / opendesign:-prefixed IDs must also reject incompatible requested modes.
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:nano-banana-3', 'image', undefined, undefined, {
+        mode: 'upscale',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:nano-banana-3',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'video-extend',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'first-last-frame',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
+  );
+
+  const imgBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'image',
+    model: 'google/nano-banana-3/text-to-image',
+    mode: 'upscale',
+  });
+  assert.notEqual(imgBinding.model, 'opendesign:nano-banana-3');
+  const vidBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'video',
+    model: 'alibaba/happywan/text-to-video',
+    mode: 'video-extend',
+  });
+  assert.notEqual(vidBinding.model, 'opendesign:happywan');
+  const flfBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'video',
+    model: 'sand-ai/magi-2/image-to-video',
+    mode: 'first-last-frame',
+  });
+  assert.equal(flfBinding.model, 'opendesign:magi-2');
+  assert.equal(flfBinding.providerId, 'opendesign-account');
+});
+
+test('unusable explicit OpenDesign provider rejects instead of falling back to keyless AtlasCloud', async (t) => {
+  const { providers, state, signIn, signOut } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'nano-banana-3', kind: 'image', capabilities: {} }];
+  await signIn();
+
+  await providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+  for (const model of ['google/nano-banana-3/text-to-image', undefined]) {
+    await assert.rejects(
+      () => providers.resolveModel(model, 'image', 'opendesign-account'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError && /OpenDesign is disabled/i.test(err.message),
+    );
+  }
+
+  await providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
+  await signOut();
+  for (const model of ['google/nano-banana-3/text-to-image', undefined]) {
+    await assert.rejects(
+      () => providers.resolveModel(model, 'image', 'opendesign-account'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError && /not signed in/i.test(err.message),
+    );
+  }
+
+  await providers.upsertProvider({ id: 'fal', kind: 'fal', enabled: true, apiKey: '' });
+  await assert.rejects(
+    () => providers.resolveModel('minimax/h3-developer/image-to-video', 'video', 'fal'),
+    (err: unknown) =>
+      err instanceof MissingProviderCredentialsError &&
+      !/AtlasCloud API key is missing/i.test(err.message),
+  );
 });

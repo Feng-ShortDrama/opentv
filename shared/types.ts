@@ -116,6 +116,7 @@ export interface NodeTake {
   createdAt: string;
   modelId?: string;
   providerId?: string;
+  voiceId?: string;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
@@ -445,6 +446,7 @@ export interface ModelDescriptor {
   featured?: boolean;
   available?: boolean;
   disabledReason?: string;
+  unavailableReason?: string;
 }
 
 export interface ModelCatalogWarning {

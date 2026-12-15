@@ -46,6 +46,7 @@ import {
   isModelAvailable,
   matchOpenDesignModel,
   modelMatchesMediaMode,
+  pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
   resolveSpeechVoice,
   speechVoiceLabel,
@@ -487,7 +488,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       return { ready: true as const };
     }
     if (modelId.startsWith('local/')) return { ready: true as const };
-    if (currentModel && !isModelAvailable(currentModel)) {
+    const isCredentialGatedByokModel = Boolean(
+      currentModel &&
+        currentModel.providerKind !== 'opendesign-account' &&
+        ['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind),
+    );
+    if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
       const suggested =
         nodeModality === 'text'
           ? (textModels.find((m) => m.id === selectedModelId && isModelAvailable(m)) ??
@@ -622,9 +628,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
     if (node.type === 'audio') {
-      if (modeId !== node.data.mode) {
-        patch.audioTrackKind = modeId === 'text-to-sfx' ? 'sfx' : modeId === 'text-to-music' ? 'bgm' : 'voiceover';
+      if (modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)) {
+        setOpenPop(null);
+        return;
       }
+      patch.audioTrackKind = modeId === 'text-to-sfx' ? 'sfx' : modeId === 'text-to-music' ? 'bgm' : 'voiceover';
       if (!currentModel || !audioModesFor(currentModel).includes(modeId)) {
         const picked = selectDefaultAudioModel(useAppStore.getState(), modeId);
         patch.model = picked?.id;
@@ -637,6 +645,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     } else if (!currentModel?.supportedModes?.some(mode =>
       (node.type === 'image' ? normalizeImageMode(mode) : node.type === 'video' ? normalizeVideoMode(mode) : mode) === modeId,
     )) {
+      if (accountStatus?.signedIn && !atlasHasApiKey && odModelsForModality.length > 0) {
+        const odPicked = pickPreferredOpenDesignModel(nodeModality, odModelsForModality, {
+          mode: modeId,
+        });
+        if (odPicked) {
+          patch.model = odPicked.id;
+          patch.providerId = odPicked.providerId;
+          if (node.type === 'image' || node.type === 'video') {
+            Object.assign(
+              patch,
+              reconcileNodeParamsForModel(node.type, { ...node.data, ...patch }, odPicked),
+            );
+          }
+          updateNode(node.id, patch);
+          setOpenPop(null);
+          return;
+        }
+      }
       if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
       else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
       else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
@@ -651,6 +677,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
       else if (modeId === 'upscale') {
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
+      }
+      if (patch.model) {
+        patch.providerId = 'atlascloud';
       }
     }
     updateNode(node.id, patch);
