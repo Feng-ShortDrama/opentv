@@ -4,10 +4,13 @@ import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   AtSign,
   Check,
   ChevronDown,
   Link2,
+  Lock,
+  LogIn,
   MoreHorizontal,
   Palette,
   Plus,
@@ -62,7 +65,9 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   computeDockPopoverLayout,
@@ -278,6 +283,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
@@ -1399,7 +1405,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
                       icon={<X size={12} aria-hidden="true" />}
                       onClick={() => {
@@ -1659,7 +1665,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
                     const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
@@ -1678,7 +1684,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     setModelTab(nodeModality);
                     setOpenPop({ kind: 'models' });
@@ -1689,8 +1695,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
               <Button
                 type="button"
-                variant="secondary"
-                size="sm"
+                variant="outline"
+                size="xs"
                 onClick={() => openSettings('providers')}
               >
                 {isZh ? '配置自带 Key' : 'Configure your own API key'}
@@ -1762,6 +1768,88 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       placeholder={isZh ? '搜索 H3 / HappyWan / Seedance…' : 'Search models…'}
                     />
                   </div>
+
+                  {!hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+                    <div
+                      style={{
+                        marginBottom: 'var(--od-space-8)',
+                        padding: 'var(--od-space-8) var(--od-space-10)',
+                        borderRadius: 'var(--otv-radius-sm)',
+                        background: 'var(--otv-grad-banner)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 'var(--od-space-8)',
+                      }}
+                      data-testid="model-picker-signin-banner"
+                    >
+                      <span style={{ fontSize: 'var(--od-text-xs)', fontWeight: 500 }}>
+                        {isZh
+                          ? '免配 Key 一键直连多模态托管模型'
+                          : 'Zero-key hosted multimodal models'}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        icon={<LogIn size={11} aria-hidden="true" />}
+                        onClick={() => {
+                          setOpenPop(null);
+                          void loginOpenDesign({ hookId: 'model_manager_signin' });
+                        }}
+                      >
+                        <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
+                      </Button>
+                    </div>
+                  )}
+
+                  {!hasConfiguredByokProvider(providers) &&
+                    accountStatus?.signedIn &&
+                    modelTab !== 'text' &&
+                    !isPaidMultimodalPlan(accountStatus.plan) && (
+                      <div
+                        style={{
+                          marginBottom: 'var(--od-space-8)',
+                          padding: 'var(--od-space-8) var(--od-space-10)',
+                          borderRadius: 'var(--otv-radius-sm)',
+                          background: 'var(--otv-surface-2)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 'var(--od-space-8)',
+                        }}
+                        data-testid="model-picker-upgrade-banner"
+                      >
+                        <span
+                          className="otv-muted"
+                          style={{
+                            fontSize: 'var(--od-text-xs)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 'var(--od-space-4)',
+                          }}
+                        >
+                          <Lock size={11} aria-hidden="true" />
+                          <span>
+                            {isZh
+                              ? '托管图/视/音模型需 Go Plus 起解锁'
+                              : 'Hosted multimodal models require Go Plus+'}
+                          </span>
+                        </span>
+                        <AttributedOutboundLink
+                          targetKind="billing_plan"
+                          hookId="model_picker_upgrade"
+                          area="model_picker"
+                          element="model_picker_upgrade"
+                          recommendedPlan="plus"
+                          variant="primary"
+                          size="sm"
+                          icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                        >
+                          <span>{isZh ? '升级 Plus' : 'Upgrade'}</span>
+                        </AttributedOutboundLink>
+                      </div>
+                    )}
 
                   <div className="otv-dock-popover-scroll">
                     {filteredModels.length > 0 ? (
@@ -1876,7 +1964,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="xs"
                         style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
                         onClick={() => {
                           setOpenPop(null);
@@ -2083,7 +2171,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                             </div>
                           ) : (
                             <SelectDropdown
-                              size="md"
+                              size="xs"
                               value={String(node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? allowedDurations[0])}
                               onValueChange={(val) => updateNode(node.id, { durationSec: Number(val) })}
                               ariaLabel={isZh ? '片段时长' : 'Duration'}
@@ -2194,7 +2282,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             <Button
               type="button"
               variant="primary"
-              size="md"
+              size="xs"
               className="otv-dock-run-btn"
               data-testid="dock-run-btn"
               loading={isRunning}

@@ -242,6 +242,10 @@ export function getOpenTvConfigPath(): string {
   return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(os.homedir(), '.opentv', 'config.json');
 }
 
+function isConfigured(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 function maskApiKey(key?: string): string | undefined {
   const trimmed = key?.trim();
   if (!trimmed) return undefined;
@@ -497,6 +501,17 @@ export class ProviderService {
     return providers.map(sanitizeProviderForClient);
   }
 
+  async listProviderDiagnostics() {
+    const providers = await this.loadInternalProviders();
+    return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+        ? kind : 'unknown',
+      enabled: enabled === true,
+      hasApiKey: isConfigured(apiKey),
+      hasBaseUrl: isConfigured(baseUrl),
+    }));
+  }
+
   async getCustomAgents(): Promise<CustomAgentConfig[]> {
     const cfg = await this.readConfigFile();
     return Array.isArray(cfg.customAgents) ? cfg.customAgents : [];
@@ -677,7 +692,9 @@ export class ProviderService {
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const status = await getOpenDesignAccountStatus(refresh);
     const providers = await this.loadInternalProviders();
-    const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
+    const hasByokKey = providers.some((p) =>
+      p.kind !== 'opendesign-account' && p.enabled && (isConfigured(p.apiKey) || isConfigured(p.baseUrl)),
+    );
     return {
       ...status,
       mode: status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok',

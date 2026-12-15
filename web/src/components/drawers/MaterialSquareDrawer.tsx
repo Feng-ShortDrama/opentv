@@ -133,7 +133,7 @@ export const MaterialSquareDrawer: React.FC = () => {
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="xs"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
           icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
@@ -177,7 +177,7 @@ export const MaterialSquareDrawer: React.FC = () => {
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
             icon={category === 'character' ? <UserPlus size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
             onClick={() => setCreatingChar((v) => !v)}
           >
@@ -237,10 +237,10 @@ export const MaterialSquareDrawer: React.FC = () => {
               onChange={(e) => setNewDesc(e.target.value)}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <Button type="button" variant="ghost" size="md" onClick={() => setCreatingChar(false)}>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setCreatingChar(false)}>
                 {isZh ? '取消' : 'Cancel'}
               </Button>
-              <Button type="submit" variant="primary" size="md">
+              <Button type="submit" variant="primary" size="xs">
                 {isZh ? '保存' : 'Save'}
               </Button>
             </div>
@@ -273,7 +273,7 @@ export const MaterialSquareDrawer: React.FC = () => {
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '删除预设' : 'Delete preset'}
                       icon={<Trash2 size={12} aria-hidden="true" />}
                       onClick={(e) => {

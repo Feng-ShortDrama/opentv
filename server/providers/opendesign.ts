@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
   parseTrackingUuid,
@@ -99,6 +100,7 @@ interface PendingLoginState {
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -108,6 +110,7 @@ export function clearOpenDesignCaches(): void {
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
+  pendingBalance = null;
   loadCatalog = createLinkCatalog();
 }
 
@@ -227,6 +230,39 @@ async function runVelaWhoami(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+// Fetch only on demand so a slow or older CLI never delays sign-in or model discovery.
+async function readAvailableBalance(account: AccountStatus): Promise<number | null> {
+  try {
+    const bin = await resolveVelaBinary();
+    if (!bin) return null;
+    const { amrHome, profile } = await resolveActiveCredentials();
+    if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getAccountBalanceUsd(): Promise<number | null> {
+  const account = await getAccountStatus();
+  if (!account.signedIn || !account.connectorInstalled) return null;
+  if (pendingBalance?.account !== account) {
+    pendingBalance = { account, result: readAvailableBalance(account) };
+  }
+  const request = pendingBalance;
+  const amount = await request.result;
+  if (pendingBalance === request) pendingBalance = null;
+  return cachedStatus?.status === account ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -1095,6 +1131,31 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+export class OpenDesignMediaError extends Error {
+  readonly status: number;
+  readonly billing?: LinkBilling;
+  readonly authExpired?: boolean;
+
+  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
+    const summary = errText.slice(0, 300);
+    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    this.status = status;
+    if (status === 402) {
+      this.billing = {
+        code: 'insufficient_balance',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge',
+      };
+    } else if (status === 403) {
+      this.billing = {
+        code: 'tier_limit_exceeded',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=plan',
+      };
+    } else if (status === 401) {
+      this.authExpired = true;
+    }
+  }
+}
+
 function stripProviderPrefix(modelId: string): string {
   return modelId.startsWith('opendesign:') ? modelId.slice('opendesign:'.length) : modelId;
 }
@@ -1248,7 +1309,7 @@ export async function generateOpenDesignImage(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign image submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('image', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1469,7 +1530,7 @@ export async function generateOpenDesignVideo(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign video submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1540,7 +1601,7 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign audio submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('audio', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

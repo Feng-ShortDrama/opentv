@@ -107,7 +107,7 @@ export function HomeView() {
                 <IconButton
                   type="button"
                   variant="ghost"
-                  size="lg"
+                  size="sm"
                   className="rounded-full"
                   disabled={busy}
                   title={t.home.importLocalTitle}
@@ -132,7 +132,7 @@ export function HomeView() {
               }}
             />
             <SelectDropdown
-              size="md"
+              size="sm"
               variant="ghost"
               value={selectedAgentId}
               onValueChange={setSelectedAgentId}
@@ -151,7 +151,7 @@ export function HomeView() {
               ]}
             />
             <SelectDropdown
-              size="md"
+              size="sm"
               variant="ghost"
               icon={<Box size={15} aria-hidden="true" />}
               searchableModel
@@ -173,7 +173,7 @@ export function HomeView() {
               })}
             />
           </div>
-          <IconButton type="button" variant="primary" size="lg" className="rounded-full"
+          <IconButton type="button" variant="primary" size="sm" className="rounded-full"
             disabled={busy || !prompt.trim()} onClick={() => void handleComposerLaunch()}
             title={t.home.composerLaunch} aria-label={t.home.composerLaunch}
             icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
@@ -184,7 +184,7 @@ export function HomeView() {
 
       {isHostChromeMode() && (
         <div className="otv-home-actions">
-          <Button type="button" variant="secondary" size="lg" data-testid="new-canvas-card"
+          <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
             {t.app.newProject}
           </Button>

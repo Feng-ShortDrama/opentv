@@ -415,6 +415,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     });
     assert.equal(new URL(enPricing.url).pathname, '/pricing/');
 
+    for (const hookId of ['node_402_topup', 'node_403_upgrade', 'model_picker_upgrade', 'export_first_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const link = buildOpenDesignOutboundUrl({
+          target: 'billing_plan', hookId, telemetryEnabled,
+          placementId: 'tpl_studio', recommendedPlan: 'plus',
+        });
+        const params = new URL(link.url).searchParams;
+        assert.equal(params.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(params.get('od_placement_id'), telemetryEnabled ? 'tpl_studio' : null);
+        assert.equal(params.get('plan'), telemetryEnabled ? 'plus' : null);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
@@ -1698,9 +1711,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 4. Close PricingModal via Escape and create a project in the same SPA session
       await page.keyboard.press('Escape');
-      await page.click('[data-testid="nav-home"]');
-      await page.waitForSelector('[data-testid="new-canvas-card"]', { timeout: 10_000 });
-      await page.click('[data-testid="new-canvas-card"]');
+      await page.click('[data-testid="nav-projects"]');
+      await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
+      await page.click('[data-testid="projects-new-btn"]');
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
       await handle.tracker.flush(3000);
 
