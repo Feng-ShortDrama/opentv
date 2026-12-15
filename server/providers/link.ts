@@ -85,7 +85,7 @@ const resetTime = z.string().max(40).datetime({ offset: true })
 export const storedLinkBilling = z.object({
   code: billingCode,
   resetAt: resetTime,
-  rechargeUrl: z.unknown().transform(safeRechargeUrl),
+  rechargeUrl: z.unknown().optional().transform(safeRechargeUrl),
 });
 
 const linkFailure = z.object({
@@ -93,7 +93,7 @@ const linkFailure = z.object({
     code: billingCode.optional().catch(undefined),
     details: z.object({
       reset_at: resetTime,
-      recharge_url: z.unknown(),
+      recharge_url: z.unknown().optional(),
     }).optional().catch(undefined),
   }),
 });
