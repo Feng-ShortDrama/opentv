@@ -289,6 +289,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
         { name: '我的首发短剧实例' },
       );
       assert.equal(instantiated.project.name, '我的首发短剧实例');
+      assert.equal((await destStore.getProject(instantiated.project.id)).sourceTemplateId, 'tpl-prism-bundle-case');
       assert.equal(instantiated.canvas.nodes.length, 1);
       assert.equal(instantiated.canvas.nodes[0].data.label, '开场剧情');
 

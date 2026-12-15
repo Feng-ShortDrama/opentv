@@ -9,6 +9,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
+import type { CanvasNode } from '../shared/types.ts';
+import { NodeValidationError } from '../server/workflows/executor.ts';
 import { isModelAvailable, matchOpenDesignModel } from '../shared/model-capabilities.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
@@ -82,6 +84,9 @@ async function createCatalogFixture(t: TestContext) {
     mediaModels: MockMediaRow[];
     linkModels: MockLinkRow[];
     chatModelsCalled: string[];
+    requests: string[];
+    uploads: Map<string, string>;
+    videoTasks: Array<{ model: string; images?: Array<{ asset_id: string; role: string }> }>;
   } = {
     mediaStatus: 200,
     linkStatus: 200,
@@ -152,6 +157,9 @@ async function createCatalogFixture(t: TestContext) {
       },
     ],
     chatModelsCalled: [],
+    requests: [],
+    uploads: new Map(),
+    videoTasks: [],
   };
 
   const upstream = createServer(async (req, res) => {
@@ -160,6 +168,26 @@ async function createCatalogFixture(t: TestContext) {
       res.end(JSON.stringify(body));
     };
     const bearer = req.headers.authorization;
+    state.requests.push(`${req.method} ${req.url}`);
+    if (req.method === 'POST' && req.url === '/api/v1/media/uploads') {
+      const assetId = randomUUID();
+      return json({ asset_id: assetId, upload_url: `${apiUrl}/storage/${assetId}` });
+    }
+    if (req.method === 'PUT' && req.url?.startsWith('/storage/')) {
+      let content = '';
+      for await (const chunk of req) content += chunk;
+      state.uploads.set(req.url.slice('/storage/'.length), content);
+      return json({});
+    }
+    if (req.url?.endsWith('/commit')) return json({});
+    if (req.method === 'POST' && req.url === '/api/v1/media/videos/tasks') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      state.videoTasks.push(JSON.parse(raw));
+      return json({ task_id: 'video-1' });
+    }
+    if (req.url === '/api/v1/media/videos/tasks/video-1') return json({ status: 'succeeded' });
+    if (req.url === '/api/v1/media/videos/tasks/video-1/content') return res.end('mock-video');
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
@@ -229,6 +257,152 @@ async function createCatalogFixture(t: TestContext) {
 
   return { home, apiUrl, state, providers, signIn, signOut };
 }
+
+test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels.push({ model: 'happywan', kind: 'video', capabilities: { max_input_images: 50 } });
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'),
+    configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { store, executor } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Video image roles' });
+  const saveImage = (name: string) => store.saveAssetBuffer(project.id, {
+    buffer: Buffer.from(name), filename: `${name}.png`, kind: 'image', category: 'image',
+  });
+  const first = await saveImage('person');
+  const second = await saveImage('bridge');
+  await store.updateProject(project.id, {
+    entities: [{ id: 'actor', name: 'Actor', kind: 'character', description: '', visualPrompt: '', refAssetPath: second.relativePath }],
+  });
+  const setup = async (model: string, mode: string, count = 2, locked = false) => {
+    const sources: CanvasNode[] = [first, second].slice(0, count).map((asset, index) => ({
+      id: asset.id, position: { x: 0, y: 300 * index }, type: 'image',
+      data: { nodeType: 'image', label: asset.name, status: 'completed', outputAssets: [asset], prompt: 'source' },
+    }));
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [...sources, {
+        id: 'video', type: 'video', position: { x: 500, y: 0 },
+        data: { nodeType: 'video', status: 'idle', label: 'Video', model: `opendesign:${model}`, mode, prompt: 'walk' },
+      }],
+      edges: sources.map(({ id }) => ({ id: `edge-${id}`, source: id, target: 'video' })),
+      consistencyLock: { locked, characterIds: locked ? ['actor'] : [] },
+    });
+    state.requests.length = 0;
+    state.uploads.clear();
+    state.videoTasks.length = 0;
+  };
+  const run = () => executor.runNode(project.id, canvas.id, 'video');
+  await t.test('direct provider rejects distinct references even without a cached catalog', async () => {
+    state.requests.length = 0;
+    await assert.rejects(() => generateOpenDesignVideo({
+      model: 'opendesign:happywan', prompt: 'walk', image: Buffer.from('frame'),
+      referenceImages: [Buffer.from('frame'), Buffer.from('bridge')],
+    }), /HappyWan.*首帧.*参考图/);
+    assert.deepEqual(state.requests, []);
+  });
+  await t.test('single-image adapters keep one reference and reject multiple before submission', async (context) => {
+    for (const [kind, field] of [['fal', 'image_url'], ['wavespeed', 'image'], ['local-video', 'input_reference']] as const) {
+      const provider = { id: kind, name: kind, kind, enabled: true, apiKey: 'mock', notes: 'engine=sglang' };
+      const model = { id: `${kind}:video` };
+      context.mock.method(providers, 'resolveModel', async () => ({ provider, model }));
+      const bodies: Record<string, string>[] = [];
+      context.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+        bodies.push(JSON.parse(String(options.body)));
+        return new Response('{}', { status: 400 });
+      });
+      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('scene')] };
+      await assert.rejects(() => providers.generateVideo(request), /400/);
+      assert.match(bodies[0][field], /c2NlbmU=/);
+      await assert.rejects(() => providers.generateVideo({
+        ...request, referenceImages: [...request.referenceImages, Buffer.from('actor')],
+      }), /一张参考图/);
+      assert.equal(bodies.length, 1);
+      context.mock.restoreAll();
+    }
+    for (const engine of ['comfyui', 'freevideo']) {
+      const provider = { kind: 'local-video', notes: `engine=${engine}` };
+      context.mock.method(providers, 'resolveModel', async () => ({ provider, model: { id: 'local/minimax-h3-ref2va' } }));
+      context.mock.method(globalThis, 'fetch', () => assert.fail('must reject before uploading'));
+      await assert.rejects(() => providers.generateVideo({
+        mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      }), /一张参考图/);
+      context.mock.restoreAll();
+    }
+  });
+  await t.test('AtlasCloud reference mode never falls back to start and end URLs', async (context) => {
+    const model = { id: 'test/atlas-multi-reference' };
+    const provider = { kind: 'atlascloud', apiKey: 'mock' };
+    context.mock.method(providers, 'resolveModel', async () => ({ provider, model }));
+    const bodies: Record<string, string[]>[] = [];
+    context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+      if (options.method === 'POST') {
+        bodies.push(JSON.parse(String(options.body)));
+        return new Response('{}', { status: 400 });
+      }
+      return Response.json(url.endsWith('.json')
+        ? { properties: { start_image_url: {}, end_image_url: {}, reference_images: {} } } : { data: [] });
+    });
+    await assert.rejects(() => providers.generateVideo({
+      mode: 'reference_to_video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+    }), /400/);
+    assert.equal(bodies[0].reference_images.length, 2);
+    assert.equal(bodies[0].start_image_url, undefined);
+    assert.equal(bodies[0].end_image_url, undefined);
+  });
+  for (const locked of [false, true]) {
+    await t.test(`HappyWan rejects ${locked ? 'consistency' : 'upstream'} references locally`, async () => {
+      await setup('happywan', 'image-to-video', locked ? 1 : 2, locked);
+      await assert.rejects(run, (error) => {
+        assert.ok(error instanceof NodeValidationError);
+        assert.match(error.message, /HappyWan.*首帧.*参考图.*角色一致性.*Magi-2/);
+        return true;
+      });
+      assert.deepEqual(state.requests, []);
+    });
+  }
+  await t.test('workflow preflight catches planned images before generating upstream nodes', async () => {
+    await setup('happywan', 'image-to-video');
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id), /HappyWan.*首帧.*参考图/);
+    assert.deepEqual(state.requests, []);
+  });
+  await t.test('a single-image model rejects extra references before uploading', async () => {
+    state.mediaModels.push({ model: 'single', kind: 'video', capabilities: { max_input_images: 1 } });
+    await providers.listModels({ providerId: 'opendesign-account', refresh: true });
+    state.requests.length = 0;
+    await assert.rejects(() => generateOpenDesignVideo({
+      model: 'opendesign:single', prompt: 'walk', image: Buffer.from('frame'),
+      referenceImages: [Buffer.from('extra')],
+    }), /single.*首帧.*参考图/);
+    await assert.rejects(() => generateOpenDesignVideo({
+      model: 'opendesign:single', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+    }), /最多支持 1 张/);
+    assert.deepEqual(state.requests, []);
+  });
+  for (const [model, mode, expected] of [
+    ['magi-2', 'reference-to-video', ['reference', 'reference']],
+    ['happywan', 'image-to-video', ['first_frame']],
+    ['magi-2', 'first-last-frame', ['first_frame', 'last_frame']],
+    ['magi-2', 'text-to-video', []],
+  ] as const) {
+    await t.test(`${model} ${mode} submits only the intended inputs`, async () => {
+      await setup(model, mode, expected.length || 2);
+      const result = await run();
+      assert.equal(result.job.status, 'completed', result.job.error);
+      assert.equal(state.videoTasks.length, 1);
+      assert.equal(state.videoTasks[0].model, model);
+      assert.equal(state.uploads.size, expected.length);
+      const images = state.videoTasks[0].images ?? [];
+      assert.deepEqual(images.map((image) => image.role), expected);
+      assert.deepEqual(images.map((image) => state.uploads.get(image.asset_id)), ['person', 'bridge'].slice(0, expected.length));
+    });
+  }
+});
 
 test('normalizeOpenDesignRow retains unavailable media models with available=false and disabledReason', () => {
   const disabledByFlag = normalizeOpenDesignRow({
