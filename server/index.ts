@@ -33,7 +33,9 @@ import {
   discoverLocalAgents,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
+import { parseWorkflowScope } from '../shared/workflow-scope.ts';
+import { AgentSettingsConflict } from './agents/turn-decisions.ts';
+import { AgentRuntime, type SendAgentMessageInput, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -287,6 +289,9 @@ export async function createServer(
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof AgentSettingsConflict) {
+      return c.json({ error: err.message, code: 'agent_settings_conflict' }, 409);
     }
     if (err instanceof StaleAgentSelectionError) {
       return c.json({ error: err.message, code: 'stale_agent_selection' }, 409);
@@ -1054,13 +1059,16 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, expectedRevision, ...overrides } = rawBody;
+    if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
 
     try {
       const result = await executor.runNode(projectId, canvasId, nodeId, {
-        idempotencyKey,
+        idempotencyKey, expectedRevision,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
       });
       const outcome =
@@ -1105,11 +1113,16 @@ export async function createServer(
     if (!Number.isFinite(index)) {
       return c.json({ error: 'Invalid take index' }, 400);
     }
+    const { expectedRevision } = await c.req.json<{ expectedRevision?: string }>().catch(() => ({ expectedRevision: undefined }));
+    if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const result = await executor.selectNodeTake(
       projectId,
       canvasId,
       nodeId,
       index,
+      expectedRevision,
     );
     return c.json(result);
   });
@@ -1120,9 +1133,20 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       idempotencyKey?: string;
       nodeIds?: string[];
+      all?: boolean;
+      expectedRevision?: string;
       concurrency?: number;
       stopOnError?: boolean;
     };
+    let scope;
+    try {
+      scope = parseWorkflowScope(body);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+    if (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const startedAt = Date.now();
@@ -1130,7 +1154,8 @@ export async function createServer(
     try {
       const result = await executor.runWorkflow(projectId, canvasId, {
         idempotencyKey,
-        nodeIds: body.nodeIds,
+        ...scope,
+        expectedRevision: body.expectedRevision,
         concurrency: body.concurrency,
         stopOnError: body.stopOnError,
       });
@@ -2019,21 +2044,12 @@ export async function createServer(
   app.post('/api/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = (await c.req.json()) as {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      mentions?: Array<{
-        kind: 'model' | 'node' | 'asset' | 'file';
-        id: string;
-        label: string;
-        value: string;
-      }>;
-      selectedNodeIds?: string[];
-      attachments?: AssetRef[];
-      canvasId?: string;
-    };
+    const body = (await c.req.json()) as SendAgentMessageInput;
+    if (!body || typeof body.content !== 'string' ||
+        (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode)) ||
+        (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string')) {
+      return c.json({ error: 'Invalid agent request.' }, 400);
+    }
     if (body.selectedNodeIds !== undefined && (!Array.isArray(body.selectedNodeIds)
       || body.selectedNodeIds.some(id => typeof id !== 'string' || !id.trim()))) {
       return c.json({ error: 'selectedNodeIds must be an array of non-empty node IDs.' }, 400);
@@ -2049,9 +2065,11 @@ export async function createServer(
         mode: body.mode,
         mentions: body.mentions,
         selectedNodeIds: body.selectedNodeIds,
+        expectedRevision: body.expectedRevision,
+        explicitSettings: body.explicitSettings,
         attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
         canvasId: body.canvasId,
-        mcpUrl: `${origin}/mcp`,
+        mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
       });
       tracker.trackTurnFinished({
         agentId: body.agentId,

@@ -56,7 +56,7 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 
 ### Execution, Job Tracking, Model Contracts & Media Verification
 - `opentv_run_node` — Execute a single node (`nodeId`). Each successful run appends a `NodeTake` to `data.takeHistory` and updates `activeTakeIndex`.
-- `opentv_run_workflow` — Execute the topological DAG for a canvas (all nodes or a selected subset).
+- `opentv_run_workflow` — Supply non-empty, unique `nodeIds` for the intended nodes. Send `all: true` alone only with explicit whole-canvas authorization. Never infer authorization from a selection.
 - `opentv_get_job` — Read live status, progress, cost, and error details of a `WorkflowJob` by `jobId`.
 - `opentv_list_jobs` — List active and recent `WorkflowJob`s across the workspace or for one `projectId`.
 - `opentv_cancel_job` — Abort an in-flight `WorkflowJob` (`jobId`) via `AbortController`.
@@ -87,6 +87,7 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
    - To compare two video models (e.g. `minimax/h3-developer` vs `alibaba/happywan`) on the same keyframe, connect both `video` nodes from the same `image` node in `opentv_batch_build_workflow`.
    - Re-running a node keeps prior outputs in `data.takeHistory` (`v1 / v2`) so nothing is lost.
 5. **Execute, Stitch with SRT & Report Cost**:
+   - For an uncertain outcome, check `opentv_get_job` and the node output. If still unknown, stop and request verification before a manual retry.
    - Run via `opentv_run_workflow` (or `opentv_cancel_job` if aborting a slow run) and stitch with `opentv_stitch_video` including `subtitlesSrt` when dialogue exists.
    - Summarize actual cost against the flagship benchmark (`bytedance/seedance-2.5`, $0.125/s).
 

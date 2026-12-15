@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { TurnGuard } from '../server/agents/turn-guard.ts';
+import { createServer } from '../server/index.ts';
+import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
+import { loadLocalEnvOnce, type TextGenerationRequest } from '../server/providers/store.ts';
+import type { AgentExecutionMode, AgentExplicitSettings } from '../shared/types.ts';
+
+async function fixture(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-guard-'));
+  loadLocalEnvOnce(home);
+  const env = process.env;
+  process.env = { HOME: home, USERPROFILE: home, OPENTV_HOME: home, OPENTV_TELEMETRY: '0', PATH: home };
+  const server = await createServer({
+    projectsDir: home, configPath: path.join(home, 'config.json'), enableWatcher: false, writeRuntimeState: false,
+    templatesPath: path.join(home, 'templates.json'),
+  });
+  t.after(async () => {
+    await server.close();
+    process.env = env;
+    await rm(home, { recursive: true, force: true });
+  });
+  const { store, app, agentRuntime, providers, executor } = server;
+  const { project } = await store.createProject({ name: 'Rain' });
+  const projectId = project.id, canvasId = project.activeCanvasId;
+  for (const id of ['one', 'two']) await store.addNode(projectId, canvasId, { id, type: 'text', data: { prompt: id } });
+  const canvas = await store.getCanvas(projectId, canvasId);
+  const session = await agentRuntime.createSession(projectId, { agentId: 'opentv-native', modelId: 'test' });
+  const url = '/api/projects/' + projectId;
+  const post = (route: string, body: object) => app.request(url + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const send = (body: object) => post('/agent/sessions/' + session.id + '/messages', {
+    content: '改这个镜头', canvasId, selectedNodeIds: ['two'], ...body,
+  });
+  const bind = (mode: AgentExecutionMode, executionScope?: AgentExplicitSettings['executionScope']) =>
+    new TurnGuard({
+      projectId, canvasId, revision: canvas.revision!, mode, executionScope,
+      selectedNodeIds: ['two'], initialNodeIds: ['one', 'two'], requiredProviderIds: { video: 'atlascloud' },
+    }, '<user_query>改这个镜头</user_query>');
+  const mcp = async (turn: TurnGuard | undefined, name: string, args: object) =>
+    callOpenTvMcpTool('opentv_' + name, { projectId, ...args }, { projectStore: store, providers, executor, turn });
+  t.mock.method(providers, 'listModels', async () => []);
+  return { server, store, providers, projectId, session, canvasId, canvas, post, send, bind, mcp };
+}
+
+test('Studio rejects stale or contradictory sends before history, inference and execution', async t => {
+  const { server, providers, canvasId, projectId, post, send, session } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  for (const body of [
+    { expectedRevision: 'stale' },
+    { explicitSettings: { executionScope: 'selected' }, selectedNodeIds: [] },
+    { content: '视频只用 OpenDesign 订阅。', explicitSettings: { requiredProviderId: 'atlascloud' } },
+    { explicitSettings: { mode: 'auto' }, mode: 'plan' }, { explicitSettings: { executionScope: 'bad' } },
+  ]) assert.equal((await send(body)).status, 409);
+  assert.equal((await server.agentRuntime.getSession(projectId, session.id))?.messages.length, 0);
+  for (const args of [{}, { nodeIds: [] }, { all: true, nodeIds: ['one'] }]) {
+    assert.equal((await post('/canvases/' + canvasId + '/run', args)).status, 400);
+  }
+  assert.equal(generate.mock.callCount(), 0);
+  assert.equal(server.executor.listJobs().length, 0);
+});
+
+test('native carries forward only its own write revision and refuses a concurrent edit', async t => {
+  const { providers, send, store, projectId, canvasId, canvas } = await fixture(t);
+  const requests: TextGenerationRequest[] = [];
+  const update = (id: string, nodeId: string) => ({
+    id, type: 'function', function: { name: 'update_node', arguments: JSON.stringify({ nodeId, prompt: id }) },
+  });
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    requests.push(request);
+    if (requests.length === 2) await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+    const toolCalls = requests.length === 1
+      ? [update('invalid', 'one'), update('ok1', 'two'), update('ok2', 'two')]
+      : requests.length === 2 ? [update('outdated', 'two')] : [];
+    return { modelId: 'test', content: '', toolCalls };
+  });
+  const response = await send({
+    explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' }, expectedRevision: canvas.revision,
+  });
+  assert.equal(response.status, 200);
+  const input = requests[0].messages.at(-1)?.content ?? '';
+  assert.match(input, /<explicit_settings>.*selected.*atlascloud.*<\/explicit_settings>\s*<user_query>/);
+  const records = (await response.json() as any).session.messages.at(-1).toolCalls;
+  assert.deepEqual(records.map((r: any) => r.status), ['error', 'completed', 'completed', 'error']);
+  assert.match(records[3].error, /revision conflict/);
+  assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes.map(n => n.data.prompt), ['one', 'outside']);
+});
+
+test('MCP checks scope, mode, selected target, paid route and replay independent of model arguments', async t => {
+  const { server, bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
+  for (const turn of [undefined, bind('auto')]) {
+    for (const args of [{}, { nodeIds: [] }, { all: true, nodeIds: ['two'] }]) {
+      assert.equal((await mcp(turn, 'run_workflow', args)).isError, true);
+    }
+  }
+  const turn = bind('auto', 'selected');
+  for (const [guard, name, args] of [
+    [turn, 'delete_node', { nodeId: 'one' }], [turn, 'run_workflow', { nodeIds: ['one'] }],
+    [turn, 'run_node', { canvasId: 'other', nodeId: 'two' }],
+    [bind('auto'), 'run_workflow', { all: true }],
+    [bind('auto'), 'run_workflow', { nodeIds: ['one', 'two'] }],
+    [bind('plan'), 'add_node', { type: 'video' }],
+    [bind('canvas-only'), 'run_node', { nodeId: 'two' }],
+  ] as const) assert.equal((await mcp(guard, name, args)).isError, true);
+  assert.equal(server.executor.listJobs().length, 0);
+  const nodeRun = t.mock.method(server.executor, 'runNode');
+  const result = await mcp(turn, 'run_node', { nodeId: 'two', idempotencyKey: 'host-1' });
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+  const options = nodeRun.mock.calls[0].arguments[3];
+  assert.equal(options?.requiredProviderIds?.video, 'atlascloud');
+  assert.equal(options?.expectedRevision, canvas.revision);
+  assert.deepEqual(options?.authorizedNodeIds, ['two']);
+  assert.equal(options?.idempotencyKey, turn.taskId + ':two');
+  const replay = await mcp(turn, 'run_workflow', { nodeIds: ['two'], idempotencyKey: 'host-2' });
+  assert.match(String(replay.structuredContent?.error), /already completed/);
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+  const stale = await mcp(turn, 'update_node', { nodeId: 'two', prompt: 'overwrite' });
+  assert.equal(stale.structuredContent?.code, 'CANVAS_REVISION_CONFLICT');
+});
+
+test('a new project can run all its newly created nodes by ID and an explicit full run stays available', async t => {
+  const { bind, mcp, store, projectId, canvasId } = await fixture(t);
+  const existing = bind('auto');
+  assert.ok(!(await mcp(existing, 'run_node', { nodeId: 'one' })).isError);
+  assert.match(String((await mcp(existing, 'run_node', { nodeId: 'two' })).structuredContent?.error), /whole-canvas/);
+  const first = bind('auto');
+  const empty = await store.updateCanvas(projectId, canvasId, { nodes: [] });
+  first.binding.initialNodeIds = [];
+  first.binding.revision = empty.revision!;
+  for (const id of ['one','two']) {
+    const added = await mcp(first, 'add_node', { id, type: 'text', prompt: id });
+    assert.ok(!added.isError, JSON.stringify(added.structuredContent));
+  }
+  const result = await mcp(first, 'run_workflow', { nodeIds: ['one', 'two'] });
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+  const all = bind('auto', 'all');
+  all.binding.revision = (await store.getCanvas(projectId, canvasId)).revision!;
+  assert.ok(!(await mcp(all, 'run_workflow', { all: true })).isError);
+});
+
+test('all selectable CLI adapters carry structured user data and a scoped MCP endpoint', () => {
+  const mcpUrl = 'http://127.0.0.1:41730/mcp?turn=example';
+  const turn = '<opentv_turn><user_focus>shot</user_focus><user_request><user_query>rain</user_query></user_request></opentv_turn>';
+  for (const agentId of ['codex', 'agy', 'claude', 'hermes', 'dsh']) {
+    const cli = buildLocalCliInvocation({
+      agentId, mode: 'auto', projectRootDir: '.', instructions: 'instructions', latestUserMsg: turn, mcpUrl, baseEnv: {},
+    });
+    assert.equal(cli.env.OPENTV_MCP_URL, mcpUrl);
+    if (['codex', 'agy', 'claude'].includes(agentId)) {
+      assert.ok(cli.stdinPayload?.includes(turn));
+      assert.ok(!cli.args.join(' ').includes(turn));
+    } else assert.ok(cli.args.at(-1)?.includes(turn));
+  }
+});

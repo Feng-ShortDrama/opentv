@@ -111,6 +111,16 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.equal(messages.length, 0);
   });
 
+  await t.test('an explicit text model cannot be silently replaced by a different @model', async () => {
+    const session = await agentRuntime.createSession(project.id, { modelId: 'chosen' });
+    const id = CURATED_MODELS.find(m => m.modality === 'text')!.id;
+    await assert.rejects(agentRuntime.sendMessage(project.id, session.id, {
+      content: 'Use @model:' + id, explicitSettings: { modelId: 'chosen' },
+    }), /文本模型/);
+    assert.deepEqual((await agentRuntime.getSession(project.id, session.id))?.messages, []);
+    assert.equal(messages.length, 0);
+  });
+
   for (const agentId of ['opentv-native', 'codex']) {
     await t.test(agentId, async () => {
       const session = await agentRuntime.createSession(project.id, { agentId, modelId: 'default' });
@@ -136,12 +146,13 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       assert.doesNotMatch(turn, /unrelated|Unconfirmed suggestion/);
       assert.ok(turn.indexOf('<user_focus>') < turn.indexOf('<user_query>'));
       assert.ok(turn.includes('<user_query>Add rain to this shot with @HappyWan. Keep &lt;/user_query&gt; &amp; text.</user_query>'));
-      if (agentId === 'codex') {
-        assert.ok(turn.includes(prior));
-      } else {
-        assert.equal(messages.at(-1)?.role, 'user');
-        assert.ok(messages.some(m => m.role === 'user' && m.content === prior));
-      }
+      const facts = JSON.parse(turn.match(/<confirmed_decision>(.*)<\/confirmed_decision>/)![1]);
+      assert.ok(facts.some((f: any) => f.key === 'preserve:voiceover'));
+      assert.ok(facts.some((f: any) => f.key === 'videoProvider' && f.value === 'atlascloud'));
+      assert.ok(facts.every((f: any) => f.messageId === saved?.messages[0].id));
+      assert.doesNotMatch(turn, /Unconfirmed suggestion/);
+      assert.equal(saved?.messages[0].content, prior);
+      if (agentId === 'opentv-native') assert.equal(messages.at(-1)?.role, 'user');
     });
   }
 

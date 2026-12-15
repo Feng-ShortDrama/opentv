@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
+
+async function setup(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-execution-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Scoped execution' });
+  const ids = [project.id, canvas.id] as const;
+  const calls: string[] = [];
+  const providers: ProviderGatewayLike = {
+    async generateText() { throw new Error('unexpected text call'); },
+    async generateImage(input) {
+      calls.push(input.prompt);
+      return { outputs: [], model: 'image' };
+    },
+    async generateVideo() { throw new Error('unexpected video call'); },
+    async generateAudio() { throw new Error('unexpected audio call'); },
+  };
+  for (const id of ['a', 'b', 'c']) {
+    await store.addNode(...ids, { id, type: 'image', data: { prompt: id } });
+  }
+  const { revision } = await store.updateCanvas(...ids, {
+    edges: [{ id: 'a-c', source: 'a', target: 'c' }, { id: 'b-c', source: 'b', target: 'c' }],
+  });
+  return { root, ids, store, revision, providers, calls, executor: new WorkflowExecutor(store, providers) };
+}
+
+test('missing, malformed, conflicting, unknown and unauthorized scopes never dispatch a partial or full run', async t => {
+  const { ids, calls, executor } = await setup(t);
+  for (const options of [
+    {}, { all: false }, { nodeIds: [] }, { nodeIds: ['a', ' '] }, { nodeIds: ['a', 'missing'] },
+    { all: true, nodeIds: ['a'] }, { all: true, nodeIds: [] }, { nodeIds: ['a', 'b'], authorizedNodeIds: ['a'] },
+    { all: true, authorizedNodeIds: [] }, { nodeIds: 'a' as unknown as string[] },
+  ]) {
+    await assert.rejects(executor.runWorkflow(...ids, options));
+  }
+  await assert.rejects(executor.runNode(...ids, 'a', { authorizedNodeIds: ['b'] }));
+  assert.deepEqual(calls, []);
+  assert.deepEqual(executor.listJobs(), []);
+});
+
+test('a partial workflow reads, but never generates, upstream inputs', async t => {
+  const { ids, revision, executor, calls } = await setup(t);
+  await executor.runWorkflow(...ids, { nodeIds: ['c'], authorizedNodeIds: ['c'], expectedRevision: revision });
+  assert.deepEqual(calls, ['c']);
+});
+
+test('guarded workflows accept their own parallel changes and reject stale or concurrent edits', async t => {
+  const { ids, revision, executor, calls, store, providers } = await setup(t);
+  const { canvas } = await executor.runWorkflow(...ids, { all: true, guarded: true, expectedRevision: revision });
+  assert.deepEqual(calls.slice().sort(), ['a', 'b', 'c']);
+  await assert.rejects(executor.runNode(...ids, 'a', { expectedRevision: revision }), CanvasRevisionConflictError);
+  await assert.rejects(executor.runWorkflow(...ids, { all: true, expectedRevision: revision }), CanvasRevisionConflictError);
+  providers.generateImage = async ({ prompt }) => {
+    calls.push(prompt);
+    await store.updateNode(...ids, 'c', { data: { prompt: 'user edit' } });
+    return { outputs: [], model: 'image' };
+  };
+  await assert.rejects(executor.runWorkflow(...ids, {
+    guarded: true, expectedRevision: canvas.revision, nodeIds: ['a', 'c'],
+  }), CanvasRevisionConflictError);
+  assert.deepEqual(calls.slice(3), ['a']);
+  assert.equal((await store.getCanvas(...ids)).nodes[2].data.prompt, 'user edit');
+  assert.equal(executor.isNodeRunning(...ids, 'a'), false);
+});
+
+test('media routes respect per-modality billing choices, and a disabled required provider never falls back', async t => {
+  const { root, ids, executor, providers, store } = await setup(t);
+  const requiredProviderIds = { image: 'atlascloud', video: 'atlascloud' };
+  await store.addNode(...ids, { id: 'voice', type: 'audio', data: { prompt: 'voice', providerId: 'wavespeed' } });
+  const received: Array<string | undefined> = [];
+  providers.generateImage = providers.generateAudio = async input => {
+    received.push(input.providerId);
+    return { outputs: [], model: 'test' };
+  };
+  await executor.runNode(...ids, 'a', { requiredProviderIds });
+  await executor.runNode(...ids, 'voice', { requiredProviderIds });
+  assert.deepEqual(received, ['atlascloud', 'wavespeed']);
+  const config = path.join(root, 'config.json');
+  await writeFile(config, JSON.stringify({ providers: [
+    { id: 'atlascloud', kind: 'atlascloud', enabled: false },
+    { id: 'fal', kind: 'fal', enabled: true, apiKey: 'local-test' },
+  ] }));
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
+  const service = new ProviderService(config);
+  const restricted = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await assert.rejects(restricted.runNode(...ids, 'b', { requiredProviderIds }), /atlascloud/i);
+  assert.equal(requests, 0);
+});
+
+test('an uncertain result blocks automatic resubmission across requests and restarts until manual generation', async t => {
+  const { ids, executor, providers, store, calls } = await setup(t);
+  const successful = providers.generateImage;
+  providers.generateImage = async input => { calls.push(input.prompt); throw new Error('upstream timeout'); };
+  await assert.rejects(executor.runNode(...ids, 'a', { guarded: true }), /timeout/);
+  const job = executor.listJobs()[0];
+  assert.equal(job.status, 'error');
+  const fresh = new WorkflowExecutor(store, providers);
+  providers.generateImage = successful;
+  await assert.rejects(fresh.runNode(...ids, 'a', { guarded: true, idempotencyKey: 'next' }), new RegExp(job.id));
+  await assert.rejects(fresh.runWorkflow(...ids, { guarded: true, all: true }), new RegExp(job.id));
+  assert.deepEqual(calls, ['a']);
+  await fresh.runNode(...ids, 'a', { expectedRevision: (await store.getCanvas(...ids)).revision });
+  await fresh.runNode(...ids, 'a', { guarded: true });
+  assert.deepEqual(calls, ['a', 'a', 'a']);
+});
+
+test('a concurrent call and a later workflow replay cannot resubmit a completed paid operation', async t => {
+  const { ids, executor, providers, calls, store } = await setup(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  providers.generateImage = async input => {
+    calls.push(input.prompt);
+    entered.resolve();
+    await release.promise;
+    return { outputs: [], model: 'image' };
+  };
+  const run = executor.runNode(...ids, 'a', { guarded: true, idempotencyKey: 'task:a' });
+  await entered.promise;
+  try {
+    await assert.rejects(executor.runNode(...ids, 'a', { guarded: true }));
+  } finally {
+    release.resolve();
+  }
+  const { job } = await run;
+  const fresh = new WorkflowExecutor(store, providers);
+  await assert.rejects(fresh.runWorkflow(...ids, {
+    guarded: true, idempotencyKey: 'task', nodeIds: ['a', 'b'],
+  }), new RegExp(job.id));
+  assert.deepEqual(calls, ['a']);
+});
+
+test('a cancelled paid call with a late result cannot advance the workflow or be submitted again', async t => {
+  const { ids, executor, providers, calls, store } = await setup(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  providers.generateImage = async input => {
+    calls.push(input.prompt);
+    entered.resolve();
+    await release.promise;
+    return { outputs: [], model: 'image' };
+  };
+  const run = executor.runWorkflow(...ids, { guarded: true, nodeIds: ['a', 'c'] });
+  await entered.promise;
+  const workflow = executor.listJobs().find(job => job.kind === 'workflow')!;
+  executor.cancelJob(workflow.id);
+  release.resolve();
+  await assert.rejects(run);
+  assert.equal(executor.getJob(workflow.id)?.status, 'cancelled');
+  const fresh = new WorkflowExecutor(store, providers);
+  await assert.rejects(fresh.runNode(...ids, 'a', { guarded: true }), /unknown/);
+  assert.deepEqual(calls, ['a']);
+});
+
+test('a revision conflict during provider discovery stops before charging and permits a fresh request', async t => {
+  const { ids, providers, executor, calls, store } = await setup(t);
+  const generate = providers.generateImage;
+  providers.checksDispatch = true;
+  providers.generateImage = async input => {
+    await store.updateNode(...ids, 'b', { data: { prompt: 'edited during model discovery' } });
+    await input.beforeDispatch?.();
+    return generate(input);
+  };
+  await assert.rejects(executor.runNode(...ids, 'a', { guarded: true }), CanvasRevisionConflictError);
+  assert.deepEqual(calls, []);
+  providers.generateImage = generate;
+  providers.checksDispatch = false;
+  await executor.runNode(...ids, 'a', { guarded: true });
+  assert.deepEqual(calls, ['a']);
+});
+
+test('a paid provider prefix cannot override a confirmed billing route', async t => {
+  const { root } = await setup(t);
+  const config = path.join(root, 'provider.json');
+  await writeFile(config, JSON.stringify({ providers: [
+    { id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'local-test' },
+  ] }));
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
+  const service = new ProviderService(config);
+  for (const model of ['opendesign:example', 'fal:example', 'wavespeed:example']) {
+    await assert.rejects(service.generateVideo({ model, prompt: 'test', requiredProviderId: 'atlascloud' }), /No fallback/);
+  }
+  assert.equal(requests, 0);
+});
+
+test('limited permissions do not let a director create a graph outside the selection', async t => {
+  const { ids, store, executor, providers } = await setup(t);
+  await store.addNode(...ids, { id: 'director', type: 'director', data: { prompt: 'scene' } });
+  providers.generateText = async () => ({ text: '{"shots":[{"title":"First"}]}', model: 'mock' });
+  const result = await executor.runNode(...ids, 'director', { authorizedNodeIds: ['director'] });
+  assert.equal(result.canvas.nodes.length, 4);
+  assert.equal(result.node.data.scriptShots?.length, 1);
+});

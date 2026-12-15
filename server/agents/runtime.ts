@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { normalizeAgentId } from '../../shared/agent-selection.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
+  AgentExplicitSettings,
   AgentMessage,
   AgentSession,
   AgentToolCall,
@@ -25,10 +27,12 @@ import type {
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
+import { redactSecrets } from '../mcp/doctor.ts';
+import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
-import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { CanvasRevisionConflictError, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import {
@@ -38,6 +42,8 @@ import {
 } from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import { discoverLocalAgents, resolveCliBinary, resolveDiscoveredAgentBinary } from './discovery.ts';
+import { AgentSettingsConflict, resolveTurnDecisions } from './turn-decisions.ts';
+import { TurnGuard } from './turn-guard.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
@@ -73,6 +79,8 @@ export interface SendAgentMessageInput {
   modelId?: string;
   mode?: AgentExecutionMode;
   selectedNodeIds?: string[];
+  expectedRevision?: string;
+  explicitSettings?: AgentExplicitSettings;
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   mcpUrl?: string;
@@ -278,11 +286,12 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'run_workflow',
-      description: 'Run the active canvas workflow DAG in topological order.',
+      description: 'Execute only the named nodes in dependency order. Specify non-empty nodeIds OR all:true for an explicitly authorized full run.',
       parameters: {
         type: 'object',
         properties: {
-          nodeIds: { type: 'array', items: { type: 'string' } },
+          nodeIds: { type: 'array', minItems: 1, items: { type: 'string' } },
+          all: { type: 'boolean' },
           concurrency: { type: 'number' },
         },
       },
@@ -633,8 +642,8 @@ export function buildLocalCliInvocation(options: {
         ...(mcpConfigJson ? ['--mcp-config', mcpConfigJson] : []),
         '--append-system-prompt',
         instructions,
-        latestUserMsg,
       ],
+      stdinPayload: latestUserMsg,
       env,
       requiresAgyMcpPlugin: false,
     };
@@ -646,7 +655,8 @@ export function buildLocalCliInvocation(options: {
       : undefined;
     // One-shot uses the profile's enabled tools without interactive approvals.
     // Limit plan mode to todos and canvas mode to the configured OpenTV MCP server.
-    const toolset = mode === 'plan' ? 'todo' : mode === 'canvas-only' ? 'opentv' : undefined;
+    const scoped = mcpUrl && URL.parse(mcpUrl)?.searchParams.has('turn');
+    const toolset = mode === 'plan' ? 'todo' : scoped || mode === 'canvas-only' ? 'opentv' : undefined;
     return {
       args: [
         ...(hermesModel ? ['--model', hermesModel] : []),
@@ -741,6 +751,12 @@ export class AgentRuntime {
   readonly templateStore: TemplateStore;
   private executor?: WorkflowExecutor;
   private defaultMcpUrl: string;
+  private readonly activeTurns = new Map<string, TurnGuard>();
+  private readonly sending = new Set<string>();
+
+  getMcpTurn(key: string) {
+    return this.activeTurns.get(key);
+  }
 
   constructor(deps: AgentRuntimeDeps) {
     this.projectStore = deps.projectStore;
@@ -952,6 +968,19 @@ export class AgentRuntime {
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<AgentSession> {
+    const key = JSON.stringify([projectId, sanitizeId(sessionId)]);
+    if (this.sending.has(key)) throw new AgentSettingsConflict('上一条任务仍在执行，请先核对进度。');
+    this.sending.add(key);
+    try {
+      return await this.sendTurn(projectId, sessionId, input);
+    } finally {
+      this.sending.delete(key);
+    }
+  }
+
+  private async sendTurn(
+    projectId: string, sessionId: string, input: SendAgentMessageInput,
+  ): Promise<AgentSession> {
     let session = await this.getSession(projectId, sessionId);
     if (!session) {
       session = await this.createSession(projectId, {
@@ -975,11 +1004,13 @@ export class AgentRuntime {
     // stale request as conversation history if the user has deleted its target.
     const { agentId } = session;
     const native = agentId === NATIVE_AGENT_ID;
-    const useStdin = agentId === 'codex' || agentId === 'agy';
-    const canvas = native || useStdin
-      ? await this.projectStore.getCanvas(projectId, session.canvasId)
-      : undefined;
-    if (canvas && input.selectedNodeIds?.length) {
+    const useStdin = ['codex', 'agy', 'claude'].includes(agentId);
+    const canvas = await this.projectStore.getCanvas(projectId, session.canvasId);
+    session.canvasId = canvas.id;
+    if (input.expectedRevision !== undefined && input.expectedRevision !== canvas.revision) {
+      throw new CanvasRevisionConflictError(input.expectedRevision, canvas.revision ?? '');
+    }
+    if (input.selectedNodeIds?.length) {
       const ids = new Set(canvas.nodes.map(n => n.id));
       if (input.selectedNodeIds.some(id => !ids.has(id))) {
         throw new StaleAgentSelectionError('Selection changed. Refresh the canvas and reselect the target nodes.');
@@ -992,12 +1023,32 @@ export class AgentRuntime {
       agentId: session.agentId,
       canvasId: session.canvasId,
       content: input.content,
+      expectedRevision: canvas.revision,
+      explicitSettings: input.explicitSettings,
       createdAt: new Date().toISOString(),
       mentions: input.mentions,
       attachments: input.attachments,
     };
 
+    const selected = input.selectedNodeIds ?? [];
+    // Only the last exchange of an old session has a known host and canvas.
+    // Preserve that provenance on save, or its decisions disappear one turn later.
+    if (lastUser?.role === 'user') {
+      lastUser.agentId ??= previousAgent;
+      lastUser.canvasId ??= previousCanvas;
+    }
+    const history = session.messages.filter(msg => msg.agentId === agentId && msg.canvasId === canvas.id);
+    const { prior, decisions, requiredProviderIds } = resolveTurnDecisions(history, userMsg, session, selected);
+    const resolved = await this.resolveMentions(
+      projectId, session.canvasId, input.content, input.mentions, input.attachments, canvas,
+    );
+    const chosenModel = input.explicitSettings?.modelId;
+    if (native && chosenModel && chosenModel !== 'default' && resolved.textModelOverride
+      && chosenModel !== resolved.textModelOverride) {
+      throw new AgentSettingsConflict('本轮 @ 引用和菜单指定的文本模型不同，请统一后发送。');
+    }
     const assistantMsg: AgentMessage = {
+      canvasId: canvas.id,
       id: `msg-${randomUUID().slice(0, 8)}`,
       role: 'assistant',
       content: '',
@@ -1015,43 +1066,32 @@ export class AgentRuntime {
     session = await this.saveSession(session);
 
     try {
-      const resolved = await this.resolveMentions(
-        projectId,
-        session.canvasId,
-        input.content,
-        input.mentions,
-        input.attachments,
-        canvas,
-      );
-
-      // Keep previous messages out of process arguments on argv-only hosts.
-      const turn = canvas && buildTurnContext({
-        project: resolved.project,
-        canvas,
-        mode: session.mode,
-        selectedNodeIds: input.selectedNodeIds,
-        previousMessages: useStdin ? session.messages.slice(-16, -2).filter(msg => {
-          // Only the last legacy turn has a known origin from the saved session.
-          const last = msg === lastUser;
-          return msg.role === 'user'
-            && (msg.agentId ?? (last ? previousAgent : undefined)) === agentId
-            && (msg.canvasId ?? (last ? previousCanvas : undefined)) === canvas.id;
-        }) : undefined,
+      const turn = buildTurnContext({
+        project: resolved.project, canvas, mode: session.mode,
+        selectedNodeIds: selected, explicitSettings: input.explicitSettings,
+        // argv-only hosts get structured facts, never a transcript in the process list.
+        previousMessages: useStdin ? prior.filter(m => m.role === 'user') : undefined,
+        decisions,
         references: resolved.contextLines,
         query: userMsg.content,
       });
-
-      if (native && turn) {
-        await this.runNativeTurn(session, assistantMsg, turn, resolved.textModelOverride, input.signal);
+      const guard = new TurnGuard({
+        projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
+        executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
+        initialNodeIds: canvas.nodes.map(n => n.id),
+      }, turn);
+      if (native) {
+        await this.runNativeTurn(session, assistantMsg, turn, prior, guard, resolved.textModelOverride, input.signal);
       } else {
-        await this.runLocalCliTurn(
-          session,
-          assistantMsg,
-          resolved,
-          turn,
-          input.mcpUrl ?? this.defaultMcpUrl,
-          input.signal,
-        );
+        const url = new URL(input.mcpUrl ?? this.defaultMcpUrl);
+        const key = randomUUID();
+        url.searchParams.set('turn', key);
+        this.activeTurns.set(key, guard);
+        try {
+          await this.runLocalCliTurn(session, assistantMsg, resolved, turn, url.href, input.signal);
+        } finally {
+          this.activeTurns.delete(key);
+        }
       }
 
       assistantMsg.streaming = false;
@@ -1088,7 +1128,18 @@ export class AgentRuntime {
     session: AgentSession,
     name: string,
     rawArgs: Record<string, unknown>,
+    guard?: TurnGuard,
   ): Promise<unknown> {
+    const run = () => this.dispatchTool(session, name, rawArgs, guard);
+    return guard
+      ? guard.invoke(this.projectStore, name, rawArgs, run, id => this.executor?.getJob(id))
+      : run();
+  }
+
+  private async dispatchTool(
+    session: AgentSession, name: string, rawArgs: Record<string, unknown>, guard?: TurnGuard,
+  ): Promise<unknown> {
+    const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const canvasId = session.canvasId;
 
@@ -1161,9 +1212,9 @@ export class AgentRuntime {
             ...(typeof rawArgs.durationSec === 'number' ? { durationSec: rawArgs.durationSec } : {}),
             ...(typeof rawArgs.voiceId === 'string' ? { voiceId: rawArgs.voiceId } : {}),
           },
-        });
+        }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { addedNode: summarizeNode(res.node), canvasId: res.canvas.id };
+        return { addedNode: summarizeNode(res.node), canvasId: res.canvas.id, canvasRevision: res.canvas.revision };
       }
 
       case 'update_node': {
@@ -1182,9 +1233,9 @@ export class AgentRuntime {
             ...(typeof rawArgs.durationSec === 'number' ? { durationSec: rawArgs.durationSec } : {}),
             ...(typeof rawArgs.voiceId === 'string' ? { voiceId: rawArgs.voiceId } : {}),
           },
-        });
+        }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { updatedNode: summarizeNode(res.node) };
+        return { updatedNode: summarizeNode(res.node), canvasRevision: res.canvas.revision };
       }
 
       case 'delete_node': {
@@ -1192,7 +1243,7 @@ export class AgentRuntime {
         if (!nodeId) {
           return { error: 'delete_node requires a non-empty nodeId' };
         }
-        const canvas = await this.projectStore.deleteNode(projectId, canvasId, nodeId);
+        const canvas = await this.projectStore.deleteNode(projectId, canvasId, nodeId, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
         return {
           ok: true,
@@ -1211,7 +1262,7 @@ export class AgentRuntime {
           sourceHandle: typeof rawArgs.sourceHandle === 'string' ? rawArgs.sourceHandle : undefined,
           targetHandle: typeof rawArgs.targetHandle === 'string' ? rawArgs.targetHandle : undefined,
           label: typeof rawArgs.label === 'string' ? rawArgs.label : undefined,
-        });
+        }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { edge: res.edge, canvasRevision: res.canvas.revision };
       }
@@ -1224,7 +1275,7 @@ export class AgentRuntime {
           edgeId: typeof rawArgs.edgeId === 'string' ? rawArgs.edgeId : undefined,
           source: typeof rawArgs.source === 'string' ? rawArgs.source : undefined,
           target: typeof rawArgs.target === 'string' ? rawArgs.target : undefined,
-        });
+        }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
         return {
           ok: true,
@@ -1324,6 +1375,7 @@ export class AgentRuntime {
               meta: { createdIds, refMap, createdEdges },
             };
           },
+          options,
         );
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
@@ -1338,9 +1390,13 @@ export class AgentRuntime {
         if (!this.executor) {
           return { error: 'WorkflowExecutor is not attached to AgentRuntime.' };
         }
-        const res = await this.executor.runNode(projectId, canvasId, String(rawArgs.nodeId));
+        if (typeof rawArgs.nodeId !== 'string' || !rawArgs.nodeId.trim()) throw new Error('Invalid nodeId');
+        const res = await this.executor.runNode(projectId, canvasId, rawArgs.nodeId, {
+          guarded: true, ...guard?.executionOptions(rawArgs.nodeId),
+        });
         return {
           node: summarizeNode(res.node),
+          jobId: res.job.id, canvasRevision: res.canvas.revision,
           jobStatus: res.job.status,
           costUsd: res.node.data.lastCostUsd ?? 0,
         };
@@ -1351,13 +1407,15 @@ export class AgentRuntime {
           return { error: 'WorkflowExecutor is not attached to AgentRuntime.' };
         }
         const res = await this.executor.runWorkflow(projectId, canvasId, {
-          nodeIds: Array.isArray(rawArgs.nodeIds) ? rawArgs.nodeIds.map(String) : undefined,
+          ...parseWorkflowScope(rawArgs),
+          guarded: true, ...guard?.executionOptions(),
           concurrency: typeof rawArgs.concurrency === 'number' ? rawArgs.concurrency : undefined,
         });
         return {
           jobId: res.job.id,
           status: res.job.status,
           totalCostUsd: res.job.totalCostUsd,
+          canvasRevision: res.canvas.revision,
           nodeCount: res.canvas.nodes.length,
         };
       }
@@ -1448,6 +1506,7 @@ export class AgentRuntime {
           createWorkflowProviderAdapter(this.providers),
           projectId,
           {
+            ...options,
             text: sourceText || undefined,
             canvasId,
             createCharacterNodes: rawArgs.createCharacterNodes === true,
@@ -1457,6 +1516,7 @@ export class AgentRuntime {
         );
         return {
           entities: result.entities,
+          canvasRevision: result.canvas?.revision,
           canvasId: result.canvas?.id,
           createdNodes: result.createdNodes,
         };
@@ -1584,11 +1644,13 @@ export class AgentRuntime {
           attachToNodeId:
             typeof rawArgs.attachToNodeId === 'string' ? rawArgs.attachToNodeId : undefined,
           createNode: rawArgs.createNode === true,
+          ...options,
           nodeLabel: typeof rawArgs.nodeLabel === 'string' ? rawArgs.nodeLabel : undefined,
         });
         return {
           ok: true,
           asset: result.asset,
+          canvasRevision: result.canvas?.revision,
           ...(result.node ? { node: summarizeNode(result.node) } : {}),
         };
       }
@@ -1612,6 +1674,8 @@ export class AgentRuntime {
     session: AgentSession,
     assistantMsg: AgentMessage,
     turn: string,
+    prior: AgentMessage[],
+    guard: TurnGuard,
     textModelOverride?: string,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -1626,20 +1690,23 @@ export class AgentRuntime {
 
     const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
     // Keep native roles intact. Replace only the current user message on the wire.
-    for (const msg of session.messages.slice(-16, -2)) {
+    for (const msg of prior.slice(-14)) {
       if (msg.role === 'user' || msg.role === 'assistant') {
         history.push({ role: msg.role, content: msg.content });
       }
     }
     history.push({ role: 'user', content: turn });
 
+    const progress = guard.progress;
+    const tools = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT];
+    let continuation: ChatMessage[] = [];
     const maxSteps = 10;
     for (let step = 0; step < maxSteps; step++) {
       let stepText = '';
       const llmRes = await this.providers.generateText({
         model: targetModel,
-        messages: history,
-        tools: NATIVE_AGENT_TOOLS,
+        messages: [...history, ...continuation],
+        tools,
         stream: true,
         signal,
         onDelta: (delta) => {
@@ -1671,28 +1738,22 @@ export class AgentRuntime {
         });
       }
 
-      if (!llmRes.toolCalls.length) {
-        break;
-      }
+      if (!llmRes.toolCalls.length) return;
 
-      history.push({
-        role: 'assistant',
-        content: llmRes.content || null,
-        tool_calls: llmRes.toolCalls,
-      });
-
+      const results: unknown[] = [];
       for (const tc of llmRes.toolCalls) {
-        let parsedArgs: Record<string, unknown> = {};
+        let parsedArgs: Record<string, unknown> | undefined;
         try {
-          parsedArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+          const value = JSON.parse(tc.function.arguments);
+          if (value && typeof value === 'object' && !Array.isArray(value)) parsedArgs = value;
         } catch {
-          parsedArgs = {};
+          // Return an error for this call ID. Never execute with fallback arguments.
         }
 
         const toolRecord: AgentToolCall = {
           id: tc.id,
           name: tc.function.name,
-          arguments: parsedArgs,
+          arguments: parsedArgs ?? {},
           status: 'running',
         };
         assistantMsg.toolCalls = [...(assistantMsg.toolCalls ?? []), toolRecord];
@@ -1706,11 +1767,20 @@ export class AgentRuntime {
 
         let toolResult: unknown;
         try {
-          toolResult = await this.executeNativeTool(session, tc.function.name, parsedArgs);
-          toolRecord.status = 'completed';
-          toolRecord.resultSummary = JSON.stringify(toolResult).slice(0, 400);
+          if (!parsedArgs) throw new Error('Invalid tool arguments. Expected a JSON object.');
+          toolResult = tc.function.name === READ_TOOL_RESULT.function.name
+            ? progress.readPage(parsedArgs)
+            : await this.executeNativeTool(session, tc.function.name, parsedArgs, guard);
+          if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
+            toolRecord.status = 'error';
+            toolRecord.error = redactSecrets(String(toolResult.error));
+            toolResult = { ...toolResult, error: toolRecord.error };
+          } else {
+            toolRecord.status = 'completed';
+            toolRecord.resultSummary = JSON.stringify(toolResult).slice(0, 400);
+          }
         } catch (err) {
-          const errStr = err instanceof Error ? err.message : String(err);
+          const errStr = redactSecrets(err instanceof Error ? err.message : String(err));
           toolRecord.status = 'error';
           toolRecord.error = errStr;
           toolResult = { error: errStr };
@@ -1724,22 +1794,20 @@ export class AgentRuntime {
           payload: { messageId: assistantMsg.id, toolCall: toolRecord },
         });
         await this.saveSession(session);
-
-        history.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          name: tc.function.name,
-          content: JSON.stringify(toolResult),
-        });
+        results.push(toolResult);
       }
+      continuation = progress.appendNativeBatch(llmRes.content || null, llmRes.toolCalls, results);
     }
+    // Do not imply success if the last step requested more work. The saved
+    // tool records and canvas remain available without an automatic retry.
+    assistantMsg.content += '\n\n已达到本轮推理上限，任务是否完成尚未确认。请先核对画布和任务状态，避免重复生成。';
   }
 
   private async runLocalCliTurn(
     session: AgentSession,
     assistantMsg: AgentMessage,
     resolved: ResolvedMentions,
-    turn: string | undefined,
+    turn: string,
     mcpUrl: string,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -1754,20 +1822,13 @@ export class AgentRuntime {
       throw new Error(`Local CLI agent "${session.agentId}" is not installed on this machine.`);
     }
 
-    const latestUserMsg = turn ?? session.messages[session.messages.length - 2]?.content ?? '';
     const instructions = [
-      turn ? TURN_GUIDANCE : `You are operating inside OpenTV project "${project.name}" (id=${project.id}, rootDir=${project.rootDir}, activeCanvasId=${session.canvasId ?? project.activeCanvasId}).`,
-      `Project files: project.json, canvases/*.canvas.json, assets/{characters,images,videos,audio,scripts}/*, sessions/*.json.`,
+      TURN_GUIDANCE,
+      'Use only the OpenTV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
       session.mode === 'plan'
         ? 'Plan only. Do not modify files or call mutating tools.'
-        : `OpenTV MCP Server URL: ${mcpUrl} (you can inspect or mutate canvases, run nodes, and stitch video via OpenTV MCP tools or directly edit the project files cleanly).`,
-      !turn && resolved.preferredMediaModels.length
-        ? `Preferred @mentioned models: ${resolved.preferredMediaModels.join(', ')}`
-        : '',
-      !turn && resolved.contextLines.length ? `Context:\n${resolved.contextLines.join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+        : session.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
+    ].join('\n');
 
     const switchedModel = await readSwitchedAgentModel(session.agentId);
     const models = agentInfo?.models;
@@ -1784,7 +1845,7 @@ export class AgentRuntime {
       agentInfo,
       projectRootDir: project.rootDir,
       instructions,
-      latestUserMsg,
+      latestUserMsg: turn,
       mcpUrl,
     });
     const { args, stdinPayload, env: spawnEnv, requiresAgyMcpPlugin } = invocation;
@@ -1822,7 +1883,14 @@ export class AgentRuntime {
     };
 
     let patchDir: string | undefined;
+    let hermes: { cleanup: () => Promise<void> } | undefined;
     try {
+      if (session.agentId === 'hermes' && session.mode !== 'plan') {
+        const { stageHermesSession } = await import('./hermes-session.ts');
+        const profile = await stageHermesSession(spawnEnv, mcpUrl);
+        hermes = profile;
+        spawnEnv.HERMES_HOME = profile.home;
+      }
       // DSH reads the actual model from agent-default-model, not the task text.
       if (session.agentId === 'dsh' && session.modelId && session.modelId !== 'default') {
         patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
@@ -2024,6 +2092,7 @@ export class AgentRuntime {
       }
       });
     } finally {
+      await hermes?.cleanup();
       if (patchDir) await rm(patchDir, { recursive: true, force: true });
       if (agyPlugin) {
         await agyPlugin.cleanup();

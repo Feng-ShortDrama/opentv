@@ -2249,9 +2249,11 @@ console.log(JSON.stringify(args));
       const result = await runtime.sendMessage(project.id, session.id, { content });
       assert.equal(result.agentId, agentId);
       const args = JSON.parse(result.messages.at(-1)!.content) as string[];
-      assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      assert.ok(args.at(-1)?.endsWith('<user_query>' + content + '</user_query>\n</user_request>\n</opentv_turn>'));
+      assert.ok(args.at(-1)?.includes('<project_context>'));
+      assert.equal(args.filter(arg => arg.includes(content)).length, 1);
       if (agentId === 'hermes') {
-        assert.deepEqual(args.slice(0, -1), ['-z']);
+        assert.deepEqual(args.slice(0, -1), ['--toolsets', 'opentv', '-z']);
         const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
         await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
         const model = 'provider/switched';

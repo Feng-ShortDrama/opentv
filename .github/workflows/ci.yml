@@ -157,6 +157,12 @@ jobs:
             tests/router-spa.test.ts \
             tests/node-param-dock-popovers.test.ts \
             tests/agent-context-ui.test.ts \
+            tests/agent-decisions.test.ts \
+            tests/agent-execution.test.ts \
+            tests/agent-guard.test.ts \
+            tests/agent-hermes.test.ts \
+            tests/agent-progress.test.ts \
+            tests/agent-stdio.test.ts \
             tests/agent-turn-context.test.ts \
             tests/agent-composer-layout.test.ts \
             tests/mcp-agent.test.ts \

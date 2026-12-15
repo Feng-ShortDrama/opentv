@@ -81,6 +81,7 @@ export interface OpenTvConfigFile {
 }
 
 export interface TextGenerationRequest {
+  beforeDispatch?: () => Promise<void>;
   model?: string;
   providerId?: string;
   messages: ChatMessage[];
@@ -100,6 +101,8 @@ export interface TextGenerationResult extends AtlasTextResponse {
 }
 
 export interface ImageGenerationRequest {
+  beforeDispatch?: () => Promise<void>;
+  requiredProviderId?: string;
   model?: string;
   providerId?: string;
   prompt: string;
@@ -115,6 +118,8 @@ export interface ImageGenerationRequest {
 }
 
 export interface VideoGenerationRequest {
+  beforeDispatch?: () => Promise<void>;
+  requiredProviderId?: string;
   model?: string;
   providerId?: string;
   prompt: string;
@@ -135,6 +140,8 @@ export interface VideoGenerationRequest {
 }
 
 export interface AudioGenerationRequest {
+  beforeDispatch?: () => Promise<void>;
+  requiredProviderId?: string;
   model?: string;
   providerId?: string;
   prompt: string;
@@ -853,9 +860,15 @@ export class ProviderService {
     fallbackModality: ModelModality = 'text',
     explicitProviderId?: string,
     signal?: AbortSignal,
+    requireProvider = false,
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
-    const enabled = providers.filter((p) => p.enabled);
+    // A confirmed billing choice is stronger than a stale provider hint on an old node.
+    // Constrain discovery as well as dispatch, including explicit model prefix routes.
+    const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId));
+    if (requireProvider && !enabled.length) {
+      throw new MissingProviderCredentialsError(`Required provider "${explicitProviderId}" is unavailable. No fallback is authorized.`);
+    }
 
     if (!enabled.length) {
       throw new MissingProviderCredentialsError('No provider is enabled. Enable a provider in Settings.');
@@ -884,6 +897,15 @@ export class ProviderService {
     const pinned = pickProvider(explicitProviderId);
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
+    }
+    if (requireProvider && pinned) {
+      const prefixKind = resolvedId.startsWith('opendesign:') ? 'opendesign-account'
+        : resolvedId.startsWith('fal:') ? 'fal'
+        : resolvedId.startsWith('wavespeed:') ? 'wavespeed'
+        : resolvedId.startsWith('local/') ? 'local-video' : undefined;
+      if (needsKey(pinned) || (prefixKind && prefixKind !== pinned.kind)) {
+        throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
+      }
     }
     if (pinned && needsKey(pinned)) explicitProviderId = undefined;
     const candidates = enabled.filter((p) =>
@@ -1194,6 +1216,7 @@ export class ProviderService {
       }
     }
     const { model, provider } = resolved;
+    await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
@@ -1255,7 +1278,10 @@ export class ProviderService {
   }
 
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
-    const { model, provider } = await this.resolveModel(req.model, 'image', req.providerId);
+    const { model, provider } = await this.resolveModel(
+      req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
+    );
+    await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -1394,7 +1420,10 @@ export class ProviderService {
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
-    const { model, provider } = await this.resolveModel(req.model, 'video', req.providerId);
+    const { model, provider } = await this.resolveModel(
+      req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
+    );
+    await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -1532,7 +1561,10 @@ export class ProviderService {
   }
 
   async generateAudio(req: AudioGenerationRequest): Promise<MediaGenerationResult> {
-    const { model, provider } = await this.resolveModel(req.model, 'audio', req.providerId);
+    const { model, provider } = await this.resolveModel(
+      req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, req.requiredProviderId !== undefined,
+    );
+    await req.beforeDispatch?.();
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -1661,7 +1693,9 @@ export function getProviderService(): ProviderService {
  */
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
+    checksDispatch: true,
     async generateText(input: {
+      beforeDispatch?: () => Promise<void>;
       model?: string;
       providerId?: string;
       prompt: string;
@@ -1677,6 +1711,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       }
       messages.push({ role: 'user', content: input.prompt });
       const res = await service.generateText({
+        beforeDispatch: input.beforeDispatch,
         model: input.model,
         providerId: input.providerId,
         messages,
@@ -1694,6 +1729,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     async generateImage(input: {
+      beforeDispatch?: () => Promise<void>;
+      requiredProviderId?: string;
       model?: string;
       providerId?: string;
       prompt: string;
@@ -1707,6 +1744,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       signal?: AbortSignal;
     }) {
       const res = await service.generateImage({
+        beforeDispatch: input.beforeDispatch,
+        requiredProviderId: input.requiredProviderId,
         model: input.model,
         providerId: input.providerId,
         prompt: input.prompt,
@@ -1731,6 +1770,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     async generateVideo(input: {
+      beforeDispatch?: () => Promise<void>;
+      requiredProviderId?: string;
       model?: string;
       providerId?: string;
       prompt: string;
@@ -1750,6 +1791,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       signal?: AbortSignal;
     }) {
       const res = await service.generateVideo({
+        beforeDispatch: input.beforeDispatch,
+        requiredProviderId: input.requiredProviderId,
         model: input.model,
         providerId: input.providerId,
         prompt: input.prompt,
@@ -1782,6 +1825,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     async generateAudio(input: {
+      beforeDispatch?: () => Promise<void>;
+      requiredProviderId?: string;
       model?: string;
       providerId?: string;
       prompt?: string;
@@ -1794,6 +1839,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     }) {
       const promptText = (input.text || input.prompt || '').trim();
       const res = await service.generateAudio({
+        beforeDispatch: input.beforeDispatch,
+        requiredProviderId: input.requiredProviderId,
         model: input.model,
         providerId: input.providerId,
         prompt: promptText,

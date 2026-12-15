@@ -8,11 +8,15 @@ import {
 import { getCachedAccountUserId } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 async function main(): Promise<void> {
+  const endpoint = studioTurnEndpoint(process.env.OPENTV_MCP_URL);
+  if (endpoint) return startTurnBridge(endpoint);
+
   loadLocalEnvOnce(REPO_ROOT);
   const baseDeps = createDefaultMcpDeps({ transport: 'stdio' });
   const tracker = new OpenTvTracker({

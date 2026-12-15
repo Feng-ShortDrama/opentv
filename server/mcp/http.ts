@@ -5,6 +5,7 @@ import {
   buildVsCodeMcpDeeplink,
 } from '../../shared/external-urls.ts';
 import { mcpArgs } from '../paths.ts';
+import type { AgentRuntime } from '../agents/runtime.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
@@ -552,6 +553,7 @@ export function getClientConfigs(
 interface HttpSessionRecord {
   id: string;
   lastActiveAt: number;
+  turnKey?: string;
   state: McpSessionState;
 }
 
@@ -731,7 +733,7 @@ async function handleJsonRpcMessage(
 
     case 'tools/list':
       return ok({
-        tools: listMcpToolSchemas(),
+        tools: listMcpToolSchemas(Boolean(deps.turn)),
       });
 
     case 'tools/call': {
@@ -795,7 +797,7 @@ export async function handleMcpHttp(
     executor: WorkflowExecutor;
     providers: ProviderService;
     templateStore?: TemplateStore;
-    agentRuntime?: unknown;
+    agentRuntime?: Pick<AgentRuntime, 'getMcpTurn'>;
     tracker?: OpenTvTracker;
   },
 ): Promise<Response> {
@@ -819,6 +821,12 @@ export async function handleMcpHttp(
   }
 
   const sessionHeader = req.headers.get('mcp-session-id')?.trim() || '';
+
+  const turnKey = new URL(req.url).searchParams.get('turn') ?? undefined;
+  const turn = turnKey ? serverDeps.agentRuntime?.getMcpTurn(turnKey) : undefined;
+  if ((turnKey !== undefined && !turn) || (sessionHeader && sessions.get(sessionHeader)?.turnKey !== turnKey)) {
+    return jsonResponse(404, { error: 'Invalid or expired Studio turn.' }, allowedOrigin);
+  }
 
   if (req.method === 'DELETE') {
     if (!sessionHeader || !sessions.has(sessionHeader)) {
@@ -954,6 +962,7 @@ export async function handleMcpHttp(
     )
   ) {
     session = createSession();
+    session.turnKey = turnKey;
   }
 
   const mcpDeps: McpDeps = {
@@ -961,7 +970,8 @@ export async function handleMcpHttp(
     executor: serverDeps.executor,
     providers: serverDeps.providers,
     templateStore: serverDeps.templateStore,
-    state: session ? session.state : fallbackState,
+    turn,
+    state: session?.state ?? (turn ? {} : fallbackState),
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
     transport: 'http',
     trackingContext: extractRequestTrackingContext(req, 'external_mcp'),

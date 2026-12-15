@@ -475,6 +475,8 @@ Run one-command setup (`npm run setup -- --host codex|claude|agy|cursor|opencode
 - Studio's published default port is `41730`. Set `PORT` to override it. `OPENTV_PORT` takes precedence. Desktop tries the preferred port and selects a free port if it is busy.
 - Published MCP tool names and required parameters are stable. Extend the interface only with optional parameters or new tools. The [contract snapshot](tests/mcp-agent.test.ts) checks all 32 tools over both stdio and HTTP.
 - Local MCP calls remain synchronous from the client's perspective. For example, `opentv_run_node` and `opentv_run_workflow` return the execution result in the same call.
+- **Workflow API change.** For `opentv_run_workflow` and `POST /api/projects/:id/canvases/:cid/run`, send either non-empty, unique `nodeIds` or explicit `all: true`. Missing, ambiguous or empty scopes are rejected. If an Agent run has an unknown outcome, check the job and provider before manually regenerating in Studio.
+- In Studio, select nodes to identify the subject. Choose the execution scope and media source explicitly to constrain the turn. Bound MCP sessions can page large results with `opentv_read_tool_result`. Standalone MCP clients can pin a media source with `requiredProviderId` on run calls.
 
 ### 32 Headless Video, Drama & 3D MCP Tools
 
