@@ -798,6 +798,7 @@ export function setCapabilities(next: Capabilities) {
     canLogout: Boolean(next.auth?.logout),
     accountStatus: null,
     billing: { available: false },
+    modelsLoaded: false,
     models: local ? CURATED_MODELS : [],
     modelDefaults: local ? modelDefaults(CURATED_MODELS, useAppStore.getState().userSettings.defaultModels) : {},
   });
