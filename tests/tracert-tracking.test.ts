@@ -415,6 +415,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     });
     assert.equal(new URL(enPricing.url).pathname, '/pricing/');
 
+    for (const hookId of ['node_402_topup', 'node_403_upgrade', 'model_picker_upgrade', 'export_first_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const link = buildOpenDesignOutboundUrl({
+          target: 'billing_plan', hookId, telemetryEnabled,
+          placementId: 'tpl_studio', recommendedPlan: 'plus',
+        });
+        const params = new URL(link.url).searchParams;
+        assert.equal(params.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(params.get('od_placement_id'), telemetryEnabled ? 'tpl_studio' : null);
+        assert.equal(params.get('plan'), telemetryEnabled ? 'plus' : null);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
@@ -1748,7 +1761,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
       await page.keyboard.press('Escape');
-      await page.click('.otv-canvas-bottom-bar > button:last-child');
+      await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
       await page.waitForSelector('[data-testid="provider-setup-modal"]');
       await waitForCondition(() => setupClicks().length >= 2, 10_000);
       assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);

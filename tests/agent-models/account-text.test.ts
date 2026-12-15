@@ -1,3 +1,5 @@
+import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
+import { ModelUnavailableError, NoAccountModelError } from '../../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -15,6 +17,7 @@ import { LinkError } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
+import { TemplateStore } from '../../server/projects/templates.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { clearOpenDesignCaches, getAccountBalanceUsd } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
@@ -46,6 +49,7 @@ async function fixture(t: TestContext) {
   const atlasKey = randomUUID();
   const state = {
     status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0, streamError: false,
+    media: [{ model: 'still', kind: 'image' }],
     models: [firstModel, { id: 'two' }],
     error: { message: 'private upstream diagnostic' } as Record<string, unknown>,
   };
@@ -55,13 +59,21 @@ async function fixture(t: TestContext) {
       res.end(JSON.stringify(data));
     };
     const bearer = req.headers.authorization;
-    if (req.url === '/byok/models' && bearer) return json({ data: [{ id: 'custom' }] });
+    if (req.url === '/byok/models' && bearer) return json({ data: [{ id: 'custom' }, { id: 'gpt-image-1' }, { id: 'tts-1' }] });
+    if (req.url === '/byok/images/generations' || req.url === '/byok/audio/speech') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const image = req.url.endsWith('generations');
+      if (!bearer || JSON.parse(raw).model !== (image ? 'gpt-image-1' : 'tts-1')) return json({}, 400);
+      if (image) return json({ data: [{ b64_json: 'aW1hZ2U=' }] });
+      return res.end('speech');
+    }
     if (req.url === '/byok/chat/completions' && bearer && bearer !== 'Bearer ' + runtimeKey) {
       return json({ choices: [{ message: { content: 'compatible' } }] });
     }
     if (req.url === '/atlas/api/v1/models') return json({ data: [] });
     if (req.url === '/api/v1/media/models?include_audio=true' && bearer === 'Bearer ' + controlKey) {
-      return json({ models: [{ model: 'still', kind: 'image' }] });
+      return json({ models: state.media });
     }
     if (req.url === '/atlas/v1/chat/completions' && bearer === 'Bearer ' + atlasKey) {
       state.atlas++;
@@ -77,6 +89,7 @@ async function fixture(t: TestContext) {
     let raw = '';
     for await (const part of req) raw += part;
     const body = JSON.parse(raw);
+    if (!state.models.some(m => m.id === body.model)) return json({ error: { code: 'model_not_found' } }, 404);
     if (state.status !== 200) return json({ error: state.error }, state.status);
     if (body.stream) {
       if (body.model !== 'one' || !body.tools?.length || body.tool_choice !== 'auto') return json({}, 400);
@@ -624,4 +637,383 @@ test('model picker keeps search visible and restores the selected model in a lon
   await checkSelected();
   await page.click('[data-testid="agent-model-option-opendesign:before-0"]');
   await page.waitForSelector('[data-testid="agent-model"][data-value="opendesign:before-0"]');
+});
+
+const magi = { model: 'magi-2', kind: 'video' };
+const banana = { model: 'nano-banana-3', kind: 'image' };
+const presets = {
+  text: DEFAULT_MODEL_BY_MODALITY.text,
+  image: 'google/nano-banana-3/text-to-image',
+  video: 'sand-ai/magi-2/image-to-video',
+};
+
+for (const catalog of ['text', 'text+video', 'empty', 'full']) {
+  test(`account routing matrix: ${catalog}`, async t => {
+    const { providers, signIn, state, configureAtlas } = await fixture(t);
+    state.media = catalog === 'full' ? [banana, magi] : catalog === 'text+video' ? [magi] : [];
+    state.models = catalog === 'empty' ? [] : [firstModel];
+    await signIn();
+    for (const atlas of ['configured', 'keyless', 'disabled']) {
+      if (atlas === 'disabled') {
+        await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: false });
+      } else {
+        await configureAtlas(atlas === 'configured');
+      }
+      for (const modality of ['text', 'image', 'video'] as const) {
+        const resolve = () => providers.resolveModel(presets[modality], modality, 'atlascloud');
+        const available = modality === 'text' ? state.models.length : state.media.some(m => m.kind === modality);
+        if (atlas === 'configured') {
+          const { provider, model } = await resolve();
+          assert.equal(provider.kind, 'atlascloud');
+          assert.equal(model.id, presets[modality]);
+        } else if (available) {
+          const { provider, model } = await resolve();
+          assert.equal(provider.kind, 'opendesign-account');
+          assert.equal(model.modality, modality);
+        } else {
+          for (const check of [resolve, () => providers.resolveModel('opendesign:stale', modality)]) {
+            await assert.rejects(check, (error: Error) => {
+              assert.ok(error instanceof NoAccountModelError);
+              assert.equal(error.modality, modality);
+              assert.match(error.message, /当前 OpenDesign 账号没有可用的/);
+              assert.match(error.message, new RegExp('no available ' + modality));
+              return true;
+            });
+          }
+        }
+      }
+    }
+    assert.equal(state.chats + state.atlas, 0);
+  });
+}
+
+test('empty account media catalogs preserve configured compatible image and speech defaults', async t => {
+  const { providers, apiUrl, signIn, state, project, store } = await fixture(t);
+  state.media = [];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'openai', enabled: true, baseUrl: apiUrl + '/byok', apiKey: '', defaultImageModel: 'gpt-image-1',
+  });
+  await assert.rejects(providers.resolveModel(undefined, 'image'), NoAccountModelError);
+  await providers.upsertProvider({
+    id: 'byok', enabled: true, baseUrl: apiUrl + '/byok', apiKey: randomUUID(),
+    defaultImageModel: 'gpt-image-1', defaultAudioModel: 'tts-1',
+  });
+  const image = await providers.generateImage({ prompt: 'Scene' });
+  assert.equal(image.providerId, 'byok');
+  assert.equal(image.outputs[0].buffer.toString(), 'image');
+  const speech = await providers.generateAudio({ prompt: 'Line', providerId: 'atlascloud' });
+  assert.equal(speech.providerId, 'byok');
+  assert.equal(speech.outputs[0].buffer.toString(), 'speech');
+  await assert.rejects(providers.resolveModel(undefined, 'video'), NoAccountModelError);
+  await assert.rejects(providers.resolveModel('opendesign:stale', 'image'), NoAccountModelError);
+  const result = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+    projectId: project.id,
+    nodes: [{ type: 'image', model: presets.image }, { type: 'audio' }, { type: 'video' }],
+  }, { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) });
+  assert.ok(Array.isArray(result.blockedNodes));
+  assert.deepEqual(result.blockedNodes.map(n => n.modality), ['video']);
+  await providers.upsertProvider({ id: 'byok', enabled: false });
+  await assert.rejects(providers.resolveModel(undefined, 'image'), NoAccountModelError);
+});
+
+test('stale account text IDs cannot reach Link, defaults recover before submission', async t => {
+  const { providers, signIn, state } = await fixture(t);
+  await signIn();
+  await assert.rejects(providers.generateText({ model: 'opendesign:stale', messages: [] }), ModelUnavailableError);
+  assert.equal(state.chats, 0);
+  await providers.updateUserSettings({ defaultModels: { text: 'opendesign:stale' } });
+  assert.equal((await providers.generateText({ messages: [] })).modelId, 'opendesign:one');
+  assert.equal(state.chats, 1);
+});
+
+test('the lip-sync template preserves and reports its specialized preset with only Magi-2', async t => {
+  const { providers, store, state, signIn, home } = await fixture(t);
+  state.media = [magi];
+  state.models = [];
+  await signIn();
+  const templates = new TemplateStore(path.join(home, 'templates.json'));
+  const { project, canvas, blockedNodes } = await templates.instantiateProject(store, 'tpl-digital-human-lipsync', { providers });
+  assert.equal(project.sourceTemplateId, 'tpl-digital-human-lipsync');
+  assert.equal((await store.getProject(project.id)).sourceTemplateId, project.sourceTemplateId);
+  const lip = canvas.nodes.find(n => n.data.mode === 'lipsync');
+  assert.ok(lip);
+  assert.equal(lip.data.model, 'veed/lipsync');
+  assert.equal(lip.data.status, 'idle');
+  assert.ok(blockedNodes?.some(n => n.nodeId === lip.id && n.modality === 'video'));
+  assert.equal(canvas.edges.filter(e => e.target === lip.id).length, 2);
+  await assert.rejects(providers.resolveModel(lip.data.model, 'video'), /veed\/lipsync/);
+  assert.equal(state.chats + state.atlas, 0);
+});
+
+for (const model of ['veed/lipsync', 'atlascloud/video-upscaler']) {
+  test(`MCP preserves and reports an unmatched specialized preset without a mode: ${model}`, async t => {
+    const { providers, project, store, state, signIn } = await fixture(t);
+    state.media = [magi];
+    await signIn();
+    const deps = { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) };
+    const result = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+      projectId: project.id, nodes: [{ type: 'video', model }],
+    }, deps);
+    assert.ok(Array.isArray(result.addedNodes));
+    const [node] = result.addedNodes;
+    assert.equal(node.data.model, model);
+    assert.ok(Array.isArray(result.blockedNodes));
+    assert.deepEqual(result.blockedNodes.map(n => n.nodeId), [node.id]);
+    assert.match(result.blockedNodes[0].reason, /mode/);
+    assert.equal(state.chats + state.atlas, 0);
+  });
+}
+
+test('native graph tools preserve specialized modes and still bind a matching preset', async t => {
+  const { runtime, project, store, state, signIn } = await fixture(t);
+  state.media = [magi, banana, { model: 'lipsync-v3', kind: 'video' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  const model = 'minimax/h3-developer/image-to-video';
+  const modes = ['lipsync', 'lip-sync', 'lip_sync', 'upscale', 'video-upscale', 'video_upscale', 'extend', 'video-extend', 'video_extend'];
+  const result = await runtime.executeNativeTool(session, 'batch_build_workflow', {
+    nodes: [
+      ...modes.map(mode => ({ type: 'video', model, mode })),
+      { type: 'image', model: 'atlascloud/image-upscaler' },
+      { type: 'video', model: 'alibaba/happywan/video-extend' },
+      { type: 'video', model: 'sync/lipsync-v3' },
+    ],
+  }) as { blockedNodes: { nodeId: string }[] };
+  const { nodes } = await store.getCanvas(project.id);
+  assert.deepEqual(nodes.slice(0, modes.length).map(n => n.data.mode), modes);
+  assert.deepEqual(nodes.map(n => n.data.model), [
+    ...modes.map(() => model), 'atlascloud/image-upscaler', 'alibaba/happywan/video-extend', 'opendesign:lipsync-v3',
+  ]);
+  assert.deepEqual(result.blockedNodes.map(n => n.nodeId), nodes.slice(0, -1).map(n => n.id));
+  const single = await runtime.executeNativeTool(session, 'add_node', {
+    type: 'video', model, mode: 'upscale',
+  }) as { addedNode: { id: string; model: string }; blockedNodes: { nodeId: string }[] };
+  assert.equal(single.addedNode.model, model);
+  assert.equal(single.blockedNodes[0].nodeId, single.addedNode.id);
+});
+
+test('Super Agent omits disabled account models before limiting the tool and prompt catalogs', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  const disabled = Array.from({ length: 36 }, (_, i) => ({
+    model: 'disabled-voice-' + i, kind: 'audio_speech', available: false,
+  }));
+  state.media = [...disabled, { model: 'minimax-tts', kind: 'audio_speech' }];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', enabled: false });
+  const session = await runtime.createSession(project.id);
+  const listed = await runtime.executeNativeTool(session, 'list_models', { modality: 'audio' }) as { id: string }[];
+  const generate = t.mock.method(providers, 'generateText');
+  await runtime.sendMessage(project.id, session.id, { content: 'List available voices' });
+  const prompt = generate.mock.calls[0].arguments[0].messages.find(m => m.role === 'system')?.content ?? '';
+  assert.deepEqual(listed.map(m => m.id), ['opendesign:minimax-tts']);
+  assert.match(prompt, /opendesign:minimax-tts/);
+  assert.doesNotMatch(prompt, /disabled-voice-/);
+});
+
+test('Super Agent leaves an omitted audio model open for a music-only account', async t => {
+  const { runtime, project, state, signIn } = await fixture(t);
+  state.media = [{ model: 'minimax-music', kind: 'audio_music' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  const result = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Score',
+  }) as { model?: string; blockedNodes?: unknown[] };
+  assert.equal(result.model, 'opendesign:minimax-music');
+  assert.equal(result.blockedNodes, undefined);
+});
+
+test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
+  const { runtime, project, store, providers, state, signIn, apiUrl, configureAtlas } = await fixture(t);
+  state.media = [magi, { model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'minimax-tts', kind: 'audio_speech' }];
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-tts' } });
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', enabled: false });
+  const session = await runtime.createSession(project.id);
+  type Report = { blockedNodes?: { nodeId: string; modality: string }[] };
+  const create = (type: string, options: Record<string, string> = {}) =>
+    runtime.executeNativeTool(session, 'create_canvas_node', { type, title: type, prompt: 'Scene', ...options }) as
+      Promise<Report & { nodeId: string; model?: string }>;
+  for (const type of ['text', 'script', 'director']) {
+    assert.equal((await create(type)).model, 'opendesign:one');
+  }
+  assert.equal((await create('video')).model, 'opendesign:magi-2');
+  const audio = await create('audio');
+  assert.equal(audio.model, 'opendesign:minimax-tts');
+  assert.equal(audio.blockedNodes, undefined);
+  const saved = (await store.getCanvas(project.id)).nodes.find(n => n.id === audio.nodeId);
+  assert.equal(saved?.data.providerId, 'opendesign-account');
+  assert.equal((await providers.resolveModel(saved?.data.model, 'audio', saved?.data.providerId)).model.id, audio.model);
+  assert.equal((await create('audio', { model: 'opendesign:elevenlabs-v3' })).model, 'opendesign:elevenlabs-v3');
+  const image = await create('image');
+  assert.equal(image.blockedNodes?.[0].nodeId, image.nodeId);
+  await assert.rejects(providers.resolveModel(image.model, 'image'), NoAccountModelError);
+  const lip = await create('video', { model: 'veed/lipsync' });
+  assert.equal(lip.model, 'veed/lipsync');
+  assert.equal(lip.blockedNodes?.[0].nodeId, lip.nodeId);
+  for (const mode of ['lip_sync', 'image-upscale', 'image_upscale']) {
+    const node = await create(mode === 'lip_sync' ? 'video' : 'image', { mode });
+    assert.equal(node.model, undefined);
+    assert.equal(node.blockedNodes?.[0].nodeId, node.nodeId);
+  }
+  await providers.upsertProvider({
+    id: 'byok', enabled: true, baseUrl: apiUrl + '/byok', apiKey: randomUUID(), defaultImageModel: 'gpt-image-1',
+  });
+  const compatible = await create('image');
+  assert.equal(compatible.blockedNodes, undefined);
+  assert.equal((await providers.resolveModel(compatible.model, 'image')).provider.id, 'byok');
+  const template = await runtime.executeNativeTool(session, 'instantiate_template', {
+    templateId: 'tpl-digital-human-lipsync',
+  }) as Report & { canvasId: string };
+  const { nodes } = await store.getCanvas(project.id, template.canvasId);
+  const sync = nodes.find(n => n.data.mode === 'lipsync');
+  assert.equal(sync?.data.model, 'veed/lipsync');
+  assert.ok(template.blockedNodes?.some(n => n.nodeId === sync?.id));
+  assert.ok(nodes.every(n => n.data.status === 'idle'));
+  await configureAtlas(true);
+  assert.equal((await create('audio')).model, DEFAULT_MODEL_BY_MODALITY.audio);
+  assert.equal(state.chats + state.atlas, 0);
+});
+
+test('MCP graph creation binds account models, reports blocked nodes and never starts generation', async t => {
+  const { providers, project, store, state, signIn } = await fixture(t);
+  state.media = [magi];
+  state.models = [];
+  await signIn();
+  const deps = { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) };
+  const result = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+    projectId: project.id,
+    nodes: [
+      { type: 'text', label: 'Plain' },
+      { type: 'script', label: 'Script', model: presets.text },
+      { type: 'image', label: 'Frame', model: presets.image },
+      { type: 'video', model: 'minimax/h3-developer/image-to-video' },
+      { type: 'video', model: presets.video },
+      { type: 'video', model: 'local/h3' },
+    ],
+  }, deps);
+  assert.ok(Array.isArray(result.blockedNodes));
+  assert.ok(Array.isArray(result.addedNodes));
+  assert.deepEqual(result.blockedNodes.map(n => n.label), ['Script', 'Frame']);
+  assert.deepEqual(result.addedNodes.slice(3).map(n => n.data.model),
+    ['opendesign:magi-2', 'opendesign:magi-2', 'local/h3']);
+  assert.ok(result.addedNodes.every(n => n.data.status === 'idle'));
+  assert.equal(state.chats + state.atlas, 0);
+});
+
+test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and Cyber Changan', async t => {
+  const executablePath = process.env.CHROME_PATH;
+  const screenshots = process.env.OPENTV_SCREENSHOTS;
+  if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(async () => { await browser.close(); });
+  const { state, home, signIn, providers, store, project, canvas } = await fixture(t);
+  state.models = Array.from({ length: 16 }, (_, i) => i ? { id: 'other-' + i } : firstModel);
+  state.media = [magi];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => { await studio.close(); });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1500, height: 960 });
+  page.setDefaultTimeout(12_000);
+  await page.setRequestInterception(true);
+  page.on('request', request => new URL(request.url()).origin === new URL(url).origin ? request.continue() : request.abort());
+  const capture = async (name: string) => {
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: path.join(screenshots, name + '.png') as `${string}.png` });
+    }
+  };
+  const open = async (projectId: string, canvasId: string) => {
+    await page.goto(`${url}/projects/${projectId}/canvas/${canvasId}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.react-flow__node');
+  };
+  await page.goto(url);
+  const instantiate = (id: string) => page.evaluate(async templateId => {
+    const response = await fetch('/api/projects/from-template', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId }),
+    });
+    return response.json();
+  }, id);
+  const run = async () => {
+    const result = page.waitForResponse(res => res.url().endsWith('/run'));
+    await page.click('[data-testid="dock-run-btn"]');
+    return result;
+  };
+  const ab = await instantiate('tpl-ab-compare-h3-happywan');
+  const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
+  assert.notEqual(videos[0].data.model, videos[1].data.model);
+  await open(ab.project.id, ab.canvas.id);
+  const blocked = '[data-testid="blocked-nodes"] button';
+  const banner = '[data-testid="dock-model-unavailable-banner"]';
+  await page.waitForSelector(blocked);
+  await page.click(blocked);
+  await page.waitForSelector(banner);
+  assert.equal((await page.$$(banner + ' button')).length, 2);
+  const response = await run();
+  assert.equal(response.status(), 400);
+  const error = await response.json();
+  assert.equal(error.code, 'no_account_model_for_modality');
+  assert.equal(error.modality, 'image');
+  assert.equal(error.billing, undefined);
+  await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
+  await capture('7080-keyframe');
+  await page.click(banner + ' button:first-child');
+  await page.waitForSelector('.otv-dock-popover');
+  await page.keyboard.press('Escape');
+
+  await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: false });
+  for (const [index, type] of (['script', 'director', 'text'] as const).entries()) {
+    const { node } = await store.addNode(project.id, canvas.id, {
+      type, position: { x: index * 360, y: 100 },
+      data: { label: type, prompt: 'Scene', model: presets.text, providerId: 'atlascloud', autoCreateWorkflow: false },
+    });
+    await open(project.id, canvas.id);
+    const selector = `.react-flow__node[data-id="${node.id}"]`;
+    await page.waitForSelector(selector, { visible: true });
+    await page.click(selector);
+    await page.waitForSelector('[data-testid="dock-run-btn"]');
+    const result = await (await run()).json();
+    assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
+    await capture('7088-' + type);
+  }
+  assert.equal(state.chats, 3);
+  state.models = [];
+  await signIn();
+  const presenter = await instantiate('tpl-digital-human-lipsync');
+  await open(presenter.project.id, presenter.canvas.id);
+  await page.waitForFunction(selector => Array.from(document.querySelectorAll(selector))
+    .some(button => button.textContent?.includes('Lip-Sync')), {}, blocked);
+  await page.evaluate(selector => {
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
+      .find(item => item.textContent?.includes('Lip-Sync'));
+    button?.click();
+  }, blocked);
+  await page.waitForSelector(banner);
+  assert.match(await page.$eval(banner, el => el.textContent ?? ''), /模式匹配|matches this mode/);
+  assert.equal((await page.$$(banner + ' button')).length, 2);
+  await capture('7097-lipsync');
+  const comic = await instantiate('tpl-comic-changan-16x9');
+  assert.equal(comic.blockedNodes.length, 4);
+  for (const node of comic.canvas.nodes) {
+    assert.equal(node.data.status, 'idle');
+    if (node.type === 'video') assert.equal(node.data.model, 'opendesign:magi-2');
+  }
+  await open(comic.project.id, comic.canvas.id);
+  await page.waitForSelector(blocked);
+  assert.equal((await page.$$(blocked)).length, 4);
+  await capture('7097-changan');
+  await page.click(blocked);
+  await page.waitForSelector(banner);
+  assert.equal((await page.$$(banner + ' button')).length, 2);
+  await page.click(banner + ' button:last-child');
+  await page.waitForSelector('[data-testid="settings-nav-models"]');
+  assert.equal(state.chats, 3);
+  assert.equal(state.atlas, 0);
 });

@@ -160,7 +160,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {hostChrome ? (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
             <SelectDropdown
-              size="md"
+              size="xs"
               variant="ghost"
               style={{ maxWidth: 180 }}
               menuStyle={{ maxWidth: 260 }}
@@ -174,7 +174,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             <IconButton
               type="button"
               variant="ghost"
-              size="md"
+              size="xs"
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
               icon={<Plus size={13} aria-hidden="true" />}
@@ -234,7 +234,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           onClick={async () => {
             const created = await createCanvas(project.id);
             if (created) {
@@ -253,7 +253,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="lg"
+                size="sm"
                 title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 icon={<ChevronDown size={14} aria-hidden="true" />}
@@ -293,7 +293,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   <IconButton
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="xs"
                     onClick={async () => {
                       setCanvasMenuOpen(false);
                       const nextCid = await deleteCanvas(project.id, c.id);
@@ -334,7 +334,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           disabled={!canUndo}
           onClick={undo}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
@@ -346,7 +346,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <IconButton
           type="button"
           variant="ghost"
-          size="lg"
+          size="sm"
           disabled={!canRedo}
           onClick={redo}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
@@ -523,7 +523,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         <IconButton
                           type="button"
                           variant="ghost"
-                          size="sm"
+                          size="xs"
                           onClick={() => void cancelJob(j.id)}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
@@ -543,7 +543,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Button
           type="button"
           variant="secondary"
-          size="lg"
+          size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
@@ -576,7 +576,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<Bot size={14} aria-hidden="true" />}
             onClick={() => setAgentDock('sidebar')}
             title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
@@ -584,6 +584,19 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             data-testid="reopen-agent-btn"
           >
             <span className="otv-hide-compact">Agent</span>
+          </Button>
+        )}
+
+        {!hostChrome && !accountStatus?.signedIn && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            icon={<LogIn size={13} aria-hidden="true" />}
+            data-testid="canvas-header-signin-btn"
+            onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
+          >
+            <span className="otv-hide-compact">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
           </Button>
         )}
 
@@ -658,7 +671,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   icon={<BookmarkPlus size={14} aria-hidden="true" />}
                   data-testid="save-template-btn"
                 >
@@ -698,7 +711,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   onClick={() => setSaveTemplateOpen(false)}
                 >
                   {t.app.cancel}
@@ -706,7 +719,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <Button
                   type="button"
                   variant="primary"
-                  size="lg"
+                  size="sm"
                   className="otv-btn-primary"
                   onClick={async () => {
                     if (!templateName.trim()) return;
@@ -728,7 +741,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Button
           type="button"
           variant="secondary"
-          size={hostChrome ? 'md' : 'lg'}
+          size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export')}
           title={t.workspace.exportSettings}
@@ -742,7 +755,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
             icon={<Share2 size={14} aria-hidden="true" />}
             onClick={() => void handlePublishShare()}
             title={t.workspace.publishShare}

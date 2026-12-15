@@ -145,7 +145,8 @@ export function PricingModal() {
                 </ul>
               </div>
 
-              <Button variant="plain"
+              <Button
+                variant="plain"
                 type="button"
                 className="otv-btn otv-plan-cta otv-plan-cta--secondary"
                 onClick={() => openModal('settings', 'models')}
@@ -154,11 +155,11 @@ export function PricingModal() {
               </Button>
             </div>
 
-            <div className="otv-plan-card otv-plan-card--featured">
+            <div className="otv-plan-card otv-plan-card--featured" data-testid="pricing-opendesign-card">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-14)' }}>
                 <div className="otv-plan-head">
                   <div className="otv-plan-title-row">
-                    <span className="otv-plan-name">OpenDesign Cloud</span>
+                    <span className="otv-plan-name">OpenDesign Cloud · Plus+</span>
                     <span className="otv-plan-tag otv-plan-tag--member">
                       <Crown size={11} />
                       <span>
@@ -167,26 +168,26 @@ export function PricingModal() {
                             ? '当前权益'
                             : 'Active'
                           : isZh
-                            ? '推荐会员'
-                            : 'Recommended'}
+                            ? '推荐 · 含多模态'
+                            : 'Multimodal'}
                       </span>
                     </span>
                   </div>
                   <p className="otv-plan-desc">
                     {isZh
-                      ? '一键登录即享官方优选高速模型与团队积分，免去繁琐密钥配置，开箱即用。'
-                      : 'Sign in once for hosted high-speed models and unified team credits—no key setup required.'}
+                      ? '一键登录免配多家密钥，托管生图 / 生视频 / 生音频与高并发批量出片需 Go Plus 及以上（Go 套餐仅含文本/代码模型）。'
+                      : 'Sign in once with zero API keys. Hosted image, video, audio & higher batch concurrency require Go Plus or above (Go covers text/code only).'}
                   </p>
                 </div>
 
                 <ul className="otv-plan-perks">
                   <li>
                     <Check size={14} className="otv-plan-perk-icon" />
-                    <span>{isZh ? '免配置直连 1/10 成本优选模型与高速队列' : 'Zero-config access to 1/10-cost models & priority queues'}</span>
+                    <span>{isZh ? 'Go Plus 起解锁全套托管图/视/音多模态模型' : 'Go Plus+ unlocks hosted image, video & audio models'}</span>
                   </li>
                   <li>
                     <Check size={14} className="otv-plan-perk-icon" />
-                    <span>{isZh ? '云端积分统一结算，支持多设备同步与团队共享' : 'Unified cloud credits with multi-device sync & team sharing'}</span>
+                    <span>{isZh ? '更高并发队列，适合多镜头短漫剧批量连跑' : 'Higher concurrency for multi-shot short drama batches'}</span>
                   </li>
                   <li>
                     <Check size={14} className="otv-plan-perk-icon" />
@@ -203,12 +204,13 @@ export function PricingModal() {
                       hookId="pricing_modal_upgrade"
                       area="pricing_modal"
                       element="open_upgrade"
+                      recommendedPlan="plus"
                       variant="primary"
                       size="lg"
                       testId="pricing-modal-upgrade-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
-                      <span>{isZh ? '升级 / 管理订阅' : 'Upgrade / Manage Plan'}</span>
+                      <span>{isZh ? '升级 Plus / 管理订阅' : 'Upgrade to Plus'}</span>
                     </AttributedOutboundLink>
                     <AttributedOutboundLink
                       targetKind="billing_recharge"
@@ -240,12 +242,13 @@ export function PricingModal() {
                       hookId="pricing_modal_plans"
                       area="pricing_modal"
                       element="open_pricing"
+                      recommendedPlan="plus"
                       variant="secondary"
                       size="lg"
                       testId="pricing-modal-plans-link"
                       icon={<ArrowUpRight size={13} aria-hidden="true" />}
                     >
-                      <span>{isZh ? '查看官方套餐' : 'View OpenDesign Pricing'}</span>
+                      <span>{isZh ? '查看 Plus+ 套餐' : 'View Plus+ Plans'}</span>
                     </AttributedOutboundLink>
                   </>
                 )}

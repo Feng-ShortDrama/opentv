@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
 import {
   Dropdown,
@@ -57,6 +57,25 @@ const ProjectActions = createContext<ReturnType<typeof useProjectActionState> | 
 
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const actions = useProjectActionState();
+  const onMenuAction = useEffectEvent((action: string) => {
+    const store = useAppStore.getState();
+    if (action === 'new-project') {
+      store.closeModal();
+      void actions.handleQuickNew();
+    }
+    if (action === 'link-folder') store.openModal('link-folder');
+    if (action === 'open-settings') store.openSettings();
+  });
+
+  useEffect(() => {
+    const desktop = (window as Window & {
+      __OPENTV_DESKTOP__?: {
+        subscribeMenuActions?: (callback: (action: string) => void) => () => void;
+      };
+    }).__OPENTV_DESKTOP__;
+    return desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
+  }, []);
+
   return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;
 }
 
@@ -78,7 +97,7 @@ export function ProjectSwitcher() {
           <IconButton
             type="button"
             variant="ghost"
-            size="md"
+            size="xs"
             aria-label={t.app.projectSwitcher}
             icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
             data-testid="tab-switcher-btn"
