@@ -123,11 +123,14 @@ let cachedStatus: {
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
+let statusRequest = 0;
+let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
 
 let loadCatalog = createLinkCatalog();
 
 export function clearOpenDesignCaches(): void {
+  appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
@@ -672,7 +675,8 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
     // Reconcile/validate a preferred or previously cached workspace on cold/expired cache.
     // When neither exists, avoid an unnecessary outbound call to the AMR API.
     if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
-      const validatedStatus = await getAccountStatus(false, options);
+      const validatedStatus = await getAccountStatus(true, options);
+      if (!cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
       workspaceId = validatedStatus.activeWorkspace?.workspaceId;
     }
   }
@@ -730,12 +734,22 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     const bin = await resolveVelaBinary();
     if (!bin) return null;
     const { amrHome, profile } = await resolveActiveCredentials();
+    if (nonEmptyString(profile?.controlKey) !== cachedStatus?.token) return null;
     if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const matchesCli = async () => {
+      if (profile?.controlKey) return true;
+      const identity = await runVelaWhoami(bin, amrHome);
+      return identity.ok && identity.userId === account.userId && identity.email === account.email;
+    };
+    if (!(await matchesCli())) return null;
     const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
       env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
       timeout: 5_000,
       windowsHide: true,
     });
+    const current = await resolveActiveCredentials();
+    if (profile?.controlKey !== current.profile?.controlKey || amrHome !== current.amrHome) return null;
+    if (!(await matchesCli())) return null;
     const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
     if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
     const amount = Number(value);
@@ -747,9 +761,11 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
 
 export async function getAccountBalanceUsd(
   options?: GetAccountStatusOptions,
+  expectedScope?: string,
 ): Promise<number | null> {
   const account = await getAccountStatus(false, options);
   if (!account.signedIn) return null;
+  if (expectedScope !== undefined && account.accountScope !== expectedScope) return null;
   if (
     account.billing &&
     typeof account.billing.balanceUsd === 'number' &&
@@ -769,7 +785,7 @@ export async function getAccountBalanceUsd(
   const request = pendingBalance;
   const amount = await request.result;
   if (pendingBalance === request) pendingBalance = null;
-  return cachedStatus?.status === account ? amount : null;
+  return account.accountScope && cachedStatus?.status.accountScope === account.accountScope ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -792,7 +808,7 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions): Pr
   workspaceId?: string;
 } | null> {
   const status = await getAccountStatus(false, options);
-  if (!status.signedIn || !cachedStatus?.token) return null;
+  if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
@@ -810,14 +826,19 @@ export async function getAccountStatus(
   if (
     !forceRefresh &&
     cachedStatus &&
+    (!cachedStatus.status.signedIn || cachedStatus.token) &&
     cachedStatus.selectionKey === selectionKey &&
     Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
     !pendingLogin
   ) {
-    return cachedStatus.status;
+    const cached = cachedStatus;
+    const { profile } = await resolveActiveCredentials();
+    if (cached === cachedStatus && cached.token === nonEmptyString(profile?.controlKey) && !profile?.pendingLogin) {
+      return cached.status;
+    }
   }
 
-  const prevStatus = cachedStatus;
+  const request = ++statusRequest;
   const bin = await resolveVelaBinary();
   const checkedAt = new Date().toISOString();
 
@@ -848,8 +869,13 @@ export async function getAccountStatus(
     connectorVersion = version;
     const controlKey = nonEmptyString(profile?.controlKey);
     const whoami = await runVelaWhoami(bin, amrHome);
+    const profileEmail = nonEmptyString(profile?.user?.email);
+    if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
+        (whoami.email && profileEmail && whoami.email.toLowerCase() !== profileEmail.toLowerCase())) {
+      throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    }
     signedIn = Boolean(whoami.ok || (controlKey && !profile?.pendingLogin));
-    email = whoami.email || nonEmptyString(profile?.user?.email);
+    email = whoami.email || profileEmail;
     userId = whoami.userId || nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
@@ -892,12 +918,29 @@ export async function getAccountStatus(
     checkedAt,
   };
 
+  const current = await resolveActiveCredentials();
   const nextTokenHash = hashToken(token);
+  const prevStatus = cachedStatus;
+  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
+    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+  }
+  if (request < appliedStatusRequest) {
+    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
+      return prevStatus.status;
+    }
+    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+  }
+  appliedStatusRequest = request;
   const identityOrScopeChanged =
     Boolean(prevStatus) &&
     (prevStatus?.status.userId !== status.userId ||
+      prevStatus?.status.email !== status.email ||
+      prevStatus?.status.signedIn !== status.signedIn ||
       prevStatus?.tokenHash !== nextTokenHash ||
       prevStatus?.status.workspaceId !== status.workspaceId);
+  if (signedIn) {
+    status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
+  }
   if (identityOrScopeChanged) {
     cacheEpoch += 1;
     cachedModels = null;

@@ -647,7 +647,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.equal(state.chats, 2);
   assert.ok(await page.$(`${card} a[href="https://go.open-design.ai/"]`));
   await page.click('.otv-session-trigger-btn');
-  await page.click('.otv-session-drawer .otv-scope-tab:nth-child(2)');
+  await page.click('[data-testid="session-scope-all"]');
   holdTasks = true;
   const pendingTasks = page.waitForRequest(request => request.url().endsWith('/api/agent/tasks'));
   eventBus.emit({ type: 'connected' });
