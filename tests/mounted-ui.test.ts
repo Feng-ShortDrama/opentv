@@ -68,9 +68,10 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
     return [
       style('.otv-app').height, style('[data-od-header-slot] button').display, style('#probe').display,
       style('#probe').backgroundColor !== 'rgba(0, 0, 0, 0)', style('#probe').color,
+      style('#probe').getPropertyValue('--opentv-tw-border-style').trim(),
       document.querySelector('.otv-spin')!.getAnimations().length,
     ];
-  }), ['680px', 'grid', 'inline-flex', true, 'rgb(255, 0, 0)', 1]);
+  }), ['680px', 'grid', 'inline-flex', true, 'rgb(255, 0, 0)', 'solid', 1]);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   await page.waitForFunction(() => !document.querySelector('.otv-spin')!.getAnimations().length);
   await page.click('[data-testid="select"]');
