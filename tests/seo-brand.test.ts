@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { glob, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -24,6 +24,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+test('MCP copy in both locales avoids fixed tool totals and numeric fallbacks', async () => {
+  const fixedTotal = /\d+\+?[\s-]*(?:个\s*)?(?:(?:atomic|headless|built-in|原子|内置|opentv_\*)\s*)?(?:MCP\s*)?(?:tools?\b|工具)/i;
+  const fixedFallback = /(?:toolCount|tools\??\.length)\s*(?:\?\?|\|\|)\s*\d+/i;
+  for await (const file of glob([
+    'web/src/**/*.{ts,tsx}', 'web/index.html', 'scripts/build-brand-assets.mjs',
+    'integrations/dsh/plugin/package.json', 'server/mcp/tools.ts',
+  ], { cwd: REPO_ROOT })) {
+    const source = await readFile(path.join(REPO_ROOT, file), 'utf8');
+    if (!/MCP/i.test(source)) continue;
+    assert.doesNotMatch(source, fixedTotal, file);
+    assert.doesNotMatch(source, fixedFallback, file);
+  }
+});
 
 test('OpenTV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
   const indexPath = path.join(WEB_DIST_DIR, 'index.html');

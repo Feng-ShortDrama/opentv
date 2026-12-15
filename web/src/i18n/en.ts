@@ -112,7 +112,7 @@ export const en = {
   },
   plugins: {
     title: 'Plugins & Built-In Director Skills',
-    subtitle: 'Manage local workspace sync, external document plugins, and built-in drama playbooks. Visit the dedicated MCP page for 28 headless tools and Agent setup.',
+    subtitle: 'Manage local workspace sync, external document plugins, and built-in drama playbooks. Visit the dedicated MCP page for headless tools and Agent setup.',
     mcpEndpoint: 'HTTP Streamable MCP Endpoint',
     stdioCommand: 'Stdio MCP Command',
     builtInSkills: 'Built-in Director & Drama Skills',

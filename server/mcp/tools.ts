@@ -108,7 +108,7 @@ function openExternalBrowserDetached(url: string): boolean {
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
-  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows (28 tools, 4 resources). Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
+  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;

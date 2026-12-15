@@ -112,7 +112,7 @@ export const zh = {
   },
   plugins: {
     title: '插件扩展与内置导演技能',
-    subtitle: '管理本地目录同步、文档导入插件与短漫剧内置创作技能；外部编码 Agent 与 28 工具无头操控请前往独立 MCP 页面。',
+    subtitle: '管理本地目录同步、文档导入插件与短漫剧内置创作技能；请前往独立 MCP 页面查看工具并接入外部编码 Agent。',
     mcpEndpoint: 'HTTP Streamable MCP 地址',
     stdioCommand: 'Stdio MCP 启动命令',
     builtInSkills: '内置短剧 / 漫剧导演技能',

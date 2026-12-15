@@ -69,7 +69,10 @@ export function PricingModal() {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 本地项目目录 + 无限画布 + FFmpeg</div>
-                <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 18 个 MCP 工具 + Codex / Antigravity / Claude</div>
+                <div style={{ display: 'flex', gap: 'var(--od-space-6)' }}>
+                  <Check size={14} />
+                  {locale === 'zh-CN' ? '内置 MCP 工具' : 'Built-in MCP tools'} + Codex / Antigravity / Claude
+                </div>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> AtlasCloud 600+ 实时多模态模型</div>
               </div>
               <Button
