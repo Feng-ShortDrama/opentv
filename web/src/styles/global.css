@@ -1057,18 +1057,19 @@ select option {
   aspect-ratio: 16 / 10;
   height: auto;
   border-radius: var(--otv-radius-md);
-  background: var(--otv-surface-2);
+  background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
   overflow: hidden;
-  transition: border-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .otv-project-card:hover .otv-project-thumb {
   border-color: var(--otv-border);
+  background: var(--od-card);
 }
 
 .otv-project-thumb-overlay {
