@@ -54,6 +54,7 @@ import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import { loadGraphModels } from '../projects/account-models.ts';
@@ -2042,7 +2043,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         emitEvent({ type: 'assets:updated', projectId, payload: { asset: saved } });
         return {
-          result: { asset: saved, durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
+          result: { asset: storedAsset(saved, projectId), durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
           fileOps: [{ action: 'create', path: saved.relativePath }],
         };
       }
@@ -2227,7 +2228,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return {
           result: {
             ok: true,
-            asset: result.asset,
+            asset: storedAsset(result.asset, projectId),
             ...(result.node ? { node: summarizeNode(result.node) } : {}),
           },
           ...(result.node ? { nodeId: result.node.id } : {}),
