@@ -115,21 +115,6 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 </tr>
 </table>
 
-### 社区爆款灵感与可复刻骨架
-
-以下精选来自 B 站、抖音、小红书、YouTube 与 X 的高口碑 AI 短剧、漫剧与带货案例，均附原作者署名与原帖直达链接，供创作者拉片学习与灵感参考：
-
-| 赛道分类 | 代表作品 | 原作者 / 频道 | 可复刻骨架亮点 | 原片链接 |
-| --- | --- | --- | --- | --- |
-| **规则悬疑短剧** | 《圆月守则》（3 章） | **博仙汤剧馆** | 小区大逃杀 + 规则怪谈高留存结构 | [Bilibili →](https://www.bilibili.com/video/BV1H4kHzpEX3/) |
-| **国风奇幻动画** | 《负春行》（6 分钟） | **小团长安铺子** | 东方志怪美学与电影级分镜节奏 | [Bilibili →](https://www.bilibili.com/video/BV1m5CXzREZJ/) |
-| **脑洞反转短片** | 《猫眼》 | **Ziv生成中** | “预知未来”强钩子 + 极简反转叙事 | [Bilibili →](https://www.bilibili.com/video/BV18pxw6xE64/) |
-| **治愈科幻短片** | 《这儿还有人》 | **Beichen_** | “外星人进村办手续”反差感治愈科幻 | [抖音 →](https://v.douyin.com/pWD83bRcOo8/) |
-| **日更动物 IP** | 《橘猫豆豆的一家》 / 《瓦上春风》 | **大壮二壮动漫馆** · **泥头葵的小世界** | 固定萌宠角色一致锁 + 治愈日更短剧 | [Bilibili →](https://www.bilibili.com/video/BV1PgVR6wE9S/) · [小红书 →](https://www.xiaohongshu.com/explore/6b019327000000001601a010) |
-| **红果连载漫剧** | 《悍妻进门，扶起一屋软骨头》 / 《七零：咱父女俩都是混子》 | **红果短剧圈** · **籽籽漫剧场** | 古装/年代重生逆袭爽剧连载节奏 | [YouTube 1 →](https://www.youtube.com/watch?v=sCGqQQA-B88) · [YouTube 2 →](https://www.youtube.com/watch?v=pAP9wrhug0E) |
-| **AI 商业带货** | AI 外星人科普带货（单条 4 万单） | **理想de梁 (@XLiang5699)** | 猎奇抓停 + 扫描科普 + 商品自然植入 | [X 原帖 →](https://x.com/XLiang5699/status/2132288961095864698) |
-| **短剧 × 游戏买量** | 《无尽冬日：我靠囤货躺赢》 | **盛世短剧** | 极寒末日建城买量套路（Game×TV 联动） | [YouTube →](https://www.youtube.com/watch?v=XdI-OqUMIFg) |
-
 ### Studio 核心界面
 
 <table width="100%">
@@ -403,14 +388,6 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 | **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | 同源模型网关、Electron Sidecar、BYOA 与 MCP 底座 |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | 无限画布引擎、22 Agent 协议接入与本地视频合成 |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | 社区参考 | 短剧/漫剧管线、无限画布与故事板工作流启发（详见 [`docs/REFERENCES.md`](docs/REFERENCES.md)） |
-
-### 社区创作者致谢与版权声明
-
-特别感谢以下在 B 站、抖音、小红书、YouTube 与 X 公开分享精彩 AI 短剧、漫剧与创意短片的创作者与频道，他们的作品为 OpenTV 社区模板与工作流提供了宝贵灵感：
-
-- **博仙汤剧馆**（[《圆月守则》](https://www.bilibili.com/video/BV1H4kHzpEX3/)）· **小团长安铺子**（[《负春行》](https://www.bilibili.com/video/BV1m5CXzREZJ/)）· **Ziv生成中**（[《猫眼》](https://www.bilibili.com/video/BV18pxw6xE64/)）· **Beichen_**（[《这儿还有人》](https://v.douyin.com/pWD83bRcOo8/)）· **大壮二壮动漫馆**（[《橘猫豆豆的一家》](https://www.bilibili.com/video/BV1PgVR6wE9S/)）· **泥头葵的小世界**（[《瓦上春风》](https://www.xiaohongshu.com/explore/6b019327000000001601a010)）· **理想de梁 (@XLiang5699)**（[AI 外星人带货案例](https://x.com/XLiang5699/status/2132288961095864698)）· **红果短剧圈** · **籽籽漫剧场** · **盛世短剧**。
-
-> **版权声明**：上述社区作品仅作灵感展示与原页面外链跳转，不拷贝第三方视频或素材，全部版权归原作者所有。如原作者希望调整署名、更新链接或移除展示，欢迎[提交 Issue](https://github.com/nexu-io/opentv/issues)，我们将第一时间处理。
 
 ## 贡献者
 

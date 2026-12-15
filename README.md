@@ -115,21 +115,6 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 </tr>
 </table>
 
-### Community Inspiration & Remixable Archetypes
-
-Curated hit AI short dramas, animated comics, and viral ad archetypes shared by creators across Bilibili, Douyin, Xiaohongshu, YouTube, and X — credited to their original authors with direct links:
-
-| Category | Featured Work | Original Creator / Channel | Remixable Archetype | Watch Original |
-| --- | --- | --- | --- | --- |
-| **Rules-Horror Drama** | *Full Moon Rules* (《圆月守则》) | **博仙汤剧馆** | High-retention mystery survival hook structure | [Bilibili →](https://www.bilibili.com/video/BV1H4kHzpEX3/) |
-| **Eastern Fantasy Film** | *Fu Chun Xing* (《负春行》, 6 min) | **小团长安铺子** | Cinematic mythic art direction & storyboard pacing | [Bilibili →](https://www.bilibili.com/video/BV1m5CXzREZJ/) |
-| **Sci-Fi Twist Short** | *Cat's Eye* (《猫眼》) | **Ziv生成中** | "Foresight" 3-second hook + tight plot twist | [Bilibili →](https://www.bilibili.com/video/BV18pxw6xE64/) |
-| **Wholesome Sci-Fi** | *Someone's Still Here* (《这儿还有人》) | **Beichen_** | Comedic contrast: alien visiting a village for paperwork | [Douyin →](https://v.douyin.com/pWD83bRcOo8/) |
-| **Daily Pet IP** | *Orange Cat Doudou* / *Spring Breeze* | **大壮二壮动漫馆** · **泥头葵的小世界** | Character-locked cozy daily animated shorts | [Bilibili →](https://www.bilibili.com/video/BV1PgVR6wE9S/) · [RedNote →](https://www.xiaohongshu.com/explore/6b019327000000001601a010) |
-| **Serialized Comic Drama** | *Fierce Wife* / *Reborn in the 70s* | **红果短剧圈** · **籽籽漫剧场** | Multi-season Hongguo-style comeback drama pacing | [YouTube 1 →](https://www.youtube.com/watch?v=sCGqQQA-B88) · [YouTube 2 →](https://www.youtube.com/watch?v=pAP9wrhug0E) |
-| **AI Commerce Ad** | Viral AI Alien Explainer Ad (40K orders) | **理想de梁 (@XLiang5699)** | Curiosity hook + sci-fi scan explainer + product CTA | [X Post →](https://x.com/XLiang5699/status/2132288961095864698) |
-| **Drama × Game UA** | *Whiteout Survival Hoarding Drama* | **盛世短剧** | Frost-apocalypse base-building UA drama (Game×TV) | [YouTube →](https://www.youtube.com/watch?v=XdI-OqUMIFg) |
-
 ### Studio Core Workspace
 
 <table width="100%">
@@ -403,14 +388,6 @@ Contributions welcome across drama/ad templates ([`server/projects/templates.ts`
 | **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | Shared model gateway, Electron sidecar, BYOA & MCP foundation |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | Infinite canvas graph, 22-agent MCP protocol & local mastering |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | Community Ref | Inspiration across drama/comic pipelines, canvas & storyboard UX ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
-
-### Community Creator Credits & Copyright Notice
-
-Special thanks to the creators and channels who publicly shared their inspiring AI short dramas, motion comics, and creative shorts across Bilibili, Douyin, Xiaohongshu, YouTube, and X:
-
-- **博仙汤剧馆** ([*Full Moon Rules*](https://www.bilibili.com/video/BV1H4kHzpEX3/)) · **小团长安铺子** ([*Fu Chun Xing*](https://www.bilibili.com/video/BV1m5CXzREZJ/)) · **Ziv生成中** ([*Cat's Eye*](https://www.bilibili.com/video/BV18pxw6xE64/)) · **Beichen_** ([*Someone's Still Here*](https://v.douyin.com/pWD83bRcOo8/)) · **大壮二壮动漫馆** ([*Orange Cat Doudou*](https://www.bilibili.com/video/BV1PgVR6wE9S/)) · **泥头葵的小世界** ([*Spring Breeze*](https://www.xiaohongshu.com/explore/6b019327000000001601a010)) · **理想de梁 (@XLiang5699)** ([AI Alien Commerce Ad](https://x.com/XLiang5699/status/2132288961095864698)) · **红果短剧圈** · **籽籽漫剧场** · **盛世短剧**.
-
-> **Copyright Notice**: The community works above are featured solely as inspiration with external links to their original posts; OpenTV does not host or copy third-party media, and all copyrights remain with the original creators. If any creator would like to update attribution, edit links, or request removal, please [open an Issue](https://github.com/nexu-io/opentv/issues) and we will address it promptly.
 
 ## Contributors
 
