@@ -1593,9 +1593,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           durationSec: requestedDurationSec,
           resolution: requestedResolution,
         };
-        if (binding.model !== undefined) nodeData.model = binding.model;
-        if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
-        if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        if (binding.clearModel) {
+          nodeData.model = undefined;
+          nodeData.providerId = undefined;
+        } else {
+          if (binding.model !== undefined) nodeData.model = binding.model;
+          if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+          if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        }
         const modeLower = (typeof nodeData.mode === 'string' ? nodeData.mode : '').trim().toLowerCase();
         const hasNonDefaultSubMode =
           nodeData.audioTrackKind === 'bgm' ||
@@ -1660,7 +1665,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         }
         const hasExplicitModel = args.model !== undefined;
         const hasExplicitProviderId = args.providerId !== undefined;
-        if (hasExplicitModel || hasExplicitProviderId) {
+        const hasExplicitMode = args.mode !== undefined;
+        const hasExplicitAudioTrackKind = args.audioTrackKind !== undefined;
+        if (hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind) {
           const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
           const target = currentCanvas.nodes.find((n) => n.id === nodeId);
           if (target) {
@@ -1692,13 +1699,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   ? args.durationSec
                   : target.data.durationSec,
             });
-            if (binding.model !== undefined) patch.model = binding.model;
-            if (binding.providerId !== undefined) {
-              patch.providerId = binding.providerId;
-            } else if (hasExplicitModel && !hasExplicitProviderId) {
+            if (binding.clearModel) {
+              patch.model = undefined;
               patch.providerId = undefined;
+            } else {
+              if (binding.model !== undefined) patch.model = binding.model;
+              if (binding.providerId !== undefined) {
+                patch.providerId = binding.providerId;
+              } else if (hasExplicitModel && !hasExplicitProviderId) {
+                patch.providerId = undefined;
+              }
+              if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
             }
-            if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
           }
         }
         const { node } = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, { data: patch });
@@ -1933,9 +1945,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
           ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
         };
-        if (binding.model !== undefined) nodeData.model = binding.model;
-        if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
-        if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        if (binding.clearModel) {
+          nodeData.model = undefined;
+          nodeData.providerId = undefined;
+        } else {
+          if (binding.model !== undefined) nodeData.model = binding.model;
+          if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+          if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        }
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
@@ -1966,7 +1983,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
         const hasExplicitModel = args.model !== undefined;
         const hasExplicitProviderId = args.providerId !== undefined;
-        if (hasExplicitModel || hasExplicitProviderId) {
+        const hasExplicitMode = args.mode !== undefined;
+        const hasExplicitAudioTrackKind = args.audioTrackKind !== undefined;
+        if (hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind) {
           const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
           const target = currentCanvas.nodes.find((n) => n.id === nodeId);
           if (target) {
@@ -1998,13 +2017,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   ? args.durationSec
                   : target.data.durationSec,
             });
-            if (binding.model !== undefined) patchData.model = binding.model;
-            if (binding.providerId !== undefined) {
-              patchData.providerId = binding.providerId;
-            } else if (hasExplicitModel && !hasExplicitProviderId) {
+            if (binding.clearModel) {
+              patchData.model = undefined;
               patchData.providerId = undefined;
+            } else {
+              if (binding.model !== undefined) patchData.model = binding.model;
+              if (binding.providerId !== undefined) {
+                patchData.providerId = binding.providerId;
+              } else if (hasExplicitModel && !hasExplicitProviderId) {
+                patchData.providerId = undefined;
+              }
+              if (binding.reconciledParams) Object.assign(patchData, binding.reconciledParams);
             }
-            if (binding.reconciledParams) Object.assign(patchData, binding.reconciledParams);
           }
         }
         const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
@@ -2171,9 +2195,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 ...(item.durationSec ? { durationSec: item.durationSec } : {}),
                 ...(item.voiceId ? { voiceId: item.voiceId } : {}),
               };
-              if (binding?.model !== undefined) nodeData.model = binding.model;
-              if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
-              if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              if (binding?.clearModel) {
+                nodeData.model = undefined;
+                nodeData.providerId = undefined;
+              } else {
+                if (binding?.model !== undefined) nodeData.model = binding.model;
+                if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
+                if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              }
               const node: CanvasNode = {
                 id: nodeId,
                 type: nodeType,

@@ -1282,9 +1282,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         resolution: dataPatch.resolution,
         durationSec: dataPatch.durationSec,
       });
-      if (binding.model !== undefined) dataPatch.model = binding.model;
-      if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
-      if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
+      if (binding.clearModel) {
+        dataPatch.model = undefined;
+        dataPatch.providerId = undefined;
+      } else {
+        if (binding.model !== undefined) dataPatch.model = binding.model;
+        if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
+        if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
+      }
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1350,7 +1355,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           : undefined;
       const hasExplicitModel = args.model !== undefined || rawDataObj?.model !== undefined;
       const hasExplicitProviderId = args.providerId !== undefined || rawDataObj?.providerId !== undefined;
-      const hasModelUpdate = hasExplicitModel || hasExplicitProviderId;
+      const hasExplicitMode = args.mode !== undefined || rawDataObj?.mode !== undefined;
+      const hasExplicitAudioTrackKind =
+        args.audioTrackKind !== undefined || rawDataObj?.audioTrackKind !== undefined;
+      const hasModelUpdate =
+        hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind;
       let resolvedBinding:
         | Awaited<ReturnType<ProviderService['resolveNodeModelBinding']>>
         | undefined;
@@ -1474,13 +1483,18 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...takePatch,
           };
           if (resolvedBinding) {
-            if (resolvedBinding.model !== undefined) dataPatch.model = resolvedBinding.model;
-            if (resolvedBinding.providerId !== undefined) {
-              dataPatch.providerId = resolvedBinding.providerId;
-            } else if (hasExplicitModel && !hasExplicitProviderId) {
+            if (resolvedBinding.clearModel) {
+              dataPatch.model = undefined;
               dataPatch.providerId = undefined;
+            } else {
+              if (resolvedBinding.model !== undefined) dataPatch.model = resolvedBinding.model;
+              if (resolvedBinding.providerId !== undefined) {
+                dataPatch.providerId = resolvedBinding.providerId;
+              } else if (hasExplicitModel && !hasExplicitProviderId) {
+                dataPatch.providerId = undefined;
+              }
+              if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
             }
-            if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
           }
           const nextNode: CanvasNode = {
             ...existing,
@@ -1849,9 +1863,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
             };
             if (binding) {
-              if (binding.model !== undefined) nodeData.model = binding.model;
-              if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
-              if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              if (binding.clearModel) {
+                nodeData.model = undefined;
+                nodeData.providerId = undefined;
+              } else {
+                if (binding.model !== undefined) nodeData.model = binding.model;
+                if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+                if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              }
             }
             const node: CanvasNode = {
               id: nodeId,

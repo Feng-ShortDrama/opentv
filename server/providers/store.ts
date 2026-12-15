@@ -16,6 +16,7 @@ import {
   inferModeFromModelId,
   isModelAvailable,
   matchOpenDesignModel,
+  openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
@@ -192,6 +193,7 @@ export interface NodeModelBindingInput {
 export interface NodeModelBindingResult {
   model?: string;
   providerId?: string;
+  clearModel?: boolean;
   reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>>;
 }
 
@@ -1079,10 +1081,34 @@ export class ProviderService {
     // Old canvases can pin both an AtlasCloud preset and its unconfigured provider.
     // Resolve account text lazily so BYOK turns never wait on Link or media discovery.
     const text = fallbackModality === 'text';
+    const originalExplicitProviderId = explicitProviderId;
     const pinned = pickProvider(explicitProviderId);
     const storedPinned = explicitProviderId
       ? providers.find((p) => p.id === explicitProviderId)
       : undefined;
+    const requestedOpenDesign =
+      Boolean(explicitProviderId) &&
+      (explicitProviderId === 'opendesign-account' ||
+        pinned?.kind === 'opendesign-account' ||
+        storedPinned?.kind === 'opendesign-account');
+    if (requestedOpenDesign) {
+      const odProvider = pinned?.kind === 'opendesign-account'
+        ? pinned
+        : enabled.find((p) => p.kind === 'opendesign-account' && p.id === explicitProviderId);
+      if (!odProvider) {
+        throw new MissingProviderCredentialsError(
+          'OpenDesign is disabled. 请先在「设置 → 模型供应商」启用 OpenDesign。',
+        );
+      }
+      if (!rawId || !resolvedId.startsWith('opendesign:')) {
+        const odStatus = await getOpenDesignAccountStatus(false);
+        if (!odStatus.signedIn) {
+          throw new MissingProviderCredentialsError(
+            'OpenDesign account is not signed in. 请先登录 OpenDesign 后再使用账户模型。',
+          );
+        }
+      }
+    }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
@@ -1339,7 +1365,10 @@ export class ProviderService {
               `Current OpenDesign account catalog has no available model for mode "${modeLabel}". 当前已登录 OpenDesign 账号目录暂不支持「${modeLabel}」模式（当前可用${MODALITY_ZH[fallbackModality]}模型：${suggestions}）。请切换模式/模型，或前往「设置 → 模型供应商」配置 AtlasCloud / BYOK API Key。`,
             );
           }
-          const matched = matchOpenDesignModel(rawId, resolvedId, fallbackModality, odModels);
+          const matched = matchOpenDesignModel(rawId, resolvedId, fallbackModality, odModels, {
+            mode: context?.mode,
+            audioTrackKind: context?.audioTrackKind,
+          });
           if (matched) {
             return { model: matched, provider: opendesign };
           }
@@ -1423,7 +1452,7 @@ export class ProviderService {
       };
     }
 
-    if (atlas) {
+    if (atlas && (!originalExplicitProviderId || originalExplicitProviderId === atlas.id)) {
       const modalityZh = MODALITY_ZH[fallbackModality];
       throw new MissingProviderCredentialsError(
         `AtlasCloud API key is missing. 缺少${modalityZh}模型供应商密钥（如 AtlasCloud / Fal / WaveSpeed）或请先登录 OpenDesign。`,
@@ -1489,16 +1518,53 @@ export class ProviderService {
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
 
-    // Explicit provider-prefixed models always own their canonical provider (never inherit stale providerId).
+    // Explicit provider-prefixed models always own their canonical provider (never inherit stale providerId),
+    // but an OpenDesign-prefixed model that cannot serve the requested mode/track must rebind or clear.
     if (rawModel.startsWith('opendesign:')) {
       let reconciledParams: NodeModelBindingResult['reconciledParams'];
-      if (input.nodeType === 'image' || input.nodeType === 'video') {
+      if (modality !== 'text') {
         const odCatalog = (
           await listOpenDesignModelsWithWarnings(false, modality).catch(() => ({ models: [] }))
         ).models;
         const matched = odCatalog.find((m) => m.id === rawModel);
         if (matched) {
-          reconciledParams = reconcileForPicked(matched, input.mode?.trim() || undefined);
+          const resolvedAlias = resolveModelAlias(rawModel);
+          const effectiveMode =
+            input.mode?.trim() || inferModeFromModelId(modality, resolvedAlias || rawModel);
+          if (
+            !openDesignModelSupportsRequest(matched, modality, {
+              mode: effectiveMode,
+              audioTrackKind: input.audioTrackKind,
+            })
+          ) {
+            const odModels = odCatalog.filter(isModelAvailable);
+            const userDefaults = (await this.getUserSettings()).defaultModels;
+            const picked = pickPreferredOpenDesignModel(modality, odModels, {
+              preferredModelId: userDefaults?.[modality],
+              mode: effectiveMode,
+              audioTrackKind: input.audioTrackKind,
+              hasFirstFrame: input.hasFirstFrame,
+              hasLastFrame: input.hasLastFrame,
+              hasReferenceImages: input.hasReferenceImages,
+              hasVideoInput: input.hasVideoInput,
+            });
+            if (
+              picked &&
+              openDesignModelSupportsRequest(picked, modality, {
+                mode: effectiveMode,
+                audioTrackKind: input.audioTrackKind,
+              })
+            ) {
+              reconciledParams = reconcileForPicked(picked, effectiveMode);
+              return {
+                model: picked.id,
+                providerId: 'opendesign-account',
+                ...(reconciledParams ? { reconciledParams } : {}),
+              };
+            }
+            return { clearModel: true };
+          }
+          reconciledParams = reconcileForPicked(matched, effectiveMode);
         }
       }
       return {
@@ -1598,22 +1664,16 @@ export class ProviderService {
     const resolvedAlias = rawModel ? resolveModelAlias(rawModel) : '';
     const effectiveMode = input.mode?.trim() || inferModeFromModelId(modality, resolvedAlias || rawModel);
     const userDefaults = (await this.getUserSettings()).defaultModels;
+    const wasOpenDesignBound = rawModel.startsWith('opendesign:') || rawProviderId === 'opendesign-account';
 
     const matchedFamily = rawModel
-      ? matchOpenDesignModel(rawModel, resolvedAlias, modality, odModels)
+      ? matchOpenDesignModel(rawModel, resolvedAlias, modality, odModels, {
+          mode: effectiveMode,
+          audioTrackKind: input.audioTrackKind,
+        })
       : undefined;
 
-    // Never silently substitute an unrelated general model when the node requests a specialized
-    // mode/preset (lipsync, upscale, video-extend) without a matching OpenDesign model.
-    if (!matchedFamily && requiresSpecializedModel({ model: rawModel || undefined, mode: input.mode })) {
-      return {
-        ...(rawModel ? { model: rawModel } : {}),
-        ...(rawProviderId ? { providerId: rawProviderId } : {}),
-      };
-    }
-
-    const picked =
-      matchedFamily ??
+    const pickFallback = () =>
       pickPreferredOpenDesignModel(modality, odModels, {
         preferredModelId: userDefaults?.[modality],
         mode: effectiveMode,
@@ -1624,7 +1684,19 @@ export class ProviderService {
         hasVideoInput: input.hasVideoInput,
       });
 
+    // Never silently substitute an unrelated general model when the node requests a specialized
+    // mode/preset (lipsync, upscale, video-extend) without a matching OpenDesign model.
+    if (!matchedFamily && requiresSpecializedModel({ model: rawModel || undefined, mode: input.mode }) && !wasOpenDesignBound) {
+      return {
+        ...(rawModel ? { model: rawModel } : {}),
+        ...(rawProviderId ? { providerId: rawProviderId } : {}),
+      };
+    }
+
+    const picked = matchedFamily ?? pickFallback();
+
     if (!picked) {
+      if (wasOpenDesignBound && rawModel) return { clearModel: true };
       return {
         ...(rawModel ? { model: rawModel } : {}),
         ...(rawProviderId ? { providerId: rawProviderId } : {}),

@@ -309,6 +309,182 @@ function stripVersionSuffixTokens(slug: string): string {
     .replace(/^doubao-/, '');
 }
 
+export interface OpenDesignCapabilityRequest {
+  mode?: string;
+  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+}
+
+type CanonicalOpenDesignMode =
+  | 'text-to-image'
+  | 'image-to-image'
+  | 'upscale'
+  | 'text-to-video'
+  | 'image-to-video'
+  | 'first-last-frame'
+  | 'reference-to-video'
+  | 'video-extend'
+  | 'video-to-video'
+  | 'lipsync'
+  | 'text-to-speech'
+  | 'text-to-sfx'
+  | 'text-to-music';
+
+function canonicalizeImageMode(mode?: string): CanonicalOpenDesignMode | undefined {
+  const lower = (mode ?? '').trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'upscale' || lower === 'image-upscale' || lower === 'image_upscale') return 'upscale';
+  if (
+    lower === 'image-to-image' ||
+    lower === 'image_to_image' ||
+    lower === 'edit' ||
+    lower === 'multi_ref_i2i' ||
+    lower === 'i2i' ||
+    lower === 'inpaint'
+  ) {
+    return 'image-to-image';
+  }
+  if (lower === 'text-to-image' || lower === 'text_to_image' || lower === 't2i') return 'text-to-image';
+  return undefined;
+}
+
+function canonicalizeVideoMode(mode?: string): CanonicalOpenDesignMode | undefined {
+  const lower = (mode ?? '').trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'lipsync' || lower === 'lip-sync' || lower === 'lip_sync') return 'lipsync';
+  if (lower === 'upscale' || lower === 'video-upscale' || lower === 'video_upscale') return 'upscale';
+  if (lower === 'extend' || lower === 'video-extend' || lower === 'video_extend') return 'video-extend';
+  if (lower === 'video-to-video' || lower === 'video_to_video' || lower === 'v2v') return 'video-to-video';
+  if (
+    lower === 'first-last-frame' ||
+    lower === 'first_last_frame' ||
+    lower === 'first-last-frame-to-video' ||
+    lower === 'first_last_frame_to_video' ||
+    lower === 'flf'
+  ) {
+    return 'first-last-frame';
+  }
+  if (
+    lower === 'reference-to-video' ||
+    lower === 'reference_to_video' ||
+    lower === 'ref2v'
+  ) {
+    return 'reference-to-video';
+  }
+  if (lower === 'image-to-video' || lower === 'image_to_video' || lower === 'i2v') return 'image-to-video';
+  if (lower === 'text-to-video' || lower === 'text_to_video' || lower === 't2v') return 'text-to-video';
+  return undefined;
+}
+
+function canonicalizeAudioRequest(
+  mode?: string,
+  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx',
+): CanonicalOpenDesignMode | undefined {
+  const lower = (mode ?? '').trim().toLowerCase();
+  if (
+    lower.includes('music') ||
+    lower.includes('bgm') ||
+    audioTrackKind === 'bgm'
+  ) {
+    return 'text-to-music';
+  }
+  if (
+    lower.includes('sfx') ||
+    lower.includes('sound') ||
+    audioTrackKind === 'sfx'
+  ) {
+    return 'text-to-sfx';
+  }
+  if (
+    lower.includes('speech') ||
+    lower.includes('tts') ||
+    lower.includes('voiceover') ||
+    audioTrackKind === 'voiceover'
+  ) {
+    return 'text-to-speech';
+  }
+  return undefined;
+}
+
+function canonicalizeRequestedMode(
+  modality: ModelModality,
+  request?: OpenDesignCapabilityRequest,
+): CanonicalOpenDesignMode | undefined {
+  if (!request) return undefined;
+  if (modality === 'image') return canonicalizeImageMode(request.mode);
+  if (modality === 'video') return canonicalizeVideoMode(request.mode);
+  if (modality === 'audio') return canonicalizeAudioRequest(request.mode, request.audioTrackKind);
+  return undefined;
+}
+
+function openDesignSupportedModes(model: ModelDescriptor, modality: ModelModality): Set<CanonicalOpenDesignMode> {
+  const supported = new Set<CanonicalOpenDesignMode>();
+  const add = (mode: CanonicalOpenDesignMode | undefined) => {
+    if (mode) supported.add(mode);
+  };
+  for (const raw of model.supportedModes ?? []) {
+    if (modality === 'image') add(canonicalizeImageMode(raw));
+    else if (modality === 'video') add(canonicalizeVideoMode(raw));
+    else if (modality === 'audio') add(canonicalizeAudioRequest(raw));
+  }
+  const categories = new Set(model.categories.map((c) => c.toUpperCase()));
+  if (modality === 'image') {
+    if (categories.has('IMAGE-UPSCALE') || categories.has('UPSCALE')) supported.add('upscale');
+    if (categories.has('IMAGE-TO-IMAGE') || categories.has('IMAGE-EDIT') || categories.has('EDIT')) {
+      supported.add('image-to-image');
+    }
+    if (model.supportsReferenceImages || (model.capabilities?.maxInputImages ?? 0) > 0) {
+      supported.add('image-to-image');
+    }
+    if (categories.has('TEXT-TO-IMAGE')) supported.add('text-to-image');
+  } else if (modality === 'video') {
+    if (categories.has('LIP-SYNC') || categories.has('LIPSYNC')) supported.add('lipsync');
+    if (categories.has('VIDEO-UPSCALE') || categories.has('UPSCALE')) supported.add('upscale');
+    if (categories.has('VIDEO-EXTEND')) supported.add('video-extend');
+    if (categories.has('VIDEO-TO-VIDEO')) supported.add('video-to-video');
+    if (categories.has('FIRST-LAST-FRAME')) supported.add('first-last-frame');
+    if (categories.has('REFERENCE-TO-VIDEO')) supported.add('reference-to-video');
+    if (categories.has('TEXT-TO-VIDEO')) supported.add('text-to-video');
+    if (categories.has('IMAGE-TO-VIDEO')) supported.add('image-to-video');
+    if (model.supportsFirstLastFrame) supported.add('first-last-frame');
+    if (model.supportsReferenceImages) {
+      supported.add('image-to-video');
+      supported.add('reference-to-video');
+    }
+    if ((model.capabilities?.maxInputImages ?? 0) > 0) supported.add('image-to-video');
+    if ((model.capabilities?.maxInputImages ?? 0) >= 2) supported.add('first-last-frame');
+  } else if (modality === 'audio') {
+    if (categories.has('TEXT-TO-SPEECH') || categories.has('VOICEOVER')) supported.add('text-to-speech');
+    if (categories.has('TEXT-TO-MUSIC') || categories.has('BGM')) supported.add('text-to-music');
+    if (categories.has('TEXT-TO-SFX') || categories.has('FOLEY')) supported.add('text-to-sfx');
+  }
+  const inferred = inferModeFromModelId(modality, model.id);
+  if (inferred) {
+    if (modality === 'image') add(canonicalizeImageMode(inferred));
+    else if (modality === 'video') add(canonicalizeVideoMode(inferred));
+    else if (modality === 'audio') add(canonicalizeAudioRequest(inferred));
+  }
+  return supported;
+}
+
+/**
+ * Verifies that an OpenDesign model actually supports a requested generation mode /
+ * audio track kind (checking supportedModes, categories, capability flags, and model-id hints).
+ * Returns true when no mode/audioTrackKind constraint is supplied.
+ */
+export function openDesignModelSupportsRequest(
+  model: ModelDescriptor,
+  modality: ModelModality,
+  request?: OpenDesignCapabilityRequest,
+): boolean {
+  const requested = canonicalizeRequestedMode(modality, request);
+  if (!requested) return true;
+  const supported = openDesignSupportedModes(model, modality);
+  if (requested === 'video-extend' || requested === 'video-to-video') {
+    return supported.has('video-extend') || supported.has('video-to-video');
+  }
+  return supported.has(requested);
+}
+
 /**
  * Matches a requested (typically curated/AtlasCloud) model ID or alias to its equivalent
  * model in the currently signed-in OpenDesign catalog.
@@ -321,9 +497,13 @@ export function matchOpenDesignModel(
   resolvedId: string,
   modality: ModelModality,
   odModels: ModelDescriptor[],
+  request?: OpenDesignCapabilityRequest,
 ): ModelDescriptor | undefined {
   const candidates = odModels.filter((m) => m.modality === modality && isModelAvailable(m));
   if (candidates.length === 0) return undefined;
+
+  const accept = (model: ModelDescriptor | undefined): ModelDescriptor | undefined =>
+    model && openDesignModelSupportsRequest(model, modality, request) ? model : undefined;
 
   const queries = Array.from(new Set([rawId, resolvedId].map((s) => s.trim()).filter(Boolean)));
   if (queries.length === 0) return undefined;
@@ -334,14 +514,20 @@ export function matchOpenDesignModel(
     const direct = candidates.find(
       (m) => m.id.toLowerCase() === qLower || m.id.toLowerCase() === `opendesign:${qLower}`,
     );
-    if (direct) return direct;
+    if (direct) {
+      const accepted = accept(direct);
+      if (accepted) return accepted;
+    }
   }
 
   // 2. Normalized core slug match (e.g. `google/nano-banana-3/text-to-image` -> `nano-banana-3`).
   const coreSlugs = Array.from(new Set(queries.map(extractCoreModelSlug).filter(Boolean)));
   for (const slug of coreSlugs) {
     const exactSlug = candidates.find((m) => normalizeModelSlug(m.id) === slug);
-    if (exactSlug) return exactSlug;
+    if (exactSlug) {
+      const accepted = accept(exactSlug);
+      if (accepted) return accepted;
+    }
   }
 
   // 3. Stripped-suffix family match (e.g. `seedance-2.5` -> `doubao-seedance-2-5-260628`,
@@ -367,7 +553,10 @@ export function matchOpenDesignModel(
           s.length * 0.01;
         return score(aSlug) - score(bSlug);
       });
-      return familyMatches[0];
+      for (const candidate of familyMatches) {
+        const accepted = accept(candidate);
+        if (accepted) return accepted;
+      }
     }
   }
 
@@ -381,10 +570,10 @@ export function matchOpenDesignModel(
       joined.includes('sound-generation') ||
       joined.includes('foley')
     ) {
-      return candidates.find((m) => m.categories.includes('TEXT-TO-SFX') || m.id.includes('sound'));
+      return accept(candidates.find((m) => m.categories.includes('TEXT-TO-SFX') || m.id.includes('sound')));
     }
     if (joined.includes('music') || joined.includes('bgm')) {
-      return candidates.find((m) => m.categories.includes('TEXT-TO-MUSIC') || m.id.includes('music'));
+      return accept(candidates.find((m) => m.categories.includes('TEXT-TO-MUSIC') || m.id.includes('music')));
     }
     if (
       joined.includes('gemini-2.5-flash-tts') ||
@@ -396,18 +585,18 @@ export function matchOpenDesignModel(
       (joined.includes('byteplus') && !joined.includes('isolation'))
     ) {
       if (joined.includes('elevenlabs')) {
-        return (
+        return accept(
           candidates.find((m) => m.id.includes('elevenlabs') && m.categories.includes('TEXT-TO-SPEECH')) ??
-          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'))
+          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH')),
         );
       }
       if (joined.includes('byteplus')) {
-        return (
+        return accept(
           candidates.find((m) => m.id.includes('byteplus') && m.categories.includes('TEXT-TO-SPEECH')) ??
-          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'))
+          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH')),
         );
       }
-      return candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+      return accept(candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH')));
     }
   }
 
@@ -500,7 +689,8 @@ export function pickPreferredOpenDesignModel(
       const editCapable = available.filter(
         (m) => m.supportsReferenceImages || m.supportedModes?.includes('image-to-image'),
       );
-      if (editCapable.length > 0) pool = editCapable;
+      if (editCapable.length === 0) return undefined;
+      pool = editCapable;
     }
     return (
       (opts.preferredModelId ? pool.find((m) => m.id === opts.preferredModelId) : undefined) ??
@@ -564,7 +754,8 @@ export function pickPreferredOpenDesignModel(
           m.supportedModes?.includes('first-last-frame-to-video') ||
           m.supportedModes?.includes('first-last-frame'),
       );
-      if (capable.length > 0) pool = capable;
+      if (capable.length === 0) return undefined;
+      pool = capable;
     } else if (wantsV2V) {
       const capable = available.filter(
         (m) => m.supportedModes?.includes('video-to-video') || m.supportedModes?.includes('video-extend'),
@@ -578,7 +769,8 @@ export function pickPreferredOpenDesignModel(
       const capable = available.filter(
         (m) => m.supportedModes?.includes('reference-to-video') || m.supportsReferenceImages,
       );
-      if (capable.length > 0) pool = capable;
+      if (capable.length === 0) return undefined;
+      pool = capable;
     } else if (wantsI2V) {
       const capable = available.filter(
         (m) => m.supportedModes?.includes('image-to-video') || m.supportsReferenceImages,
