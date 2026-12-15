@@ -1,5 +1,6 @@
 import { createElement, type ReactNode, useMemo, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
+import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves, hasUnsavedChanges } from './canvasSaves';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
@@ -420,7 +421,7 @@ export function confirmCanvasLeave() {
         const unsubscribe = useAppStore.subscribe(next => {
           if (next.canvases[key] !== discarded) {
             unsubscribe();
-          } else if (next.activeProjectId !== activeProjectId || next.activeCanvasId !== activeCanvasId) {
+          } else if (next.route !== 'workspace' || next.activeProjectId !== activeProjectId || next.activeCanvasId !== activeCanvasId) {
             unsubscribe();
             const remaining = { ...next.canvases };
             delete remaining[key];
@@ -439,11 +440,30 @@ export function confirmCanvasLeave() {
   }).finally(() => { leaving = undefined; });
 }
 
+// Events can arrive on either side of the PUT response. Coalesce them per
+// canvas and re-read after acknowledgement unless the PUT itself was the event.
+const deferredRefresh = new Map<string, () => void>();
+function deferRefresh(projectId: string, canvasId: string, revision?: string) {
+  const key = canvasKey(projectId, canvasId);
+  deferredRefresh.set(key, () => {
+    const current = useAppStore.getState().canvases[key];
+    if (current && (!revision || current.revision !== revision)) refreshRemoteCanvas(projectId, canvasId);
+  });
+}
+
+canvasSaves.subscribe(() => {
+  for (const [key, refresh] of deferredRefresh) {
+    if (hasUnsavedChanges(key)) continue;
+    deferredRefresh.delete(key);
+    refresh();
+  }
+});
+
 // A delayed event, job response or background GET must not roll the editor
 // back to a snapshot that predates a pending or just-acknowledged edit.
 function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDocument) {
   const key = canvasKey(projectId, canvasId);
-  if (hasUnsavedChanges(key)) return;
+  if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
   const current = useAppStore.getState().canvases[key];
   if (current && canvas.updatedAt < current.updatedAt) return;
   useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
@@ -451,7 +471,7 @@ function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDo
 
 function refreshRemoteCanvas(projectId: string, canvasId: string, discard = false) {
   const key = canvasKey(projectId, canvasId);
-  if (hasUnsavedChanges(key)) return;
+  if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId);
   const original = useAppStore.getState().canvases[key];
   void api.getCanvas(projectId, canvasId).then(canvas => {
     if (useAppStore.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
@@ -2192,12 +2212,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     const doc = canvases[key];
     if (!doc) return;
     canvasSaves.enqueue(key, async () => {
-      const saved = await api.saveCanvas(activeProjectId, doc);
-      // SSE may arrive before the response. Apply the canonical document only
-      // if no local edit or job update has replaced this snapshot.
-      if (get().canvases[key] === doc) {
-        set(state => ({ canvases: { ...state.canvases, [key]: saved } }));
+      // An earlier PUT may have advanced the revision since enqueue. Read
+      // the latest snapshot only when this write reaches the head of the queue.
+      let sent = get().canvases[key];
+      let saved: CanvasDocument;
+      try {
+        saved = await api.saveCanvas(activeProjectId, sent);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
+        const latest = await api.getCanvas(activeProjectId, activeCanvasId, AbortSignal.timeout(6000));
+        const current = get().canvases[key];
+        const merged = reconcileCanvas(current, latest);
+        set(state => ({ canvases: { ...state.canvases, [key]: merged } }));
+        // A newer queued write owns the merged snapshot. Otherwise retry once
+        // immediately, leaving further conflicts to the bounded backoff.
+        if (current !== sent) throw error;
+        sent = merged;
+        saved = await api.saveCanvas(activeProjectId, sent);
       }
+      set(state => {
+        const current = state.canvases[key];
+        const next = current === sent ? saved : reconcileCanvas(current, saved, sent);
+        return { canvases: { ...state.canvases, [key]: next } };
+      });
     });
     if (immediate) await canvasSaves.flush(key);
   },
@@ -2374,6 +2411,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stitchCanvas: async (opts) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     try {
       const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts);
       if (res.canvas) {
@@ -3424,7 +3462,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (updatedNode) {
         const key = canvasKey(event.projectId, event.canvasId);
         const existing = state.canvases[key];
-        if (existing && !hasUnsavedChanges(key)) {
+        if (hasUnsavedChanges(key)) return deferRefresh(event.projectId, event.canvasId);
+        if (existing) {
           set((s) => ({
             canvases: {
               ...s.canvases,
@@ -3559,6 +3598,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+
+useAppStore.subscribe((state, previous) => {
+  if (state.canvases === previous.canvases) return;
+  const current = state.getActiveCanvas();
+  if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
+});
 
 export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
 export function useAgentTextModels(agentId: string, selected?: string): {

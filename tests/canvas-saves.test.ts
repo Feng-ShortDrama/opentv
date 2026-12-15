@@ -82,9 +82,9 @@ test('cancel keeps edits protected on navigation and unload until explicit disca
   assert.equal(unload(), false);
 });
 
-test('take selection and entity extraction wait for the latest save and stop on failure', async t => {
+test('take selection, entity extraction and stitching wait for the latest save and stop on failure', async t => {
   // Load the real store with the same aliases as the renderer. No HTTP listener,
-  // account, provider or workflow is needed for the two mutation boundaries.
+  // account, provider or workflow is needed for these mutation boundaries.
   const { createServer } = await import('vite');
   const server = await createServer({
     configFile: 'web/vite.config.ts',
@@ -114,10 +114,16 @@ test('take selection and entity extraction wait for the latest save and stop on 
     calls.push('entities');
     return { canvas: { ...doc, updatedAt: '3' }, entities: [] };
   };
+  api.stitchCanvas = async () => {
+    calls.push('stitch');
+    return { canvas: { ...doc, updatedAt: '4' } };
+  };
+  useAppStore.setState({ refreshProjectAssets: async () => {} });
   const state = useAppStore.getState();
   for (const [name, version, act] of [
     ['take', '2', () => state.selectNodeTake('node', 1)],
     ['entities', '3', () => state.extractEntities({ text: 'test', createCharacterNodes: true })],
+    ['stitch', '4', () => state.stitchCanvas({})],
   ] as const) {
     calls.length = 0;
     canvasSaves.enqueue('p:a', async () => { throw new Error('503'); });
@@ -136,4 +142,20 @@ test('take selection and entity extraction wait for the latest save and stop on 
     assert.deepEqual(calls, ['first', 'latest', name]);
     assert.equal(useAppStore.getState().getActiveCanvas().updatedAt, version);
   }
+
+  // A job can write after our final PUT commits but before its response arrives.
+  const ready = Promise.withResolvers<void>();
+  api.getCanvas = async () => {
+    ready.resolve();
+    return { ...doc, updatedAt: '5', nodes: [{ id: 'new' }] };
+  };
+  const response = Promise.withResolvers<void>();
+  canvasSaves.enqueue('p:a', () => response.promise);
+  const saving = canvasSaves.flush('p:a');
+  state.handleAppEvent({ type: 'node:updated', projectId: 'p', canvasId: 'a', nodeId: 'new', payload: { node: { id: 'new' } } });
+  assert.equal(useAppStore.getState().getActiveCanvas().updatedAt, '4');
+  response.resolve();
+  await saving;
+  await ready.promise;
+  assert.equal(useAppStore.getState().getActiveCanvas().nodes[0].id, 'new');
 });

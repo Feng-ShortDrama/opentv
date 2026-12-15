@@ -374,10 +374,14 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const menu = (detail: string) => page.evaluate(action => {
         window.dispatchEvent(new CustomEvent('test-menu', { detail: action }));
       }, detail);
+      let failRead = false;
       let failCreate = false;
       let offline = true;
       await page.setRequestInterception(true);
       page.on('request', request => {
+        if (failRead && request.method() === 'GET' && request.url().endsWith(endpoint)) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
         if (failCreate && request.method() === 'POST' && request.url().endsWith('/api/projects')) {
           return void request.respond({ status: 503, body: '{}' });
         }
@@ -477,6 +481,22 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector(input);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
       assert.deepEqual(prompts.slice(7), ['confirm', 'confirm']);
+
+      // Settings keeps the same active ids. A failed discard GET must not
+      // resurrect the rejected edit on back navigation.
+      await page.click(input);
+      await page.keyboard.type('discard settings');
+      await page.waitForSelector(retry);
+      failRead = true;
+      const rejected = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'GET' && r.status() === 503);
+      await menu('open-settings');
+      await rejected;
+      await page.waitForFunction(() => location.pathname.startsWith('/settings'));
+      await page.waitForSelector(input, { hidden: true });
+      failRead = false;
+      await page.goBack();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
     } finally {
       await browser.close();
       await handle.close();
@@ -547,7 +567,26 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         assert.ok(timestamps[i + 2] - timestamps[i + 1] >= delay - 100);
       }
       assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'latest');
-      assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, 'latest');
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'latest');
+
+      // The server advances independently of SSE before the next PUT. The
+      // existing revision check must preserve both local text and job output.
+      const base = persisted.nodes[0];
+      await handle.store.updateCanvas(project.id, canvas.id, { nodes: [
+        { ...base, data: { ...base.data, outputText: 'job output' } },
+        { ...base, id: 'agent-added', position: { x: 720, y: 175 } },
+      ] });
+      const conflict = page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 409);
+      const recovered = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PUT' && r.ok());
+      await edit('local text');
+      await conflict;
+      await recovered;
+      await page.waitForFunction(() => document.querySelectorAll('.otv-node-clean-textarea').length === 2);
+      const merged = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(merged.nodes[0].data.prompt, 'local text');
+      assert.equal(merged.nodes[0].data.outputText, 'job output');
+      assert.equal(merged.nodes[1].id, 'agent-added');
       const closed = new Promise<void>(resolve => page.once('close', () => resolve()));
       await page.close({ runBeforeUnload: true });
       await closed;
