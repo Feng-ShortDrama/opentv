@@ -413,6 +413,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
@@ -688,6 +689,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
   localAgents: [],
@@ -2502,7 +2504,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models, modelWarnings: warnings });
+        set({ models, modelsLoaded: true, modelWarnings: warnings });
       }
       return true;
     } catch {

@@ -1,3 +1,5 @@
+import { loadGraphModels, type BlockedNode } from './account-models.ts';
+import type { ProviderService } from '../providers/store.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -639,11 +641,12 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string; locale?: string } = {},
+    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
     template: WorkflowTemplate;
+    blockedNodes?: BlockedNode[];
   }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
@@ -659,6 +662,8 @@ export class TemplateStore {
     }
 
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
+    const routing = template.builtin && opts.providers ? await loadGraphModels(opts.providers) : undefined;
+    if (routing) for (const node of nodes) routing.bind(node.type, node.data);
     const kind: ProjectMetadata['kind'] =
       template.kind ??
       (template.category === 'comic-drama'
@@ -677,15 +682,15 @@ export class TemplateStore {
       initialNodes: nodes,
       initialEdges: edges,
     });
-    return { project, canvas, template };
+    return { project, canvas, template, ...routing?.report(nodes) };
   }
 
   async instantiateCanvas(
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string } = {},
-  ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate }> {
+    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
+  ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate; blockedNodes?: BlockedNode[] }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
@@ -698,12 +703,14 @@ export class TemplateStore {
       return { canvas, template };
     }
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
+    const routing = template.builtin && opts.providers ? await loadGraphModels(opts.providers) : undefined;
+    if (routing) for (const node of nodes) routing.bind(node.type, node.data);
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,
       nodes,
       edges,
       activate: true,
     });
-    return { canvas, template };
+    return { canvas, template, ...routing?.report(nodes) };
   }
 }

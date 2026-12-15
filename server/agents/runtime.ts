@@ -28,6 +28,7 @@ import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import {
@@ -1102,22 +1103,25 @@ export class AgentRuntime {
       }
 
       case 'add_node': {
+        const routing = await loadGraphModels(this.providers);
+        const data = {
+          ...(typeof rawArgs.label === 'string' ? { label: rawArgs.label } : {}),
+          ...(typeof rawArgs.prompt === 'string' ? { prompt: rawArgs.prompt } : {}),
+          ...(typeof rawArgs.dialogueText === 'string' ? { dialogueText: rawArgs.dialogueText } : {}),
+          ...(typeof rawArgs.model === 'string' ? { model: rawArgs.model } : {}),
+          ...(typeof rawArgs.aspectRatio === 'string' ? { aspectRatio: rawArgs.aspectRatio as AspectRatio } : {}),
+          ...(typeof rawArgs.resolution === 'string' ? { resolution: rawArgs.resolution as any } : {}),
+          ...(typeof rawArgs.durationSec === 'number' ? { durationSec: rawArgs.durationSec } : {}),
+          ...(typeof rawArgs.voiceId === 'string' ? { voiceId: rawArgs.voiceId } : {}),
+        };
+        routing?.bind(rawArgs.type as NodeType, data);
         const res = await this.projectStore.addNode(projectId, canvasId, {
           type: rawArgs.type as NodeType,
           position: rawArgs.position as { x: number; y: number } | undefined,
-          data: {
-            ...(typeof rawArgs.label === 'string' ? { label: rawArgs.label } : {}),
-            ...(typeof rawArgs.prompt === 'string' ? { prompt: rawArgs.prompt } : {}),
-            ...(typeof rawArgs.dialogueText === 'string' ? { dialogueText: rawArgs.dialogueText } : {}),
-            ...(typeof rawArgs.model === 'string' ? { model: rawArgs.model } : {}),
-            ...(typeof rawArgs.aspectRatio === 'string' ? { aspectRatio: rawArgs.aspectRatio as AspectRatio } : {}),
-            ...(typeof rawArgs.resolution === 'string' ? { resolution: rawArgs.resolution as any } : {}),
-            ...(typeof rawArgs.durationSec === 'number' ? { durationSec: rawArgs.durationSec } : {}),
-            ...(typeof rawArgs.voiceId === 'string' ? { voiceId: rawArgs.voiceId } : {}),
-          },
+          data,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { addedNode: summarizeNode(res.node), canvasId: res.canvas.id };
+        return { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id };
       }
 
       case 'update_node': {
@@ -1189,6 +1193,7 @@ export class AgentRuntime {
       }
 
       case 'batch_build_workflow': {
+        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(rawArgs.nodes) ? (rawArgs.nodes as Record<string, any>[]) : [];
         const edgesInput = Array.isArray(rawArgs.edges) ? (rawArgs.edges as Record<string, any>[]) : [];
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
@@ -1237,6 +1242,7 @@ export class AgentRuntime {
                   ...(item.voiceId ? { voiceId: item.voiceId } : {}),
                 },
               };
+              routing?.bind(nodeType, node.data);
               baseNodes.push(node);
               createdIds.push(nodeId);
             }
@@ -1281,6 +1287,7 @@ export class AgentRuntime {
         );
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
+          ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
           createdNodeIds: meta.createdIds,
           refIdMap: Object.fromEntries(meta.refMap.entries()),
           createdEdges: meta.createdEdges,
@@ -1439,7 +1446,7 @@ export class AgentRuntime {
           this.projectStore,
           projectId,
           templateId,
-          { name: typeof rawArgs.name === 'string' ? rawArgs.name : undefined },
+          { providers: this.providers, name: typeof rawArgs.name === 'string' ? rawArgs.name : undefined },
         );
         emitEvent({
           type: 'canvas:updated',
@@ -1448,6 +1455,7 @@ export class AgentRuntime {
           payload: { canvas: res.canvas },
         });
         return {
+          ...(res.blockedNodes ? { blockedNodes: res.blockedNodes } : {}),
           canvasId: res.canvas.id,
           name: res.canvas.name,
           nodeCount: res.canvas.nodes.length,
