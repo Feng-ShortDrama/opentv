@@ -121,7 +121,11 @@ async function storeFixture(t: TestContext) {
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
-  t.after(() => vite.close());
+  let session: { dispose(): Promise<void> } | undefined;
+  t.after(async () => {
+    await session?.dispose();
+    await vite.close();
+  });
   const storage = new Map<string, string>();
   const timers: Array<() => Promise<void>> = [];
   const stubs = {
@@ -142,6 +146,8 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { localPreferences } = await vite.ssrLoadModule('/src/store/preferences.ts');
+  session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');

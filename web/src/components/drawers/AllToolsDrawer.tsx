@@ -80,10 +80,8 @@ export const AllToolsDrawer: React.FC = () => {
       position: { x: 140, y: 380 },
       data: {
         label: isZh ? '角色对白配音' : 'Dialogue TTS',
-        model: 'google/gemini-2.5-flash-tts',
         mode: 'text-to-speech',
         audioTrackKind: 'voiceover',
-        voiceId: 'Zephyr',
         prompt: isZh ? '三年前的雨夜，真相就在这张记忆芯片里。' : 'The truth was hidden inside this chip.',
       },
     });
@@ -174,10 +172,8 @@ export const AllToolsDrawer: React.FC = () => {
       position: { x: 760, y: 360 },
       data: {
         label: isZh ? '旁白配音 1' : 'Narration TTS 1',
-        model: 'google/gemini-2.5-flash-tts',
         mode: 'text-to-speech',
         audioTrackKind: 'voiceover',
-        voiceId: 'Zephyr',
         prompt: isComic
           ? '朱雀大街的霓虹从未熄灭，而这一次，机械剑客回来了。'
           : '三年前那场雨夜，消失的不是一个人，而是整座城市的记忆。',

@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -67,7 +68,7 @@ import { DirectorNode } from './nodes/DirectorNode';
 import { EditorNode } from './nodes/EditorNode';
 import { ImageNode } from './nodes/ImageNode';
 import { ScriptNode } from './nodes/ScriptNode';
-import { Stage3DNode } from './nodes/Stage3DNode';
+import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import './workspace-panels.css';
@@ -509,6 +510,7 @@ const CanvasInner: React.FC = () => {
     [connectNodes],
   );
 
+  const schedule = useScopedTimeout();
   const handleConnectStart = useCallback(
     (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
       setQuickConnect(null);
@@ -696,8 +698,8 @@ const CanvasInner: React.FC = () => {
     if (canvasNodes.length === 0) return;
     const laidOut = computeCompactAutoLayout(canvasNodes, canvasEdges, measuredRef.current);
     setNodes(laidOut, true, true);
-    window.setTimeout(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
-  }, [canvasNodes, canvasEdges, setNodes, reactFlow]);
+    schedule(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
+  }, [canvasNodes, canvasEdges, setNodes, reactFlow, schedule]);
 
   useEffect(() => {
     const onFocusNode = (ev: Event) => {
@@ -817,16 +819,17 @@ const CanvasInner: React.FC = () => {
       setSpacePanning(false);
     };
 
-    window.addEventListener('opentv:focus-node', onFocusNode);
-    window.addEventListener('opentv:add-node-center', onAddCenter);
-    window.addEventListener('opentv:auto-layout', onAutoLayoutEv);
+    const { uiEvents } = useAppStore.getState();
+    uiEvents.addEventListener('opentv:focus-node', onFocusNode);
+    uiEvents.addEventListener('opentv:add-node-center', onAddCenter);
+    uiEvents.addEventListener('opentv:auto-layout', onAutoLayoutEv);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('opentv:focus-node', onFocusNode);
-      window.removeEventListener('opentv:add-node-center', onAddCenter);
-      window.removeEventListener('opentv:auto-layout', onAutoLayoutEv);
+      uiEvents.removeEventListener('opentv:focus-node', onFocusNode);
+      uiEvents.removeEventListener('opentv:add-node-center', onAddCenter);
+      uiEvents.removeEventListener('opentv:auto-layout', onAutoLayoutEv);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);

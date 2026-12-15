@@ -1,6 +1,8 @@
-import { getHost, menu, projectShortcuts } from '../../host';
-import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
-import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
+import { use, type ReactElement } from 'react';
+import { FolderOpen, GitBranch, Plus } from 'lucide-react';
+import { PortalContainer } from '../../productRoot';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   Dropdown,
   DropdownContent,
@@ -10,125 +12,30 @@ import {
   DropdownSeparator,
   DropdownTrigger,
 } from 'open-design-ui/dropdown';
-import { IconButton } from 'open-design-ui/icon-button';
-import { useNavigate } from 'react-router';
-import { buildWorkspacePath } from '../../router/paths';
-import { projectShortcut } from '../../utils/projectShortcuts';
-import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
-import { useI18n } from '../../store/useI18n';
 
-function useProjectActionState() {
-  const navigate = useNavigate();
-  const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
-  const createProject = useAppStore((s) => s.createProject);
-  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const pushToast = useAppStore((s) => s.pushToast);
-  const [creating, setCreating] = useState(false);
-  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
-  const busy = creating || openingCaseId !== null || !projectsLoaded;
-
-  const navigateToProject = (projectId: string, canvasId?: string | null) => {
-    const proj = projects.find((p) => p.id === projectId);
-    const targetCanvas = canvasId ?? proj?.activeCanvasId ?? proj?.canvases?.[0]?.id;
-    void navigate(buildWorkspacePath(projectId, 'canvas', targetCanvas));
-  };
-
-  const handleQuickNew = async () => {
-    if (busy || !await confirmCanvasLeave()) return;
-    setCreating(true);
-    try {
-      const num = projects.length + 1;
-      const created = await createProject({
-        name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
-        kind: 'short-drama',
-        aspectRatio: '9:16',
-      });
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : (locale === 'zh-CN' ? '新建项目失败' : 'Failed to create project'), 'error');
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  return { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew, navigateToProject };
+export interface SwitcherProps {
+  trigger: ReactElement;
+  creating: boolean;
+  handleQuickNew: () => Promise<void>;
+  navigateToProject: (id: string) => void;
+  defaultOpen?: boolean;
 }
 
-const ProjectActions = createContext<ReturnType<typeof useProjectActionState> | null>(null);
-
-export function ProjectActionsProvider({ children }: { children: ReactNode }) {
-  const actions = useProjectActionState();
-  const onMenuAction = useEffectEvent((action: string) => {
-    const store = useAppStore.getState();
-    if (action === 'new-project') {
-      store.closeModal();
-      void actions.handleQuickNew();
-    }
-    if (action === 'link-folder') store.openModal('link-folder');
-    if (action === 'open-settings') store.openSettings();
-  });
-
-  useEffect(() => {
-    const host = getHost();
-    const unsubscribe = host.available(menu)
-      ? host.subscribe(menu, 'action', (action) => {
-          if (typeof action === 'string') onMenuAction(action);
-        })
-      : undefined;
-    if (!host.available(projectShortcuts)) return unsubscribe;
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.ctrlKey) return;
-      const action = projectShortcut(event, event.target as HTMLElement | null, useAppStore.getState(), document);
-      if (!action) return;
-      event.preventDefault();
-      onMenuAction(action);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      unsubscribe?.();
-    };
-  }, []);
-
-  return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;
-}
-
-export function useProjectActions() {
-  const actions = useContext(ProjectActions);
-  if (!actions) throw new Error('Missing ProjectActionsProvider');
-  return actions;
-}
-
-export function ProjectSwitcher() {
+export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToProject, defaultOpen }: SwitcherProps) {
   const t = useI18n();
-  const openModal = useAppStore((s) => s.openModal);
-  const { projects, busy, handleQuickNew, navigateToProject } = useProjectActions();
-
+  const projects = useAppStore(s => s.projects);
+  const openModal = useAppStore(s => s.openModal);
   return (
-    <Dropdown>
-      <DropdownTrigger
-        render={
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label={t.app.projectSwitcher}
-            icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
-            data-testid="tab-switcher-btn"
-          />
-        }
-      />
+    <Dropdown defaultOpen={defaultOpen}>
+      <DropdownTrigger render={trigger} />
       <DropdownContent
+        container={use(PortalContainer)}
         placement="bottom-end"
-        sideOffset={4}
         positionerClassName="otv-od-positioner"
         style={{ width: 240 }}
       >
         <DropdownItem
-          disabled={busy}
+          disabled={creating}
           icon={<Plus size={14} aria-hidden="true" />}
           onClick={() => void handleQuickNew()}
         >

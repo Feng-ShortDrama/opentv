@@ -1,3 +1,5 @@
+declare const __OPENTV_MOUNTED__: boolean;
+
 let latchedHostChrome: boolean | null = null;
 
 /**
@@ -6,6 +8,7 @@ let latchedHostChrome: boolean | null = null;
  * Latches in memory so client-side React Router transitions preserve host-chrome layout.
  */
 export function isHostChromeMode(): boolean {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return false;
   if (latchedHostChrome !== null) return latchedHostChrome;
   if (typeof window === 'undefined') return false;
   try {

@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useRef, useState } from 'react';
 import {
   Box,
@@ -96,6 +97,7 @@ export function PluginsView() {
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const schedule = useScopedTimeout();
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importingZip, setImportingZip] = useState(false);
@@ -130,7 +132,7 @@ export function PluginsView() {
 
     if (copied) {
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+      schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
       pushToast(
         isZh ? '自动复制失败，请手动复制' : 'Clipboard unavailable — please copy manually',

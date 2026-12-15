@@ -87,6 +87,13 @@ export function createCanvasSaves() {
 
   return {
     enqueue, flush, flushAll, canLeave, beforeUnload,
+    async dispose() {
+      // The shell awaits unmount. Drain the final edits before disconnecting
+      // the transport, and never let a retry reach a later mount.
+      if (await flushAll()) return;
+      for (const save of pending.values()) clearTimeout(save.timer);
+      throw new Error('Failed to save canvas changes before unmount');
+    },
     hasUnsavedChanges: (key?: string) => key === undefined ? pending.size > 0 : pending.has(key),
     status: () => {
       for (const save of pending.values()) if (save.failures) return 'error';

@@ -3154,6 +3154,7 @@ if (args.at(-1).includes('FAIL')) {
           display_name: 'BytePlus Seed Speech',
           enabled: true,
           capabilities: {},
+          input_schema: { required: ['voice'], properties: { voice: { enum: ['bp1', 'bp2'] } } },
         },
       ] as Array<Record<string, unknown>>,
       linkModels: [
@@ -3178,7 +3179,7 @@ if (args.at(-1).includes('FAIL')) {
           ? (JSON.parse(rawBody) as Record<string, unknown>)
           : {};
 
-      if (urlPath === '/api/v1/media/models?include_audio=true') {
+      if (urlPath === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ models: mockState.mediaModels }));
         return;
@@ -3645,6 +3646,9 @@ if (args.at(-1).includes('FAIL')) {
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');
+    assert.deepEqual(submittedCalls.filter(call => call.path === '/api/v1/media/audio/speech').map(call => call.body), [
+      { model: 'byteplus-tts-2', voice: 'bp1', parameters: { text: '你好，欢迎来到 OpenTV。' } },
+    ]);
 
     // Entity extraction with createCharacterNodes also binds OpenDesign image model
     const extracted = await extractProjectEntities(
