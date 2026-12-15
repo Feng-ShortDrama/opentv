@@ -1,0 +1,39 @@
+name: Agent models
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test agent models with a temporary home
+        env:
+          HOME: ${{ runner.temp }}/opentv-home
+          USERPROFILE: ${{ runner.temp }}/opentv-home
+          OPENTV_TELEMETRY: '0'
+          # Keep Node HTTP(S) and fetch on loopback during tests.
+          NODE_USE_ENV_PROXY: '1'
+          HTTP_PROXY: http://127.0.0.1:1
+          HTTPS_PROXY: http://127.0.0.1:1
+          NO_PROXY: localhost,127.0.0.1,[::1]
+        run: |
+          node -e "require('node:fs').mkdirSync(process.env.HOME, { recursive: true })"
+          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts"

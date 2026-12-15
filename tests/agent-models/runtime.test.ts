@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { buildLocalCliInvocation, readSwitchedAgentModel } from '../../server/agents/runtime.ts';
+
+const mcpUrl = 'http://127.0.0.1:41730/mcp';
+const switched = { model: 'provider/go-model', fields: [{ path: ['model'] }] };
+
+async function fixture(t: TestContext) {
+  const home = await mkdtemp(path.join(tmpdir(), 'opentv-cli-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, '.opentv', 'agent-models', 'state.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  const invoke = async (agentId: string, modelId = 'local', mode: 'auto' | 'plan' = 'auto') =>
+    buildLocalCliInvocation({
+      agentId, modelId, mode,
+      switchedModel: await readSwitchedAgentModel(agentId, home),
+      agentInfo: { models: ['fallback', 'local'] },
+      instructions: 'instructions',
+      latestUserMsg: 'hello',
+      projectRootDir: home,
+      mcpUrl,
+      baseEnv: {},
+    });
+  return { home, file, invoke };
+}
+
+for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
+  test(`${agentId} follows the switched config and preserves session MCP and plan mode`, async (t) => {
+    const { home, file, invoke } = await fixture(t);
+    const flag = agentId === 'codex' ? '-m' : '--model';
+    const original = await invoke(agentId);
+    const index = original.args.indexOf(flag);
+    assert.ok(index >= 0);
+    assert.equal(original.args[index + 1], 'local');
+
+    const id = agentId === 'agy' ? 'antigravity' : agentId;
+    const state = JSON.stringify({ agents: { [id]: switched } });
+    await writeFile(file, state);
+    assert.equal(await readSwitchedAgentModel(agentId, home), switched.model);
+    const configured = await invoke(agentId);
+    const expectedArgs = original.args.slice();
+    expectedArgs.splice(index, 2);
+    assert.deepEqual(configured, { ...original, args: expectedArgs });
+    assert.deepEqual(await invoke(agentId, switched.model), configured);
+    assert.equal(configured.env.OPENTV_MCP_URL, mcpUrl);
+
+    const plan = await invoke(agentId, 'local', 'plan');
+    assert.ok(!plan.args.includes(flag));
+    assert.ok(!plan.args.join(' ').includes(mcpUrl));
+    assert.equal(plan.requiresAgyMcpPlugin, false);
+    if (agentId === 'codex') {
+      assert.ok(configured.args.includes(`mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`));
+      assert.equal(configured.args.at(-1), '-');
+    } else if (agentId === 'claude') {
+      const config = configured.args[configured.args.indexOf('--mcp-config') + 1];
+      assert.equal(JSON.parse(config).mcpServers.opentv.url, mcpUrl);
+    } else {
+      assert.equal(configured.requiresAgyMcpPlugin, true);
+    }
+
+    assert.equal(await readFile(file, 'utf8'), state);
+    await writeFile(file, JSON.stringify({ agents: {} }));
+    assert.deepEqual(await invoke(agentId), original);
+  });
+}
+
+test('unrelated, pending and invalid state preserve model validation and Codex fallback', async (t) => {
+  const { file, invoke } = await fixture(t);
+  for (const state of [
+    '{',
+    JSON.stringify({ agents: { codex: { model: 123, fields: [] } } }),
+    JSON.stringify({ agents: { opencode: switched }, pending: [{ file: 'config.toml' }] }),
+  ]) {
+    await writeFile(file, state);
+    for (const model of ['default', 'other/model', 'unknown']) {
+      assert.deepEqual((await invoke('codex', model)).args.slice(-3), ['-m', 'fallback', '-']);
+      assert.ok(!(await invoke('claude', model)).args.includes('--model'));
+      assert.ok(!(await invoke('agy', model)).args.includes('--model'));
+    }
+  }
+});
