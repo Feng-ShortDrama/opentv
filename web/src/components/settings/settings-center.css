@@ -76,10 +76,6 @@
   font-family: inherit;
 }
 
-.otv-sc-search-input::placeholder {
-  color: var(--otv-text-3);
-}
-
 /* ==================== MAIN CONTENT AREA ==================== */
 
 .otv-sc-main {
@@ -128,7 +124,7 @@
 .otv-sc-page-desc {
   margin: 0;
   font-size: 13px;
-  color: var(--otv-text-2);
+  color: var(--otv-description);
   line-height: 1.5;
 }
 
@@ -174,7 +170,7 @@
 .otv-sc-card-sub {
   margin: 2px 0 0;
   font-size: 12px;
-  color: var(--otv-text-2);
+  color: var(--otv-description);
   line-height: 1.45;
 }
 
@@ -206,7 +202,7 @@
 
 .otv-sc-row-desc {
   font-size: 12px;
-  color: var(--otv-text-2);
+  color: var(--otv-description);
   line-height: 1.45;
 }
 
@@ -469,7 +465,7 @@
   justify-content: space-between;
   padding: 0 4px;
   font-size: 11.5px;
-  color: var(--otv-text-3);
+  color: var(--otv-description);
 }
 
 .otv-sc-list-scroll {
@@ -551,7 +547,7 @@
 
 .otv-sc-list-footer-hint {
   font-size: 11px;
-  color: var(--otv-text-3);
+  color: var(--otv-description);
   line-height: 1.4;
   padding: 0 2px;
 }
@@ -603,7 +599,7 @@
 .otv-sc-detail-sub {
   margin: 3px 0 0;
   font-size: 12.5px;
-  color: var(--otv-text-2);
+  color: var(--otv-description);
 }
 
 /* ==================== MODELS TABLE / LIST IN PROVIDER DETAIL ==================== */
@@ -680,7 +676,7 @@
 
 .otv-sc-model-meta {
   font-size: 11.5px;
-  color: var(--otv-text-3);
+  color: var(--otv-description);
   font-family: var(--otv-font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -946,7 +942,7 @@
   padding: 28px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: var(--otv-text-3);
+  color: var(--otv-description);
 }
 
 @media (max-width: 960px) {

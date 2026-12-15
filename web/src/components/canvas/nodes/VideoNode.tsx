@@ -144,7 +144,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ) : (
         <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
           <Film size={24} strokeWidth={1.5} className="otv-subtle" />
-          <div className="otv-media-empty-prompt">
+          <div className="otv-media-empty-prompt" data-has-prompt={!!nodeData.prompt}>
             {nodeData.prompt
               ? nodeData.prompt
               : isZh

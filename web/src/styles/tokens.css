@@ -29,6 +29,7 @@
   --otv-text-2: var(--od-muted);
   --otv-text-3: var(--od-dim);
   --otv-text-subtle: var(--od-dim);
+  --otv-description: var(--od-muted);
   --otv-text-inverse: var(--od-bg);
   --otv-text-on-accent: var(--od-raised);
   --otv-on-brand: var(--od-on-brand);
@@ -123,4 +124,8 @@
   --otv-preview-dark-surface: color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-neutral-n0));
   --otv-preview-dark-bar: color-mix(in srgb, var(--od-neutral-n11) 82%, var(--od-neutral-n0));
   --otv-preview-dark-ink: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
+}
+
+:root[data-theme='dark'] {
+  --otv-description: var(--od-placeholder);
 }

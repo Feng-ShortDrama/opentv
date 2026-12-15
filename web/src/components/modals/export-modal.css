@@ -13,7 +13,7 @@
 .otv-export-preview {
   aspect-ratio: 16 / 9;
   background: var(--otv-inset);
-  color: var(--otv-text-2);
+  color: var(--otv-description);
   border-radius: var(--otv-radius-md);
   overflow: hidden;
   display: flex;
@@ -35,7 +35,7 @@
   justify-content: center;
   gap: var(--od-space-8);
   margin-top: var(--od-space-8);
-  color: var(--otv-text-2);
+  color: var(--otv-description);
   font-size: var(--od-text-sm);
 }
 
@@ -56,7 +56,7 @@
 
 .otv-export-row > span:first-child,
 .otv-export-files {
-  color: var(--otv-text-2);
+  color: var(--otv-description);
 }
 
 .otv-export-notice:not(:empty) {

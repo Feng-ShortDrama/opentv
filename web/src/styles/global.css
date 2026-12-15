@@ -829,10 +829,6 @@ select option {
   resize: none;
 }
 
-.otv-composer-card textarea::placeholder {
-  color: var(--otv-text-2);
-}
-
 .otv-composer-controls {
   display: flex;
   align-items: center;
@@ -1123,11 +1119,18 @@ select option {
   box-shadow: var(--otv-shadow-md);
 }
 
-.otv-muted {
+.otv-muted,
+.otv-subtle,
+input::placeholder,
+textarea::placeholder {
+  color: var(--otv-description);
+}
+
+svg.otv-muted {
   color: var(--otv-text-2);
 }
 
-.otv-subtle {
+svg.otv-subtle {
   color: var(--otv-text-3);
 }
 
@@ -1176,7 +1179,7 @@ select option {
 .otv-page-subtitle {
   margin: 4px 0 0;
   font-size: 12.5px;
-  color: var(--otv-text-3);
+  color: var(--otv-description);
   line-height: 1.45;
 }
 
@@ -1675,7 +1678,7 @@ select option {
 
 .otv-featured-copy span {
   font-size: var(--od-text-sm);
-  color: var(--otv-text-2);
+  color: var(--otv-description);
 }
 
 .otv-sample-dialog {
