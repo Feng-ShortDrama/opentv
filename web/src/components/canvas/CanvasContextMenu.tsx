@@ -18,7 +18,15 @@ import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
 
 export type CanvasContextMenuTarget =
   | { kind: 'pane'; screenX: number; screenY: number; flowX: number; flowY: number }
-  | { kind: 'node'; screenX: number; screenY: number; nodeId: string; nodeLabel: string; isStale?: boolean }
+  | {
+      kind: 'node';
+      screenX: number;
+      screenY: number;
+      nodeId: string;
+      nodeLabel: string;
+      isStale?: boolean;
+      runDisabledReason?: string;
+    }
   | { kind: 'edge'; screenX: number; screenY: number; edgeId: string };
 
 export interface CanvasContextMenuProps {
@@ -232,6 +240,8 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             role="menuitem"
             variant="plain"
             className="otv-ctx-item"
+            disabled={Boolean(target.runDisabledReason)}
+            title={target.runDisabledReason}
             onClick={() => runAndClose(() => onRunNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">

@@ -1,8 +1,11 @@
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
-import { compatibleMediaFallback, isArkProvider, isArkVideoModel } from '@shared/compatible-provider';
-import { missingAccountModelMessage } from '@shared/account-models';
-import { useMissingAccountModel } from './useMissingAccountModel';
+import { isArkVideoModel } from '@shared/compatible-provider';
+import {
+  evaluateNodeModelAvailability,
+  nodeUsesOpenDesignAccount,
+  resolveMappedOpenDesignModel,
+} from './nodeModelAvailability';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -46,7 +49,6 @@ import {
   getAllowedResolutions,
   getSpeechVoices,
   isModelAvailable,
-  matchOpenDesignModel,
   modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
@@ -293,6 +295,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelWarnings = useAppStore((s) => s.modelWarnings);
+  const refreshModels = useAppStore((s) => s.refreshModels);
+  const standalone = useAppStore((s) => s.standalone);
   const providers = useAppStore((s) => s.providers);
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
@@ -428,13 +435,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       ),
     [models, nodeModality],
   );
-  const mappedOpenDesignModel = useMemo(() => {
-    if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
-    if (currentModel?.providerKind === 'openai-compatible') return undefined;
-    if (nodeModality === 'audio') return currentModel?.providerKind === 'opendesign-account' ? currentModel : undefined;
-    if (modelId.startsWith('opendesign:')) return currentModel;
-    return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
-  }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
+  const mappedOpenDesignModel = useMemo(
+    () =>
+      resolveMappedOpenDesignModel({
+        node,
+        nodeModality,
+        modelId,
+        currentModel,
+        odModelsForModality,
+        providers,
+        accountStatus,
+      }),
+    [node, nodeModality, modelId, currentModel, odModelsForModality, providers, accountStatus],
+  );
 
   const effectiveModel = mappedOpenDesignModel ?? currentModel;
   const allowedAspectRatios = useMemo(
@@ -469,103 +482,48 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode,
   ]);
 
-  const missingModality = useMissingAccountModel()(node);
-  const nodeModelCheck = useMemo(() => {
-    const channel = providers.find(item => item.id === node.data.providerId);
-    if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
-      return { ready: false as const, reason: isZh
-        ? '火山方舟当前没有可用的语音合成（TTS）模型。台词已保留，请选择支持配音的渠道和模型。'
-        : 'Volcengine Ark has no compatible TTS model. Your dialogue is saved. Select a speech provider and model.' };
-    }
-    if (missingModality) {
-      return { ready: false as const, reason: missingAccountModelMessage(missingModality, isZh) };
-    }
-    if (accountStatus?.signedIn && nodeModality === 'text' && node.data.model?.startsWith('opendesign:') &&
-        node.data.model !== selectedModelId && odModelsForModality.length && !currentModel) {
-      return {
-        ready: false as const,
-        suggestedModel: odModelsForModality[0],
-        reason: isZh ? '此文本模型已不在账号目录中。' : 'This text model is no longer in your account catalog.',
-      };
-    }
-    if (node.type === 'editor' || node.type === 'stage3d' || !modelId) {
-      return { ready: true as const };
-    }
-    if (modelId.startsWith('local/')) return { ready: true as const };
-    const isCredentialGatedByokModel = Boolean(
-      currentModel &&
-        currentModel.providerKind !== 'opendesign-account' &&
-        ['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind),
-    );
-    if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
-      const suggested =
-        nodeModality === 'text'
-          ? (textModels.find((m) => m.id === selectedModelId && isModelAvailable(m)) ??
-              textModels.find(isModelAvailable))
-          : odModelsForModality[0];
-      return {
-        ready: false as const,
-        suggestedModel: suggested,
-        reason: isZh
-          ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
-          : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
-      };
-    }
-    if (modelId.startsWith('opendesign:')) {
-      if (accountStatus?.signedIn) return { ready: true as const };
-      return {
-        ready: false as const,
-        reason: isZh
-          ? `当前模型「${currentModel?.displayName ?? modelId}」需要登录 OpenDesign 账号后才能运行。`
-          : `Model "${currentModel?.displayName ?? modelId}" requires signing in to OpenDesign first.`,
-      };
-    }
-    const providerId = node.data.providerId || currentModel?.providerId || 'atlascloud';
-    const provider = providers.find((p) => p.id === providerId);
-    if (!provider || provider.kind === 'local-video' || provider.kind === 'openai-compatible') {
-      return { ready: true as const };
-    }
-    const missingKey =
-      ['atlascloud', 'fal', 'wavespeed'].includes(provider.kind) &&
-      (!provider.enabled || !provider.hasApiKey);
-    if (!missingKey) return { ready: true as const };
-    if (accountStatus?.signedIn) {
-      if (!odModelsForModality.length && compatibleMediaFallback(providers, nodeModality, modelId, node.data.providerId)) {
-        return { ready: true as const };
-      }
-      if (nodeModality === 'text' && odModelsForModality.length > 0) {
-        return { ready: true as const };
-      }
-      if (mappedOpenDesignModel) {
-        return { ready: true as const };
-      }
-      const suggested = odModelsForModality[0];
-      const modelLabel = currentModel?.displayName ?? modelId;
-      return {
-        ready: false as const,
-        suggestedModel: suggested,
-        reason: isZh
-          ? `当前模型「${modelLabel}」不在已登录的 OpenDesign 目录中，且尚未配置 ${provider.name} API Key。`
-          : `Model "${modelLabel}" is not available in your OpenDesign catalog and ${provider.name} has no API key configured.`,
-      };
-    }
-    return { ready: true as const };
-  }, [
-    node.type,
-    missingModality,
-    node.data.model,
-    node.data.providerId,
-    modelId,
-    currentModel,
-    providers,
-    accountStatus?.signedIn,
-    nodeModality,
-    odModelsForModality,
-    textModels,
-    selectedModelId,
-    mappedOpenDesignModel,
-    isZh,
-  ]);
+  const nodeModelCheck = useMemo(
+    () =>
+      evaluateNodeModelAvailability({
+        node,
+        nodeModality,
+        modelId,
+        currentModel,
+        mappedOpenDesignModel,
+        models,
+        textModels: textModels as ModelDescriptor[],
+        selectedTextModelId: selectedModelId,
+        providers,
+        accountStatus,
+        standalone,
+        modelsLoaded,
+        modelsStatus,
+        modelWarnings,
+        isZh,
+      }),
+    [
+      node,
+      nodeModality,
+      modelId,
+      currentModel,
+      mappedOpenDesignModel,
+      models,
+      textModels,
+      selectedModelId,
+      providers,
+      accountStatus,
+      standalone,
+      modelsLoaded,
+      modelsStatus,
+      modelWarnings,
+      isZh,
+    ],
+  );
+  const isRunBlocked = !nodeModelCheck.ready;
+  const showCatalogErrorNotice =
+    nodeModelCheck.ready &&
+    nodeModelCheck.catalogState === 'error' &&
+    nodeUsesOpenDesignAccount(node, accountStatus, providers);
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
@@ -690,9 +648,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   };
 
   const estimatedCost = useMemo(() => {
-    if (!modelId) return 0;
+    if (!modelId || isRunBlocked) return 0;
     return computeEstimatedCostUsd(modelId, { durationSec: node.data.durationSec ?? 5 });
-  }, [modelId, node.data.durationSec]);
+  }, [modelId, isRunBlocked, node.data.durationSec]);
 
   const activePresetCount = useMemo(() => {
     const p = node.data.presets;
@@ -840,7 +798,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const handleRun = () => {
     setOpenPop(null);
-    if (isRunning || runInFlightRef.current) return;
+    if (isRunning || runInFlightRef.current || isRunBlocked) return;
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
@@ -1175,7 +1133,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       style={anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="otv-param-dock otv-param-dock-slim">
+      <div className="otv-param-dock otv-param-dock-slim" data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
           type="file"
@@ -1705,21 +1663,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         {!nodeModelCheck.ready && (
           <div
             data-testid="dock-model-unavailable-banner"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-6)',
-              padding: 'var(--od-space-8) var(--od-space-10)',
-              borderRadius: 'var(--od-radius-md)',
-              background: 'var(--otv-surface-2)',
-              border: '1px solid var(--otv-border)',
-              fontSize: 'var(--od-text-xs)',
-              lineHeight: 1.45,
-            }}
+            className="otv-dock-status-banner"
           >
             <div className="otv-muted">{nodeModelCheck.reason}</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
-              {nodeModelCheck.suggestedModel ? (
+            <div className="otv-dock-status-banner-actions">
+              {nodeModelCheck.requiresSignIn && canLogin ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  icon={<LogIn size={11} aria-hidden="true" />}
+                  onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
+                >
+                  {isZh ? '登录 OpenDesign' : 'Sign in'}
+                </Button>
+              ) : nodeModelCheck.suggestedModel ? (
                 <Button
                   type="button"
                   variant="primary"
@@ -1751,6 +1709,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   {isZh ? '换一个可用模型' : 'Switch to an available model'}
                 </Button>
               )}
+              {nodeModelCheck.canSwitchWorkspace && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="dock-switch-workspace-btn"
+                  onClick={() => openSettings('account')}
+                >
+                  {isZh ? '切换工作区' : 'Switch workspace'}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -1758,6 +1727,30 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 onClick={() => openSettings('providers')}
               >
                 {isZh ? '配置自带 Key' : 'Configure your own API key'}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {showCatalogErrorNotice && (
+          <div
+            data-testid="dock-catalog-error-notice"
+            className="otv-dock-status-banner"
+          >
+            <div className="otv-muted">
+              {isZh
+                ? '工作区模型目录加载失败，暂无法核验当前模型可用性，可重试加载或直接尝试生成。'
+                : 'Failed to load the workspace model catalog. Availability could not be verified—retry loading or try generating directly.'}
+            </div>
+            <div className="otv-dock-status-banner-actions">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="dock-catalog-retry-btn"
+                onClick={() => void refreshModels({ refresh: true })}
+              >
+                {isZh ? '重新加载目录' : 'Retry catalog'}
               </Button>
             </div>
           </div>
@@ -2340,26 +2333,53 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             </div>
           </div>
 
-          <span className={cn('otv-dock-run-wrap', isRunning && 'is-running')}>
+          <span
+            className={cn(
+              'otv-dock-run-wrap',
+              isRunning && 'is-running',
+              isRunBlocked && 'is-disabled',
+            )}
+            title={isRunBlocked ? nodeModelCheck.reason : undefined}
+          >
             <Button
               type="button"
-              variant="primary"
+              variant={isRunBlocked ? 'secondary' : 'primary'}
               size="xs"
               className="otv-dock-run-btn"
               data-testid="dock-run-btn"
+              data-unavailable={isRunBlocked ? 'true' : undefined}
+              disabled={isRunBlocked}
               loading={isRunning}
-              icon={isRunning ? undefined : <Zap size={13} aria-hidden="true" />}
+              icon={
+                isRunning
+                  ? undefined
+                  : isRunBlocked
+                    ? <Lock size={12} aria-hidden="true" />
+                    : <Zap size={13} aria-hidden="true" />
+              }
               onClick={handleRun}
             >
               <span>
-                {node.type === 'editor'
-                  ? isZh
-                    ? '合并导出'
-                    : 'Stitch'
-                  : isZh
-                    ? '生成'
-                    : 'Generate'}
-                {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
+                {isRunBlocked
+                  ? nodeModelCheck.requiresSignIn
+                    ? isZh
+                      ? '请先登录'
+                      : 'Sign in required'
+                    : isZh
+                      ? '当前不可用'
+                      : 'Unavailable'
+                  : (
+                      <>
+                        {node.type === 'editor'
+                          ? isZh
+                            ? '合并导出'
+                            : 'Stitch'
+                          : isZh
+                            ? '生成'
+                            : 'Generate'}
+                        {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
+                      </>
+                    )}
               </span>
             </Button>
           </span>

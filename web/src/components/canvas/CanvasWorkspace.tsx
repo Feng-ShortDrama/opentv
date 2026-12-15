@@ -58,7 +58,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { useMissingAccountModel } from './useMissingAccountModel';
+import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -229,6 +229,7 @@ const CanvasInner: React.FC = () => {
 
   const canvasNodes = canvas?.nodes ?? [];
   const missingAccountModel = useMissingAccountModel();
+  const evaluateNodeAvailability = useNodeAvailabilityEvaluator();
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
@@ -1191,6 +1192,7 @@ const CanvasInner: React.FC = () => {
             const canvasNode = nodesById.get(node.id);
             setSpawnPicker(null);
             setQuickConnect(null);
+            const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
             setContextMenu({
               kind: 'node',
               screenX: e.clientX - rect.left,
@@ -1198,6 +1200,7 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
+              runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
             });
           }}
           onEdgeContextMenu={(e, edge) => {

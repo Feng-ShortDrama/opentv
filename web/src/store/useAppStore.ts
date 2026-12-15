@@ -601,6 +601,7 @@ export interface AppState {
   providers: ProviderConfig[];
   models: ModelDescriptor[];
   modelsLoaded: boolean;
+  modelsStatus: 'idle' | 'loading' | 'ready' | 'error';
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   billing: BillingSummary;
@@ -969,6 +970,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
       models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
       modelWarnings: state.modelWarnings.filter((warning) => warning.providerId !== 'opendesign-account'),
       modelsLoaded: false,
+      modelsStatus: 'loading' as const,
     } : {}),
   };
 }
@@ -1197,6 +1199,7 @@ function createAppStore(
       accountStatus: null,
       billing: { available: false },
       modelsLoaded: false,
+      modelsStatus: 'idle',
       models: local ? initialModels : [],
       modelDefaults: local ? modelDefaults(initialModels, store.getState().userSettings.defaultModels) : {},
     });
@@ -1311,6 +1314,7 @@ function createAppStore(
   providers: [],
   models: initialModels,
   modelsLoaded: false,
+  modelsStatus: 'idle',
   modelWarnings: [],
   accountStatus: null,
   standalone: true,
@@ -2760,6 +2764,44 @@ function createAppStore(
       return;
     }
 
+    if (requestedNode) {
+      const {
+        standalone,
+        modelsLoaded,
+        modelsStatus,
+        modelWarnings,
+        userSettings,
+        modelDefaults: hostDefaults,
+      } = get();
+      const textSelection = selectTextModels(
+        models,
+        providers,
+        Boolean(accountStatus?.signedIn),
+        userSettings.defaultModels?.text,
+        undefined,
+        undefined,
+        { native: true, hostDefaults: standalone ? undefined : hostDefaults },
+      );
+      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
+      const availability = evaluateCanvasNodeAvailability({
+        node: requestedNode,
+        models,
+        textModels: textSelection.textModels,
+        selectedTextModelId: textSelection.selectedModelId,
+        providers,
+        accountStatus,
+        standalone,
+        modelsLoaded,
+        modelsStatus,
+        modelWarnings,
+        isZh: locale === 'zh-CN',
+      });
+      if (!availability.ready) {
+        get().pushToast(availability.reason, 'warning');
+        return;
+      }
+    }
+
     const prevStatus = targetNode?.data.status ?? 'idle';
     const prevErrorMessage = targetNode?.data.errorMessage;
     const prevStale = targetNode?.data.stale;
@@ -3258,6 +3300,7 @@ function createAppStore(
       providers: state.providers.some((p) => p.id === saved.id)
         ? state.providers.map((p) => (p.id === saved.id ? saved : p))
         : [...state.providers, saved],
+      modelsStatus: 'loading',
     }));
     await get().refreshModels();
   },
@@ -3266,6 +3309,7 @@ function createAppStore(
     await api.deleteProvider(providerId);
     set((state) => ({
       providers: state.providers.filter((p) => p.id !== providerId),
+      modelsStatus: 'loading',
     }));
     await get().refreshModels();
   },
@@ -3278,16 +3322,32 @@ function createAppStore(
   refreshModels: async (opts) => {
     const request = ++modelRequest;
     if (!capabilities.models) return false;
+    if (!get().modelsLoaded || get().modelsStatus === 'error') {
+      set({ modelsStatus: 'loading' });
+    }
     const result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
-    if (request !== modelRequest || !result.ok) return false;
+    if (request !== modelRequest) return false;
+    if (!result.ok) {
+      set({ modelsStatus: 'error' });
+      return false;
+    }
     const catalog = result.data;
-    if (catalog.status === 'unavailable' || catalog.status === 'auth-required') return false;
+    if (catalog.status === 'unavailable' || catalog.status === 'auth-required') {
+      set({ modelsStatus: 'error' });
+      return false;
+    }
     const query = opts?.q?.trim().toLowerCase();
     const models = catalogModels(catalog).filter((m) =>
       (!opts?.providerId || m.providerId === opts.providerId) &&
       (!query || [m.id, m.name, m.displayName, ...m.categories, ...(m.aliases ?? []), m.description]
         .some((label) => label?.toLowerCase().includes(query))));
-    set({ models, modelsLoaded: true, modelDefaults: catalog.defaults, modelWarnings: catalog.warnings ?? [] });
+    set({
+      models,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelDefaults: catalog.defaults,
+      modelWarnings: catalog.warnings ?? [],
+    });
     return true;
   },
 
@@ -3387,27 +3447,32 @@ function createAppStore(
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
-    } else if (get().standalone && !accountStatus.error && accountStatus.connectorInstalled) {
-      // Browser authorization often finishes after the login endpoint returns.
-      stopLoginPoll = pollBrowserLogin(() =>
-        checkBrowserLoginOnce({
-          attempt,
-          getLoginAttempt: () => loginAttempt,
-          nextAccountRequest: () => ++accountRequest,
-          getAccountRequest: () => accountRequest,
-          isSignedIn: () => Boolean(get().accountStatus?.signedIn),
-          fetchStatus: async () => {
-            const result = await accountSnapshot(capabilities, true);
-            return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
-          },
-          onSignedIn: async ({ summary, ...status }) => {
-            set(state => ({ ...accountUpdate(state, status), billing: summary }));
-            syncTrackingIdentity(status);
-            notifyAccountChange();
-            await get().refreshModels({ refresh: true });
-          },
-        }),
-      );
+    } else {
+      if (!get().modelsLoaded) {
+        void get().refreshModels();
+      }
+      if (get().standalone && !accountStatus.error && accountStatus.connectorInstalled) {
+        // Browser authorization often finishes after the login endpoint returns.
+        stopLoginPoll = pollBrowserLogin(() =>
+          checkBrowserLoginOnce({
+            attempt,
+            getLoginAttempt: () => loginAttempt,
+            nextAccountRequest: () => ++accountRequest,
+            getAccountRequest: () => accountRequest,
+            isSignedIn: () => Boolean(get().accountStatus?.signedIn),
+            fetchStatus: async () => {
+              const result = await accountSnapshot(capabilities, true);
+              return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
+            },
+            onSignedIn: async ({ summary, ...status }) => {
+              set(state => ({ ...accountUpdate(state, status), billing: summary }));
+              syncTrackingIdentity(status);
+              notifyAccountChange();
+              await get().refreshModels({ refresh: true });
+            },
+          }),
+        );
+      }
     }
     return started;
   },
