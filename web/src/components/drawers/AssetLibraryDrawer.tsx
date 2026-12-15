@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Image as ImageIcon, Music, Plus, Search, Upload, X } from 'lucide-react';
+import { Box, Film, Image as ImageIcon, Music, Plus, Search, Upload, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -19,12 +19,13 @@ export const AssetLibraryDrawer: React.FC = () => {
   const refreshAllAssets = useAppStore((s) => s.refreshAllAssets);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const addNode = useAppStore((s) => s.addNode);
+  const openModal = useAppStore((s) => s.openModal);
   const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<AssetDrawerTab>('local');
   const [scope, setScope] = useState<'project' | 'all'>('project');
-  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'model3d'>('all');
   const [query, setQuery] = useState('');
   const [uploading, setUploading] = useState(false);
 
@@ -75,6 +76,10 @@ export const AssetLibraryDrawer: React.FC = () => {
   };
 
   const spawnAssetNode = (asset: AssetItem) => {
+    if (asset.kind === 'model3d') {
+      openModal('sculta-3d', asset.relativePath);
+      return;
+    }
     const nodeType =
       asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : asset.kind === 'script' ? 'script' : 'image';
     addNode(nodeType, {
@@ -148,10 +153,21 @@ export const AssetLibraryDrawer: React.FC = () => {
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,video/*,audio/*"
+            accept="image/*,video/*,audio/*,.glb,.gltf,.obj,.stl"
             style={{ display: 'none' }}
             onChange={(e) => void handleUploadFiles(e.target.files)}
           />
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            disabled={!activeProjectId}
+            icon={<Box size={13} aria-hidden="true" />}
+            onClick={() => openModal('sculta-3d')}
+            title={isZh ? '用纯 Rust 引擎 Sculta 生成 3D 场景/道具并截机位图' : 'Open Sculta 3D Studio'}
+          >
+            <span>3D</span>
+          </Button>
           <Button
             type="button"
             variant="primary"
@@ -182,6 +198,7 @@ export const AssetLibraryDrawer: React.FC = () => {
               { id: 'image', label: isZh ? '图片' : 'Images' },
               { id: 'video', label: isZh ? '视频' : 'Videos' },
               { id: 'audio', label: isZh ? '音频' : 'Audio' },
+              { id: 'model3d', label: isZh ? '3D 模型' : '3D' },
             ] as const
           ).map((k) => (
             <Button
@@ -217,15 +234,24 @@ export const AssetLibraryDrawer: React.FC = () => {
                     {asset.kind === 'image' && <img src={src} alt={asset.name} loading="lazy" />}
                     {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
                     {asset.kind === 'audio' && <Music size={22} className="otv-subtle" />}
-                    {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
+                    {asset.kind === 'model3d' && <Box size={22} className="otv-accent-text" />}
+                    {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && asset.kind !== 'model3d' && (
                       <ImageIcon size={20} className="otv-subtle" />
                     )}
                     <span
                       className="otv-badge"
                       style={{ position: 'absolute', left: 6, top: 6, height: 20, fontSize: 10 }}
                     >
-                      {asset.kind === 'video' ? <Film size={10} /> : asset.kind === 'audio' ? <Music size={10} /> : <ImageIcon size={10} />}
-                      {asset.category ?? asset.kind}
+                      {asset.kind === 'video' ? (
+                        <Film size={10} />
+                      ) : asset.kind === 'audio' ? (
+                        <Music size={10} />
+                      ) : asset.kind === 'model3d' ? (
+                        <Box size={10} />
+                      ) : (
+                        <ImageIcon size={10} />
+                      )}
+                      {asset.kind === 'model3d' ? '3D GLB' : (asset.category ?? asset.kind)}
                     </span>
                   </div>
                   <div style={{ padding: '7px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>

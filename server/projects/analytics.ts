@@ -22,6 +22,8 @@ function modalityForNode(node: CanvasNode): string {
       return 'text';
     case 'editor':
       return 'stitch';
+    case 'stage3d':
+      return '3d';
   }
 }
 

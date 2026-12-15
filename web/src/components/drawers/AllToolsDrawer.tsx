@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Clapperboard, Film, Layers, Mic, Plus, Scissors, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import { Box, Clapperboard, Film, Layers, Mic, Plus, Scissors, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
@@ -21,6 +21,7 @@ export const AllToolsDrawer: React.FC = () => {
   const connectNodes = useAppStore((s) => s.connectNodes);
   const getActiveCanvas = useAppStore((s) => s.getActiveCanvas);
   const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
+  const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
@@ -228,6 +229,23 @@ export const AllToolsDrawer: React.FC = () => {
   };
 
   const tools = [
+    {
+      id: 'stage3d-node',
+      title: isZh ? '放置 3D 虚拟片场节点（一景多机位）' : 'Add 3D Director Stage Node',
+      desc: isZh ? '画布内直接拖 3D 白模 + 人物站位 + 多机位同步分镜 / A→B 运镜' : 'Interactive 3D blocking + multi-cam sync directly on canvas',
+      icon: <Box size={16} />,
+      onClick: () => {
+        addNode('stage3d');
+        pushToast(isZh ? '已添加 3D 虚拟片场节点到画布' : 'Added 3D Director Stage node to canvas', 'success');
+      },
+    },
+    {
+      id: 'sculta-3d',
+      title: isZh ? 'Sculta 3D 代码建模弹窗' : 'Sculta 3D Code Studio',
+      desc: isZh ? '编写/微调纯 Rust Sculta-Pipe 代码并导出 GLB + 4 视角图' : 'Edit Sculta-Pipe 3D scripts & capture angles',
+      icon: <Box size={16} />,
+      onClick: () => openModal('sculta-3d'),
+    },
     {
       id: 'upscale',
       title: isZh ? '高清放大' : 'HD Upscale',

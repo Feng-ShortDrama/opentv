@@ -2,6 +2,7 @@ node_modules/
 dist/
 web/dist/
 desktop/dist/
+integrations/dsh/dist/
 desktop/.stage/
 desktop/release/
 .env

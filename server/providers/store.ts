@@ -39,6 +39,13 @@ import {
 } from './compatible.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
+  DEFAULT_LOCAL_H3_URL,
+  generateLocalImage,
+  generateLocalVideo,
+  listLocalVideoModels,
+  testLocalVideoConnection,
+} from './local-video.ts';
+import {
   generateOpenDesignAudio,
   generateOpenDesignImage,
   generateOpenDesignText,
@@ -544,7 +551,9 @@ export class ProviderService {
               ? 'fal'
               : id === 'wavespeed'
                 ? 'wavespeed'
-                : 'openai-compatible');
+                : id === 'local-minimax-h3' || id.startsWith('local-')
+                  ? 'local-video'
+                  : 'openai-compatible');
 
       const nextApiKey =
         input.apiKey !== undefined
@@ -667,6 +676,9 @@ export class ProviderService {
         latencyMs: Date.now() - started,
       };
     }
+    if (provider.kind === 'local-video') {
+      return testLocalVideoConnection(provider);
+    }
     return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
   }
 
@@ -706,6 +718,9 @@ export class ProviderService {
         }
         if (p.kind === 'wavespeed' && p.apiKey) {
           return listWaveSpeedModels({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
+        }
+        if (p.kind === 'local-video') {
+          return listLocalVideoModels(p);
         }
         return [];
       }),
@@ -827,6 +842,27 @@ export class ProviderService {
             modality: fallbackModality,
             categories: [],
             costTier: 'standard',
+          },
+          provider,
+        };
+      }
+    }
+
+    if (resolvedId.startsWith('local/')) {
+      const provider = pickProvider('local-minimax-h3', 'local-video');
+      if (provider) {
+        return {
+          model: {
+            id: resolvedId,
+            name: resolvedId,
+            displayName: `${resolvedId} (Local · Free)`,
+            providerId: provider.id,
+            providerKind: 'local-video',
+            modality: fallbackModality,
+            categories: ['local', 'free'],
+            costTier: 'budget-10x',
+            priceUsd: 0,
+            priceLabel: 'Local · Free',
           },
           provider,
         };
@@ -1105,6 +1141,28 @@ export class ProviderService {
       };
     }
 
+    if (provider.kind === 'local-video') {
+      const res = await generateLocalImage({
+        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
+        apiKey: provider.apiKey,
+        notes: provider.notes,
+        model: model.id,
+        prompt: req.prompt,
+        aspectRatio: req.aspectRatio,
+        resolution: req.resolution,
+        signal: req.signal,
+        onProgress: req.onProgress,
+      });
+      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
+      return {
+        modelId: model.id,
+        providerId: provider.id,
+        predictionId: res.predictionId,
+        estimatedCostUsd: 0,
+        outputs,
+      };
+    }
+
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
   }
 
@@ -1204,6 +1262,33 @@ export class ProviderService {
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      return {
+        modelId: model.id,
+        providerId: provider.id,
+        predictionId: res.predictionId,
+        estimatedCostUsd: 0,
+        outputs,
+      };
+    }
+
+    if (provider.kind === 'local-video') {
+      const res = await generateLocalVideo({
+        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
+        apiKey: provider.apiKey,
+        notes: provider.notes,
+        model: model.id,
+        prompt: req.prompt,
+        image: req.image,
+        lastImage: req.lastImage,
+        referenceImages: req.referenceImages,
+        duration: req.duration,
+        resolution: req.resolution,
+        aspectRatio: req.aspectRatio,
+        seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
+        signal: req.signal,
+        onProgress: req.onProgress,
+      });
+      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
         modelId: model.id,
         providerId: provider.id,

@@ -16,6 +16,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
+import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 type ModalityFilter = 'all' | ModelModality;
@@ -31,6 +32,7 @@ const PROVIDER_MONOGRAM: Record<string, string> = {
   gemini: 'GM',
   deepseek: 'DS',
   comfyui: 'CF',
+  'local-minimax-h3': 'H3',
 };
 
 function getProviderMonogram(provider: ProviderConfig): string {
@@ -77,6 +79,7 @@ export function ModelProvidersSection() {
 
   const isConfigured = (p: ProviderConfig): boolean => {
     if (p.kind === 'opendesign-account') return Boolean(accountStatus?.signedIn);
+    if (p.kind === 'local-video') return Boolean(p.enabled && p.baseUrl);
     return Boolean(p.hasApiKey && p.enabled);
   };
 
@@ -237,7 +240,7 @@ export function ModelProvidersSection() {
   ];
 
   const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui'].includes(id);
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split" data-testid="settings-providers-panel">
@@ -349,6 +352,7 @@ export function ModelProvidersSection() {
                         onValueChange={(val) => setNewKind(val as ProviderKind)}
                         options={[
                           { value: 'openai-compatible', label: 'OpenAI-Compatible' },
+                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)' },
                           { value: 'atlascloud', label: 'AtlasCloud' },
                           { value: 'fal', label: 'fal.ai' },
                           { value: 'wavespeed', label: 'WaveSpeedAI' },
@@ -479,8 +483,11 @@ export function ModelProvidersSection() {
                 </div>
               </div>
 
-              {/* BYOK Configuration Card (only for non-account providers) */}
-              {activeProvider.kind !== 'opendesign-account' && (
+              {/* Local MiniMax H3 dedicated inline setup & doctor card */}
+              {activeProvider.kind === 'local-video' && <LocalH3Card />}
+
+              {/* BYOK Configuration Card (only for non-account & non-local-video providers) */}
+              {activeProvider.kind !== 'opendesign-account' && activeProvider.kind !== 'local-video' && (
                 <div className="otv-sc-card">
                   <div className="otv-sc-row">
                     <div className="otv-sc-row-info">
