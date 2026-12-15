@@ -505,6 +505,8 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.keyboard.press('Enter');
   const updated = '.otv-agent-composer button[title="Codex · enriched"]';
   await page.waitForSelector(updated);
+  const input = '.otv-agent-composer textarea';
+  await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === 'Test', {}, input);
   assert.deepEqual(sent, ['quick']);
 
   assert.equal(catalogRequests.at(-1), '');
@@ -527,8 +529,8 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.waitForSelector(empty);
   assert.deepEqual(catalogRequests.slice(before), ['', '']);
   assert.match(await page.$eval(empty, el => el.textContent!), /暂无可用模型|No models available/);
-  const input = '.otv-agent-composer textarea';
-  await page.type(input, 'draft');
+  await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+  await page.keyboard.type('draft');
   await page.keyboard.press('Enter');
   assert.ok(await page.$('.otv-turn-action:disabled'));
   assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');

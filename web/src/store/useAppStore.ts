@@ -3502,7 +3502,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
           : err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
-      if (delivery === 'turn') return rejected ? reject() : false;
+      if (delivery === 'turn') return reject();
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {

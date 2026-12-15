@@ -332,6 +332,30 @@ test('Super Agent preserves the saved target, explicit choices and follow-up fie
   assert.deepEqual(store.getState().sessions.p[0].messages, []);
 });
 
+test('Super Agent retains the entire draft on server and network failures without resubmitting it', async (t) => {
+  const { store, api, ApiError } = await loadUi(t);
+  const session = { id: 's', projectId: 'p', messages: [] };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': { id: 'a', revision: 'r0' } },
+    sessions: { p: [session] }, pushToast: () => {}, refreshAgents: async () => {},
+  });
+  const turn = {
+    canvasId: 'a', content: '  Keep this framing.  ', selectedNodeIds: ['shot'], agentId: 'codex',
+    modelId: 'test', mode: 'auto', permissionMode: 'on-request', followUpMode: 'queue',
+    mentions: [{ kind: 'node', id: 'shot', label: 'Shot' }], attachments: [{ relativePath: 'assets/ref.png' }],
+    explicitSettings: { modelId: 'test', executionScope: 'selected', requiredProviderId: 'atlascloud' },
+  };
+  for (const failure of [new ApiError('Unavailable', 503), new TypeError('Failed to fetch')]) {
+    let attempts = 0;
+    api.startAgentTurn = async () => { attempts++; throw failure; };
+    store.setState({ rejectedTurns: {} });
+    assert.equal(await store.getState().startAgentTurn('p', 's', turn), false);
+    assert.deepEqual(store.getState().rejectedTurns, { '["p","a","s"]': turn });
+    assert.deepEqual(store.getState().sessions.p[0].messages, []);
+    assert.equal(attempts, 1);
+  }
+});
+
 test('declining provider setup or editing while signing in restores the original turn without replay', async (t) => {
   const { store, api } = await loadUi(t);
   const canvas = { id: 'a', revision: 'r0' };

@@ -25,6 +25,23 @@ test('the selected-shot request keeps the image and video source and three confi
   assert.deepEqual(result.prior, []);
 });
 
+test('prior keeps commentary and final answers even after a decision-only prompt', () => {
+  const question = user('先做两个版本', 'question');
+  const commentary: AgentMessage = { ...user('正在检查素材', 'working'), role: 'assistant', phase: 'commentary' };
+  const final: AgentMessage = { ...user('两版已保存，建议改用 OpenDesign。', 'final'), role: 'assistant', phase: 'final_answer' };
+  const confirmation: AgentMessage = { ...final, id: 'confirmation', content: '视频改用 OpenDesign。' };
+  const result = turn('继续第二版', [
+    question, commentary,
+    { ...user('hidden', 'reason'), role: 'reasoning' },
+    { ...user('result', 'tool'), role: 'tool' },
+    { ...user('  ', 'empty'), role: 'assistant' },
+    final, first, confirmation,
+  ]);
+  assert.deepEqual(result.prior, [question, commentary, final, confirmation]);
+  assert.deepEqual(result.requiredProviderIds, { image: 'atlascloud', video: 'atlascloud' });
+  assert.ok(result.decisions.every(d => d.messageId === first.id));
+});
+
 test('a negated billing source cannot silently survive, or apply a correction to unrelated media', () => {
   assert.throws(() => turn('这次视频不用 AtlasCloud。'), AgentSettingsConflict);
   assert.throws(() => turn('视频不要用 AtlasCloud。', []), AgentSettingsConflict);
