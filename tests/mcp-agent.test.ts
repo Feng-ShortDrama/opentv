@@ -27,6 +27,7 @@ import {
 } from '../server/agents/runtime.ts';
 import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
+import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
@@ -809,6 +810,60 @@ esac
       await new Promise(resolve => setTimeout(resolve, 850));
       assert.equal(handle.executor.listJobs().length, 0);
       assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('locks the editor and its workflow during final mux and removes aborted output before registration', async t => {
+    const root = await makeTempDir('opentv-editor-commit-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { store, executor } = handle;
+    try {
+      const { project, canvas } = await store.createProject({ name: 'Editor commit' });
+      const image = await store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const { node } = await store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
+      });
+      const external = new AbortController();
+      const register = t.mock.method(store, 'registerExistingAsset');
+      let abortDuringMux = false;
+      let interruptedOutput = '';
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(85);
+        const running = () => executor.listJobs(project.id).filter(job => job.status === 'running');
+        assert.ok(running().every(job => job.cancellable !== false));
+        onProgress?.(95);
+        const active = running();
+        assert.deepEqual(active.map(job => job.kind).sort(), abortDuringMux ? ['stitch'] : ['stitch', 'workflow']);
+        for (const job of active) {
+          assert.equal(job.cancellable, false);
+          assert.equal(executor.cancelJob(job.id), false);
+        }
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        await writeFile(outputPath, 'video');
+        const srtPath = outputPath + '.srt';
+        await writeFile(srtPath, 'captions');
+        if (abortDuringMux) {
+          interruptedOutput = outputPath;
+          external.abort();
+        }
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 5, hasAudio: false };
+      });
+      const finished = await executor.runWorkflow(project.id, canvas.id);
+      assert.equal(finished.job.status, 'completed');
+      assert.equal(finished.canvas.nodes.find(n => n.id === node.id)?.data.status, 'completed');
+      assert.equal(register.mock.callCount(), 1);
+      abortDuringMux = true;
+      await assert.rejects(executor.runNode(project.id, canvas.id, node.id, { signal: external.signal }), { name: 'AbortError' });
+      assert.ok(interruptedOutput);
+      assert.equal(existsSync(interruptedOutput), false);
+      assert.equal(existsSync(interruptedOutput + '.srt'), false);
+      assert.equal(register.mock.callCount(), 1);
     } finally {
       await handle.close();
     }
