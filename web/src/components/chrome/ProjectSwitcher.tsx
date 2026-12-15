@@ -60,7 +60,10 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const actions = useProjectActionState();
   const onMenuAction = useEffectEvent((action: string) => {
     const store = useAppStore.getState();
-    if (action === 'new-project') void actions.handleQuickNew();
+    if (action === 'new-project') {
+      store.closeModal();
+      void actions.handleQuickNew();
+    }
     if (action === 'link-folder') store.openModal('link-folder');
     if (action === 'open-settings') store.openSettings();
   });
