@@ -1,11 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import {
+  buildCursorMcpDeeplink,
+  buildVsCodeMcpDeeplink,
+} from '../../shared/external-urls.ts';
 import { mcpArgs } from '../paths.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { WorkflowExecutor } from '../workflows/executor.ts';
-import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveExternalNodeRuntime } from './hosts.ts';
+import {
+  DEFAULT_MCP_TOOL_TIMEOUT_SEC,
+  isMacAppTranslocated,
+  OPENTV_INSTALLER_APP_VERSION,
+  resolveExternalNodeRuntime,
+  type McpHostStatusSummary,
+} from './hosts.ts';
 import { resolveOpenTvHome } from './runtime-state.ts';
 import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 import {
@@ -42,6 +52,11 @@ export interface McpClientSnippet {
   stdioSetupCommand: string;
   httpSetupCommand: string;
   supportsOneClickSetup?: boolean;
+  deeplinkUrl?: string;
+  stdioDeeplinkUrl?: string;
+  httpDeeplinkUrl?: string;
+  pluginInstallCommand?: string;
+  connection?: McpHostStatusSummary;
   configText: string;
   stdioConfigText: string;
   httpConfigText: string;
@@ -52,6 +67,11 @@ export interface McpClientConfigsResult {
   stdioCommand: string;
   managedLauncherPath: string;
   recommendedTimeoutSec: number;
+  translocated?: boolean;
+  appVersion?: string;
+  availableSkills?: string[];
+  lastSyncedAt?: string;
+  hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientSnippet[];
   tools: McpToolCatalogEntry[];
   resources: McpResourceCatalogEntry[];
@@ -130,20 +150,45 @@ export function getClientConfigs(
     2,
   );
 
+  const cursorStdioEntry = {
+    command: externalNode.command,
+    args: [managedLauncherPath],
+    ...(externalNode.env ? { env: externalNode.env } : {}),
+  };
+  const cursorHttpEntry = {
+    url: endpoint,
+  };
   const cursorStdio = JSON.stringify(
     {
       mcpServers: {
-        opentv: {
-          command: externalNode.command,
-          args: [managedLauncherPath],
-          ...(externalNode.env ? { env: externalNode.env } : {}),
-        },
+        opentv: cursorStdioEntry,
       },
     },
     null,
     2,
   );
   const cursorHttp = JSON.stringify(
+    {
+      mcpServers: {
+        opentv: cursorHttpEntry,
+      },
+    },
+    null,
+    2,
+  );
+  const cursorStdioDeeplink = buildCursorMcpDeeplink('opentv', cursorStdioEntry);
+  const cursorHttpDeeplink = buildCursorMcpDeeplink('opentv', cursorHttpEntry);
+
+  const claudeDesktopStdio = JSON.stringify(
+    {
+      mcpServers: {
+        opentv: cursorStdioEntry,
+      },
+    },
+    null,
+    2,
+  );
+  const claudeDesktopHttp = JSON.stringify(
     {
       mcpServers: {
         opentv: {
@@ -154,6 +199,53 @@ export function getClientConfigs(
     null,
     2,
   );
+
+  const vscodeStdioEntry = {
+    name: 'opentv',
+    type: 'stdio',
+    command: externalNode.command,
+    args: [managedLauncherPath],
+    ...(externalNode.env ? { env: externalNode.env } : {}),
+  };
+  const vscodeHttpEntry = {
+    name: 'opentv',
+    type: 'http',
+    url: endpoint,
+  };
+  const vscodeStdio = JSON.stringify(
+    {
+      servers: {
+        opentv: {
+          type: 'stdio',
+          command: externalNode.command,
+          args: [managedLauncherPath],
+          ...(externalNode.env ? { env: externalNode.env } : {}),
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const vscodeHttp = JSON.stringify(
+    {
+      servers: {
+        opentv: {
+          type: 'http',
+          url: endpoint,
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const vscodeStdioDeeplink = buildVsCodeMcpDeeplink(vscodeStdioEntry);
+  const vscodeHttpDeeplink = buildVsCodeMcpDeeplink(vscodeHttpEntry);
+  const claudeDesktopPathHint =
+    process.platform === 'win32'
+      ? '%APPDATA%\\Claude\\claude_desktop_config.json'
+      : process.platform === 'linux'
+        ? '~/.config/Claude/claude_desktop_config.json'
+        : '~/Library/Application Support/Claude/claude_desktop_config.json';
 
   const opencodeStdio = JSON.stringify(
     {
@@ -274,6 +366,8 @@ export function getClientConfigs(
       setupCommand: 'npm run setup -- --host claude',
       stdioSetupCommand: 'npm run setup -- --host claude',
       httpSetupCommand: 'npm run setup -- --host claude --transport http',
+      pluginInstallCommand:
+        'claude plugin marketplace add nexu-io/opentv && claude plugin install opentv@opentv',
       supportsOneClickSetup: true,
       configText: claudeStdio,
       stdioConfigText: claudeStdio,
@@ -288,6 +382,8 @@ export function getClientConfigs(
       setupCommand: 'npm run setup -- --host codex',
       stdioSetupCommand: 'npm run setup -- --host codex',
       httpSetupCommand: 'npm run setup -- --host codex --transport http',
+      pluginInstallCommand:
+        'codex plugin marketplace add https://github.com/nexu-io/opentv && codex plugin add opentv@opentv',
       supportsOneClickSetup: true,
       configText: codexStdio,
       stdioConfigText: codexStdio,
@@ -316,10 +412,44 @@ export function getClientConfigs(
       setupCommand: 'npm run setup -- --host cursor',
       stdioSetupCommand: 'npm run setup -- --host cursor',
       httpSetupCommand: 'npm run setup -- --host cursor --transport http',
+      deeplinkUrl: cursorStdioDeeplink,
+      stdioDeeplinkUrl: cursorStdioDeeplink,
+      httpDeeplinkUrl: cursorHttpDeeplink,
       supportsOneClickSetup: true,
       configText: cursorStdio,
       stdioConfigText: cursorStdio,
       httpConfigText: cursorHttp,
+    },
+    {
+      id: 'claude-desktop',
+      hostId: 'claude-desktop',
+      name: 'Claude Desktop',
+      format: 'json',
+      pathHint: claudeDesktopPathHint,
+      setupCommand: 'npm run setup -- --host claude-desktop',
+      stdioSetupCommand: 'npm run setup -- --host claude-desktop',
+      httpSetupCommand: 'npm run setup -- --host claude-desktop --transport http',
+      supportsOneClickSetup: true,
+      configText: claudeDesktopStdio,
+      stdioConfigText: claudeDesktopStdio,
+      httpConfigText: claudeDesktopHttp,
+    },
+    {
+      id: 'vscode',
+      hostId: 'vscode',
+      name: 'VS Code',
+      format: 'json',
+      pathHint: '.vscode/mcp.json (or User mcp.json)',
+      setupCommand: 'npm run setup -- --host vscode',
+      stdioSetupCommand: 'npm run setup -- --host vscode',
+      httpSetupCommand: 'npm run setup -- --host vscode --transport http',
+      deeplinkUrl: vscodeStdioDeeplink,
+      stdioDeeplinkUrl: vscodeStdioDeeplink,
+      httpDeeplinkUrl: vscodeHttpDeeplink,
+      supportsOneClickSetup: false,
+      configText: vscodeStdio,
+      stdioConfigText: vscodeStdio,
+      httpConfigText: vscodeHttp,
     },
     {
       id: 'dsh',
@@ -411,6 +541,8 @@ export function getClientConfigs(
     stdioCommand,
     managedLauncherPath,
     recommendedTimeoutSec: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
+    translocated: isMacAppTranslocated({ repoRoot: repoDir }),
+    appVersion: OPENTV_INSTALLER_APP_VERSION,
     clients,
     tools: listMcpToolCatalog(),
     resources: listMcpResourceCatalog(),
