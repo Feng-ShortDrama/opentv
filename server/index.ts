@@ -35,7 +35,7 @@ import {
 } from './agents/discovery.ts';
 import { parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentSettingsConflict } from './agents/turn-decisions.ts';
-import { AgentRuntime, type SendAgentMessageInput, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
+import { AgentRuntime, AgentTurnNotSavedError, type SendAgentMessageInput, readSwitchedAgentModel, StaleAgentSelectionError } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -289,6 +289,9 @@ export async function createServer(
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof AgentTurnNotSavedError) {
+      return c.json({ error: err.message, code: 'agent_turn_not_saved' }, 409);
     }
     if (err instanceof AgentSettingsConflict) {
       return c.json({ error: err.message, code: 'agent_settings_conflict' }, 409);

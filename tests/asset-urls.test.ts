@@ -205,15 +205,17 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  // Stop after the real runtime persists the user message, before any agent turn.
-  t.mock.method(agentRuntime, 'resolveMentions', async () => { throw new Error('Offline test'); });
-  const session = await agentRuntime.createSession(project.id, {});
+  // Reference resolution now precedes the first save. Stop at the model boundary.
+  t.mock.method(handle.providers, 'listModels', async () => []);
+  const inference = t.mock.method(handle.providers, 'generateText', async () => { throw new Error('Offline test'); });
+  const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
   const file = `sessions/${session.id}.json`;
   const attachments = [asset, { ...asset, url: external[1] }];
   await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
+  assert.equal(inference.mock.callCount(), 1);
   const savedSession = JSON.parse(await readFile(path.join(project.rootDir, file), 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);

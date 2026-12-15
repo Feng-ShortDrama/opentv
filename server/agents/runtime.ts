@@ -71,6 +71,7 @@ export interface AgentRuntimeDeps {
 }
 
 export class StaleAgentSelectionError extends Error {}
+export class AgentTurnNotSavedError extends Error {}
 
 export interface SendAgentMessageInput {
   content: string;
@@ -978,9 +979,9 @@ export class AgentRuntime {
     }
   }
 
-  private async sendTurn(
+  private async prepareTurn(
     projectId: string, sessionId: string, input: SendAgentMessageInput,
-  ): Promise<AgentSession> {
+  ) {
     let session = await this.getSession(projectId, sessionId);
     if (!session) {
       session = await this.createSession(projectId, {
@@ -1068,7 +1069,23 @@ export class AgentRuntime {
       session.title = input.content.trim().slice(0, 32) || '新创作会话';
     }
     session = await this.saveSession(session);
+    return { session, canvas, selected, userMsg, assistantMsg, native, useStdin,
+      prior, decisions, requiredProviderIds, resolved, switchedModel };
+  }
 
+  private async sendTurn(
+    projectId: string, sessionId: string, input: SendAgentMessageInput,
+  ): Promise<AgentSession> {
+    // Only failures before the first durable save should roll back the optimistic
+    // messages. A later model or tool failure belongs to the saved conversation.
+    const prepared = await this.prepareTurn(projectId, sessionId, input).catch(error => {
+      if (error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
+        || error instanceof CanvasRevisionConflictError) throw error;
+      throw new AgentTurnNotSavedError('Could not load the target canvas or save the message.', { cause: error });
+    });
+    let { session } = prepared;
+    const { canvas, selected, userMsg, assistantMsg, native, useStdin, prior, decisions,
+      requiredProviderIds, resolved, switchedModel } = prepared;
     try {
       const turn = buildTurnContext({
         project: resolved.project, canvas, mode: session.mode,

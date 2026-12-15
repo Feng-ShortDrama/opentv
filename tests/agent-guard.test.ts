@@ -65,6 +65,26 @@ test('Studio rejects stale or contradictory sends before history, inference and 
   assert.equal(server.executor.listJobs().length, 0);
 });
 
+test('a missing or unreadable target canvas rejects the draft before it reaches the session', async t => {
+  const { store, server, providers, projectId, session, send } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  const deleted = await store.createCanvas(projectId, { name: 'Other window' });
+  await store.deleteCanvas(projectId, deleted.id);
+  for (const agentId of ['opentv-native', 'codex']) {
+    const res = await send({ agentId, canvasId: deleted.id });
+    assert.equal(res.status, 409);
+    assert.equal((await res.json() as { code: string }).code, 'agent_turn_not_saved');
+  }
+  t.mock.method(store, 'getCanvas', async () => { throw new Error('Cannot read private project file'); });
+  const res = await send({ agentId: 'agy' });
+  assert.equal(res.status, 409);
+  const payload = await res.json() as { code: string; error: string };
+  assert.equal(payload.code, 'agent_turn_not_saved');
+  assert.doesNotMatch(payload.error, /private project file/);
+  assert.equal((await server.agentRuntime.getSession(projectId, session.id))?.messages.length, 0);
+  assert.equal(generate.mock.callCount(), 0);
+});
+
 test('native carries forward only its own write revision and refuses a concurrent edit', async t => {
   const { providers, send, store, projectId, canvasId, canvas } = await fixture(t);
   const requests: TextGenerationRequest[] = [];

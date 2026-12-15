@@ -2980,12 +2980,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const code = err instanceof ApiError && (err.status === 400 || err.status === 409)
         ? (err.body as { code?: string } | undefined)?.code?.toLowerCase() : undefined;
       const stale = code === 'stale_agent_selection' || code === 'canvas_revision_conflict';
-      const rejected = stale || code === 'agent_settings_conflict';
+      const unsaved = code === 'agent_turn_not_saved';
+      const rejected = stale || unsaved || code === 'agent_settings_conflict';
       if (stale) refreshSavedCanvas(projectId, targetCanvasId);
       if (!rejected && payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
-      const msg = stale
-        ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
-        : err instanceof Error ? err.message : 'Agent request failed';
+      const msg = unsaved
+        ? (get().locale === 'zh-CN' ? '无法读取画布或保存消息。已保留草稿，请检查项目后重试。' : 'Could not load the canvas or save your message. Draft retained. Check the project before retrying.')
+        : stale
+          ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
+          : err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
         const list = state.sessions[projectId] ?? [];

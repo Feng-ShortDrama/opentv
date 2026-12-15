@@ -128,6 +128,11 @@ test('agent turns wait for edits on the canvas chosen at send time', async (t) =
   assert.equal(await sendAgentMessage('p', 'session', next), false);
   assert.equal(attempts, 1);
   assert.deepEqual(store.getState().sessions.p[0].messages, before);
+  api.sendAgentMessage = async () => { throw new ApiError('missing', 409, { code: 'agent_turn_not_saved' }); };
+  const draft = { ...next, content: 'Do not lose this draft', explicitSettings: { requiredProviderId: 'fal' } };
+  assert.equal(await sendAgentMessage('p', 'session', draft), false);
+  assert.deepEqual(store.getState().sessions.p[0].messages, before);
+  assert.deepEqual(store.getState().rejectedTurns['["p","b","session"]'], draft);
   api.sendAgentMessage = async () => { throw new ApiError('other', 409); };
   assert.equal(await sendAgentMessage('p', 'session', next), true);
   assert.equal(store.getState().sessions.p[0].messages.length, 3);
