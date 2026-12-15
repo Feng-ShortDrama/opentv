@@ -9,12 +9,12 @@ import { ProjectStore } from '../server/projects/store.ts';
 
 const root = join(import.meta.dirname, '..');
 
-test('both READMEs cover the published MCP tools and resources', async () => {
+test('all localized READMEs cover the published MCP tools and resources', async () => {
   const catalog = [
     ...listMcpToolCatalog().map((tool) => tool.name),
     ...listMcpResourceCatalog().map((resource) => resource.uri),
   ].sort();
-  for (const file of ['README.md', 'README.zh-CN.md']) {
+  for (const file of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']) {
     const markdown = await readFile(join(root, file), 'utf8');
     const entries = markdown.matchAll(/`(opentv_[a-z0-9_]+|opentv:\/\/[a-z0-9/-]+)`/g);
     const names = new Set(Array.from(entries, (entry) => entry[1]));
