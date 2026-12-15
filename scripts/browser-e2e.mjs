@@ -201,7 +201,7 @@ async function main() {
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
     assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
-    await page.waitForSelector('[data-testid="new-canvas-card"]', { visible: true });
+    assert.equal(await page.$('.otv-row1-start button'), null);
     await page.click('[data-testid="home-import-menu"]');
     await page.waitForSelector('[data-testid="link-folder-btn"]', { visible: true });
     assert.ok(await page.$('[data-testid="home-import-zip"]'));
@@ -237,9 +237,10 @@ async function main() {
     const homeHeader = await sidebarHeader();
     assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
     assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
-    await page.waitForFunction(() => document.querySelector('[data-testid="nav-usage"]')?.textContent.includes('$'));
-    const spend = await page.$eval('.otv-sidebar-account [data-testid="nav-usage"]', el => el.innerText);
-    assert.match(spend, /^(累计花费|Spent) \$[\d,.]+$/);
+    const usageLink = '.otv-sidebar-account [data-testid="nav-usage"]';
+    await page.hover(usageLink);
+    assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
+    assert.match(await page.$eval(usageLink, el => el.innerText), /^(用量明细|Usage details|(余量|Balance) \$[\d,.]+)$/);
     assert.doesNotMatch(await page.$eval('[data-testid="sidebar-user-btn"]', el => el.innerText), /OpenDesign Cloud|AtlasCloud \/ Local/);
     const checkPageTitle = async () => {
       await page.waitForSelector('main h1.otv-page-title', { visible: true });
@@ -275,6 +276,7 @@ async function main() {
     await page.click('[data-testid="nav-usage"]');
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
     assert.ok(await page.$('[data-testid="nav-usage"][aria-current="page"]'));
+    assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
     assert.equal(await page.$('.otv-user-popover'), null);
     await checkPageTitle();
     await sleep(450);

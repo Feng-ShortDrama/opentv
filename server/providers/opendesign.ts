@@ -98,6 +98,7 @@ interface PendingLoginState {
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -107,6 +108,7 @@ export function clearOpenDesignCaches(): void {
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
+  pendingBalance = null;
   loadCatalog = createLinkCatalog();
 }
 
@@ -226,6 +228,39 @@ async function runVelaWhoami(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+// Fetch only on demand so a slow or older CLI never delays sign-in or model discovery.
+async function readAvailableBalance(account: AccountStatus): Promise<number | null> {
+  try {
+    const bin = await resolveVelaBinary();
+    if (!bin) return null;
+    const { amrHome, profile } = await resolveActiveCredentials();
+    if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getAccountBalanceUsd(): Promise<number | null> {
+  const account = await getAccountStatus();
+  if (!account.signedIn || !account.connectorInstalled) return null;
+  if (pendingBalance?.account !== account) {
+    pendingBalance = { account, result: readAvailableBalance(account) };
+  }
+  const request = pendingBalance;
+  const amount = await request.result;
+  if (pendingBalance === request) pendingBalance = null;
+  return cachedStatus?.status === account ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {

@@ -27,29 +27,41 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { api } from '../../api/client';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-function SidebarUsage() {
+function SidebarUsage({ signedIn }: { signedIn: boolean }) {
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const usage = useAppStore(s => s.usageAnalytics);
-  const projectCount = useAppStore(s => s.projectsLoaded ? s.projects.length : null);
-  const refreshUsage = useAppStore(s => s.refreshUsageAnalytics);
+  const [balance, setBalance] = useState<number | null>(null);
 
   useEffect(() => {
-    // UsageView already refreshes the same summary on a direct visit.
-    if (projectCount !== null && useAppStore.getState().homeTab !== 'usage') void refreshUsage();
-  }, [projectCount, refreshUsage]);
+    if (!signedIn) return;
+    const controller = new AbortController();
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      const value = await api.getAccountBalanceUsd(controller.signal).catch(() => null);
+      if (!controller.signal.aborted) setBalance(value);
+      loading = false;
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', refresh);
+    };
+  }, [signedIn]);
 
-  const cost = usage?.totalCostUsd;
-  const amount = cost === undefined ? '—' : '$' + cost.toLocaleString(locale, {
+  const amount = balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = `${t.app.localUsage} · ${amount}`;
+  const description = amount ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}` : t.app.usageDetails;
 
   return (
     <NavLink
@@ -58,9 +70,9 @@ function SidebarUsage() {
       data-testid="nav-usage"
       title={description}
       aria-label={description}
-      data-long-amount={amount.length > 6 || undefined}
+      data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      <span>{t.app.spend} </span>{amount}
+      {amount ? <><span>{t.app.balance} </span>{amount}</> : t.app.usageDetails}
     </NavLink>
   );
 }
@@ -181,7 +193,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   </Button>
                 }
               />
-              <SidebarUsage />
+              <SidebarUsage
+                key={accountStatus?.signedIn ? accountStatus.userId || accountStatus.email || 'cloud' : 'local'}
+                signedIn={Boolean(accountStatus?.signedIn)}
+              />
             </div>
 
             <PopoverContent

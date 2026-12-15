@@ -109,6 +109,7 @@ export function ProjectsView() {
             type="button"
             variant="primary"
             size="lg"
+            data-testid="projects-new-btn"
             icon={<Plus size={14} aria-hidden="true" />}
             disabled={busy}
             onClick={() => void handleQuickNew()}

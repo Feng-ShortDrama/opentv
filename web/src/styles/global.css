@@ -167,11 +167,6 @@ select option {
   user-select: none;
 }
 
-.otv-row1-with-sidebar .otv-row1-start > button {
-  margin-left: auto;
-  margin-right: var(--od-space-10);
-}
-
 .otv-row1-tabs {
   display: flex;
   align-items: center;
@@ -883,8 +878,7 @@ select option {
 .otv-sidebar-usage:focus-visible,
 .otv-sidebar-usage[aria-current='page'] {
   color: var(--otv-text-1);
-  text-decoration: underline;
-  text-underline-offset: var(--od-space-2);
+  text-decoration: none;
 }
 
 .otv-nav-item:hover {
