@@ -491,25 +491,13 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
-test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
-  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
-  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
-  await signIn();
-  await providers.upsertProvider({
-    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
-    customModels: [{
-      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
-      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
-    }],
-  });
+async function startAudioCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  const { project, canvas } = await studio.store.createProject({ name: 'Voiceover template' });
+  const { project, canvas } = await studio.store.createProject({ name: 'Audio tracks' });
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   t.after(async () => {
@@ -523,7 +511,6 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     : request.continue());
   await page.setViewport({ width: 1440, height: 900 });
   page.setDefaultTimeout(8000);
-  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });
   const choose = async (selector: string, match: string) => {
     await page.waitForSelector(selector);
     await page.$$eval(selector, (items, text) => {
@@ -532,6 +519,59 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
       item.click();
     }, match);
   };
+  return { studio, project, canvas, page, choose, canvasUrl: `${url}/projects/${project.id}/canvas/${canvas.id}` };
+}
+
+test('OPEND-7130: quick-connect persists a speech voice only for the voiceover input', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' },
+    { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
+    speechRows[1],
+  ];
+  await signIn();
+  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
+    await page.click('.otv-handle-left.otv-port-ch-audio');
+    await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.request().postData()?.includes(`"audioTrackKind":"${role}"`) === true),
+      choose('.otv-quick-connect-item', label),
+    ]);
+    const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+    const track = nodes.at(-1)?.data;
+    assert.equal(track?.audioTrackKind, role);
+    assert.deepEqual([track?.model, track?.providerId, track?.voiceId, track?.speakerVoice],
+      [model && `opendesign:${model}`, model && 'opendesign-account', voice, voice], label);
+  };
+  await checkTrack('TTS', 'voiceover', 'byteplus-tts-2', 'bp2');
+  await checkTrack('BGM', 'bgm', 'elevenlabs-music-v2');
+  await checkTrack('SFX', 'sfx', 'elevenlabs-sound-v3');
+  state.mediaModels = [speechRows[1]];
+  await signIn();
+  await page.reload({ waitUntil: 'networkidle2' });
+  await checkTrack('BGM', 'bgm');
+});
+
+test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
+  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
+    customModels: [{
+      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
   await choose('.otv-rail-btn', '全部功能');
