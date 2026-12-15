@@ -21,6 +21,7 @@ export interface Capabilities {
   };
   billing: Events<BillingV1['events']> & {
     getSummary(params?: BillingV1['methods']['getSummary']['params']): Result<BillingSummary>;
+    getLocalBalance?(signal: AbortSignal): Result<number | null>;
     openUpgrade(params: Upgrade['params']): Result<Upgrade['result']>;
   };
   models?: Events<ModelsV1['events']> & {
@@ -38,6 +39,7 @@ export interface Capabilities {
 interface StandaloneApi {
   getAccountStatus(refresh?: boolean): Promise<AccountStatus>;
   startAccountLogin(attribution?: Attribution): Promise<AccountStatus>;
+  getAccountBalanceUsd?(signal: AbortSignal): Promise<number | null>;
   selectAccountWorkspace?(workspaceId: string): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
   listModelsWithWarnings?(opts: { modality?: ModelModality; refresh?: boolean }): Promise<{ models: ModelDescriptor[]; warnings: import('../../../shared/types.ts').ModelCatalogWarning[] }>;
@@ -93,6 +95,9 @@ export function createStandaloneCapabilities(
     },
     billing: {
       getSummary: (params) => localResult(async () => localSummary(await api.getAccountStatus(params?.refresh))),
+      getLocalBalance: api.getAccountBalanceUsd
+        ? (signal) => localResult(() => api.getAccountBalanceUsd!(signal))
+        : undefined,
       openUpgrade: () => localResult(() => {
         showPricing();
         return { opened: true };

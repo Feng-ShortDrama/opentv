@@ -27,10 +27,9 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { api } from '../../api/client';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { showAccountAction, planLabel, showPricing, useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { getSidebarBalance, showAccountAction, planLabel, showPricing, useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -57,7 +56,7 @@ function SidebarUsage({
     const refresh = async () => {
       if (loading) return;
       loading = true;
-      const value = await api.getAccountBalanceUsd(controller.signal).catch(() => null);
+      const value = await getSidebarBalance(controller.signal);
       if (!controller.signal.aborted) setFetchedBalance(value);
       loading = false;
     };

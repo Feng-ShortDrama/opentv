@@ -811,6 +811,12 @@ let capabilities = standalone;
 let unsubscribe: (() => void)[] = [];
 let billingVersion = 0;
 
+// Sidebar polling uses the cancellable, lightweight vela endpoint only in standalone.
+export async function getSidebarBalance(signal: AbortSignal) {
+  const result = await capabilities.billing.getLocalBalance?.(signal);
+  return result?.ok ? result.data : null;
+}
+
 export const showPricing = (state: AppState) => state.standalone || state.billing.available;
 export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
 export const planLabel = (state: AppState) =>
@@ -3799,7 +3805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
-export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string): ReturnType<typeof selectTextModels> & { canUseModel: () => boolean };
+export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string): ReturnType<typeof selectTextModels> & { defaultId: string; canUseModel: () => boolean };
 export function useAgentTextModels(agentId: string, selected?: string, choice?: string): { textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[]; defaultId: string; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
 export function useAgentTextModels(agentId: string, selected?: string, choice?: string) {
   const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
@@ -3823,13 +3829,17 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   // An explicit choice or a changed preference takes precedence over this snapshot.
   const [implicit, setImplicit] = useState<{ key: string; id: string; preferred?: string }>();
   const retain = ready && native && !selected && !choice;
+  // Keyless AtlasCloud presets remain selectable for setup, but aren't a billing source.
+  const candidate = initial.textModels.find(m => modelKey(m) === initial.selectedKey);
+  const configured = candidate?.providerKind !== 'atlascloud' ||
+    providers.some(p => p.id === candidate.providerId && p.enabled && p.hasApiKey);
   const held = retain && implicit?.preferred === preferred ? implicit : undefined;
   useEffect(() => {
     if (!retain) setImplicit(undefined);
-    else if (!held && initial.selectedKey && !initial.unavailable) {
+    else if (!held && configured && initial.selectedKey && !initial.unavailable) {
       setImplicit({ key: initial.selectedKey, id: initial.selectedModelId, preferred });
     }
-  }, [retain, held, initial, preferred]);
+  }, [retain, held, configured, initial, preferred]);
   const selection = choice || held
     ? agentSelection(initial.textModels, choice ?? held?.key, held?.id ?? initial.selectedModelId)
     : initial;
