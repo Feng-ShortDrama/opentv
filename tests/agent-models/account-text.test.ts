@@ -424,7 +424,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   state.status = 402;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
   await page.type('[data-testid="home-composer-input"]', 'Hello');
-  const submitted = page.waitForRequest(req => req.url().endsWith('/messages') && req.method() === 'POST');
+  const submitted = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
   assert.equal(JSON.parse((await submitted).postData()!).modelId, 'opendesign:two');
   await page.waitForSelector(`a[href="${rechargeUrl}"]`, { visible: true });
@@ -467,17 +467,21 @@ test('keyless signed-out pickers retain native text models and recover from a st
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.agent.favorites.v1',
+    JSON.stringify([{ agentId: 'codex', modelId: 'obsolete' }])));
   let catalog = 'startup';
+  const catalogRequests: string[] = [];
   const sent: string[] = [];
   await page.setRequestInterception(true);
   page.on('request', request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
     if (target.pathname === '/api/agents') {
-      const agents = [{ id: 'codex', label: 'Codex', installed: true, models: [catalog] }];
+      catalogRequests.push(target.search);
+      const agents = [{ id: 'codex', label: 'Codex', installed: true, models: catalog ? [catalog] : [] }];
       return request.respond({ contentType: 'application/json', body: JSON.stringify({ agents }) });
     }
-    if (target.pathname.endsWith('/messages') && request.method() === 'POST') {
+    if (target.pathname.endsWith('/turn') && request.method() === 'POST') {
       sent.push(JSON.parse(request.postData()!).modelId);
       catalog = 'enriched';
       return request.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Catalog changed' }) });
@@ -503,13 +507,41 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.waitForSelector(updated);
   assert.deepEqual(sent, ['quick']);
 
+  assert.equal(catalogRequests.at(-1), '');
+  const [project] = await store.listProjects();
+  const [session] = await studio.agentRuntime.listSessions(project.id);
+  const snapshot = (state: 'running' | 'failed') => eventBus.emit({
+    type: 'agent:session', projectId: project.id, payload: { session: { ...session, agentId: 'codex', state } },
+  });
+  const before = catalogRequests.length;
+  catalog = 'recovered';
+  snapshot('running');
+  snapshot('failed');
+  snapshot('failed');
+  await page.waitForSelector('.otv-picker-trigger[title="Codex · recovered"]');
+
+  catalog = '';
+  snapshot('running');
+  snapshot('failed');
+  const empty = '.otv-picker-trigger[data-value=""]';
+  await page.waitForSelector(empty);
+  assert.deepEqual(catalogRequests.slice(before), ['', '']);
+  assert.match(await page.$eval(empty, el => el.textContent!), /暂无可用模型|No models available/);
+  const input = '.otv-agent-composer textarea';
+  await page.type(input, 'draft');
+  await page.keyboard.press('Enter');
+  assert.ok(await page.$('.otv-turn-action:disabled'));
+  assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
+
   catalog = 'newer';
-  await page.click(updated);
-  await page.waitForSelector('.otv-agent-header-row [data-value="newer"]');
-  await page.click('.otv-agent-header-row [data-value="codex"]');
-  await page.waitForSelector('.otv-select-option', { visible: true });
-  await page.click('.otv-select-option');
-  await page.waitForSelector(`.otv-agent-header-row [data-value="${native}"]:enabled`);
+  await page.click(empty);
+  await page.waitForSelector('.otv-picker-trigger[title="Codex · newer"]');
+  await page.waitForSelector('[data-model="newer"]', { visible: true });
+  assert.deepEqual(sent, ['quick']);
+  assert.doesNotMatch(await page.$eval('.otv-picker-col-agents', el => el.textContent!), /收藏常用|Favorites/);
+  await page.click('[data-agent="opentv-native"]');
+  await page.click(`[data-model="${native}"]`);
+  await page.waitForSelector(`.otv-picker-trigger[data-value="${native}"]:enabled`);
 
   await page.waitForSelector('.react-flow__pane');
   await page.evaluate(() => {
@@ -613,30 +645,53 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');
   await page.click('[data-testid="projects-new-btn"]');
   await page.waitForSelector('.react-flow__viewport');
-  await page.waitForSelector('.otv-agent-header .lucide-cpu');
-  await page.click('.otv-agent-header .lucide-cpu');
   await page.setViewport({ width: 1080, height: 480 });
-  await open('agent-model');
-  await checkUnavailable('agent-model');
-  assert.ok(await page.$eval(popup, el => {
+  const trigger = '.otv-picker-trigger';
+  const panel = '.otv-picker-popover';
+  const filter = panel + ' input';
+  const results = panel + ' .otv-picker-models-list';
+  await page.waitForSelector(trigger + '[data-value="opendesign:one"]');
+  await page.click(trigger);
+  await page.waitForSelector(filter + ':focus');
+  assert.equal(await page.$$eval(panel + ' [data-model]', rows => rows.length), 122);
+  await page.keyboard.type('restricted');
+  const disabled = '[data-model="opendesign:restricted"]:disabled';
+  await page.waitForSelector(disabled);
+  assert.ok(await page.$(disabled + ' + .otv-picker-star-btn:disabled'));
+  assert.match(await page.$eval(disabled, el => el.textContent!), /不可用|Unavailable/);
+  await page.click(disabled);
+  assert.ok(await page.$(panel));
+  assert.ok(await page.$(trigger + '[data-value="opendesign:one"]'));
+  await page.focus(filter);
+  await page.keyboard.press('Home');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('End');
+  await page.keyboard.up('Shift');
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('[data-model="opendesign:example-59"]');
+  assert.ok(await page.$eval(panel, el => {
     const rect = el.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight && rect.height <= 360 && rect.right <= innerWidth;
   }));
   const canvasTransform = () => page.$eval('.react-flow__viewport', el => getComputedStyle(el).transform);
   const zoom = await canvasTransform();
-  const searchTop = () => page.$eval(search, el => el.getBoundingClientRect().top);
+  const searchTop = () => page.$eval(filter, el => el.getBoundingClientRect().top);
   const top = await searchTop();
-  await page.hover('.otv-model-results');
+  await page.hover(results);
   await page.mouse.wheel({ deltaY: 6000 });
-  await page.waitForFunction(() => document.querySelector('.otv-model-results')!.scrollTop > 0);
+  await page.waitForFunction(sel => document.querySelector(sel)!.scrollTop > 0, {}, results);
   assert.equal(await canvasTransform(), zoom);
   assert.equal(await searchTop(), top);
-  await page.click('[data-testid="agent-model-option-opendesign:example-59"]');
-  await page.waitForSelector('[data-testid="agent-model"][data-value="opendesign:example-59"]');
-  await open('agent-model');
-  await checkSelected();
-  await page.click('[data-testid="agent-model-option-opendesign:before-0"]');
-  await page.waitForSelector('[data-testid="agent-model"][data-value="opendesign:before-0"]');
+  await page.click('[data-model="opendesign:example-59"]');
+  await page.waitForSelector(trigger + '[data-value="opendesign:example-59"]');
+  await page.click(trigger);
+  await page.waitForFunction(sel => {
+    const list = document.querySelector(sel)?.getBoundingClientRect();
+    const row = document.querySelector(sel + ' .is-active')?.getBoundingClientRect();
+    return list && row && row.top >= list.top && row.bottom <= list.bottom + 1;
+  }, {}, results);
+  await page.click('[data-model="opendesign:before-0"]');
+  await page.waitForSelector(trigger + '[data-value="opendesign:before-0"]');
 });
 
 const magi = { model: 'magi-2', kind: 'video' };
@@ -942,9 +997,14 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     return response.json();
   }, id);
   const run = async () => {
-    const result = page.waitForResponse(res => res.url().endsWith('/run'));
-    await page.click('[data-testid="dock-run-btn"]');
-    return result;
+    // Selecting a blocked node animates fitView. The dock can move between
+    // Puppeteer's coordinate lookup and mouse dispatch, losing the click.
+    await page.focus('[data-testid="dock-run-btn"]');
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url().endsWith('/run')),
+      page.keyboard.press('Enter'),
+    ]);
+    return response;
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
@@ -964,7 +1024,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   assert.equal(error.billing, undefined);
   await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
   await capture('7080-keyframe');
-  await page.click(banner + ' button:first-child');
+  await page.focus(banner + ' button:first-child');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.otv-dock-popover');
   await page.keyboard.press('Escape');
 
@@ -977,7 +1038,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     await open(project.id, canvas.id);
     const selector = `.react-flow__node[data-id="${node.id}"]`;
     await page.waitForSelector(selector, { visible: true });
-    await page.click(selector);
+    // The initial fit-to-canvas animation can also move the node under the pointer.
+    await page.$eval(selector, node => (node as HTMLElement).click());
     await page.waitForSelector('[data-testid="dock-run-btn"]');
     const result = await (await run()).json();
     assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
@@ -1012,7 +1074,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.click(blocked);
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
-  await page.click(banner + ' button:last-child');
+  await page.focus(banner + ' button:last-child');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="settings-nav-models"]');
   assert.equal(state.chats, 3);
   assert.equal(state.atlas, 0);

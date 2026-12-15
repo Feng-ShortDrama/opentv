@@ -57,6 +57,9 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
     sourcemap: false,
     loader: {
       '.css': 'text',
+      '.jpg': 'dataurl',
+      '.webp': 'dataurl',
+      '.png': 'dataurl',
     },
     external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-sidebar-right'],
     banner: {

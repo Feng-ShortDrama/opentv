@@ -5,7 +5,7 @@ import {
   createDefaultMcpDeps,
   createOpenTvMcpServer,
 } from '../server/mcp/tools.ts';
-import { getCachedAccountUserId } from '../server/providers/opendesign.ts';
+import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 
@@ -26,6 +26,7 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
 
   const shutdown = async () => {
+    cancelPendingLogin();
     try {
       await server.close();
     } catch {
