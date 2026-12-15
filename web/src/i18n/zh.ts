@@ -123,7 +123,7 @@ export const zh = {
     openMembership: '开通会员',
     budgetBadge: '1/10价模型',
     exportSettings: '导出成片',
-    publishShare: '发布与分享',
+    shareBundle: '分享项目包',
     saveTemplate: '存为模板',
     undo: '撤销',
     redo: '重做',
@@ -215,7 +215,7 @@ export const zh = {
   },
   modals: {
     pricingTitle: '会员中心与权益方案',
-    exportTitle: '导出成片',
+    exportTitle: '导出与分享',
     shortcutsTitle: '画布快捷键',
     helpTitle: 'OpenTV 使用指南',
     linkFolderTitle: '关联本地文件夹作为 OpenTV 项目',
