@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
+import { resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   CanvasDocument,
   CanvasNode,
@@ -243,6 +243,9 @@ ${sourceText}
   const createdNodes: CanvasNode[] = [];
   if (opts.createCharacterNodes && canvas) {
     const characters = merged.filter((e) => e.kind === 'character');
+    const charImgBinding = await providers
+      .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
+      .catch(() => undefined);
     const newNodes: CanvasNode[] = [];
     for (let i = 0; i < characters.length; i++) {
       const char = characters[i];
@@ -261,8 +264,11 @@ ${sourceText}
           label: `角色三视图 · ${char.name}`,
           nodeType: 'image',
           status: 'idle',
-          model: DEFAULT_MODEL_BY_MODALITY.image,
+          mode: 'text-to-image',
+          ...(charImgBinding?.model ? { model: charImgBinding.model } : {}),
+          ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
           aspectRatio: '16:9',
+          ...(charImgBinding?.reconciledParams ?? {}),
           prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
         },
       };

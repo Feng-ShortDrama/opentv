@@ -13,7 +13,7 @@ import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import { createLink } from '../../server/agent-models/link.ts';
-import { LinkError } from '../../server/providers/link.ts';
+import { LinkError, storedLinkBilling } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
@@ -277,13 +277,19 @@ test('missing runtime credentials never use control credentials and Link errors 
 });
 
 test('catalog metadata survives validation and caller cancellation stops discovery', async t => {
-  const { signIn } = await fixture(t);
+  const { signIn, state } = await fixture(t);
   await signIn();
+  const malformed = { id: 'three', enabled: 'false', context_length: '42', extra: true };
+  state.models.push(malformed);
   const link = createLink();
   await assert.rejects(link.loadCatalog(AbortSignal.abort()), { name: 'AbortError' });
   const { data } = await link.loadCatalog();
   assert.deepEqual(data[0], firstModel);
   assert.deepEqual(data[1], { id: 'two' });
+  assert.equal(data[2].id, 'three');
+  assert.equal(data[2].enabled, undefined);
+  assert.equal(data[2].context_length, undefined);
+  assert.equal('extra' in data[2], false);
 });
 
 test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
@@ -459,6 +465,10 @@ test('Link billing details survive extraction while invalid fields and oversized
     assert.equal(error.billing?.rechargeUrl, 'https://open-design.ai/plans');
     return true;
   });
+  const resetOnly = new LinkError(402, { error: { details: { reset_at: resetAt } } });
+  assert.equal(resetOnly.billing?.resetAt, resetAt);
+  assert.equal(resetOnly.billing?.rechargeUrl, 'https://go.open-design.ai/');
+  assert.deepEqual(storedLinkBilling.parse({ code: 'insufficient_balance', resetAt }), resetOnly.billing);
   for (const url of ['http://open-design.ai', 'https://open-design.ai.evil.test/', 'https://evilopen-design.ai',
     'https://open-design.ai@evil.test', 'https://user@go.open-design.ai', 'javascript:alert(1)', 123]) {
     const error = new LinkError(402, { error: { details: { recharge_url: url, reset_at: '2026-02-31T00:00:00Z' } } });
@@ -1343,4 +1353,64 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.waitForSelector('[data-testid="settings-nav-models"]');
   assert.equal(state.chats, 3);
   assert.equal(state.atlas, 0);
+});
+
+
+test('Super Agent and MCP rebind models when mode or audioTrackKind changes', async t => {
+  const { runtime, providers, store, project, canvas, state, signIn } = await fixture(t);
+  state.media = [
+    { model: 'nano-banana-3', kind: 'image' },
+    { model: 'byteplus-tts-2', kind: 'audio_speech' },
+    { model: 'minimax-music', kind: 'audio_music' },
+  ];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+
+  const img = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'image', title: 'Img', prompt: 'scene',
+  }) as { nodeId: string; model?: string; providerId?: string };
+  assert.equal(img.model, 'opendesign:nano-banana-3');
+  const imgUp = await runtime.executeNativeTool(session, 'update_canvas_node', {
+    nodeId: img.nodeId, mode: 'upscale',
+  }) as { model?: string; providerId?: string };
+  assert.equal(imgUp.model, undefined);
+  assert.equal(imgUp.providerId, undefined);
+  const savedImg = (await store.getCanvas(project.id)).nodes.find(n => n.id === img.nodeId);
+  assert.equal(savedImg?.data.model, undefined);
+  assert.equal(savedImg?.data.providerId, undefined);
+
+  const audio = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Audio', prompt: 'score', model: 'opendesign:byteplus-tts-2',
+  }) as { nodeId: string; model?: string };
+  assert.equal(audio.model, 'opendesign:byteplus-tts-2');
+  const audioUp = await runtime.executeNativeTool(session, 'update_canvas_node', {
+    nodeId: audio.nodeId, audioTrackKind: 'bgm', mode: 'text-to-music',
+  }) as { model?: string; providerId?: string };
+  assert.equal(audioUp.model, 'opendesign:minimax-music');
+  assert.equal(audioUp.providerId, 'opendesign-account');
+
+  const legacyAudio = await runtime.executeNativeTool(session, 'add_node', {
+    type: 'audio', label: 'Legacy', prompt: 'fx', model: 'opendesign:byteplus-tts-2',
+  }) as { addedNode: { id: string; model?: string; providerId?: string } };
+  assert.equal(legacyAudio.addedNode.model, 'opendesign:byteplus-tts-2');
+  const legacyUp = await runtime.executeNativeTool(session, 'update_node', {
+    nodeId: legacyAudio.addedNode.id, audioTrackKind: 'sfx',
+  }) as { updatedNode: { model?: string; providerId?: string } };
+  assert.equal(legacyUp.updatedNode.model, undefined);
+  assert.equal(legacyUp.updatedNode.providerId, undefined);
+
+  const deps = {
+    projectStore: store,
+    providers,
+    executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)),
+  };
+  const { node: mcpImg } = await store.addNode(project.id, canvas.id, {
+    type: 'image',
+    data: { label: 'MCP Img', prompt: 'scene', model: 'opendesign:nano-banana-3', providerId: 'opendesign-account' },
+  });
+  const mcpRes = await OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
+    projectId: project.id, canvasId: canvas.id, nodeId: mcpImg.id, mode: 'upscale',
+  }, deps) as { node: { data: { model?: string; providerId?: string } } };
+  assert.equal(mcpRes.node.data.model, undefined);
+  assert.equal(mcpRes.node.data.providerId, undefined);
 });

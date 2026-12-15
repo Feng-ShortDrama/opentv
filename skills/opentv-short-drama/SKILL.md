@@ -7,9 +7,14 @@ description: End-to-end 9:16 vertical AI short drama (短剧) production playboo
 
 Use this playbook whenever the user asks to produce a live-action style or cinematic vertical short drama (`aspectRatio: '9:16'`, target resolution `1080x1920` or `720x1280`).
 
-## 1. Recommended 1/10-Cost & Specialty Model Stack
+## 1. Channel-First Model Selection (OpenDesign vs BYOK)
 
-| Stage | Recommended Model (`budget-10x`) | Standard / Flagship Alternative | Notes |
+**Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
+
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenTV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **AtlasCloud BYOK (configured, `available: true`)**: use the 1/10-cost & specialty stack below:
+
+| Stage | Recommended BYOK Model (`budget-10x`) | Standard / Flagship Alternative | Notes |
 | --- | --- | --- | --- |
 | Script & Entity Extraction (`text` / `director`) | `deepseek-ai/deepseek-v4.1-flash` ($0.14/1M tok) | `openai/gpt-6.3-astra-codex` | Strong Chinese/English drama hooks & structured `StoryEntity` JSON |
 | Keyframes & Character Sheets (`image`) | `google/nano-banana-3/text-to-image` ($0.017/img) | `openai/gpt-image-2.6-flare/text-to-image` | Use `google/nano-banana-3/edit` with locked character refs |

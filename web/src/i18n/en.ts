@@ -218,6 +218,7 @@ export const en = {
     exportTitle: 'Export & Share',
     shortcutsTitle: 'Canvas Keyboard Shortcuts',
     helpTitle: 'OpenTV Guide',
+    selectFolderFailed: 'Could not select folder',
     linkFolderTitle: 'Link Local Folder as OpenTV Project',
     canvasDelete: {
       title: 'Delete canvas?',

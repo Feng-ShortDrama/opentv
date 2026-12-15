@@ -11,7 +11,11 @@ import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
-import { isModelAvailable, matchOpenDesignModel } from '../shared/model-capabilities.ts';
+import {
+  isModelAvailable,
+  matchOpenDesignModel,
+  pickPreferredOpenDesignModel,
+} from '../shared/model-capabilities.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
   clearOpenDesignCaches,
@@ -927,4 +931,174 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await page.waitForSelector('[data-testid="provider-catalog-warning"]');
   await page.waitForSelector('[data-model-id="opendesign:magi-2"]');
   await capture('03-providers-missing-runtime-key-warning');
+});
+
+
+test('OpenDesign family matching and capability pools honor requested sub-modality modes', async (t) => {
+  const { providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'nano-banana-3', kind: 'image', capabilities: {} },
+    { model: 'happywan', kind: 'video', capabilities: { max_input_images: 1 } },
+    { model: 'text-only-video', kind: 'video', capabilities: {} },
+    { model: 'magi-2', kind: 'video', capabilities: { max_input_images: 2 } },
+    { model: 'byteplus-tts-2', kind: 'audio_speech', capabilities: {} },
+    { model: 'minimax-music', kind: 'audio_music', capabilities: {} },
+  ];
+  await signIn();
+  const models = await providers.listModels({ providerId: 'opendesign-account' });
+  const images = models.filter((m) => m.modality === 'image');
+  const videos = models.filter((m) => m.modality === 'video');
+  const musicOnly = models.filter((m) => m.id === 'opendesign:minimax-music');
+  const ttsOnly = models.filter((m) => m.id === 'opendesign:byteplus-tts-2');
+  const audioAll = models.filter((m) => m.modality === 'audio');
+
+  // Strict sub-modality capability pools never fall back to an incompatible model.
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-to-image' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'i2i' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-upscale' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('video', videos, { mode: 'lip_sync' }), undefined);
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), { mode: 'flf' }),
+    undefined,
+  );
+  assert.equal(pickPreferredOpenDesignModel('audio', audioAll, { mode: 'bgm' })?.id, 'opendesign:minimax-music');
+  assert.equal(pickPreferredOpenDesignModel('audio', ttsOnly, { mode: 'bgm' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'text-to-speech' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { audioTrackKind: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly)?.id, 'opendesign:minimax-music');
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), {
+      mode: 'first-last-frame',
+    }),
+    undefined,
+  );
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:text-only-video'), {
+      mode: 'reference-to-video',
+    }),
+    undefined,
+  );
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos, { mode: 'first-last-frame' })?.id,
+    'opendesign:magi-2',
+  );
+
+  // Family matches obey the requested mode instead of bypassing capability checks.
+  assert.equal(
+    matchOpenDesignModel(
+      'google/nano-banana-3/text-to-image',
+      'google/nano-banana-3/text-to-image',
+      'image',
+      images,
+      { mode: 'upscale' },
+    ),
+    undefined,
+  );
+  assert.equal(
+    matchOpenDesignModel(
+      'alibaba/happywan/text-to-video',
+      'alibaba/happywan/text-to-video',
+      'video',
+      videos,
+      { mode: 'video-extend' },
+    ),
+    undefined,
+  );
+  const lipsync = normalizeOpenDesignRow({ model: 'lipsync-v3', kind: 'video' });
+  assert.ok(lipsync);
+  assert.equal(
+    matchOpenDesignModel('sync/lipsync-v3', 'sync/lipsync-v3', 'video', [lipsync], { mode: 'lipsync' })?.id,
+    'opendesign:lipsync-v3',
+  );
+
+  await assert.rejects(
+    () =>
+      providers.resolveModel('google/nano-banana-3/text-to-image', 'image', undefined, undefined, {
+        mode: 'upscale',
+      }),
+    ModelUnavailableError,
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('alibaba/happywan/text-to-video', 'video', undefined, undefined, {
+        mode: 'video-extend',
+      }),
+    ModelUnavailableError,
+  );
+  // Exact / opendesign:-prefixed IDs must also reject incompatible requested modes.
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:nano-banana-3', 'image', undefined, undefined, {
+        mode: 'upscale',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:nano-banana-3',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'video-extend',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'first-last-frame',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
+  );
+
+  const imgBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'image',
+    model: 'google/nano-banana-3/text-to-image',
+    mode: 'upscale',
+  });
+  assert.notEqual(imgBinding.model, 'opendesign:nano-banana-3');
+  const vidBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'video',
+    model: 'alibaba/happywan/text-to-video',
+    mode: 'video-extend',
+  });
+  assert.notEqual(vidBinding.model, 'opendesign:happywan');
+  const flfBinding = await providers.resolveNodeModelBinding({
+    nodeType: 'video',
+    model: 'sand-ai/magi-2/image-to-video',
+    mode: 'first-last-frame',
+  });
+  assert.equal(flfBinding.model, 'opendesign:magi-2');
+  assert.equal(flfBinding.providerId, 'opendesign-account');
+});
+
+test('unusable explicit OpenDesign provider rejects instead of falling back to keyless AtlasCloud', async (t) => {
+  const { providers, state, signIn, signOut } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'nano-banana-3', kind: 'image', capabilities: {} }];
+  await signIn();
+
+  await providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+  for (const model of ['google/nano-banana-3/text-to-image', undefined]) {
+    await assert.rejects(
+      () => providers.resolveModel(model, 'image', 'opendesign-account'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError && /OpenDesign is disabled/i.test(err.message),
+    );
+  }
+
+  await providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
+  await signOut();
+  for (const model of ['google/nano-banana-3/text-to-image', undefined]) {
+    await assert.rejects(
+      () => providers.resolveModel(model, 'image', 'opendesign-account'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError && /not signed in/i.test(err.message),
+    );
+  }
+
+  await providers.upsertProvider({ id: 'fal', kind: 'fal', enabled: true, apiKey: '' });
+  await assert.rejects(
+    () => providers.resolveModel('minimax/h3-developer/image-to-video', 'video', 'fal'),
+    (err: unknown) =>
+      err instanceof MissingProviderCredentialsError &&
+      !/AtlasCloud API key is missing/i.test(err.message),
+  );
 });
