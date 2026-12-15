@@ -64,6 +64,22 @@ const generated = {
   node: { id: 'shot-b', type: 'video', data: { outputAssets: [{ id: 'new-video' }] } },
 };
 
+test('early stage transitions trigger once at the third step for native and bound MCP turns', () => {
+  for (const native of [false, true]) {
+    const progress = new TurnProgress(turn);
+    const step = (id: string, name: string) => {
+      const result = { node: { id: 'shot-b' } };
+      if (!native) return progress.onToolResult('opentv_' + name, result).task_reminder;
+      const messages = progress.appendNativeBatch(null, [call(id, name)], [result]);
+      return JSON.parse(messages.at(-1)!.content!).task_reminder;
+    };
+    assert.equal(step('a', native ? 'update_canvas_node' : 'update_node'), undefined);
+    assert.equal(step('b', 'get_node'), undefined);
+    assert.match(step('c', 'get_node'), /shot-b/);
+    assert.equal(step('d', 'get_node'), undefined);
+  }
+});
+
 test('bound MCP pages and stage reminders stay within one task and never claim missing results', () => {
   const progress = new TurnProgress(turn);
   const other = new TurnProgress();

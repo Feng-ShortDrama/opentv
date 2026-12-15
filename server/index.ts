@@ -280,6 +280,21 @@ export async function createServer(
     ...options.tracking,
   });
 
+  // Capture only the validated, consented identity at submission. A queued
+  // turn may run after the user has switched accounts or left the page.
+  function turnReporter(request: Request): SendAgentMessageInput['onTurnFinished'] {
+    try {
+      if (!tracker.isActive()) return;
+      const attribution = extractRequestTrackingContext(request);
+      if (attribution.dnt) return;
+      const userId = (options.tracking?.getUserId ?? getCachedAccountUserId)() ?? null;
+      const ctx = { ...attribution, userId };
+      return result => tracker.trackTurnFinished({ ...result, ctx });
+    } catch {
+      return;
+    }
+  }
+
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
@@ -2123,6 +2138,7 @@ export async function createServer(
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
       ...body,
+      onTurnFinished: turnReporter(c.req.raw),
       mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
     });
     return c.json(result);
@@ -2158,7 +2174,7 @@ export async function createServer(
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
       c.req.param('sid'),
-      body,
+      { ...body, onTurnFinished: turnReporter(c.req.raw) },
     );
     return c.json({ session });
   });
@@ -2292,32 +2308,12 @@ export async function createServer(
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const session = await agentRuntime.sendMessage(projectId, sessionId, {
-        ...body,
-        mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
-      });
-      tracker.trackTurnFinished({
-        agentId: body.agentId,
-        mode: body.mode,
-        durationMs: Date.now() - startedAt,
-        outcome: 'success',
-        ctx,
-      });
-      return c.json({ session });
-    } catch (error) {
-      tracker.trackTurnFinished({
-        agentId: body.agentId,
-        mode: body.mode,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    const session = await agentRuntime.sendMessage(projectId, sessionId, {
+      ...body,
+      onTurnFinished: turnReporter(c.req.raw),
+      mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
+    });
+    return c.json({ session });
   });
 
   app.get('/api/mcp/config', async (c) => {

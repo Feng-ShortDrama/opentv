@@ -3192,6 +3192,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
       }));
     } catch (err) {
+      const code = err instanceof ApiError && err.status === 409
+        ? (err.body as { code?: string } | undefined)?.code?.toLowerCase() : undefined;
+      if (code === 'stale_agent_selection' || code === 'canvas_revision_conflict') {
+        const queued = get().sessions[projectId]?.find(s => s.id === sessionId)?.queuedMessages?.find(q => q.id === queueId);
+        if (queued?.canvasId) refreshSavedCanvas(projectId, queued.canvasId);
+        get().pushToast(get().locale === 'zh-CN'
+          ? '画布已变更，消息仍在队列中。请核对最新画布和选中节点后重新发起。'
+          : 'Canvas changed. Your message is still queued. Review the canvas and targets before submitting a new request.', 'warning');
+        return;
+      }
       get().pushToast(err instanceof Error ? err.message : '立即发送失败', 'error');
     }
   },

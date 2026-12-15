@@ -593,7 +593,7 @@ export const AgentPanel: React.FC = () => {
 
       {/* Main timeline or empty state */}
       <div className="otv-agent-stream">
-        {!activeSession || activeSession.messages.length === 0 ? (
+        {!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
           <div className="otv-agent-empty">
             <div className="otv-agent-hero-icon">
               <Sparkles size={20} />

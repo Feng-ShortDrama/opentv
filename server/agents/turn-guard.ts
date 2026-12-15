@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentExecutionMode, AgentExplicitSettings, WorkflowJob } from '../../shared/types.ts';
+import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import { TurnProgress } from './turn-progress.ts';
@@ -33,10 +33,22 @@ export class TurnGuard {
   readonly progress: TurnProgress;
   private writing = false;
   private executed = new Set<string>();
+  private readonly committedFrom = new Set<string>();
 
   constructor(binding: TurnBinding, turn: string) {
     this.binding = binding;
     this.progress = new TurnProgress(turn);
+  }
+
+  // A queued request may have observed any step in this turn's chain of
+  // successful writes. Never move a baseline to a revision merely read back.
+  advanceQueue(session: Pick<AgentSession, 'projectId' | 'queuedMessages'>) {
+    if (!this.committedFrom.size || session.projectId !== this.binding.projectId) return;
+    for (const item of session.queuedMessages ?? []) {
+      if (item.canvasId === this.binding.canvasId && item.expectedRevision && this.committedFrom.has(item.expectedRevision)) {
+        item.expectedRevision = this.binding.revision;
+      }
+    }
   }
 
   executionOptions(nodeId?: string) {
@@ -109,7 +121,10 @@ export class TurnGuard {
       if (name === 'run_node' || name === 'run_workflow') this.executed = next;
       if (['create_canvas', 'instantiate_template', 'open_project'].includes(name)) return result;
       const revision = output?.canvasRevision ?? output?.canvas?.revision;
-      if (revision) b.revision = revision;
+      if (revision && revision !== b.revision) {
+        this.committedFrom.add(b.revision);
+        b.revision = revision;
+      }
       return result;
     } finally {
       this.writing = false;

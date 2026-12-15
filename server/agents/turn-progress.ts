@@ -60,7 +60,7 @@ function stageFor(name: string, node: Data): string | undefined {
 export class TurnProgress {
   private readonly brief: Data = {};
   private stage = 'inspection';
-  private previousStage = this.stage;
+  private lastRemindedStage = this.stage;
   private readonly reminded = new Set<string>();
   private steps = 0;
   private chars = 0;
@@ -100,11 +100,11 @@ export class TurnProgress {
   }
 
   private reminder(reduced = false): Data {
-    const changed = this.stage !== this.previousStage;
-    this.previousStage = this.stage;
+    const changed = this.stage !== this.lastRemindedStage;
     this.steps++;
     const due = reduced || this.chars >= WINDOW_CHARS * 0.8 || (changed && this.steps >= 3);
     if (!due || this.reminded.has(this.stage)) return {};
+    this.lastRemindedStage = this.stage;
     this.reminded.add(this.stage);
     const summary = JSON.stringify({ ...this.brief, recentToolOutcomes: this.outcomes })
       .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -119,6 +119,14 @@ export class TurnProgress {
       body.readMore = { tool, callId, offset: 0 };
     }
     return body;
+  }
+
+  // MCP errors have a fixed wire format. Count the step and keep its sanitized
+  // outcome without consuming a pending reminder before it can be delivered.
+  recordToolFailure(name: string, message: string): void {
+    this.observe(name, { error: message });
+    this.steps++;
+    this.chars += message.length;
   }
 
   // External hosts control message order and compaction. Only return a short

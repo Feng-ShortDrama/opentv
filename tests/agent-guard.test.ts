@@ -48,6 +48,22 @@ async function fixture(t: TestContext) {
   return { server, store, providers, projectId, session, canvasId, canvas, post, send, bind, mcp };
 }
 
+test('a bound MCP failure reaches the next progress reminder without exposing credentials', async t => {
+  const { store, bind, mcp } = await fixture(t);
+  const turn = bind('auto');
+  const lookup = t.mock.method(store, 'getCanvas', async () => { throw new Error('missing clip, Bearer private-value'); });
+  const failed = await mcp(turn, 'get_canvas', {});
+  lookup.mock.restore();
+  assert.equal(failed.isError, true);
+  assert.deepEqual(failed.structuredContent, { error: 'missing clip, Bearer [redacted]' });
+  assert.equal((await mcp(turn, 'get_canvas', {})).isError, undefined);
+  const added = await mcp(turn, 'add_node', { id: 'new', type: 'text', prompt: 'new' });
+  assert.equal(added.isError, undefined);
+  const reminder = String(added.structuredContent?.task_reminder);
+  assert.match(reminder, /missing clip, Bearer \[redacted\]/);
+  assert.doesNotMatch(reminder, /private-value/);
+});
+
 test('Studio rejects stale or contradictory sends before history, inference and execution', async t => {
   const { server, providers, canvasId, projectId, post, send, session } = await fixture(t);
   const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
@@ -113,6 +129,111 @@ test('async turns and queue keep the original target, revision and choices until
   assert.equal(after!.queuedMessages![0].id, queued.id);
   assert.deepEqual(after!.messages, []);
   assert.equal(generate.mock.callCount(), 0);
+});
+
+for (const scenario of ['auto', 'send now', 'outside edit'] as const) {
+  test(`queued follow-up after two committed writes: ${scenario}`, async t => {
+    const { server, providers, store, projectId, canvasId, canvas, session, post } = await fixture(t);
+    const url = '/agent/sessions/' + session.id;
+    const start = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const unsubscribe = server.agentRuntime.subscribeSession(session.id, s => {
+      if (s.state === 'failed' || (s.state === 'idle' && !s.queuedMessages?.length)) settled.resolve();
+    });
+    t.after(() => { start.resolve(); finish.resolve(); unsubscribe(); });
+    let calls = 0;
+    t.mock.method(providers, 'generateText', async () => {
+      if (++calls === 1) {
+        await start.promise;
+        return { content: '', toolCalls: ['a', 'b'].map(id => ({
+          id, type: 'function', function: { name: 'update_node', arguments: JSON.stringify({ nodeId: 'two', prompt: id }) },
+        })) };
+      }
+      if (calls === 2) {
+        written.resolve();
+        await finish.promise;
+      }
+      return { content: 'ok', toolCalls: [] };
+    });
+    assert.equal((await post(url + '/turn', { content: '修改镜头', canvasId })).status, 200);
+    const payload = {
+      content: '检查结果', canvasId, selectedNodeIds: ['two'], expectedRevision: canvas.revision,
+      explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' },
+    };
+    const res = await post(url + '/queue', payload);
+    assert.equal(res.status, 200);
+    const queued = (await server.agentRuntime.getSession(projectId, session.id))!.queuedMessages![0];
+    start.resolve();
+    await written.promise;
+    const own = await store.getCanvas(projectId, canvasId);
+    assert.notEqual(own.revision, canvas.revision);
+    assert.equal(own.nodes[1].data.prompt, 'b');
+    if (scenario === 'outside edit') {
+      await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+    }
+    if (scenario === 'send now') assert.equal((await post(url + '/queue/' + queued.id + '/send', {})).status, 200);
+    finish.resolve();
+    await Promise.race([settled.promise, new Promise<void>(resolve => setTimeout(resolve, 2500).unref())]);
+    const saved = (await server.agentRuntime.getSession(projectId, session.id))!;
+    if (scenario === 'outside edit') {
+      assert.equal(saved.state, 'failed');
+      assert.equal(saved.errorCode, 'QUEUE_BLOCKED');
+      assert.match(saved.error!, /画布/);
+      assert.equal(saved.queuedMessages?.[0].expectedRevision, own.revision);
+      assert.equal(saved.queuedMessages?.[0].id, queued.id);
+      assert.equal((await post(url + '/queue/' + queued.id + '/send', {})).status, 409);
+      assert.equal(calls, 2);
+      const cleared = await server.agentRuntime.deleteQueuedMessage(projectId, session.id, queued.id);
+      assert.equal(cleared?.state, 'idle');
+      assert.equal(cleared?.error, undefined);
+    } else {
+      assert.equal(saved.state, 'idle');
+      assert.equal(saved.queuedMessages?.length, 0);
+      const follow = saved.messages.find(m => m.role === 'user' && m.content === payload.content);
+      assert.equal(follow?.expectedRevision, own.revision);
+      assert.deepEqual(follow?.explicitSettings, payload.explicitSettings);
+      assert.equal(calls, 3);
+    }
+  });
+}
+
+test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
+  const { server, providers, store, projectId, session } = await fixture(t);
+  const runtime = server.agentRuntime;
+  const complete = Promise.withResolvers<void>();
+  const checking = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const unsubscribe = runtime.subscribeSession(session.id, s => {
+    if (s.state === 'idle' && s.messages.length === 4) settled.resolve();
+  });
+  t.after(() => { complete.resolve(); save.resolve(); unsubscribe(); });
+  t.mock.method(providers, 'generateText', async () => {
+    await complete.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  await runtime.startTurn(projectId, session.id, { content: 'first' });
+  const getCanvas = store.getCanvas.bind(store);
+  t.mock.method(store, 'getCanvas', async (...args: Parameters<typeof getCanvas>) => {
+    checking.resolve();
+    await save.promise;
+    return getCanvas(...args);
+  });
+  const enqueuing = runtime.enqueueMessage(projectId, session.id, { content: 'second' });
+  await checking.promise;
+  const idle = Promise.withResolvers<void>();
+  const first = runtime.subscribeSession(session.id, s => { if (s.state === 'idle') idle.resolve(); });
+  complete.resolve();
+  await idle.promise;
+  first();
+  save.resolve();
+  await enqueuing;
+  await Promise.race([settled.promise, new Promise<void>(resolve => setTimeout(resolve, 2500).unref())]);
+  const after = await runtime.getSession(projectId, session.id);
+  assert.deepEqual(after?.messages.filter(m => m.role === 'user').map(m => m.content), ['first', 'second']);
+  assert.equal(after?.queuedMessages?.length, 0);
 });
 
 test('manual compaction keeps sourced decisions, ignores inferred permissions and isolates other canvases', async t => {
@@ -182,6 +303,30 @@ test('native carries forward only its own write revision and refuses a concurren
   assert.deepEqual(records.map((r: any) => r.status), ['error', 'completed', 'completed', 'error']);
   assert.match(records[3].error, /revision conflict/);
   assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes.map(n => n.data.prompt), ['one', 'outside']);
+});
+
+test('MCP advances only queued baselines from its own canvas and chain of committed revisions', async t => {
+  const { bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
+  const guard = bind('auto');
+  const update = async (prompt: string) => {
+    const result = await mcp(guard, 'update_node', { nodeId: 'two', prompt });
+    assert.ok(!result.isError);
+    return guard.binding.revision;
+  };
+  const intermediate = await update('first');
+  const last = await update('last');
+  assert.notEqual(intermediate, canvas.revision);
+  assert.notEqual(last, intermediate);
+  const item = { id: 'q', requestId: 'r', createdAt: 0, updatedAt: 0, content: 'check', canvasId, expectedRevision: canvas.revision };
+  const queue = [item, { ...item, expectedRevision: intermediate }, { ...item, canvasId: 'other' },
+    { ...item, expectedRevision: 'stale' }];
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'outside' } });
+  assert.ok(!(await mcp(guard, 'get_canvas', {})).isError);
+  assert.ok((await mcp(guard, 'update_node', { nodeId: 'two', prompt: 'rejected' })).isError);
+  guard.advanceQueue({ projectId: 'other', queuedMessages: queue });
+  assert.equal(queue[0].expectedRevision, canvas.revision);
+  guard.advanceQueue({ projectId, queuedMessages: queue });
+  assert.deepEqual(queue.map(q => q.expectedRevision), [last, last, canvas.revision, 'stale']);
 });
 
 test('MCP checks scope, mode, selected target, paid route and replay independent of model arguments', async t => {

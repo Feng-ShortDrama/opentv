@@ -1642,13 +1642,14 @@ export async function runAgyStreamJsonAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const args = [
-    '-p',
-    fullPrompt,
+    '--input-format',
+    'stream-json',
     '--output-format',
     'stream-json',
+    ...(opts.mode === 'plan' ? ['--mode', 'plan'] : []),
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.threadId ? ['--resume', opts.threadId] : []),
-    ...(opts.mode !== 'plan' && opts.permissionMode === 'auto' ? ['--yolo'] : []),
+    ...(opts.mode === 'auto' && opts.permissionMode === 'auto' ? ['--dangerously-skip-permissions'] : []),
   ];
   const command = await agentInvocation(opts.bin, args, { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Antigravity');
@@ -1668,6 +1669,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     let stderr = '';
     const msgId = randomUUID();
     let streamedText = '';
+    let failed = false;
     const activeTools = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
 
     const onAbort = () => {
@@ -1709,6 +1711,19 @@ export async function runAgyStreamJsonAdapter(opts: {
         return;
       }
       queue = queue.then(async () => {
+        // agy stream-json delivers one terminal result per input line. Keep
+        // accepting the message/tool events from earlier CLI versions below.
+        if (ev.event === 'result' && ev.result) {
+          const result = ev.result;
+          failed = result.status === 'ERROR';
+          if (typeof result.conversation_id === 'string' && result.conversation_id) {
+            await opts.callbacks.onThreadId(result.conversation_id);
+          }
+          if (!streamedText && typeof result.response === 'string') streamedText = result.response;
+          const usage = normalizeUsage(result.usage);
+          if (usage) await opts.callbacks.onUsageUpdate(usage);
+          return;
+        }
         if (typeof ev.session_id === 'string' && ev.session_id) {
           await opts.callbacks.onThreadId(ev.session_id);
         }
@@ -1768,6 +1783,10 @@ export async function runAgyStreamJsonAdapter(opts: {
       void queue.then(async () => {
         if (settled) return;
         settled = true;
+        if (failed) {
+          reject(agentExitError('Antigravity reported a failed turn.', code));
+          return;
+        }
         if (code && code !== 0 && !streamedText.trim()) {
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
           reject(agentExitError(msg || `Antigravity exited (${code})`, code));
@@ -1779,7 +1798,8 @@ export async function runAgyStreamJsonAdapter(opts: {
         resolve();
       });
     });
-    child.stdin.end();
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({ event: 'user', message: { content: fullPrompt } }) + '\n');
   });
 }
 

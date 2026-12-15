@@ -121,7 +121,16 @@ export interface CreateSessionInput {
 export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
 
+type TurnReporter = (result: {
+  agentId: string;
+  mode: AgentExecutionMode;
+  durationMs: number;
+  outcome: 'success' | 'failure';
+  error?: unknown;
+}) => void;
+
 export interface SendAgentMessageInput {
+  onTurnFinished?: TurnReporter;
   content: string;
   canvasId?: string;
   agentId?: string;
@@ -978,10 +987,21 @@ export class AgentRuntime {
   private defaultMcpUrl: string;
   private readonly repoRoot: string;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
+  // Never serialize attribution into project files, agent inputs or SSE.
+  private readonly queuedReports = new Map<string, Map<string, TurnReporter>>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
   private readonly activeTurns = new Map<string, TurnGuard>();
-  private readonly preparing = new Set<string>();
+  private readonly preparing = new Map<string, Promise<void>>();
+
+  private takeQueuedReport(session: AgentSession, queueId: string): TurnReporter | undefined {
+    const key = JSON.stringify([session.projectId, session.id]);
+    const pending = this.queuedReports.get(key);
+    const report = pending?.get(queueId);
+    pending?.delete(queueId);
+    if (!pending?.size) this.queuedReports.delete(key);
+    return report;
+  }
 
   getMcpTurn(key: string) {
     return this.activeTurns.get(key);
@@ -1154,6 +1174,8 @@ export class AgentRuntime {
 
   async saveSession(session: AgentSession): Promise<AgentSession> {
     const root = await this.resolveProjectDir(session.projectId);
+    const active = this.activeRuns.get(session.id);
+    if (active?.session === session) active.guard.advanceQueue(session);
     await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
     return session;
   }
@@ -1242,6 +1264,7 @@ export class AgentRuntime {
       for (const dir of [...SESSION_DIRECTORIES].reverse()) {
         await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
       }
+      this.queuedReports.delete(JSON.stringify([projectId, sanitizeId(sessionId)]));
       emitEvent({
         type: 'agent:session',
         projectId,
@@ -2757,10 +2780,48 @@ ${choiceHint}
   }
 
   private async drainNextQueuedMessage(projectId: string, sessionId: string): Promise<void> {
-    const session = await this.getSession(projectId, sessionId);
-    if (!session || this.activeRuns.has(sessionId) || !session.queuedMessages?.length) return;
-    const next = session.queuedMessages[0];
-    await this.startTurn(projectId, sessionId, next, next.id);
+    // The last queued edit can still be saving as the preceding turn finishes.
+    while (this.preparing.has(sessionId)) await this.preparing.get(sessionId);
+    await this.withSessionEdit(sessionId, async key => {
+      if (this.activeRuns.has(key)) return;
+      const session = await this.getSession(projectId, key);
+      if (session?.state !== 'idle' || !session.queuedMessages?.length) return;
+      await this.dispatchQueued(session, session.queuedMessages[0], false);
+    });
+  }
+
+  private async dispatchQueued(session: AgentSession, item: AgentQueuedMessage, manual: boolean) {
+    const { projectId, id } = session;
+    try {
+      const active = this.activeRuns.get(id);
+      if (active?.session === session) {
+        active.guard.advanceQueue(session);
+        await this.turnCanvas(projectId, session.canvasId, item);
+        if (this.activeRuns.get(id) === active) await this.stopSession(projectId, id);
+      }
+      return await this.prepareTurn(projectId, id, item, item.id);
+    } catch (error) {
+      // The failed preparation used a detached snapshot. Keep the original
+      // queue, without synthesizing a user message or retrying the previous task.
+      if (!this.activeRuns.has(id)) {
+        session.state = 'failed';
+        session.errorCode = 'QUEUE_BLOCKED';
+        session.error = error instanceof CanvasRevisionConflictError || error instanceof StaleAgentSelectionError
+          ? '画布或选中节点已变更，排队消息已保留。请检查画布后重新选择目标并发送。'
+          : error instanceof AgentSettingsConflict
+            ? '排队消息已保留。' + error.message
+            : '无法发送排队消息。消息已保留，请检查目标画布后重试。';
+        session.updatedAt = new Date().toISOString();
+        await this.saveSession(session);
+        this.emitSessionSnapshot(session, true);
+      }
+      if (manual) {
+        if (error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
+          || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError) throw error;
+        throw new AgentTurnNotSavedError('Could not send the queued message.', { cause: error });
+      }
+      return { session, queued: true };
+    }
   }
 
   private async turnCanvas(projectId: string, canvasId: string | undefined, input: SendAgentMessageInput) {
@@ -2782,11 +2843,13 @@ ${choiceHint}
   private async withSessionEdit<T>(sessionId: string, edit: (key: string) => Promise<T>): Promise<T> {
     const key = sanitizeId(sessionId);
     if (this.preparing.has(key)) throw new AgentSettingsConflict('对话正在保存或压缩，请稍后重试。');
-    this.preparing.add(key);
+    const pending = Promise.withResolvers<void>();
+    this.preparing.set(key, pending.promise);
     try {
       return await edit(key);
     } finally {
       this.preparing.delete(key);
+      pending.resolve();
     }
   }
 
@@ -2831,6 +2894,12 @@ ${choiceHint}
       session.queuedMessages = session.queuedMessages.filter(q => q !== item);
       throw new AgentTurnNotSavedError('Could not queue the message.', { cause: error });
     }
+    if (input.onTurnFinished) {
+      const key = JSON.stringify([session.projectId, session.id]);
+      const pending = this.queuedReports.get(key) ?? new Map<string, TurnReporter>();
+      pending.set(item.id, input.onTurnFinished);
+      this.queuedReports.set(key, pending);
+    }
     this.emitSessionSnapshot(session, true);
     return session;
   }
@@ -2859,8 +2928,14 @@ ${choiceHint}
       const session = await this.getMutableSession(projectId, key);
       if (!session) return null;
       session.queuedMessages = (session.queuedMessages ?? []).filter((q) => q.id !== queueId);
+      if (!session.queuedMessages.length && session.errorCode === 'QUEUE_BLOCKED') {
+        session.state = 'idle';
+        session.error = undefined;
+        session.errorCode = undefined;
+      }
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
+      this.takeQueuedReport(session, queueId);
       this.emitSessionSnapshot(session, true);
       return session;
     });
@@ -2871,15 +2946,13 @@ ${choiceHint}
     sessionId: string,
     queueId: string,
   ): Promise<{ session: AgentSession; queued: boolean }> {
-    const session = await this.getMutableSession(projectId, sessionId);
-    if (!session) throw new Error(`Agent session ${sessionId} not found`);
-    const target = (session.queuedMessages ?? []).find((q) => q.id === queueId);
-    if (!target) throw new Error(`Queued message ${queueId} not found`);
-
-    await this.turnCanvas(projectId, session.canvasId, target);
-    if (this.activeRuns.has(sessionId)) await this.stopSession(projectId, sessionId);
-    const res = await this.startTurn(projectId, sessionId, target, target.id);
-    return { session: res.session, queued: res.queued };
+    return this.withSessionEdit(sessionId, async key => {
+      const session = await this.getMutableSession(projectId, key);
+      if (!session) throw new Error(`Agent session ${sessionId} not found`);
+      const target = session.queuedMessages?.find(q => q.id === queueId);
+      if (!target) throw new Error(`Queued message ${queueId} not found`);
+      return this.dispatchQueued(session, target, true);
+    });
   }
 
   async startTurn(
@@ -2957,13 +3030,19 @@ ${choiceHint}
     }
     if (switchedModel) session.modelId = switchedModel;
     const oneShot = session.agentId === 'hermes' || session.agentId === 'dsh';
-    const summary = session.compactedAgentId === session.agentId && session.compactedCanvasId === canvas.id
+    // Only known pipe transports can receive raw prior turns. A custom template
+    // or Aider's --message can expose its entire prompt through process arguments.
+    const host = getBuiltinAgentDef(session.agentId);
+    const stdinHistory = !oneShot && (['codex', 'claude', 'agy', 'pi'].includes(session.agentId)
+      || Boolean(host?.acpArgs || host?.acpBin));
+    const summary = (native || stdinHistory)
+      && session.compactedAgentId === session.agentId && session.compactedCanvasId === canvas.id
       ? session.compactedSummary : undefined;
     const project = await this.projectStore.getProject(projectId);
     const turn = buildTurnContext({
       project, canvas, mode: session.mode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
-      previousMessages: !native && !oneShot && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
+      previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
       recentHistory: oneShot ? summarizeConversationDigest(prior, 4) : undefined,
       references: resolved.contextLines, query: userMsg.content,
     });
@@ -3054,6 +3133,7 @@ ${choiceHint}
       { turn, guard, prior, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
       turnStartedAt,
       abortController,
+      queueId ? this.takeQueuedReport(session, queueId) : input.onTurnFinished,
     );
     runEntry.promise = turnPromise;
 
@@ -3070,8 +3150,11 @@ ${choiceHint}
     context: PreparedTurn,
     turnStartedAt: number,
     abortController: AbortController,
+    report?: TurnReporter,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
     const session = initialSession;
+    const { agentId, mode } = session;
+    let turnError: unknown;
     const sessionId = session.id;
     const projectId = session.projectId;
     const turnToolCalls: AgentToolCall[] = [];
@@ -3335,6 +3418,7 @@ ${choiceHint}
         payload: { messageId: lastAssistantMessage.id, message: lastAssistantMessage },
       });
     } catch (error) {
+      turnError = error;
       const activeRun = this.activeRuns.get(sessionId);
       if (activeRun?.stopped || abortController.signal.aborted) {
         return { session, assistantMessage: lastAssistantMessage };
@@ -3363,9 +3447,24 @@ ${choiceHint}
       // startTurn observes the promise without blocking. sendMessage must still reject.
       throw error;
     } finally {
+      try {
+        const cancelled = abortController.signal.aborted || session.state === 'cancelled';
+        report?.({
+          agentId: agentId === NATIVE_AGENT_ID ? agentId : getBuiltinAgentDef(agentId)?.id ?? 'custom',
+          mode: mode === 'plan' || mode === 'canvas-only' ? mode : 'auto',
+          outcome: !cancelled && (session.state === 'idle' || session.state === 'waiting') ? 'success' : 'failure',
+          durationMs: Date.now() - turnStartedAt,
+          error: cancelled ? 'cancelled' : turnError,
+        });
+      } catch {
+        // A failing reporter must not reject a completed turn or prevent queue cleanup.
+      }
       if (this.activeRuns.get(sessionId)?.abortController === abortController) this.activeRuns.delete(sessionId);
-      if (session.state === 'idle' && session.queuedMessages?.length) {
-        void this.drainNextQueuedMessage(projectId, sessionId).catch(() => {});
+      if (session.state === 'idle' && (session.queuedMessages?.length || this.preparing.has(sessionId))) {
+        void this.drainNextQueuedMessage(projectId, sessionId).catch(() => {
+          emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId,
+            payload: { error: '排队消息状态保存失败，请重新打开对话后检查队列。' } });
+        });
       }
     }
 
@@ -3391,6 +3490,7 @@ ${choiceHint}
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(sessionId);
     if (active?.projectId === projectId) {
+      active.guard.advanceQueue(active.session);
       active.stopped = true;
       for (const resolve of active.pendingApprovals.values()) resolve(false);
       active.pendingApprovals.clear();

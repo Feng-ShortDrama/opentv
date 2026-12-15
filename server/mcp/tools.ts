@@ -2895,6 +2895,7 @@ export async function callOpenTvMcpTool(
     const message = needsLogin(error)
       ? accountHint(deps)
       : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.turn?.progress.recordToolFailure(name, message);
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,
