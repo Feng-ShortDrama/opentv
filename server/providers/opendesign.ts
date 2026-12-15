@@ -13,7 +13,8 @@ import {
   type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
 import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
-import type { ChatMessage, ChatToolDefinition, AtlasTextResponse } from './atlascloud.ts';
+import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
+import { createLinkCatalog, LinkError, linkRoot } from './link.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
@@ -72,7 +73,7 @@ interface PendingLoginState {
   finish: (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => void;
 }
 
-let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; runtimeKey?: string; apiUrl: string } | null = null;
+let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -208,7 +209,6 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
 
 export async function getOpenDesignBearer(): Promise<{
   token: string;
-  runtimeKey?: string;
   apiUrl: string;
   email?: string;
   userId?: string;
@@ -217,7 +217,6 @@ export async function getOpenDesignBearer(): Promise<{
   if (!status.signedIn || !cachedStatus?.token) return null;
   return {
     token: cachedStatus.token,
-    runtimeKey: cachedStatus.runtimeKey,
     apiUrl: cachedStatus.apiUrl,
     email: status.email,
     userId: status.userId,
@@ -249,7 +248,6 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
       fetchedAt: Date.now(),
       status,
       token: signedIn ? profile?.controlKey : undefined,
-      runtimeKey: signedIn ? profile?.runtimeKey : undefined,
       apiUrl: (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, ''),
     };
     return status;
@@ -284,7 +282,6 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
     fetchedAt: Date.now(),
     status,
     token: signedIn ? profile?.controlKey : undefined,
-    runtimeKey: signedIn ? profile?.runtimeKey : undefined,
     apiUrl,
   };
   return status;
@@ -511,7 +508,45 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
   };
 }
 
-export async function listOpenDesignModels(forceRefresh = false): Promise<ModelDescriptor[]> {
+const loadCatalog = createLinkCatalog();
+
+async function requireLinkProfile() {
+  const profile = await getAgentLinkProfile();
+  if (!profile?.runtimeKey) throw new LinkError(401);
+  return { ...profile, runtimeKey: profile.runtimeKey };
+}
+
+export async function listOpenDesignTextModels(refresh = false, signal?: AbortSignal): Promise<ModelDescriptor[]> {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    return data.map(({ id, name, default: isDefault }) => ({
+      id: 'opendesign:' + id,
+      name: name || id,
+      displayName: name || id,
+      providerId: 'opendesign-account',
+      providerKind: 'opendesign-account',
+      modality: 'text',
+      isDefault,
+      categories: ['LLM'],
+      costTier: 'standard',
+      priceLabel: 'OpenDesign Cloud',
+    }));
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error instanceof LinkError ? error : new LinkError();
+  }
+}
+
+export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
+  const [media, text] = await Promise.all([
+    modality === 'text' ? [] : listOpenDesignMediaModels(forceRefresh),
+    modality && modality !== 'text' ? [] : listOpenDesignTextModels(forceRefresh).catch(() => []),
+  ]);
+  return [...media, ...text];
+}
+
+async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
   if (!forceRefresh && cachedModels && Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS) {
     return cachedModels.models;
   }
@@ -822,42 +857,21 @@ export async function generateOpenDesignAudio(opts: {
   return { urls, taskId: submitted.task_id };
 }
 
-export async function generateOpenDesignText(opts: {
-  model: string;
-  messages: ChatMessage[];
-  tools?: ChatToolDefinition[];
-  temperature?: number;
-  maxTokens?: number;
-  signal?: AbortSignal;
-}): Promise<AtlasTextResponse> {
-  const auth = await getOpenDesignBearer();
-  const key = auth?.runtimeKey || auth?.token;
-  if (!auth || !key) throw new Error('OpenDesign account is not signed in');
-
-  const res = await fetch(`${auth.apiUrl}/v1/chat/completions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+export async function generateOpenDesignText(
+  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'>,
+) {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    return await generateCompatibleText({
+      ...opts,
+      baseUrl: linkRoot(linkBaseUrl) + '/v1',
+      apiKey: runtimeKey,
       model: stripProviderPrefix(opts.model),
-      messages: opts.messages,
-      ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { max_tokens: opts.maxTokens } : {}),
-      ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
-    }),
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`OpenDesign text HTTP ${res.status}: ${text.slice(0, 300)}`);
+      redirect: 'error',
+      httpError: (status, body) => new LinkError(status, body),
+    });
+  } catch (error) {
+    if (opts.signal?.aborted || error instanceof LinkError) throw error;
+    throw new LinkError();
   }
-  const json = (await res.json()) as any;
-  const choice = json?.choices?.[0];
-  return {
-    content: choice?.message?.content ?? '',
-    toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
-    finishReason: choice?.finish_reason,
-  };
 }

@@ -458,9 +458,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         { timeout: 10_000 },
       );
 
-      // 6. Lazy-loaded Settings Center route (`/settings/providers`) opens on demand, survives reload, and returns cleanly
-      await page.click('[data-testid="header-settings-btn"]');
+      // 6. Lazy-loaded Settings Center route (`/settings/general` -> `/settings/providers`) opens on demand, survives reload, and returns cleanly
+      await page.click('[data-testid="rail-settings-btn"]');
       await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-nav-models"]');
       assert.equal(await page.evaluate(() => window.location.pathname), '/settings/providers');
       assert.ok(
         requestedAssets.some((p) => p.includes('SettingsCenter') || p.includes('SettingsPage')),

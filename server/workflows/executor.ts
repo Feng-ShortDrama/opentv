@@ -46,6 +46,7 @@ export interface ProviderGatewayLike {
   }): Promise<{
     text: string;
     model: string;
+    providerId?: string;
     costUsd?: number;
   }>;
 
@@ -724,15 +725,13 @@ export class WorkflowExecutor {
 
       let costUsd = 0;
       let usedModel = effectiveNode.data.model;
+      let usedProviderId = effectiveNode.data.providerId;
       const updatePatch: Partial<CanvasNode['data']> = {};
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
 
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
-          const model = resolveModelAlias(
-            effectiveNode.data.model || DEFAULT_MODEL_BY_MODALITY.text,
-          );
-          usedModel = model;
+          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
             model,
             providerId: effectiveNode.data.providerId,
@@ -742,7 +741,9 @@ export class WorkflowExecutor {
             signal: controller.signal,
           });
           updatePatch.outputText = res.text;
-          costUsd = res.costUsd ?? computeEstimatedCostUsd(model);
+          usedModel = res.model;
+          usedProviderId = res.providerId ?? usedProviderId;
+          costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         } else {
           updatePatch.outputText = combinedPrompt;
         }
@@ -754,10 +755,7 @@ export class WorkflowExecutor {
           updatePatch.outputText =
             effectiveNode.data.outputText || combinedPrompt;
         } else {
-          const model = resolveModelAlias(
-            effectiveNode.data.model || DEFAULT_MODEL_BY_MODALITY.text,
-          );
-          usedModel = model;
+          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
             model,
             providerId: effectiveNode.data.providerId,
@@ -775,13 +773,12 @@ export class WorkflowExecutor {
                 `Shot ${s.index} [${s.title}] (${s.durationSec}s): ${s.scene}${s.dialogue ? ` | 台词: "${s.dialogue}"` : ''}`,
             )
             .join('\n');
-          costUsd = res.costUsd ?? computeEstimatedCostUsd(model);
+          usedModel = res.model;
+          usedProviderId = res.providerId ?? usedProviderId;
+          costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         }
       } else if (effectiveNode.type === 'director') {
-        const model = resolveModelAlias(
-          effectiveNode.data.model || DEFAULT_MODEL_BY_MODALITY.text,
-        );
-        usedModel = model;
+        const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
         const res = await this.providers.generateText({
           model,
           providerId: effectiveNode.data.providerId,
@@ -796,7 +793,9 @@ export class WorkflowExecutor {
         updatePatch.outputText = parsed.shots
           .map((s) => `Shot ${s.index}: ${s.title} — ${s.scene}`)
           .join('\n');
-        costUsd = res.costUsd ?? computeEstimatedCostUsd(model);
+        usedModel = res.model;
+        usedProviderId = res.providerId ?? usedProviderId;
+        costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
 
         const shouldAutoWire =
           options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
@@ -1122,7 +1121,7 @@ export class WorkflowExecutor {
         id: `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,
-        providerId: effectiveNode.data.providerId,
+        providerId: usedProviderId,
         prompt: combinedPrompt,
         costUsd,
         durationMs,
