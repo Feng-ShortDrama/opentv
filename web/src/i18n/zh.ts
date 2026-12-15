@@ -221,6 +221,7 @@ export const zh = {
     exportTitle: '导出与分享',
     shortcutsTitle: '画布快捷键',
     helpTitle: 'OpenTV 使用指南',
+    selectFolderFailed: '无法选择文件夹',
     linkFolderTitle: '关联本地文件夹作为 OpenTV 项目',
     canvasDelete: {
       title: '确认删除画布？',

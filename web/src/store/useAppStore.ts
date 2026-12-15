@@ -1,3 +1,4 @@
+import { getHost, nativeTheme } from '../host';
 import type { BillingSummary, HostError } from '@opendesignai/contracts';
 import {
   accountSnapshot, accountStatus as toAccountStatus, catalogModels,
@@ -360,11 +361,9 @@ function applyThemeToDom(theme: ThemeMode) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved;
-  const desktopBridge = (
-    window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
-  ).__OPENTV_DESKTOP__;
-  if (typeof desktopBridge?.setTheme === 'function') {
-    void desktopBridge.setTheme(resolved).catch(() => {});
+  const host = getHost();
+  if (host.available(nativeTheme)) {
+    void host.invoke(nativeTheme, 'setTheme', { theme: resolved });
   }
 }
 
