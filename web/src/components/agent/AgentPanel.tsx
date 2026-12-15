@@ -22,6 +22,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
 const QUICK_AGENT_PROMPTS_ZH = [
@@ -362,29 +363,27 @@ export const AgentPanel: React.FC = () => {
       >
         <div className="otv-agent-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 auto' }}>
-            <select
-              className="otv-select"
+            <SelectDropdown
+              variant="ghost"
+              size="md"
               style={{
                 flex: '1 1 auto',
                 minWidth: 0,
                 fontWeight: 600,
-                background: 'transparent',
-                paddingLeft: 4,
+                paddingLeft: 'var(--od-space-6)',
+                paddingRight: 'var(--od-space-6)',
               }}
               value={activeSession?.id ?? ''}
-              onChange={(e) => activeProjectId && setActiveSession(activeProjectId, e.target.value)}
-              aria-label={isZh ? '切换对话' : 'Switch session'}
-            >
-              {sessions.length === 0 ? (
-                <option value="">{isZh ? '新对话' : 'New Chat'}</option>
-              ) : (
-                sessions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))
-              )}
-            </select>
+              onValueChange={(val) => {
+                if (activeProjectId && val) setActiveSession(activeProjectId, val);
+              }}
+              ariaLabel={isZh ? '切换对话' : 'Switch session'}
+              options={
+                sessions.length === 0
+                  ? [{ value: '', label: isZh ? '新对话' : 'New Chat' }]
+                  : sessions.map((s) => ({ value: s.id, label: s.title }))
+              }
+            />
             <span className="otv-badge" style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}>
               {isZh ? '本地' : 'Local'}
             </span>
@@ -444,34 +443,37 @@ export const AgentPanel: React.FC = () => {
 
         {configOpen && (
           <div className="otv-agent-header-row" style={{ paddingTop: 4 }}>
-            <select
-              className="otv-select"
-              style={{ flex: '1 1 0', height: 28, fontSize: 11.5 }}
+            <SelectDropdown
+              size="md"
+              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               value={selectedAgentId}
-              onChange={(e) => setSelectedAgentId(e.target.value)}
-              aria-label={isZh ? '选择 Agent' : 'Select Agent'}
-            >
-              <option value="opentv-native">{isZh ? 'OpenTV 内置 Agent' : 'OpenTV Native Agent'}</option>
-              {localAgents.map((a) => (
-                <option key={a.id} value={a.id} disabled={!a.installed}>
-                  {a.label} {a.installed ? '' : isZh ? '(未安装)' : '(Not Installed)'}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedAgentId}
+              ariaLabel={isZh ? '选择 Agent' : 'Select Agent'}
+              options={[
+                {
+                  value: 'opentv-native',
+                  label: isZh ? 'OpenTV 内置 Agent' : 'OpenTV Native Agent',
+                },
+                ...localAgents.map((a) => ({
+                  value: a.id,
+                  label: a.installed ? a.label : `${a.label} ${isZh ? '(未安装)' : '(Not Installed)'}`,
+                  disabled: !a.installed,
+                })),
+              ]}
+            />
 
-            <select
-              className="otv-select"
-              style={{ flex: '1 1 0', height: 28, fontSize: 11.5 }}
+            <SelectDropdown
+              size="md"
+              placement="bottom-end"
+              style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-            >
-              {textModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedModelId}
+              ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
+              options={textModels.map((m) => ({
+                value: m.id,
+                label: m.displayName,
+              }))}
+            />
           </div>
         )}
       </div>
@@ -748,17 +750,20 @@ export const AgentPanel: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <select
-                className="otv-select"
-                style={{ height: 28, fontSize: 11.5, background: 'transparent' }}
+              <SelectDropdown
+                variant="ghost"
+                size="md"
+                placement="top-end"
+                style={{ fontSize: 'var(--od-text-sm)' }}
                 value={execMode}
-                onChange={(e) => setExecMode(e.target.value as AgentExecutionMode)}
-                aria-label={isZh ? '执行模式' : 'Execution Mode'}
-              >
-                <option value="auto">{isZh ? '自动' : 'Auto'}</option>
-                <option value="plan">{isZh ? '仅规划' : 'Plan'}</option>
-                <option value="canvas-only">{isZh ? '仅改画布' : 'Canvas Only'}</option>
-              </select>
+                onValueChange={(val) => setExecMode(val as AgentExecutionMode)}
+                ariaLabel={isZh ? '执行模式' : 'Execution Mode'}
+                options={[
+                  { value: 'auto', label: isZh ? '自动' : 'Auto' },
+                  { value: 'plan', label: isZh ? '仅规划' : 'Plan' },
+                  { value: 'canvas-only', label: isZh ? '仅改画布' : 'Canvas Only' },
+                ]}
+              />
 
               <Button
                 type="button"

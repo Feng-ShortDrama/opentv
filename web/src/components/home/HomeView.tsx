@@ -11,11 +11,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 export function HomeView() {
   const t = useI18n();
@@ -287,37 +289,38 @@ export function HomeView() {
           <div className="otv-composer-meta-row">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
               <Bot size={14} className="otv-subtle" style={{ flexShrink: 0 }} />
-              <select
-                className="otv-select otv-composer-select-agent"
+              <SelectDropdown
+                size="lg"
+                className="otv-composer-select-agent"
                 value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value)}
-                aria-label="Select Agent"
-              >
-                <option value="opentv-native">
-                  {locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent'}
-                </option>
-                {localAgents
-                  .filter((a) => a.installed)
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} ({a.version ?? 'CLI'})
-                    </option>
-                  ))}
-              </select>
+                onValueChange={setSelectedAgentId}
+                ariaLabel="Select Agent"
+                options={[
+                  {
+                    value: 'opentv-native',
+                    label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent',
+                  },
+                  ...localAgents
+                    .filter((a) => a.installed)
+                    .map((a) => ({
+                      value: a.id,
+                      label: `${a.label} (${a.version ?? 'CLI'})`,
+                    })),
+                ]}
+              />
             </div>
 
-            <select
-              className="otv-select otv-composer-select-model"
+            <SelectDropdown
+              size="lg"
+              className="otv-composer-select-model"
               value={selectedModelId}
-              onChange={(e) => setSelectedModelId(e.target.value)}
-              aria-label="Select Model"
-            >
-              {textModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.displayName} {m.priceLabel ? `(${m.priceLabel})` : ''}
-                </option>
-              ))}
-            </select>
+              onValueChange={setSelectedModelId}
+              ariaLabel="Select Model"
+              options={textModels.map((m) => ({
+                value: m.id,
+                label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
+              }))}
+            />
           </div>
         </div>
       </section>
@@ -328,7 +331,7 @@ export function HomeView() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{t.home.recentProjects}</h2>
             {projectsLoaded && (
-              <span className="otv-subtle" style={{ fontSize: 12 }}>{projects.length}</span>
+              <Badge count={projects.length} showZero variant="neutral" size="sm" />
             )}
           </div>
 

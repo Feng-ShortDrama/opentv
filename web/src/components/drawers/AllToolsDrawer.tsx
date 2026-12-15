@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
 import { Clapperboard, Film, Layers, Mic, Plus, Scissors, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
+import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
@@ -320,12 +322,12 @@ export const AllToolsDrawer: React.FC = () => {
 
         {templates.length > 0 && (
           <>
-            <div className="otv-divider" />
+            <Divider hairline="subtle" />
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: 12, fontWeight: 600 }}>
                 {isZh ? '工作流模板库' : 'Workflow Templates'}
               </span>
-              <span className="otv-badge">{templates.length}</span>
+              <Badge count={templates.length} variant="neutral" size="sm" />
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

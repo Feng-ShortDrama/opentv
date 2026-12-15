@@ -14,6 +14,7 @@ Repository guidance for coding agents working in `nexu-io/opentv`.
 - **Core checks**:
   ```bash
   npm run typecheck
+  npm run lint:ui
   npm run build
   node --experimental-strip-types --test tests/tracert-tracking.test.ts tests/router-spa.test.ts tests/unit.test.ts tests/mcp-agent.test.ts
   ```

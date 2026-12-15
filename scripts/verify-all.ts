@@ -63,6 +63,7 @@ function scanPersonalPaths(files: string[]) {
 async function main() {
   run('npm', ['run', 'typecheck'], 'TypeScript typecheck (server + web)');
   run('./node_modules/.bin/tsc', ['-p', 'desktop/tsconfig.json', '--noEmit'], 'TypeScript typecheck (desktop)');
+  run('npm', ['run', 'lint:ui'], 'Open Design UI compliance lint (diff-only)');
   run('npm', ['run', 'build'], 'Production web build');
   run('npm', ['test'], 'Test suite (unit, provider-live, mcp-agent, reference-scenarios, e2e-dramas)');
   run('npm', ['run', 'test:e2e'], 'Headless Chrome E2E UI verification');

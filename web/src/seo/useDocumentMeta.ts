@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { resolveThemeMode } from 'open-design-ui/dark-mode';
 import { useAppStore } from '../store/useAppStore';
 
 function upsertMeta(attrName: 'name' | 'property', key: string, content: string): void {
@@ -110,12 +111,24 @@ export function useDocumentMeta(): void {
     document.title = title;
     document.documentElement.setAttribute('lang', isZh ? 'zh-CN' : 'en');
 
-    const themeColorMeta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
-    if (themeColorMeta) {
-      const nextColor = theme === 'light'
-        ? themeColorMeta.getAttribute('data-light') || '#f7f8fa'
-        : themeColorMeta.getAttribute('data-dark') || '#0d0d10';
-      themeColorMeta.setAttribute('content', nextColor);
+    const syncThemeColor = () => {
+      const resolvedTheme = resolveThemeMode(theme);
+      document.documentElement.setAttribute('data-theme', resolvedTheme);
+      document.documentElement.style.colorScheme = resolvedTheme;
+      const themeColorMeta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+      if (themeColorMeta) {
+        const nextColor = resolvedTheme === 'light'
+          ? themeColorMeta.getAttribute('data-light') || '#f7f8fa'
+          : themeColorMeta.getAttribute('data-dark') || '#0d0d10';
+        themeColorMeta.setAttribute('content', nextColor);
+      }
+    };
+    syncThemeColor();
+
+    let mq: MediaQueryList | null = null;
+    if (theme === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', syncThemeColor);
     }
 
     upsertMeta('name', 'description', description);
@@ -142,5 +155,9 @@ export function useDocumentMeta(): void {
         ? 'OpenTV 无限画布 AI 短剧与漫剧工作站：多节点工作流与 1/10 成本模型展示'
         : 'OpenTV infinite-canvas AI short drama and motion comic production studio',
     );
+
+    return () => {
+      mq?.removeEventListener('change', syncThemeColor);
+    };
   }, [locale, theme, route, homeTab, viewMode, activeProjectId, projects]);
 }

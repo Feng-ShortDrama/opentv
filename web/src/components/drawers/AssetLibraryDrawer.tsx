@@ -3,6 +3,7 @@ import { Film, Image as ImageIcon, Music, Plus, Search, Upload, X } from 'lucide
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -125,24 +126,23 @@ export const AssetLibraryDrawer: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <div className="otv-seg-tabs" style={{ flex: '1 1 auto' }}>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-seg-tab', scope === 'project' && 'active')}
-              onClick={() => setScope('project')}
-            >
-              {isZh ? '本项目' : 'Project'}
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-seg-tab', scope === 'all' && 'active')}
-              onClick={() => setScope('all')}
-            >
-              {isZh ? '全部项目' : 'All Projects'}
-            </Button>
-          </div>
+          <Tabs
+            variant="pill"
+            size="sm"
+            value={scope}
+            onValueChange={(value) => setScope(value as 'project' | 'all')}
+            style={{ flex: '1 1 auto' }}
+          >
+            <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>
+              <TabsIndicator />
+              <TabsTrigger value="project" className="flex-1">
+                {isZh ? '本项目' : 'Project'}
+              </TabsTrigger>
+              <TabsTrigger value="all" className="flex-1">
+                {isZh ? '全部项目' : 'All Projects'}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
 
           <input
             ref={fileInputRef}
