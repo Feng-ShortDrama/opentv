@@ -23,6 +23,9 @@ extraResources:
   - from: .media
     to: app-server/media
   - from: .stage
+    filter:
+      - "**/*"
+      - "!THIRD_PARTY_LICENSES"
     to: app-server
   - from: ../skills
     to: app-server/skills
@@ -34,6 +37,8 @@ extraResources:
     to: app-server/LICENSE
   - from: ../NOTICE
     to: app-server/NOTICE
+  - from: .stage/THIRD_PARTY_LICENSES
+    to: app-server/THIRD_PARTY_LICENSES
 
 asar: true
 
