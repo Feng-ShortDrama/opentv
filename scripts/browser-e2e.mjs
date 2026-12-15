@@ -149,12 +149,15 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await page.$$eval('[data-testid^="project-card-"]', cards => cards.length), projectCount);
-    await page.click('[data-testid="home-create-menu"]');
+    assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
+    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
+    assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
     await page.waitForSelector('[data-testid="new-canvas-card"]', { visible: true });
-    assert.ok(await page.$('[data-testid="link-folder-btn"]'));
+    await page.click('[data-testid="home-import-menu"]');
+    await page.waitForSelector('[data-testid="link-folder-btn"]', { visible: true });
     assert.ok(await page.$('[data-testid="home-import-zip"]'));
     await page.keyboard.press('Escape');
-    await page.waitForSelector('[data-testid="new-canvas-card"]', { hidden: true });
+    await page.waitForSelector('[data-testid="link-folder-btn"]', { hidden: true });
 
     // 1b. Light Theme Home Dashboard Screenshot
     await page.click('[data-testid="theme-toggle-btn"]');

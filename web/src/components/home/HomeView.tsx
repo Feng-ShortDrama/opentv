@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight,
+  ChevronDown,
   ArrowUp,
   Clapperboard,
   Clock,
@@ -10,7 +10,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
-  X,
+  Upload,
 } from 'lucide-react';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -33,8 +33,6 @@ export function HomeView() {
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const models = useAppStore((s) => s.models);
   const localAgents = useAppStore((s) => s.localAgents);
-  const announcementDismissed = useAppStore((s) => s.announcementDismissed);
-  const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const createProject = useAppStore((s) => s.createProject);
   const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
   const setNodes = useAppStore((s) => s.setNodes);
@@ -167,34 +165,6 @@ export function HomeView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="home-view">
-      {!announcementDismissed && (
-        <div className="otv-announcement">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 220px' }}>
-            <span className="otv-badge otv-badge-cyan">1/10 COST</span>
-            <span style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>{t.home.announcement}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              onClick={() => openModal('pricing')}
-            >
-              <span>{t.home.viewModels}</span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </Button>
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={dismissAnnouncement}
-              aria-label={t.home.dismissBanner} data-testid="dismiss-banner"
-              icon={<X size={14} aria-hidden="true" />}
-            />
-          </div>
-        </div>
-      )}
-
       <section className="otv-composer-card" aria-label={t.home.composerTitle}>
         <textarea
           rows={2}
@@ -211,30 +181,6 @@ export function HomeView() {
           data-testid="home-composer-input"
         />
         <div className="otv-composer-controls">
-          <Dropdown>
-            <DropdownTrigger render={
-              <IconButton type="button" variant="secondary" size="lg" className="rounded-full"
-                icon={<Plus size={17} aria-hidden="true" />} disabled={busy}
-                aria-label={t.home.createOrImport} title={t.home.createOrImport} data-testid="home-create-menu" />
-            } />
-            <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
-              <DropdownItem data-testid="new-canvas-card" onClick={() => void handleNewCanvas()}>
-                <Plus size={15} aria-hidden="true" />{t.home.newCanvasTitle}
-              </DropdownItem>
-              <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
-                <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
-              </DropdownItem>
-              <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
-                <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
-              </DropdownItem>
-            </DropdownContent>
-          </Dropdown>
-          <input ref={zipInputRef} type="file" accept=".zip,.opentv.zip" hidden
-            onChange={(e) => {
-              void handleZipChange(e.currentTarget.files?.[0]);
-              e.currentTarget.value = '';
-            }}
-          />
           <Popover>
             <PopoverTrigger render={
               <Button type="button" variant="ghost" size="md" data-testid="home-settings"
@@ -274,6 +220,36 @@ export function HomeView() {
           />
         </div>
       </section>
+
+      <div className="otv-home-actions">
+        <Button type="button" variant="secondary" size="lg" data-testid="new-canvas-card"
+          disabled={busy} onClick={() => void handleNewCanvas()} icon={<Plus size={15} aria-hidden="true" />}>
+          {t.home.newCanvasTitle}
+        </Button>
+        <Dropdown>
+          <DropdownTrigger render={
+            <Button type="button" variant="secondary" size="lg" disabled={busy}
+              data-testid="home-import-menu" icon={<Upload size={15} aria-hidden="true" />}>
+              {t.home.importLocalTitle}
+              <ChevronDown size={13} aria-hidden="true" />
+            </Button>
+          } />
+          <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+            <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
+              <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
+            </DropdownItem>
+            <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
+              <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
+            </DropdownItem>
+          </DropdownContent>
+        </Dropdown>
+        <input ref={zipInputRef} type="file" accept=".zip,.opentv.zip" hidden
+          onChange={(e) => {
+            void handleZipChange(e.currentTarget.files?.[0]);
+            e.currentTarget.value = '';
+          }}
+        />
+      </div>
 
       <HomeTemplates busy={busy} openingCaseId={openingCaseId} onUse={handleOpenFeaturedCase} />
 

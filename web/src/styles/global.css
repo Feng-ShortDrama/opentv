@@ -119,6 +119,17 @@ select option {
   min-width: 0;
 }
 
+.otv-wordmark {
+  flex: none;
+  margin: 0 var(--od-space-10);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-title);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  user-select: none;
+}
+
 .otv-row1-tabs {
   display: flex;
   align-items: center;
@@ -736,33 +747,42 @@ select option {
 
 .otv-announcement {
   display: flex;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  padding: 10px 16px;
-  border-radius: var(--otv-radius-md);
+  padding: var(--od-space-4) var(--od-space-12);
   background: var(--otv-grad-banner);
-  border: 1px solid color-mix(in srgb, var(--od-accent) 20%, var(--otv-border));
   color: var(--otv-banner-text);
-  min-width: 0;
+  -webkit-app-region: drag;
 }
 
-.otv-announcement-cta {
-  display: inline-flex;
+.otv-announcement button {
+  -webkit-app-region: no-drag;
+}
+
+.otv-announcement-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--otv-radius-sm);
-  background: var(--otv-banner-cta-bg);
-  color: var(--otv-banner-cta-text);
-  font-size: 12px;
-  font-weight: 600;
+  gap: var(--od-space-12);
+  padding-left: var(--od-space-24);
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+}
+
+.otv-announcement-copy {
+  overflow: hidden;
   white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
+  text-overflow: ellipsis;
+}
+
+.otv-home-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-8);
+  margin-top: calc(-1 * var(--od-space-8));
 }
 
 .otv-composer-card {

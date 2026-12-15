@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ArrowRight,
   ChevronDown,
   FolderOpen,
   GitBranch,
@@ -40,6 +41,11 @@ export function ProjectTabBar() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const announcementDismissed = useAppStore((s) => s.announcementDismissed);
+  const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
+  const isHome = location.pathname === '/';
+  const showAnnouncement = isHome && !announcementDismissed;
+
   const theme = useAppStore((s) => s.theme);
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
@@ -60,7 +66,7 @@ export function ProjectTabBar() {
     Boolean(desktop) ||
     (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
 
-  const headerStyle: React.CSSProperties | undefined = isElectron
+  const windowInsets: React.CSSProperties | undefined = isElectron
     ? desktop?.platform === 'win32'
       ? { paddingRight: 138 }
       : { paddingLeft: desktop?.insetLeft ?? 76 }
@@ -99,14 +105,16 @@ export function ProjectTabBar() {
     }
   };
 
-  return (
+  const tabBar = (
     <header
       className="otv-row1"
-      style={headerStyle}
+      style={showAnnouncement ? undefined : windowInsets}
       data-testid="project-tab-bar"
     >
       <div className="otv-row1-left">
-        {location.pathname !== '/' && (
+        {isHome ? (
+          <span className="otv-wordmark">OpenTV</span>
+        ) : (
           <>
             <IconButton
               type="button"
@@ -156,17 +164,19 @@ export function ProjectTabBar() {
           })}
         </div>
 
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="md"
-          disabled={creating}
-          onClick={() => void handleQuickNew()}
-          title={t.app.newProject}
-          aria-label={t.app.newProject}
-          icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}
-          data-testid="tab-add-project-btn"
-        />
+        {!isHome && (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            disabled={creating}
+            onClick={() => void handleQuickNew()}
+            title={t.app.newProject}
+            aria-label={t.app.newProject}
+            icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}
+            data-testid="tab-add-project-btn"
+          />
+        )}
       </div>
 
       <div className="otv-row1-right">
@@ -283,5 +293,31 @@ export function ProjectTabBar() {
         />
       </div>
     </header>
+  );
+
+  return (
+    <>
+      {showAnnouncement && (
+        <aside className="otv-announcement" style={isElectron ? { ...windowInsets, minHeight: 'var(--otv-row-1-h)' } : undefined}>
+          <div className="otv-announcement-content">
+            <span className="otv-announcement-copy">{t.home.announcement}</span>
+            <Button type="button" variant="ghost" size="sm" onClick={() => openModal('pricing')}>
+              {t.home.viewModels}
+              <ArrowRight size={13} aria-hidden="true" />
+            </Button>
+          </div>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={dismissAnnouncement}
+            aria-label={t.home.dismissBanner}
+            data-testid="dismiss-banner"
+            icon={<X size={14} aria-hidden="true" />}
+          />
+        </aside>
+      )}
+      {tabBar}
+    </>
   );
 }
