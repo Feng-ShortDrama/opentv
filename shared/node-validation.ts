@@ -1,4 +1,4 @@
-import { resolveModelAlias } from './model-presets.ts';
+import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
 import type {
   AssetRef,
   AssetRole,
@@ -294,7 +294,12 @@ export function normalizeVideoMode(
   hasDirectImage?: boolean,
 ): NormalizedVideoMode {
   const explicitMode = parseExplicitVideoMode(mode);
-  const modelLower = resolveModelAlias(model ?? '').toLowerCase();
+  const resolvedModelId = resolveModelAlias(model ?? '');
+  const modelLower = resolvedModelId.toLowerCase();
+  const curated = resolvedModelId ? findCuratedModel(resolvedModelId) : undefined;
+  const modelSupportsI2V =
+    Boolean(curated?.supportedModes?.includes('image-to-video')) ||
+    modelLower.includes('ref2va');
 
   // Unambiguous specialized models enforce their required mode even if node.data.mode holds a stale default.
   if (modelLower.includes('lipsync')) return 'lipsync';
@@ -307,12 +312,12 @@ export function normalizeVideoMode(
     modelLower.includes('reference-to-video') ||
     modelLower.includes('ref2v')
   ) {
-    return explicitMode === 'image-to-video'
+    return explicitMode === 'image-to-video' && modelSupportsI2V
       ? 'image-to-video'
       : 'reference-to-video';
   }
   if (modelLower.includes('first-last-frame')) {
-    return explicitMode === 'image-to-video'
+    return explicitMode === 'image-to-video' && modelSupportsI2V
       ? 'image-to-video'
       : 'first-last-frame';
   }
@@ -417,11 +422,10 @@ export function resolveFirstLastFrameEntries<
   const handleFirst = entries.find((entry) => entry.targetHandle === 'first_frame');
   const handleLast = entries.find((entry) => entry.targetHandle === 'last_frame');
 
+  // Only legacy handles (absent or 'in') and local inputAssets (no handle) participate in
+  // implicit first/last frame fallback; semantic 'ref_image' and unknown handles never do.
   const legacyEntries = entries.filter(
     (entry) => !entry.targetHandle || entry.targetHandle === 'in',
-  );
-  const nonLastEntries = entries.filter(
-    (entry) => entry.targetHandle !== 'last_frame',
   );
 
   const dedupeByKey = (list: readonly T[]): T[] => {
@@ -437,24 +441,17 @@ export function resolveFirstLastFrameEntries<
   };
 
   const uniqueLegacy = dedupeByKey(legacyEntries);
-  const uniqueNonLast = dedupeByKey(nonLastEntries);
-  const uniqueAll = dedupeByKey(entries);
 
-  const explicitRoleEnd = entries.find(
-    (entry) => entry.role === 'end_frame' && entry.targetHandle !== 'first_frame',
-  );
-  const explicitRoleFirst =
-    uniqueLegacy.find((entry) => entry.role === 'first_frame') ??
-    uniqueNonLast.find((entry) => entry.role === 'first_frame');
+  const explicitRoleEnd = legacyEntries.find((entry) => entry.role === 'end_frame');
+  const explicitRoleFirst = uniqueLegacy.find((entry) => entry.role === 'first_frame');
 
   const endBoundaryKey = (handleLast ?? explicitRoleEnd)?.key;
   const firstFrame =
     handleFirst ??
     explicitRoleFirst ??
-    uniqueLegacy.find((entry) => entry.key !== endBoundaryKey) ??
-    uniqueNonLast.find((entry) => entry.key !== endBoundaryKey);
+    uniqueLegacy.find((entry) => entry.key !== endBoundaryKey);
 
-  const roleEndAfterFirst = entries.find(
+  const roleEndAfterFirst = legacyEntries.find(
     (entry) =>
       entry.role === 'end_frame' &&
       entry !== firstFrame &&
@@ -465,13 +462,7 @@ export function resolveFirstLastFrameEntries<
     handleLast ??
     roleEndAfterFirst ??
     (firstFrame
-      ? uniqueLegacy.find((entry) => entry.key !== firstFrame.key) ??
-        uniqueAll.find(
-          (entry) =>
-            entry.key !== firstFrame.key &&
-            entry.targetHandle !== 'first_frame' &&
-            entry.targetHandle !== 'ref_image',
-        )
+      ? uniqueLegacy.find((entry) => entry.key !== firstFrame.key)
       : undefined);
 
   return { firstFrame, lastFrame };

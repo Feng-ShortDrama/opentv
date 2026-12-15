@@ -139,8 +139,14 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     assert.equal(normalizeVideoMode('image-to-video', 'alibaba/happywan/video-extend'), 'video-extend');
     assert.equal(normalizeVideoMode('text-to-video', 'black-forest-labs/flux-3/first-last-frame-to-video'), 'first-last-frame');
     assert.equal(normalizeVideoMode('image-to-video', 'black-forest-labs/flux-3/first-last-frame-to-video'), 'image-to-video');
+    assert.equal(normalizeVideoMode('image-to-video', 'custom/only-first-last-frame-to-video'), 'first-last-frame');
     assert.equal(normalizeVideoMode(undefined, 'local/minimax-h3-ref2va'), 'reference-to-video');
     assert.equal(normalizeVideoMode('text-to-video', 'local/minimax-h3-ref2va'), 'reference-to-video');
+    assert.equal(normalizeVideoMode('image-to-video', 'local/minimax-h3-ref2va'), 'image-to-video');
+    // Curated reference-only models must override stale default 'image-to-video' mode
+    assert.equal(normalizeVideoMode('image-to-video', 'minimax/h3-fast/reference-to-video'), 'reference-to-video');
+    assert.equal(normalizeVideoMode('image-to-video', 'alibaba/happywan/reference-to-video'), 'reference-to-video');
+    assert.equal(normalizeVideoMode('image-to-video', 'sand-ai/magi-2/reference-to-video'), 'reference-to-video');
     assert.equal(normalizeVideoMode('image-to-video', 'minimax/h3-developer/text-to-video'), 'text-to-video');
     assert.equal(normalizeAudioMode('text-to-speech', 'voiceover', 'elevenlabs/sfx-v3/text-to-sound-effects'), 'text-to-sfx');
     assert.equal(normalizeAudioMode('text-to-speech', 'voiceover', 'minimax/music-3.0'), 'text-to-music');
@@ -215,6 +221,33 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     ]);
     assert.equal(handleExplicitLoop.firstFrame?.key, 'same.png');
     assert.equal(handleExplicitLoop.lastFrame?.key, 'same.png');
+
+    // ref_image and unknown handles must NEVER satisfy implicit firstFrame (even with role='first_frame')
+    const handleOnlyRef = resolveFirstLastFrameEntries([
+      { key: 'style.png', role: 'first_frame', targetHandle: 'ref_image' },
+    ]);
+    assert.equal(handleOnlyRef.firstFrame, undefined);
+    assert.equal(handleOnlyRef.lastFrame, undefined);
+
+    const handleRefAndLast = resolveFirstLastFrameEntries([
+      { key: 'style.png', role: 'first_frame', targetHandle: 'ref_image' },
+      { key: 'end.png', targetHandle: 'last_frame' },
+    ]);
+    assert.equal(handleRefAndLast.firstFrame, undefined);
+    assert.equal(handleRefAndLast.lastFrame?.key, 'end.png');
+
+    const handleRefAndRoleEnd = resolveFirstLastFrameEntries([
+      { key: 'style.png', role: 'first_frame', targetHandle: 'ref_image' },
+      { key: 'end.png', role: 'end_frame' },
+    ]);
+    assert.equal(handleRefAndRoleEnd.firstFrame, undefined);
+    assert.equal(handleRefAndRoleEnd.lastFrame?.key, 'end.png');
+
+    const handleUnknownOnly = resolveFirstLastFrameEntries([
+      { key: 'mystery.png', role: 'first_frame', targetHandle: 'custom_port' },
+    ]);
+    assert.equal(handleUnknownOnly.firstFrame, undefined);
+    assert.equal(handleUnknownOnly.lastFrame, undefined);
   });
 
   it('frontend canvas validation intercepts missing inputs before provider-setup modal and respects workflow DAG dependencies', () => {
@@ -549,6 +582,45 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         lock: { locked: true, characterIds: ['ent-1'] },
       },
       {
+        name: 'video image-to-video with ONLY ref_image edge must be blocked (ref_image is not a first frame)',
+        node: makeNode('case-vid-i2v-ref-only', 'video', { mode: 'image-to-video', prompt: 'pan right' }),
+        extraNodes: [readyUpstreamImgA],
+        edges: [{ id: 'e-i2v-ref', source: readyUpstreamImgA.id, target: 'case-vid-i2v-ref-only', targetHandle: 'ref_image' }],
+        expectedCode: 'video_i2v_missing_first_frame',
+      },
+      {
+        name: 'video first-last-frame with ref_image + last_frame must be blocked for missing first frame',
+        node: makeNode('case-vid-flf-ref-and-last', 'video', { mode: 'first-last-frame', prompt: 'transition' }),
+        extraNodes: [readyUpstreamImgA, readyUpstreamImgB],
+        edges: [
+          { id: 'e-flf-ref', source: readyUpstreamImgA.id, target: 'case-vid-flf-ref-and-last', targetHandle: 'ref_image' },
+          { id: 'e-flf-last', source: readyUpstreamImgB.id, target: 'case-vid-flf-ref-and-last', targetHandle: 'last_frame' },
+        ],
+        expectedCode: 'video_flf_missing_first_frame',
+      },
+      {
+        name: 'video first-last-frame with ref_image + local end_frame must be blocked for missing first frame',
+        node: makeNode('case-vid-flf-ref-and-end-role', 'video', {
+          mode: 'first-last-frame',
+          prompt: 'transition',
+          inputAssets: [imgAssetB],
+        }),
+        extraNodes: [readyUpstreamImgA],
+        edges: [
+          { id: 'e-flf-ref-role', source: readyUpstreamImgA.id, target: 'case-vid-flf-ref-and-end-role', targetHandle: 'ref_image' },
+        ],
+        expectedCode: 'video_flf_missing_first_frame',
+      },
+      {
+        name: 'video curated reference-only model with stale image-to-video mode and 0 images blocks as reference-to-video',
+        node: makeNode('case-vid-ref-stale-mode', 'video', {
+          mode: 'image-to-video',
+          model: 'minimax/h3-fast/reference-to-video',
+          prompt: 'walk',
+        }),
+        expectedCode: 'video_ref_missing_image',
+      },
+      {
         name: 'video first-last-frame missing both frames',
         node: makeNode('case-vid-flf-0', 'video', { mode: 'first-last-frame', prompt: 'move' }),
         expectedCode: 'video_flf_missing_frames',
@@ -857,6 +929,22 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         extraNodes: [readyUpstreamImgA],
         edges: [{ id: 'e1', source: readyUpstreamImgA.id, target: 'ok-vid-ref' }],
         expectedProviderIncrement: 1,
+      },
+      {
+        name: 'video curated reference-only model succeeds even with stale image-to-video mode when wired to ref_image port',
+        node: makeNode('ok-vid-ref-stale-mode', 'video', {
+          mode: 'image-to-video',
+          model: 'minimax/h3-fast/reference-to-video',
+          prompt: 'character walking',
+        }),
+        extraNodes: [readyUpstreamImgA],
+        edges: [{ id: 'e1', source: readyUpstreamImgA.id, target: 'ok-vid-ref-stale-mode', targetHandle: 'ref_image' }],
+        expectedProviderIncrement: 1,
+        verify: () => {
+          const lastCall = calls.at(-1)!;
+          assert.equal(lastCall.payload.firstFramePath, undefined);
+          assert.ok((lastCall.payload.referenceImagePaths as string[]).length >= 1);
+        },
       },
       {
         name: 'video video-extend succeeds via upstream video with empty local prompt',
