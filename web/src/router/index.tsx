@@ -4,7 +4,6 @@ import {
   useParams,
   type RouteObject,
 } from 'react-router';
-import { HomeShell } from '../components/home/HomeShell';
 import { RootLayout } from '../layouts/RootLayout';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -12,6 +11,7 @@ import {
   CanvasPage,
   CommunityPage,
   HomePage,
+  HomeShell,
   McpPage,
   NotFoundPage,
   PluginsPage,
