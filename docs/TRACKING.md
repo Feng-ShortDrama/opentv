@@ -9,6 +9,7 @@
 - **SDK**：`@powerformer/lens@^0.1.7`（统一埋点 Facade，内部托管 `@powerformer/tracert@^0.10.1`）
   - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick` 以及 `webPerformance.resources`，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
   - Node 服务端 / HTTP MCP / Stdio MCP：`@powerformer/lens/plugins/tracert/node`（`TracertNode`，避免污染 MCP stdio `stdout` 并完整保留 `context.attribution`）
+  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数，挂载包不包含 SDK，也不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
 
@@ -253,6 +254,7 @@ node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracki
 4. 服务端 & MCP 上报、跨端 `X-Tracert-*` + `X-OpenTV-Utm-*` 透传、DNT 请求头拦截、`account_sign_in_result` `entry_id` 串联与 `/api/settings` 开关动态启停；
 5. 出站 Pricing / Go / 升级 / 充值链接归因参数、关闭遥测退化为干净 URL、以及 `README.md` / `README.zh-CN.md` / `install.md` 外链规范检查；
 6. Headless Chrome 实测未配置时零加载 `vendor-tracking` chunk、入站 UTM 落盘与二次访问 `first_touch` 保持不变、Pricing 链接 `od_entry_id` 与 `element_clicked.entry_id` 严格一致并自动轮换、关闭开关后清除 UTM 存储且链接退化为干净 URL。
+7. Headless Chrome 拦截并延迟加载 `vendor-tracking`，确认加载期间的点击在 SDK 就绪后只上报一次。等待授权时最多缓存 50 条已脱敏事件，授权通过后的 SDK 加载期间按顺序缓存并回放。禁用、撤回授权或初始化失败时清空缓存。
 
 ### 手动联调（使用默认 `spmA=9`）
 

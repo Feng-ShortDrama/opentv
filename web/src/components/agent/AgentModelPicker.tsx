@@ -1,3 +1,6 @@
+import type { Preferences } from '../../store/preferences';
+import { use } from 'react';
+import { PortalContainer } from '../../productRoot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -24,8 +27,8 @@ import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
-const FAVORITES_KEY = 'opentv.agent.favorites.v1';
-const MEMORY_KEY = 'opentv.agent.memory.v1';
+const FAVORITES_KEY = 'agent.favorites.v1';
+const MEMORY_KEY = 'agent.memory.v1';
 
 interface FavoriteItem {
   agentId: string;
@@ -38,9 +41,9 @@ interface AgentMemory {
   reasoning?: string;
 }
 
-function readFavorites(): FavoriteItem[] {
+function readFavorites(preferences: Preferences): FavoriteItem[] {
   try {
-    const raw = localStorage.getItem(FAVORITES_KEY);
+    const raw = preferences.get(FAVORITES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -49,9 +52,9 @@ function readFavorites(): FavoriteItem[] {
   }
 }
 
-function readAgentMemory(): Record<string, AgentMemory> {
+function readAgentMemory(preferences: Preferences): Record<string, AgentMemory> {
   try {
-    const raw = localStorage.getItem(MEMORY_KEY);
+    const raw = preferences.get(MEMORY_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, AgentMemory>) : {};
@@ -94,8 +97,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const [search, setSearch] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites());
-  const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory());
+  const preferences = useAppStore(s => s.preferences);
+  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences));
+  const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory(preferences));
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -254,7 +258,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
     };
     setMemory(nextMem);
     try {
-      localStorage.setItem(MEMORY_KEY, JSON.stringify(nextMem));
+      preferences.set(MEMORY_KEY, JSON.stringify(nextMem));
     } catch {
       // ignore
     }
@@ -273,7 +277,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
       : [{ agentId: targetAgentId, modelId: targetModelId, reasoning }, ...favorites].slice(0, 10);
     setFavorites(next);
     try {
-      localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+      preferences.set(FAVORITES_KEY, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -531,7 +535,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
             </div>
           )}
         </div>,
-        document.body,
+        use(PortalContainer) ?? document.body,
       )}
     </div>
   );

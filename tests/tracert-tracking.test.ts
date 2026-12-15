@@ -1327,6 +1327,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         });
 
         const mod = await import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert.ts')).href);
+        mod.registerTrackingLoader(() => import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert-client.ts')).href));
         const clearOnDisable = process.env.OPENTV_TEST_CLEAR_ON_DISABLE === '1';
 
         await mod.initWebTracking({
@@ -1572,6 +1573,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
       });
 
+      // Hold the real SDK chunk until a UI event has fired. Navigation and
+      // the pricing modal must work without waiting for telemetry.
+      let releaseSdk!: () => void;
+      const sdkGate = new Promise<void>((resolve) => { releaseSdk = resolve; });
+      const requests: string[] = [];
+      await page.setRequestInterception(true);
+      page.on('request', async (request) => {
+        const asset = new URL(request.url()).pathname;
+        requests.push(asset);
+        if (asset.includes('vendor-tracking')) await sdkGate;
+        await request.continue();
+      });
       // Always exercise the setup gate independently of the host's local credentials.
       t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
       t.mock.method(handle.providers, 'listProviders', async () => [
@@ -1584,6 +1597,20 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         { waitUntil: 'domcontentloaded', timeout: 20_000 },
       );
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+
+      await waitForCondition(() => requests.some(asset => asset.includes('vendor-tracking')));
+      assert.ok(!requests.some(asset => asset.includes('SettingsCenter')));
+      await page.click('[data-testid="sidebar-pricing-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]');
+      await page.keyboard.press('Escape');
+      const pricingClicks = () => collector.events.filter(event =>
+        event.event === 'element_clicked' &&
+        event.properties?.element === 'open_modal' &&
+        event.properties?.modal_kind === 'pricing',
+      );
+      assert.equal(pricingClicks().length, 0);
+      releaseSdk();
+      await waitForCondition(() => pricingClicks().length > 0, 10_000);
 
       await waitForCondition(
         () =>
@@ -1617,6 +1644,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterFirst.sessionUtm?.utm_source, 'xcom');
 
       // 2. Second visit with a new session UTM keeps first_touch immutable and updates session_utm
+      assert.equal(pricingClicks().length, 1, 'Replay a queued click exactly once');
       collector.reset();
       await page.goto(`${url}/?utm_source=reddit&utm_medium=post`, {
         waitUntil: 'domcontentloaded',

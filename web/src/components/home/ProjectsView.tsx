@@ -12,7 +12,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { Link, useNavigate } from 'react-router';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';

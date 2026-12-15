@@ -3,6 +3,7 @@ import { ArrowRight, Play, X } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
+import { streamPreviews } from '@/data/examplePreviews';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
@@ -29,6 +30,7 @@ function SamplePlayer({ video, poster }: NonNullable<FeaturedCanvasCase['sample'
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (streamPreviews) return;
     // The local static server returns whole files with no range support. Give
     // the player a seekable MP4 only while this preview is open.
     const controller = new AbortController();
@@ -53,7 +55,7 @@ function SamplePlayer({ video, poster }: NonNullable<FeaturedCanvasCase['sample'
   }, [video]);
 
   if (failed) return <p role="alert">{zh ? '样片暂时无法播放，仍可使用模板。' : 'Preview unavailable. You can still use this template.'}</p>;
-  return <video src={src} poster={poster} autoPlay controls playsInline onError={() => setFailed(true)} />;
+  return <video src={streamPreviews ? video : src} poster={poster} autoPlay controls playsInline onError={() => setFailed(true)} />;
 }
 
 export function FeaturedTemplateWall({
@@ -113,7 +115,7 @@ export function FeaturedTemplateWall({
         nodeCount: tpl.nodeCount ?? tpl.nodes.length,
         estCost: tpl.estCost ?? '~$0.25',
         posterGradient: tpl.posterGradient ?? 'var(--otv-elevated)',
-        posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
+        posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary, var(--otv-brand-primary))',
         posterTagZh: cn?.posterTag || tpl.posterTag || tpl.tags[0] || '模板',
         posterTagEn: en?.posterTag?.trim() || local?.posterTagEn || tpl.posterTag || 'TEMPLATE',
         coverImage: tpl.coverImageUrl ?? local?.coverImage,

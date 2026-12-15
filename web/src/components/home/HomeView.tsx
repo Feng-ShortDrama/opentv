@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { use, useMemo, useRef, useState } from 'react';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
@@ -19,7 +20,7 @@ import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -167,7 +168,7 @@ export function HomeView() {
                   icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
                 />
               } />
-              <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+              <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                 <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
@@ -227,7 +228,7 @@ export function HomeView() {
         </div>
       </section>
 
-      {isHostChromeMode() && (
+      {!use(PortalContainer) && isHostChromeMode() && (
         <div className="otv-home-actions">
           <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
