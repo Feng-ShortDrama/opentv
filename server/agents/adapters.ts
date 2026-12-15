@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import type { AgentExecutionMode } from '../../shared/types.ts';
 import type {
   AgentApproval,
   AgentFileOperation,
@@ -238,6 +239,7 @@ export async function runCodexTurnAdapter(opts: {
   model?: string;
   reasoning?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
   signal: AbortSignal;
@@ -267,6 +269,7 @@ async function runCodexAppServerTurn(
     model?: string;
     reasoning?: string;
     threadId?: string;
+    mode?: AgentExecutionMode;
     permissionMode: AgentPermissionMode;
     mcpUrl?: string;
     signal: AbortSignal;
@@ -274,8 +277,9 @@ async function runCodexAppServerTurn(
   },
   onTurnStarted: () => void,
 ): Promise<void> {
+  const isPlan = opts.mode === 'plan';
   const mcpArgs: string[] = [];
-  if (opts.mcpUrl) {
+  if (opts.mcpUrl && !isPlan) {
     mcpArgs.push('-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`);
   }
   const command = await agentInvocation(opts.bin, ['app-server', ...mcpArgs], { allowShell: true });
@@ -661,8 +665,8 @@ async function runCodexAppServerTurn(
           threadResult = await request('thread/resume', {
             threadId: opts.threadId,
             cwd: opts.cwd,
-            approvalPolicy: opts.permissionMode === 'auto' ? 'never' : 'on-request',
-            sandbox: opts.permissionMode === 'auto' ? 'danger-full-access' : 'workspace-write',
+            approvalPolicy: isPlan ? 'never' : opts.permissionMode === 'auto' ? 'never' : 'on-request',
+            sandbox: isPlan ? 'read-only' : opts.permissionMode === 'auto' ? 'danger-full-access' : 'workspace-write',
             ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),
             ...(opts.instructions ? { developerInstructions: opts.instructions } : {}),
           });
@@ -678,8 +682,8 @@ async function runCodexAppServerTurn(
       if (!resumedOk) {
         threadResult = await request('thread/start', {
           cwd: opts.cwd,
-          approvalPolicy: opts.permissionMode === 'auto' ? 'never' : 'on-request',
-          sandbox: opts.permissionMode === 'auto' ? 'danger-full-access' : 'workspace-write',
+          approvalPolicy: isPlan ? 'never' : opts.permissionMode === 'auto' ? 'never' : 'on-request',
+          sandbox: isPlan ? 'read-only' : opts.permissionMode === 'auto' ? 'danger-full-access' : 'workspace-write',
           ...(opts.model && opts.model !== 'default' ? { model: opts.model } : {}),
           ...(opts.instructions ? { developerInstructions: opts.instructions } : {}),
         });
@@ -727,24 +731,35 @@ async function runCodexExecJsonTurn(opts: {
   model?: string;
   reasoning?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
+  const isPlan = opts.mode === 'plan';
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
-  const mcpArgs = opts.mcpUrl ? ['-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`] : [];
+  const mcpArgs = opts.mcpUrl && !isPlan ? ['-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`] : [];
   const effortArgs =
     opts.reasoning && opts.reasoning !== 'default'
       ? ['-c', `model_reasoning_effort=${JSON.stringify(opts.reasoning)}`]
       : [];
+  const sandboxFlags = isPlan
+    ? ['-s', 'read-only', '-c', 'approval_policy="never"']
+    : opts.permissionMode === 'auto'
+      ? ['--dangerously-bypass-approvals-and-sandbox']
+      : ['--full-auto'];
   const execArgs = opts.threadId
     ? [
         'exec',
         'resume',
         '--json',
         '--skip-git-repo-check',
-        ...(opts.permissionMode === 'auto' ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
+        ...(isPlan
+          ? ['-s', 'read-only', '-c', 'approval_policy="never"']
+          : opts.permissionMode === 'auto'
+            ? ['--dangerously-bypass-approvals-and-sandbox']
+            : []),
         ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
         ...effortArgs,
         ...mcpArgs,
@@ -757,7 +772,7 @@ async function runCodexExecJsonTurn(opts: {
         '--skip-git-repo-check',
         '--cd',
         opts.cwd,
-        ...(opts.permissionMode === 'auto' ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--full-auto']),
+        ...sandboxFlags,
         ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
         ...effortArgs,
         ...mcpArgs,
@@ -917,17 +932,20 @@ export async function runClaudeStreamAdapter(opts: {
   model?: string;
   reasoning?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   mcpUrl?: string;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
 }): Promise<void> {
   opts.signal.throwIfAborted();
+  const isPlan = opts.mode === 'plan';
+  const effectiveMcpUrl = isPlan ? undefined : opts.mcpUrl;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'opentv-claude-'));
   const mcpConfigPath = path.join(tempDir, 'mcp.json');
   try {
-    const mcpServersConfig: Record<string, unknown> = opts.mcpUrl
-      ? { opentv: { type: 'http', url: opts.mcpUrl } }
+    const mcpServersConfig: Record<string, unknown> = effectiveMcpUrl
+      ? { opentv: { type: 'http', url: effectiveMcpUrl } }
       : {};
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: mcpServersConfig }, null, 2), 'utf8');
 
@@ -942,10 +960,12 @@ export async function runClaudeStreamAdapter(opts: {
         ...(opts.instructions ? ['--append-system-prompt', opts.instructions] : []),
         ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
         ...(resumeId ? ['--resume', resumeId] : []),
-        ...(opts.mcpUrl ? ['--mcp-config', mcpConfigPath] : []),
-        ...(opts.permissionMode === 'auto'
-          ? ['--permission-mode', 'bypassPermissions']
-          : ['--permission-mode', 'acceptEdits']),
+        ...(effectiveMcpUrl ? ['--mcp-config', mcpConfigPath] : []),
+        ...(isPlan
+          ? ['--permission-mode', 'plan']
+          : opts.permissionMode === 'auto'
+            ? ['--permission-mode', 'bypassPermissions']
+            : ['--permission-mode', 'acceptEdits']),
       ];
 
       const command = await agentInvocation(opts.bin, args, { allowShell: true });
@@ -1054,7 +1074,9 @@ export async function runClaudeStreamAdapter(opts: {
                   } else if (block.type === 'text' && typeof block.text === 'string') {
                     await finalizeThinking();
                     const msgText = block.text;
-                    const id = String(ev.message.id || currentMsgId);
+                    // Always finalize under the active streaming currentMsgId so streamed deltas
+                    // and the completed assistant payload update the same message without duplicates.
+                    const id = currentMsgId;
                     activeTextByMsgId.set(id, msgText);
                     await opts.callbacks.onMessageComplete(id, msgText, 'final_answer');
                     currentMsgId = randomUUID();
@@ -1529,6 +1551,8 @@ export async function runAcpAdapter(opts: {
             await opts.callbacks.onStaleResume?.();
           }
         } finally {
+          // Drain queued replay notifications before allowing live updates through.
+          await queue.catch(() => {});
           replaySuppress = false;
         }
       }
@@ -1574,6 +1598,8 @@ export async function runAcpAdapter(opts: {
         },
         ACP_PROMPT_MAX_TIMEOUT_MS,
       );
+      // Drain all queued session/update notifications before finalizing text and closing the child.
+      await queue.catch(() => {});
       await finalizeReasoning();
       const usage = normalizeUsage(promptRes?.usage);
       if (usage) await opts.callbacks.onUsageUpdate(usage);
@@ -1594,6 +1620,7 @@ export async function runAgyStreamJsonAdapter(opts: {
   instructions?: string;
   model?: string;
   threadId?: string;
+  mode?: AgentExecutionMode;
   permissionMode: AgentPermissionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
@@ -1607,7 +1634,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     'stream-json',
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.threadId ? ['--resume', opts.threadId] : []),
-    ...(opts.permissionMode === 'auto' ? ['--yolo'] : []),
+    ...(opts.mode !== 'plan' && opts.permissionMode === 'auto' ? ['--yolo'] : []),
   ];
   const command = await agentInvocation(opts.bin, args, { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Antigravity');
@@ -1900,7 +1927,19 @@ export async function runCliFallbackAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const isAider = opts.agentDef?.id === 'aider';
-  const args = [...(opts.customStartArgs ?? opts.agentDef?.startArgs ?? [])];
+  const rawArgs = [...(opts.customStartArgs ?? opts.agentDef?.startArgs ?? [])];
+  let promptInArgs = isAider;
+  const args = rawArgs.map((arg) => {
+    let next = arg;
+    if (next.includes('{prompt}')) {
+      promptInArgs = true;
+      next = next.replaceAll('{prompt}', fullPrompt);
+    }
+    if (next.includes('{cwd}')) {
+      next = next.replaceAll('{cwd}', opts.cwd);
+    }
+    return next;
+  });
   if (opts.model && opts.model !== 'default' && opts.agentDef?.modelFlag) {
     args.push(opts.agentDef.modelFlag, opts.model);
   }
@@ -1976,7 +2015,7 @@ export async function runCliFallbackAdapter(opts: {
     });
 
     child.stdin.on('error', () => {});
-    if (isAider) {
+    if (promptInArgs) {
       child.stdin.end();
     } else {
       child.stdin.end(`${fullPrompt}\n`);

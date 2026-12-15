@@ -175,20 +175,6 @@ export const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     loginHint: 'Run `/login` inside Copilot CLI',
   },
   {
-    id: 'deepseek-harness',
-    label: 'DeepSeek Harness',
-    bin: 'dsh',
-    icon: 'deepseek',
-    supportsMcp: true,
-    discovery: 'acp',
-    acpArgs: ['--profile', 'acp'],
-    acpFallbacks: [['acp']],
-    defaultModels: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
-    description: 'DeepSeek Harness CLI agent.',
-    website: 'https://github.com/deepseek-ai/deepseek-harness',
-    loginHint: 'Configure using the official DeepSeek Harness guide',
-  },
-  {
     id: 'qwen',
     label: 'Qwen Code',
     bin: 'qwen',
@@ -479,6 +465,7 @@ export const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
 export function resolveAgentIdAlias(agentId: string): string {
   const norm = (agentId || '').trim().toLowerCase();
   if (norm === 'antigravity') return 'agy';
+  if (norm === 'deepseek-harness') return 'dsh';
   if (!norm || norm === 'builtin' || norm === 'native' || norm === 'opentv' || norm === 'opentv-native') {
     return 'opentv-native';
   }

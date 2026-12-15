@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -78,7 +79,7 @@ import {
   resolveAgentIdAlias,
   resolveDiscoveredAgentBinary,
 } from './discovery.ts';
-import { buildDshHeadlessArgs } from './dsh-recovery.ts';
+import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
@@ -141,6 +142,7 @@ interface ResolvedMentions {
 interface ActiveRunEntry {
   sessionId: string;
   projectId: string;
+  session: AgentSession;
   abortController: AbortController;
   liveHandle?: AdapterLiveHandle;
   pendingApprovals: Map<string, (approved: boolean) => void>;
@@ -672,7 +674,7 @@ export function buildLocalCliInvocation(options: {
   baseEnv?: NodeJS.ProcessEnv;
 }): LocalCliInvocation {
   const {
-    agentId,
+    agentId: rawAgentId,
     mode,
     modelId,
     agentInfo,
@@ -681,10 +683,11 @@ export function buildLocalCliInvocation(options: {
     latestUserMsg,
     mcpUrl,
   } = options;
+  const agentId = resolveAgentIdAlias(rawAgentId);
   const fullPrompt = `${instructions}\n\nUser request:\n${latestUserMsg}`;
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
-    !options.switchedModel && modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+    !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
   const env: NodeJS.ProcessEnv = {
     ...(options.baseEnv ?? process.env),
     ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
@@ -775,6 +778,24 @@ export function buildLocalCliInvocation(options: {
         '--append-system-prompt',
         instructions,
         latestUserMsg,
+      ],
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  if (agentId === 'hermes') {
+    const hermesModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : undefined;
+    const toolset = mode === 'plan' ? 'todo' : mode === 'canvas-only' ? 'opentv' : undefined;
+    return {
+      args: [
+        ...(hermesModel ? ['--model', hermesModel] : []),
+        ...(toolset ? ['--toolsets', toolset] : []),
+        '-z',
+        fullPrompt,
       ],
       env,
       requiresAgyMcpPlugin: false,
@@ -1315,6 +1336,12 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     return { systemPrompt, projectDir };
   }
 
+  private async getMutableSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
+    const active = this.activeRuns.get(sessionId);
+    if (active && active.projectId === projectId) return active.session;
+    return this.getSession(projectId, sessionId);
+  }
+
   private async requestApproval(
     sessionId: string,
     projectId: string,
@@ -1326,8 +1353,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     if (!active || active.stopped) return false;
 
     const approvalId = `apr-${randomUUID().slice(0, 8)}`;
-    const session = await this.getSession(projectId, sessionId);
-    if (!session) return false;
+    const session = active.session;
 
     const now = Date.now();
     const approval: AgentApproval = {
@@ -1368,7 +1394,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       resolver(approved);
     }
 
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.approvals = (session.approvals ?? []).filter((a) => a.id !== approvalId);
     if (session.state === 'waiting') {
@@ -2350,8 +2376,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           : '';
     const effectivePrompt = `${digestPrefix}${prompt}`;
 
+    const isPlan = session.mode === 'plan';
+    const effectiveMcpUrl = isPlan ? undefined : mcpUrl;
+    const effectivePerm: AgentPermissionMode = isPlan ? 'on-request' : permissionMode;
     const effectiveCliModel =
       modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+    const effectiveNonDefaultModel =
+      modelId && modelId !== 'default' && modelId !== DEFAULT_MODEL_BY_MODALITY.text ? modelId : undefined;
 
     if (canonicalAgentId === 'codex') {
       await runCodexTurnAdapter({
@@ -2362,8 +2393,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         model: effectiveCliModel,
         reasoning,
         threadId: session.threadId,
-        permissionMode,
-        mcpUrl,
+        mode: session.mode,
+        permissionMode: effectivePerm,
+        mcpUrl: effectiveMcpUrl,
         signal: abortSignal,
         callbacks,
       });
@@ -2379,10 +2411,92 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         model: effectiveCliModel,
         reasoning,
         threadId: session.threadId,
-        permissionMode,
-        mcpUrl,
+        mode: session.mode,
+        permissionMode: effectivePerm,
+        mcpUrl: effectiveMcpUrl,
         signal: abortSignal,
         callbacks,
+      });
+      return;
+    }
+
+    if (canonicalAgentId === 'dsh') {
+      const fullPrompt = instructions ? `${instructions}\n\n${effectivePrompt}` : effectivePrompt;
+      const dshArgs = buildDshHeadlessArgs({
+        prompt: fullPrompt,
+        model: effectiveNonDefaultModel,
+        mode: session.mode,
+      });
+      await callbacks.onStatus('connecting', 'DeepSeek Harness');
+      const msgId = randomUUID();
+      let fullText = '';
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(bin, dshArgs, {
+          cwd: projectDir,
+          env: {
+            ...process.env,
+            ...(effectiveMcpUrl ? { OPENTV_MCP_URL: effectiveMcpUrl } : {}),
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        let buf = '';
+        let stderr = '';
+        let lastErr = '';
+        let settled = false;
+        const onAbort = () => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          if (!settled) {
+            settled = true;
+            reject(new Error('Agent conversation stopped'));
+          }
+        };
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+        const handleLine = (line: string) => {
+          const parsed = parseDshOutputLine(line);
+          if (parsed.kind === 'delta' && parsed.text) {
+            fullText += parsed.text;
+            void callbacks.onStatus('streaming');
+            void callbacks.onMessageDelta(msgId, parsed.text);
+          } else if (parsed.kind === 'error' && parsed.text) {
+            lastErr = parsed.text;
+          }
+        };
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+          buf += chunk;
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop() ?? '';
+          for (const line of lines) handleLine(line);
+        });
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk: string) => {
+          stderr = (stderr + chunk).slice(-8000);
+        });
+        child.once('error', (err) => {
+          abortSignal.removeEventListener('abort', onAbort);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        child.once('close', (code) => {
+          abortSignal.removeEventListener('abort', onAbort);
+          if (buf.trim()) handleLine(buf);
+          if (settled) return;
+          settled = true;
+          if (code && code !== 0 && !fullText.trim()) {
+            reject(new Error(lastErr || stderr.trim() || `dsh exited with code ${code}`));
+            return;
+          }
+          void Promise.resolve(
+            fullText.trim() ? callbacks.onMessageComplete(msgId, fullText.trim(), 'final_answer') : undefined,
+          ).then(() => resolve(), reject);
+        });
       });
       return;
     }
@@ -2393,13 +2507,35 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         cwd: projectDir,
         prompt: effectivePrompt,
         instructions,
-        model: modelId,
+        model: effectiveNonDefaultModel,
         reasoning,
         signal: abortSignal,
         callbacks,
       });
       return;
     }
+
+    const runAgyFallbackWithMcp = async () => {
+      const agyPlugin = effectiveMcpUrl
+        ? await stageAgySessionMcpPlugin(projectDir, effectiveMcpUrl).catch(() => null)
+        : null;
+      try {
+        await runAgyStreamJsonAdapter({
+          bin,
+          cwd: projectDir,
+          prompt: effectivePrompt,
+          instructions,
+          model: effectiveCliModel,
+          threadId: session.threadId,
+          mode: session.mode,
+          permissionMode: effectivePerm,
+          signal: abortSignal,
+          callbacks,
+        });
+      } finally {
+        if (agyPlugin) await agyPlugin.cleanup();
+      }
+    };
 
     if (agentDef?.acpArgs || agentDef?.acpBin) {
       try {
@@ -2409,28 +2545,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           cwd: projectDir,
           prompt: effectivePrompt,
           instructions,
-          model: canonicalAgentId === 'agy' ? effectiveCliModel : modelId === DEFAULT_MODEL_BY_MODALITY.text ? undefined : modelId,
+          model: canonicalAgentId === 'agy' ? effectiveCliModel : effectiveNonDefaultModel,
           reasoning,
           threadId: session.threadId,
-          permissionMode,
-          mcpServers: this.buildMcpServersForAcp(),
+          permissionMode: effectivePerm,
+          mcpServers: isPlan ? [] : this.buildMcpServersForAcp(),
           signal: abortSignal,
           callbacks,
         });
         return;
       } catch (err) {
         if (err instanceof AcpBootstrapError && canonicalAgentId === 'agy') {
-          await runAgyStreamJsonAdapter({
-            bin,
-            cwd: projectDir,
-            prompt: effectivePrompt,
-            instructions,
-            model: effectiveCliModel,
-            threadId: session.threadId,
-            permissionMode,
-            signal: abortSignal,
-            callbacks,
-          });
+          await runAgyFallbackWithMcp();
           return;
         }
         throw err;
@@ -2438,17 +2564,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     }
 
     if (canonicalAgentId === 'agy') {
-      await runAgyStreamJsonAdapter({
-        bin,
-        cwd: projectDir,
-        prompt: effectivePrompt,
-        instructions,
-        model: effectiveCliModel,
-        threadId: session.threadId,
-        permissionMode,
-        signal: abortSignal,
-        callbacks,
-      });
+      await runAgyFallbackWithMcp();
       return;
     }
 
@@ -2460,7 +2576,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       cwd: projectDir,
       prompt: effectivePrompt,
       instructions,
-      model: modelId === DEFAULT_MODEL_BY_MODALITY.text ? undefined : modelId,
+      model: effectiveNonDefaultModel,
       customStartArgs: customInfo?.argsTemplate,
       signal: abortSignal,
       callbacks,
@@ -2494,7 +2610,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<AgentSession> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     const now = Date.now();
     const item: AgentQueuedMessage = {
@@ -2525,7 +2641,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     queueId: string,
     content: string,
   ): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.queuedMessages = (session.queuedMessages ?? []).map((q) =>
       q.id === queueId ? { ...q, content, updatedAt: Date.now() } : q,
@@ -2537,7 +2653,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   async deleteQueuedMessage(projectId: string, sessionId: string, queueId: string): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.queuedMessages = (session.queuedMessages ?? []).filter((q) => q.id !== queueId);
     session.updatedAt = new Date().toISOString();
@@ -2551,7 +2667,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     queueId: string,
   ): Promise<{ session: AgentSession; queued: boolean }> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     const target = (session.queuedMessages ?? []).find((q) => q.id === queueId);
     if (!target) throw new Error(`Queued message ${queueId} not found`);
@@ -2583,10 +2699,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
-    const session = await this.getSession(projectId, sessionId);
+    const existingRun = this.activeRuns.get(sessionId);
+    const session =
+      existingRun && existingRun.projectId === projectId
+        ? existingRun.session
+        : await this.getSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
-    const existingRun = this.activeRuns.get(sessionId);
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {
         try {
@@ -2693,6 +2812,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
 
+    const runEntry: ActiveRunEntry = {
+      sessionId,
+      projectId,
+      session,
+      abortController,
+      pendingApprovals: new Map(),
+      promise: Promise.resolve({ session }),
+      stopped: false,
+    };
+    this.activeRuns.set(sessionId, runEntry);
+
     const turnPromise = this.executeTurn(
       session,
       userMsg,
@@ -2702,16 +2832,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       turnStartedAt,
       abortController,
     );
-
-    const runEntry: ActiveRunEntry = {
-      sessionId,
-      projectId,
-      abortController,
-      pendingApprovals: new Map(),
-      promise: turnPromise,
-      stopped: false,
-    };
-    this.activeRuns.set(sessionId, runEntry);
+    runEntry.promise = turnPromise;
 
     void turnPromise.catch(() => {
       // Errors are persisted on the session object inside executeTurn
@@ -3053,7 +3174,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       this.activeRuns.delete(sessionId);
     }
 
-    const session = await this.getSession(projectId, sessionId);
+    const session = active && active.projectId === projectId
+      ? active.session
+      : await this.getSession(projectId, sessionId);
     if (!session) return null;
     session.state = 'cancelled';
     session.error = '已手动停止当前生成';
@@ -3074,7 +3197,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   async compactSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
     const existingDigest = session.compactedSummary ? `${session.compactedSummary}\n` : '';
