@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { findPiMetadata } from './pi-metadata.mjs';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -41,20 +42,17 @@ const { metafile } = await build({
   external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',
   // CommonJS dependencies can still require Node built-ins.
-  banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
+  banner: { js: `import { createRequire as createSidecarRequire } from 'node:module';
+if (globalThis.require == null) {
+  Object.defineProperty(globalThis, 'require', {
+    value: createSidecarRequire(import.meta.url), enumerable: false, writable: true, configurable: true,
+  });
+}` },
 });
 
-// Pi walks up from config.js's import.meta.url to find its version. Follow
-// the emitted code even if esbuild moves it out of the shared chunks.
-const config = Object.keys(metafile.inputs).find(input =>
-  input.endsWith('/@earendil-works/pi-coding-agent/dist/config.js'));
-const configDirs = new Set();
-for (const [file, output] of Object.entries(metafile.outputs)) {
-  if (config && output.inputs[config]?.bytesInOutput > 0) configDirs.add(dirname(file));
-}
-if (!configDirs.size) throw new Error('Cannot locate bundled pi-coding-agent/dist/config.js');
-for (const dir of configDirs) {
-  await copyFile(join(dirname(config), '../package.json'), join(dir, 'package.json'));
+const { source, directories } = findPiMetadata(metafile);
+for (const dir of directories) {
+  await copyFile(source, join(dir, 'package.json'));
 }
 
 // Desktop does not support pi codemode, Bedrock or pi OAuth. QuickJS WASM

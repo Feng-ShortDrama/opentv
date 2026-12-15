@@ -16,7 +16,7 @@ function smoke(executable, resources) {
   const home = mkdtempSync(join(tmpdir(), 'opentv pi-'));
   try {
     // A checkout-local TMPDIR would let missing dependencies resolve from the repo.
-    const location = relative(realpathSync(join(__dirname, '../..')), realpathSync(home));
+    const location = relative(realpathSync.native(join(__dirname, '../..')), realpathSync.native(home));
     if (!isAbsolute(location) && location.split(sep)[0] !== '..') {
       throw new Error('Packaged smoke tests need a temporary directory outside the checkout');
     }
@@ -43,7 +43,7 @@ function smoke(executable, resources) {
       console.log(`Packaged ${entry} OK`);
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -56,4 +56,11 @@ module.exports = ({ appOutDir, electronPlatformName, packager }) => {
 };
 
 // Recheck the signed macOS bundle in the candidate workflow.
-if (require.main === module) smokeMac(resolve(process.argv[2]));
+if (require.main === module) {
+  if (!process.argv[2]) {
+    console.error('Usage: node scripts/smoke-pi.cjs <path/to/OpenTV.app>');
+    process.exitCode = 1;
+  } else {
+    smokeMac(resolve(process.argv[2]));
+  }
+}
