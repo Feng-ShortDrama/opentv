@@ -55,34 +55,47 @@ jobs:
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
           changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD)
 
-          run_core=false
-          run_desktop=false
-          run_ui_lint=false
+          detect_scope() {
+            run_core=false
+            run_desktop=false
+            run_ui_lint=false
 
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              *.md|docs/*) continue ;;
-              .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml|.github/workflows/harness-advice.yml)
-                ;;
-              *)
-                run_core=true
-                ;;
-            esac
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
+                  run_core=true
+                  ;;
+                *.md|docs/*) continue ;;
+                .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml|.github/workflows/harness-advice.yml)
+                  ;;
+                *)
+                  run_core=true
+                  ;;
+              esac
 
-            case "$file" in
-              desktop/*|shared/*|server/media/*|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_desktop=true
-                ;;
-            esac
+              case "$file" in
+                desktop/*|shared/*|server/media/*|server/executables.ts|server/providers/opendesign.ts|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_desktop=true
+                  ;;
+              esac
 
-            case "$file" in
-              web/*|odui-lint.config.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_ui_lint=true
-                ;;
-            esac
-          done <<< "$changed"
+              case "$file" in
+                web/*|odui-lint.config.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_ui_lint=true
+                  ;;
+              esac
+            done <<< "$1"
+          }
 
+          # Guard README-only PRs even when this workflow changes alongside code.
+          for doc in README.md README.zh-CN.md README.ja.md README.ko.md install.md; do
+            detect_scope "$doc"
+            echo "$doc alone: run_core=$run_core"
+            [[ "$run_core" == true ]]
+          done
+
+          detect_scope "$changed"
           printf '%s\n' "run_core=$run_core" "run_desktop=$run_desktop" "run_ui_lint=$run_ui_lint" >> "$GITHUB_OUTPUT"
           echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint"
 
@@ -226,3 +239,37 @@ jobs:
             --redact \
             --no-banner \
             --verbose
+
+  summary:
+    name: Typecheck, build & tests
+    if: always()
+    needs: [scope, typecheck, build, core-tests, desktop, secret-scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check required results against the detected scope
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          SECRET_SCAN: ${{ needs.secret-scan.result }}
+          RUN_CORE: ${{ needs.scope.outputs.run_core }}
+          RUN_DESKTOP: ${{ needs.scope.outputs.run_desktop }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          BUILD: ${{ needs.build.result }}
+          CORE_TESTS: ${{ needs.core-tests.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+        run: |
+          set -euo pipefail
+          check_result() {
+            local job=$1 required=$2 result=$3
+            echo "$job required=$required result=$result"
+            case "$required:$result" in
+              true:success|false:skipped) return 0 ;;
+              *) echo "::error::Unexpected result for $job"; exit 1 ;;
+            esac
+          }
+          check_result scope true "$SCOPE"
+          check_result secret-scan true "$SECRET_SCAN"
+          check_result typecheck "$RUN_CORE" "$TYPECHECK"
+          check_result build "$RUN_CORE" "$BUILD"
+          check_result core-tests "$RUN_CORE" "$CORE_TESTS"
+          check_result desktop "$RUN_DESKTOP" "$DESKTOP"
