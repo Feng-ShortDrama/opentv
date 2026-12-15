@@ -1,3 +1,4 @@
+import { CURATED_MODELS } from '@shared/model-presets';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'open-design-ui/fonts.css';
@@ -10,7 +11,7 @@ import { localPreferences } from './store/preferences';
 import { installVitePreloadErrorHandler } from './utils/lazyWithRetry';
 
 installVitePreloadErrorHandler();
-initializeStore(localPreferences());
+initializeStore(localPreferences(), undefined, CURATED_MODELS);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

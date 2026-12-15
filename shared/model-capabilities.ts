@@ -1,5 +1,5 @@
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
-import { DEFAULT_MODEL_BY_MODALITY } from './model-presets.ts';
+import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import type {
   AspectRatio,
   CanvasNodeData,

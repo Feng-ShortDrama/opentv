@@ -123,7 +123,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       return { job: { ...job, status: 'completed' }, result: 'ok' } as T;
     };
     assert.equal(await pollJob(send, '/submit'), 'ok');
-    const path = '/api/jobs/jid?projectId=project%20name';
+    const path = '/jobs/jid?projectId=project%20name';
     assert.deepEqual(calls, ['/submit', path, path]);
     for (const error of [new DOMException('Account changed', 'AbortError'), new ApiError('Gone', 404)]) {
       let reads = 0;

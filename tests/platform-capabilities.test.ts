@@ -120,6 +120,7 @@ async function storeFixture(t: TestContext) {
     },
     localStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
   };
+  t.after(() => mount.dispose());
   for (const [key, value] of Object.entries(stubs)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -129,8 +130,7 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
-  const mount = store.initializeStore({ get: () => null, set: () => {} });
-  t.after(() => mount.dispose());
+  const mount = store.initializeStore({ get: () => null, set: () => {} }, undefined, CURATED_MODELS);
   return { store, storage, timers };
 }
 
