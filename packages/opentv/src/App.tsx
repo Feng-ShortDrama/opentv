@@ -7,7 +7,10 @@ import '@/styles/tokens.css';
 import '@/styles/global.css';
 import { PortalContainer } from '@/productRoot';
 import { createAppRouter } from '@/router';
-import { initializeStore } from '@/store/useAppStore';
+import { mountApi } from '@/api/transport';
+import manifest from '../open-design.json';
+import { canvasGuard, shellCapabilities } from './host';
+import { initializeStore, setCapabilities } from '@/store/useAppStore';
 import { shellPreferences } from './preferences';
 
 let mounted = false;
@@ -34,6 +37,10 @@ export const mount: ProductMount = async (el, ctx) => {
 
   try {
     const sdk = await connectShell(ctx.bridge);
+    const account = await sdk.session.getAccount();
+    cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
+    const guard = canvasGuard(sdk, ctx.locale);
+    cleanup.push(() => guard(false));
     const preferences = await shellPreferences(sdk.storage);
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
@@ -46,10 +53,15 @@ export const mount: ProductMount = async (el, ctx) => {
 
     const store = initializeStore(preferences, {
       root,
+      onDirty: guard,
       locale: ctx.locale,
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });
     cleanup.push(store.dispose);
+    cleanup.push(setCapabilities(shellCapabilities(sdk)));
+    if (sdk.available('chrome@1')) {
+      cleanup.push(sdk.chrome.on('leaveRequested', () => { void store.flush(); }));
+    }
     cleanup.push(sdk.i18n.on('localeChanged', ({ locale }) => store.setLocale(locale)));
     const reflectTheme = () => {
       const theme = (el.closest('[data-theme]') ?? doc.documentElement).getAttribute('data-theme');

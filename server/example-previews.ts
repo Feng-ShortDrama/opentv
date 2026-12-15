@@ -28,3 +28,17 @@ export function registerExamplePreviews(app: Hono, root = path.join(REPO_ROOT, '
     }
   }
 }
+
+export function registerProductCovers(api: Hono, dist: string) {
+  const covers = [
+    'ab-compare', 'cyber-changan', 'digital-lipsync', 'mecha-wasteland',
+    'midnight-call', 'neon-rain', 'twist-revenge', 'xianxia-sword',
+  ];
+  const stills = ['project-studio', 'project-film', 'project-storyboard'];
+  for (const file of [
+    ...covers.map(name => `covers/${name}.jpg`),
+    ...stills.map(name => `stills/${name}.webp`),
+  ]) {
+    api.get('/' + file, serveStatic({ path: path.join(dist, file) }));
+  }
+}

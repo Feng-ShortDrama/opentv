@@ -24,7 +24,7 @@ styles=(dist/opentv-*.css)
 [[ "$diagnostic" == "od-app: unscoped or invalid artifact CSS in ${styles[0]#dist/}" ]] || exit 1
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-cp -R dist src package.json open-design.json "$scratch/"
+cp -R build dist src package.json open-design.json "$scratch/"
 ln -s "$PWD/node_modules" "$scratch/node_modules"
 node --input-type=module - "$scratch/${styles[0]}" <<'JS'
 import assert from 'node:assert/strict';
@@ -47,4 +47,4 @@ console.log('::warning::Alpha CLI rejected ' + registrations.length + ' namespac
 writeFileSync(file, root.toString());
 JS
 cd "$scratch"
-node_modules/.bin/od-app check --manifest open-design.json --tier L2 --budget 2000000
+node --import ./build/css-loader.mjs node_modules/.bin/od-app check --manifest open-design.json --tier L2 --budget 2000000

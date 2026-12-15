@@ -1,3 +1,4 @@
+import { productMediaUrl } from '../../api/transport';
 import { useState } from 'react';
 import type { ProjectMetadata } from '@shared/types';
 import { api } from '../../api/client';
@@ -22,7 +23,7 @@ export function CardCover({ src, fallback = defaultCovers[0] }: { src?: string; 
   const showFallback = !src || failed === src;
   return (
     <img
-      src={showFallback ? fallback : src}
+      src={productMediaUrl(showFallback ? fallback : src)}
       alt=""
       loading="lazy"
       decoding="async"

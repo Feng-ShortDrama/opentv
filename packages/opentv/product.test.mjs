@@ -12,26 +12,37 @@ function setupWindow(t, path) {
   t.after(() => window.happyDOM.close());
   for (const key of [
     'window', 'document', 'location', 'history', 'HTMLElement', 'Element', 'Node',
-    'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
+    'EventTarget', 'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
   let connections = 0;
   const streams = new Set();
-  globalThis.EventSource = class extends window.EventTarget {
-    constructor() {
-      super();
-      connections++;
-      streams.add(this);
-    }
-    close() { streams.delete(this); }
+  globalThis.EventSource = class {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor() { assert.fail('Hosted SSE must use Shell fetch'); }
   };
-  globalThis.fetch = window.fetch = async () => Response.json([]);
-  return { window, streams, connectionCount: () => connections };
+  const requests = [];
+  globalThis.fetch = window.fetch = async (url, init) => {
+    requests.push(url);
+    if (!url.startsWith('/api/opentv/events')) return Response.json([]);
+    connections++;
+    const body = new ReadableStream({
+      start(controller) {
+        streams.add(controller);
+        init.signal.addEventListener('abort', () => streams.delete(controller), { once: true });
+      },
+      cancel() { streams.clear(); },
+    });
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  return { window, streams, requests, connectionCount: () => connections };
 }
 
 test('the built product mounts twice below the supplied basename and releases its resources', async (t) => {
   const basePath = '/studios/test-tv';
-  const { window, streams, connectionCount } = setupWindow(t, basePath + '/projects?hostChrome=1');
+  const { window, streams, requests, connectionCount } = setupWindow(t, basePath + '/projects?hostChrome=1');
   const css = (await readdir(new URL('./dist/', import.meta.url))).find(name => name.endsWith('.css'));
   const style = window.document.createElement('style');
   style.textContent = await readFile(new URL('./dist/' + css, import.meta.url), 'utf8');
@@ -49,6 +60,8 @@ test('the built product mounts twice below the supplied basename and releases it
     settle: () => delay(100),
     async exercise({ element, host }) {
       const projects = await waitFor(() => element.querySelector('[data-testid="nav-projects"]'));
+      await waitFor(() => streams.size);
+      assert.ok(requests.every(url => url.startsWith('/api/opentv/') && !url.includes('/account/')));
       assert.equal(projects?.getAttribute('href'), basePath + '/projects');
       assert.equal(projects.getAttribute('aria-current'), 'page');
       assert.equal(streams.size, 1);
@@ -63,7 +76,9 @@ test('the built product mounts twice below the supplied basename and releases it
       await delay(50);
       assert.ok(element.querySelector('[data-opentv-portals] .otv-od-positioner'));
       // Leave one cycle connected and the other waiting for the reconnect timer.
-      streams.values().next().value.dispatchEvent(new window.Event('error'));
+      const stream = streams.values().next().value;
+      streams.delete(stream);
+      stream.close();
     },
   });
   console.log(formatReport(report));
@@ -131,6 +146,8 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   const dist = new URL('./dist/', import.meta.url);
   const styles = (await readdir(dist)).filter((name) => /^opentv-[\w-]+\.css$/.test(name));
   assert.equal(styles.length, 1);
+  const entry = await readFile(new URL('App.js', dist), 'utf8');
+  assert.ok(entry.includes(`import "./${styles[0]}"`));
   const css = await readFile(new URL(styles[0], dist), 'utf8');
   assert.match(css, /\.otv-stage3d-wrap/);
 });
@@ -140,8 +157,29 @@ test('home previews use the product API and ship no media files', async (t) => {
   const { window } = setupWindow(t, basePath + '/');
   const { mount } = await import('@opendesignai/opentv/App');
   const el = window.document.body.appendChild(window.document.createElement('div'));
-  const handle = await mount(el, createFakeHost({ product: manifest.name, basePath }).context());
+  const host = createFakeHost({
+    product: manifest.name, basePath,
+    state: {
+      account: { state: 'signed-out', guestMode: true },
+      billing: { available: true, plan: 'free' },
+      storage: { local: new Map(), session: new Map([['od.opentv.v1.homeDraft', 'Saved draft']]) },
+    },
+  });
+  const handle = await mount(el, host.context());
   try {
+    const input = await waitFor(() => el.querySelector('[data-testid="home-composer-input"]'));
+    assert.equal(input.value, 'Saved draft');
+    const signIn = await waitFor(() => el.querySelector('[data-testid="sidebar-quick-signin-btn"]:not(:disabled)'));
+    signIn.click();
+    await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
+    host.state.account = { state: 'signed-in', user: { id: 'test', name: 'Test account' } };
+    host.emit('session@1', 'accountChanged', host.state.account);
+    await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test account'));
+    host.state.billing = { available: true, plan: 'pro', balance: '$17' };
+    host.emit('billing@1', 'summaryChanged', host.state.billing);
+    await waitFor(() => el.querySelector('[data-testid="account-usage"]')?.textContent.includes('$17'));
+    el.querySelector('[data-testid="sidebar-pricing-btn"]').click();
+    await waitFor(() => host.state.billingFlows.some(call => call.method === 'openCheckout'));
     // The home module constructs the URLs at runtime. Check what the player receives.
     for (const [card, id] of [
       ['case-neon-rain', 'short-drama-neon-rain'],

@@ -178,7 +178,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          {pricing && (
+          {pricing ? (
           <Button
             type="button"
             variant="plain"
@@ -194,7 +194,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               {plan || (standalone ? accountStatus?.signedIn ? 'PRO' : '1/10' : '')}
             </span>
           </Button>
-          )}
+          ) : <Button disabled title={isZh ? "宿主未提供计费服务" : "Host billing unavailable"}>{t.app.memberCenter}</Button>}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -356,6 +356,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <span>{t.app.feedback}</span>
               </Button>
               <Divider hairline="subtle" />
+              {!accountAction && !accountStatus?.signedIn && (
+                <Button disabled title={isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}>{t.app.signIn}</Button>
+              )}
               {accountAction && (accountStatus?.signedIn ? (
                 <Button
                   type="button"

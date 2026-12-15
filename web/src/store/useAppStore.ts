@@ -763,6 +763,7 @@ export interface AppState {
 }
 
 interface ProductHost {
+  onDirty?: (dirty: boolean) => void;
   root: HTMLElement;
   setLocale(locale: Locale): void;
   locale: string;
@@ -798,11 +799,12 @@ useAppStore.getState = () => currentStore().getState();
 
 export function initializeStore(preferences: Preferences, host?: ProductHost) {
   const lifetime = new AbortController();
-  const saves = createCanvasSaves();
+  const saves = createCanvasSaves(host?.onDirty);
   const store = createAppStore(preferences, lifetime.signal, saves, host);
   activeStore = store;
   applyThemeToDom(store.getState().theme, host?.root);
   return {
+    flush: saves.flush,
     setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });
@@ -2267,14 +2269,16 @@ function createAppStore(
     set({ syncState: 'syncing' });
     await saves.schedule(async (saveSignal) => {
       const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
-      if (!doc) return;
+      if (!doc) return false;
       try {
         await api.saveCanvas(targetProjectId, doc, saveSignal);
         set({ syncState: 'synced' });
+        return true;
       } catch {
         set({ syncState: 'error' });
+        return false;
       }
-    }, immediate);
+    }, immediate, canvasKey(targetProjectId, targetCanvasId));
   },
 
   runNode: async (nodeId, overrides) => {

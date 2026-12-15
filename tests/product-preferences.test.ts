@@ -59,3 +59,17 @@ test('unmount flushes only the latest edit and waits for its bounded save', asyn
   assert.equal(calls, 1);
   assert.equal(disposed, true);
 });
+
+test('a failed or superseded save keeps leave protection until every canvas is saved', async () => {
+  const changes: boolean[] = [];
+  const saves = createCanvasSaves(dirty => changes.push(dirty));
+  const pending = Promise.withResolvers<boolean>();
+  const older = saves.schedule(() => pending.promise, true, 'one');
+  await saves.schedule(async () => false, true, 'one');
+  pending.resolve(true);
+  await older;
+  await saves.schedule(async () => true, true, 'two');
+  assert.ok(changes.length && changes.every(Boolean));
+  await saves.schedule(async () => true, true, 'one');
+  assert.equal(changes.at(-1), false);
+});

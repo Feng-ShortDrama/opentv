@@ -1,8 +1,9 @@
-type Save = (signal?: AbortSignal) => Promise<void>;
+type Save = (signal?: AbortSignal) => Promise<void | boolean>;
 
 // The host waits for unmount. Give the last debounced edit a bounded chance
 // to reach the backend before releasing the product.
-export function createCanvasSaves() {
+export function createCanvasSaves(onDirty?: (dirty: boolean) => void) {
+  const dirty = new Map<string, Save>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Save | undefined;
 
@@ -13,9 +14,18 @@ export function createCanvasSaves() {
   }
 
   return {
-    async schedule(save: Save, immediate: boolean) {
+    async schedule(write: Save, immediate: boolean, key = '') {
+      const save: Save = async signal => {
+        const saved = await write(signal);
+        if (saved !== false && dirty.get(key) === save) {
+          dirty.delete(key);
+          if (!dirty.size) onDirty?.(false);
+        }
+      };
+      dirty.set(key, save);
+      onDirty?.(true);
       cancelTimer();
-      if (immediate) return save();
+      if (immediate) { await save(); return; }
       pending = save;
       timer = setTimeout(() => {
         cancelTimer();

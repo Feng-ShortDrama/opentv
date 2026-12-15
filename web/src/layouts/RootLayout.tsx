@@ -38,6 +38,7 @@ export function RootLayout() {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const toasts = useAppStore((s) => s.toasts);
+  const canLogin = useAppStore((s) => s.canLogin);
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
@@ -325,6 +326,8 @@ export function RootLayout() {
                 variant="primary"
                 size="sm"
                 icon={<LogIn size={12} aria-hidden="true" />}
+                disabled={!canLogin}
+                title={canLogin ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>

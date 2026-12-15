@@ -1,3 +1,4 @@
+import { productMediaUrl } from '../../api/transport';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Play, X } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -223,7 +224,7 @@ export function FeaturedTemplateWall({
             <article key={item.id} className="otv-featured-card" data-has-sample={!!sample}>
               <div className="otv-featured-cover" style={{ background: item.posterGradient }}>
                 {item.coverImage ? (
-                  <img src={item.coverImage} style={{ objectPosition: item.coverPosition }} alt="" loading="lazy" />
+                  <img src={productMediaUrl(item.coverImage)} style={{ objectPosition: item.coverPosition }} alt="" loading="lazy" />
                 ) : (
                   <span className="otv-featured-fallback" aria-hidden="true">
                     {title}

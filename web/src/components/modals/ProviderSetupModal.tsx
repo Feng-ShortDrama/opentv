@@ -129,6 +129,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           agentId: pendingAction.agentId,
           modelId: pendingAction.modelId,
         });
+        if (!standalone) useAppStore.getState().preferences.set('homeDraft', '');
         const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
         navigateApp(buildWorkspacePath(created.id, 'canvas', cid));
       } else if (pendingAction.kind === 'agent-message') {
