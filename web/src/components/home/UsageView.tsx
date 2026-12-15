@@ -40,7 +40,7 @@ export function UsageView() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }} data-testid="usage-view">
       <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.usage.title}</h1>
+          <h1 className="otv-page-title">{t.usage.title}</h1>
           <div className="otv-muted" style={{ fontSize: 12, marginTop: 4 }}>
             {t.usage.subtitle}
           </div>

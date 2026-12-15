@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AtSign,
   Check,
@@ -21,6 +22,14 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import { computeEstimatedCostUsd, getCostSavingsBadge } from '@shared/model-presets';
+import {
+  getAllowedAspectRatios,
+  getAllowedDurations,
+  getAllowedResolutions,
+  isModelAvailable,
+  matchOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '@shared/model-capabilities';
 import type {
   AspectRatio,
   CanvasNode,
@@ -33,6 +42,12 @@ import type {
 import { api } from '@/api/client';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { SelectDropdown } from '../common/SelectDropdown';
+import {
+  computeDockPopoverLayout,
+  type DockPopoverAlign,
+  type DockPopoverLayoutResult,
+} from './dockPopoverPosition';
 
 type DockPopover =
   | null
@@ -43,6 +58,153 @@ type DockPopover =
   | { kind: 'modes' }
   | { kind: 'params' }
   | { kind: 'at-ref' };
+
+type DockPopoverKind = NonNullable<DockPopover>['kind'];
+
+const POPOVER_ALIGN: Record<DockPopoverKind, DockPopoverAlign> = {
+  'add-ref': 'start',
+  presets: 'end',
+  'at-ref': 'end',
+  more: 'end',
+  models: 'start',
+  modes: 'start',
+  params: 'end',
+};
+
+interface DockPopoverPortalProps {
+  kind: DockPopoverKind;
+  triggerRefs: React.RefObject<Partial<Record<DockPopoverKind, HTMLElement | null>>>;
+  dockRef: React.RefObject<HTMLDivElement | null>;
+  popoverRef: React.RefObject<HTMLDivElement | null>;
+  anchorStyle?: React.CSSProperties;
+  repositionKey?: string;
+  className?: string;
+  dataTestId: string;
+  children: React.ReactNode;
+}
+
+const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
+  kind,
+  triggerRefs,
+  dockRef,
+  popoverRef,
+  anchorStyle,
+  repositionKey,
+  className,
+  dataTestId,
+  children,
+}) => {
+  const localRef = useRef<HTMLDivElement | null>(null);
+  const placementRef = useRef<'top' | 'bottom' | undefined>(undefined);
+  const [layout, setLayout] = useState<DockPopoverLayoutResult | null>(null);
+
+  const setRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      const prev = localRef.current;
+      localRef.current = el;
+      if (el) {
+        popoverRef.current = el;
+      } else if (popoverRef.current === prev) {
+        popoverRef.current = null;
+      }
+    },
+    [popoverRef],
+  );
+
+  const updateLayout = useCallback(() => {
+    const triggerEl = triggerRefs.current[kind] ?? null;
+    const popEl = localRef.current;
+    if (!triggerEl || !popEl) return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const borderY = Math.max(0, popEl.offsetHeight - popEl.clientHeight);
+    const naturalWidth = Math.max(popEl.offsetWidth, 160);
+    const naturalHeight = Math.max(popEl.scrollHeight + borderY, popEl.offsetHeight, 48);
+
+    const next = computeDockPopoverLayout({
+      triggerRect,
+      popoverSize: { width: naturalWidth, height: naturalHeight },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      align: POPOVER_ALIGN[kind],
+      preferredPlacement: placementRef.current,
+    });
+    placementRef.current = next.placement;
+
+    setLayout((prev) => {
+      if (
+        prev &&
+        prev.placement === next.placement &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.bottom === next.bottom &&
+        prev.maxWidth === next.maxWidth &&
+        prev.maxHeight === next.maxHeight
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [triggerRefs, kind]);
+
+  useLayoutEffect(() => {
+    const onResize = () => updateLayout();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && localRef.current?.contains(e.target)) return;
+      updateLayout();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => updateLayout());
+      if (localRef.current) ro.observe(localRef.current);
+      if (dockRef.current) ro.observe(dockRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+      ro?.disconnect();
+    };
+  }, [dockRef, updateLayout]);
+
+  useLayoutEffect(() => {
+    updateLayout();
+  }, [anchorStyle, repositionKey, updateLayout]);
+
+  if (typeof document === 'undefined') return null;
+
+  const portalStyle: React.CSSProperties = layout
+    ? {
+        left: layout.left,
+        top: layout.top,
+        bottom: layout.bottom,
+        maxWidth: layout.maxWidth,
+        maxHeight: layout.maxHeight,
+      }
+    : {
+        left: 0,
+        top: 0,
+        visibility: 'hidden',
+      };
+
+  return createPortal(
+    <div
+      ref={setRef}
+      className={cn('otv-popover otv-dock-popover nowheel', className)}
+      style={portalStyle}
+      data-popover-kind={kind}
+      data-popover-placement={layout?.placement}
+      data-testid={dataTestId}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+};
 
 interface NodeParamDockProps {
   node: CanvasNode;
@@ -61,6 +223,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
@@ -83,51 +248,225 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const uploadRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
-  const atRefAnchorRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const triggerRefs = useRef<Partial<Record<DockPopoverKind, HTMLElement | null>>>({});
+  const runInFlightRef = useRef(false);
+
+  const triggerRefHandlers = useMemo<Record<DockPopoverKind, (el: HTMLElement | null) => void>>(
+    () => ({
+      'add-ref': (el) => {
+        triggerRefs.current['add-ref'] = el;
+      },
+      presets: (el) => {
+        triggerRefs.current.presets = el;
+      },
+      'at-ref': (el) => {
+        triggerRefs.current['at-ref'] = el;
+      },
+      more: (el) => {
+        triggerRefs.current.more = el;
+      },
+      models: (el) => {
+        triggerRefs.current.models = el;
+      },
+      modes: (el) => {
+        triggerRefs.current.modes = el;
+      },
+      params: (el) => {
+        triggerRefs.current.params = el;
+      },
+    }),
+    [],
+  );
+
+  const openPopKind = openPop?.kind ?? null;
 
   useEffect(() => {
-    if (!openPop) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpenPop(null);
-      }
-    };
-    const onOutside = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-      if (openPop.kind === 'at-ref') {
-        if (atRefAnchorRef.current?.contains(target)) return;
-        setOpenPop(null);
+    if (openPopKind !== 'models') {
+      setModelSearch('');
+    }
+  }, [openPopKind]);
+
+  useEffect(() => {
+    if (!openPopKind) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (
+        useAppStore.getState().modal !== null ||
+        Boolean(document.querySelector('.otv-modal-backdrop, .otv-lightbox-backdrop, .otv-od-positioner'))
+      ) {
         return;
       }
-      if (!target.closest('.otv-popover-anchor')) {
-        setOpenPop(null);
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      setOpenPop(null);
     };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('mousedown', onOutside);
+    const onOutsidePointer = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (popoverRef.current?.contains(target)) return;
+      const targetEl = target instanceof Element ? target : target.parentElement;
+      if (targetEl?.closest('.otv-od-positioner')) return;
+      const activeTrigger = triggerRefs.current[openPopKind];
+      if (activeTrigger?.contains(target)) return;
+      setOpenPop(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onOutsidePointer, true);
+    window.addEventListener('mousedown', onOutsidePointer, true);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onOutsidePointer, true);
+      window.removeEventListener('mousedown', onOutsidePointer, true);
     };
-  }, [openPop]);
+  }, [openPopKind]);
 
   const isZh = locale === 'zh-CN';
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
-  const modelId = getModalityForNode(node.type) === 'text' ? selectedModelId : node.data.model;
+  const nodeModality = getModalityForNode(node.type);
+  const boundTextModel = useMemo(
+    () => (nodeModality === 'text' && node.data.model ? models.find((m) => m.id === node.data.model) : undefined),
+    [nodeModality, node.data.model, models],
+  );
+  const modelId =
+    nodeModality === 'text'
+      ? boundTextModel && !isModelAvailable(boundTextModel)
+        ? node.data.model
+        : selectedModelId
+      : node.data.model;
   const currentModel = useMemo(
     () => models.find((m) => m.id === modelId),
     [models, modelId],
   );
+  const atlasHasApiKey = useMemo(
+    () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
+    [providers],
+  );
+  const odModelsForModality = useMemo(
+    () =>
+      models.filter(
+        (m) => m.providerKind === 'opendesign-account' && m.modality === nodeModality && isModelAvailable(m),
+      ),
+    [models, nodeModality],
+  );
+  const mappedOpenDesignModel = useMemo(() => {
+    if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
+    if (modelId.startsWith('opendesign:')) return currentModel;
+    return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
+  }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
+
+  const effectiveModel = mappedOpenDesignModel ?? currentModel;
+  const allowedAspectRatios = useMemo(
+    () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
+    [node.type, effectiveModel, node.data.mode],
+  );
+  const allowedResolutions = useMemo(
+    () => getAllowedResolutions(node.type, effectiveModel, node.data.aspectRatio, node.data.mode),
+    [node.type, effectiveModel, node.data.aspectRatio, node.data.mode],
+  );
+  const allowedDurations = useMemo(
+    () => getAllowedDurations(effectiveModel),
+    [effectiveModel],
+  );
+
+  useEffect(() => {
+    if (node.type !== 'image' && node.type !== 'video') return;
+    const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
+    if (Object.keys(patch).length > 0) {
+      updateNode(node.id, patch);
+    }
+  }, [
+    node.id,
+    node.type,
+    node.data.model,
+    node.data.mode,
+    node.data.aspectRatio,
+    node.data.resolution,
+    node.data.durationSec,
+    effectiveModel,
+    updateNode,
+  ]);
+
+  const nodeModelCheck = useMemo(() => {
+    if (node.type === 'editor' || node.type === 'stage3d' || !modelId) {
+      return { ready: true as const };
+    }
+    if (modelId.startsWith('local/')) return { ready: true as const };
+    if (currentModel && !isModelAvailable(currentModel)) {
+      const suggested =
+        nodeModality === 'text'
+          ? (textModels.find((m) => m.id === selectedModelId && isModelAvailable(m)) ??
+              textModels.find(isModelAvailable))
+          : odModelsForModality[0];
+      return {
+        ready: false as const,
+        suggestedModel: suggested,
+        reason: isZh
+          ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
+          : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
+      };
+    }
+    if (modelId.startsWith('opendesign:')) {
+      if (accountStatus?.signedIn) return { ready: true as const };
+      return {
+        ready: false as const,
+        reason: isZh
+          ? `当前模型「${currentModel?.displayName ?? modelId}」需要登录 OpenDesign 账号后才能运行。`
+          : `Model "${currentModel?.displayName ?? modelId}" requires signing in to OpenDesign first.`,
+      };
+    }
+    const providerId = node.data.providerId || currentModel?.providerId || 'atlascloud';
+    const provider = providers.find((p) => p.id === providerId);
+    if (!provider || provider.kind === 'local-video' || provider.kind === 'openai-compatible') {
+      return { ready: true as const };
+    }
+    const missingKey =
+      ['atlascloud', 'fal', 'wavespeed'].includes(provider.kind) &&
+      (!provider.enabled || !provider.hasApiKey);
+    if (!missingKey) return { ready: true as const };
+    if (accountStatus?.signedIn) {
+      if (nodeModality === 'text' && odModelsForModality.length > 0) {
+        return { ready: true as const };
+      }
+      if (mappedOpenDesignModel) {
+        return { ready: true as const };
+      }
+      const suggested = odModelsForModality[0];
+      const modelLabel = currentModel?.displayName ?? modelId;
+      return {
+        ready: false as const,
+        suggestedModel: suggested,
+        reason: isZh
+          ? `当前模型「${modelLabel}」不在已登录的 OpenDesign 目录中，且尚未配置 ${provider.name} API Key。`
+          : `Model "${modelLabel}" is not available in your OpenDesign catalog and ${provider.name} has no API key configured.`,
+      };
+    }
+    return { ready: true as const };
+  }, [
+    node.type,
+    node.data.providerId,
+    modelId,
+    currentModel,
+    providers,
+    accountStatus?.signedIn,
+    nodeModality,
+    odModelsForModality,
+    textModels,
+    selectedModelId,
+    mappedOpenDesignModel,
+    isZh,
+  ]);
+
   const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    return (modelTab === 'text' ? textModels : models).filter((m) => {
+    const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
       if (!q) return true;
       return (
@@ -136,7 +475,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-  }, [models, textModels, modelTab, modelSearch]);
+    return [...list].sort((a, b) => {
+      const availDiff = Number(!isModelAvailable(a)) - Number(!isModelAvailable(b));
+      if (availDiff !== 0) return availDiff;
+      if (accountStatus?.signedIn && !atlasHasApiKey) {
+        const aOd = a.providerKind === 'opendesign-account' ? 0 : 1;
+        const bOd = b.providerKind === 'opendesign-account' ? 0 : 1;
+        return aOd - bOd;
+      }
+      return 0;
+    });
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {
@@ -210,6 +559,18 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       (p.characterIds?.length ?? 0);
   }, [node.data.presets]);
 
+  const isPresetSelected = (preset: MaterialPreset): boolean => {
+    const p = node.data.presets;
+    if (!p) return false;
+    if (preset.category === 'style') return p.styleId === preset.id;
+    if (preset.category === 'palette') return p.paletteId === preset.id;
+    if (preset.category === 'composition') return p.compositionId === preset.id;
+    if (preset.category === 'rhythm') return p.rhythmId === preset.id;
+    if (preset.category === 'camera') return p.cameraId === preset.id;
+    if (preset.category === 'character') return Boolean(p.characterIds?.includes(preset.id));
+    return false;
+  };
+
   const applyMaterialPreset = (preset: MaterialPreset) => {
     const nextPresets: NodeStylePresets = { ...(node.data.presets ?? {}) };
     if (preset.category === 'style') nextPresets.styleId = preset.id;
@@ -281,11 +642,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
 
   const handleRun = () => {
     setOpenPop(null);
-    if (node.type === 'editor') {
-      void stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' });
-      return;
-    }
-    void runNode(node.id);
+    if (isRunning || runInFlightRef.current) return;
+    runInFlightRef.current = true;
+    const task =
+      node.type === 'editor'
+        ? stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' })
+        : runNode(node.id);
+    void Promise.resolve(task).finally(() => {
+      runInFlightRef.current = false;
+    });
   };
 
   const isAudioNode = node.type === 'audio';
@@ -384,7 +749,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     type="button"
                     variant="plain"
                     className="otv-dock-ref-remove"
-                    aria-label="Remove reference"
+                    aria-label={isZh ? '移除参考素材' : 'Remove reference'}
                     onClick={() => {
                       const next = (node.data.inputAssets ?? []).filter((_, i) => i !== refItem.removableIndex);
                       updateNode(node.id, { inputAssets: next });
@@ -399,11 +764,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             {/* + Add reference (Upload or Canvas node) */}
             <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers['add-ref']}
                 type="button"
                 variant="plain"
                 className="otv-dock-add-ref-btn"
-                title={isZh ? '添加参考图或连接画布节点' : 'Upload or link canvas reference'}
-                onClick={() => setOpenPop(openPop?.kind === 'add-ref' ? null : { kind: 'add-ref' })}
+                aria-expanded={openPop?.kind === 'add-ref'}
+                data-testid="dock-add-ref-btn"
+                aria-label={isZh ? '添加参考图或连接画布节点' : 'Upload or link canvas reference'}
+                onClick={() =>
+                  setOpenPop((prev) => (prev?.kind === 'add-ref' ? null : { kind: 'add-ref' }))
+                }
               >
                 <Plus size={13} aria-hidden="true" />
                 {upstreamThumbs.length === 0 && (
@@ -412,7 +782,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               </Button>
 
               {openPop?.kind === 'add-ref' && (
-                <div className="otv-popover otv-dock-popover" style={{ minWidth: 220 }}>
+                <DockPopoverPortal
+                  kind="add-ref"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  className="otv-dock-popover-add-ref"
+                  dataTestId="dock-add-ref-popover"
+                >
                   <Button
                     type="button"
                     variant="plain"
@@ -427,30 +805,32 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       <span>{isZh ? '上传本地图片 / 音视频' : 'Upload local file'}</span>
                     </span>
                   </Button>
-                  {otherNodes.length > 0 && (
-                    <>
-                      <div className="otv-divider" style={{ margin: 'var(--od-space-4) 0' }} />
-                      <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', padding: 'var(--od-space-2) var(--od-space-6)' }}>
-                        {isZh ? '连接画布节点' : 'Link Canvas Node'}
-                      </div>
-                      {otherNodes.slice(0, 8).map((n) => (
-                        <Button
-                          key={n.id}
-                          type="button"
-                          variant="plain"
-                          className="otv-mention-item"
-                          onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
-                        >
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
-                            <Link2 size={12} className="otv-subtle" aria-hidden="true" />
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.data.label}</span>
-                          </span>
-                          <span className="otv-badge">{n.type}</span>
-                        </Button>
-                      ))}
-                    </>
+                  <div className="otv-divider" style={{ margin: 'var(--od-space-4) 0' }} />
+                  <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', padding: 'var(--od-space-2) var(--od-space-6)' }}>
+                    {isZh ? '连接画布节点' : 'Link Canvas Node'}
+                  </div>
+                  {otherNodes.length > 0 ? (
+                    otherNodes.slice(0, 8).map((n) => (
+                      <Button
+                        key={n.id}
+                        type="button"
+                        variant="plain"
+                        className="otv-mention-item"
+                        onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
+                          <Link2 size={12} className="otv-subtle" aria-hidden="true" />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.data.label}</span>
+                        </span>
+                        <span className="otv-badge">{n.type}</span>
+                      </Button>
+                    ))
+                  ) : (
+                    <div className="otv-dock-popover-empty">
+                      {isZh ? '画布暂无其他可连接节点' : 'No other canvas nodes to link'}
+                    </div>
                   )}
-                </div>
+                </DockPopoverPortal>
               )}
             </div>
           </div>
@@ -460,11 +840,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             {!isAudioNode && (
               <div className="otv-popover-anchor">
                 <Button
+                  ref={triggerRefHandlers.presets}
                   type="button"
                   variant="plain"
-                  className={cn('otv-dock-ghost-pill', activePresetCount > 0 && 'active')}
+                  className={cn('otv-dock-ghost-pill', (activePresetCount > 0 || openPop?.kind === 'presets') && 'active')}
+                  aria-expanded={openPop?.kind === 'presets'}
+                  data-testid="dock-presets-btn"
                   onClick={() =>
-                    setOpenPop(openPop?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' })
+                    setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }))
                   }
                 >
                   <Palette size={12} aria-hidden="true" />
@@ -473,15 +856,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 </Button>
 
                 {openPop?.kind === 'presets' && (
-                  <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 320, padding: 'var(--od-space-10)' }}>
-                    <div className="otv-chip-rail" style={{ marginBottom: 'var(--od-space-8)' }}>
+                  <DockPopoverPortal
+                    kind="presets"
+                    triggerRefs={triggerRefs}
+                    dockRef={dockRef}
+                    popoverRef={popoverRef}
+                    anchorStyle={anchorStyle}
+                    repositionKey={openPop.tab}
+                    className="otv-dock-popover-presets"
+                    dataTestId="dock-presets-popover"
+                  >
+                    <div className="otv-dock-preset-tabs">
                       {MATERIAL_CATEGORY_TABS.map((tab) => (
                         <Button
                           key={tab.id}
                           type="button"
                           variant="plain"
-                          className={cn('otv-chip', openPop.tab === tab.id && 'active')}
-                          style={{ height: 24, fontSize: 'var(--od-text-xs)', padding: '0 var(--od-space-8)' }}
+                          className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === tab.id && 'active')}
+                          data-testid={`dock-preset-tab-${tab.id}`}
                           onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
                         >
                           {isZh ? tab.label : tab.labelEn}
@@ -490,17 +882,18 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       <Button
                         type="button"
                         variant="plain"
-                        className={cn('otv-chip', openPop.tab === 'quick' && 'active')}
-                        style={{ height: 24, fontSize: 'var(--od-text-xs)', padding: '0 var(--od-space-8)' }}
+                        className={cn('otv-chip otv-dock-popover-preset-chip', openPop.tab === 'quick' && 'active')}
+                        data-testid="dock-preset-tab-quick"
                         onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
                       >
                         {isZh ? '提示词' : 'Prompts'}
                       </Button>
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)', maxHeight: 200, overflowY: 'auto' }}>
-                      {openPop.tab === 'quick'
-                        ? QUICK_PROMPT_TEMPLATES.map((tpl) => (
+                    <div className="otv-dock-popover-scroll">
+                      {openPop.tab === 'quick' ? (
+                        QUICK_PROMPT_TEMPLATES.length > 0 ? (
+                          QUICK_PROMPT_TEMPLATES.map((tpl) => (
                             <Button
                               key={tpl.id}
                               type="button"
@@ -517,48 +910,72 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                               </div>
                             </Button>
                           ))
-                        : allPresets
-                            .filter((p) => p.category === openPop.tab)
-                            .map((preset) => (
-                              <Button
-                                key={preset.id}
-                                type="button"
-                                variant="plain"
-                                className="otv-mention-item"
-                                onClick={() => applyMaterialPreset(preset)}
-                              >
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                  <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
-                                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
-                                </div>
-                              </Button>
-                            ))}
+                        ) : (
+                          <div className="otv-dock-popover-empty">
+                            {isZh ? '暂无可用预设提示词' : 'No prompt templates available'}
+                          </div>
+                        )
+                      ) : (() => {
+                        const tabPresets = allPresets.filter((p) => p.category === openPop.tab);
+                        if (tabPresets.length === 0) {
+                          return (
+                            <div className="otv-dock-popover-empty">
+                              {isZh ? '该分类暂无可用预设' : 'No presets available in this category'}
+                            </div>
+                          );
+                        }
+                        return tabPresets.map((preset) => {
+                          const selected = isPresetSelected(preset);
+                          return (
+                            <Button
+                              key={preset.id}
+                              type="button"
+                              variant="plain"
+                              className={cn('otv-mention-item', selected && 'active')}
+                              onClick={() => applyMaterialPreset(preset)}
+                            >
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
+                                <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
+                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
+                              </div>
+                              {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
+                            </Button>
+                          );
+                        });
+                      })()}
                     </div>
-                  </div>
+                  </DockPopoverPortal>
                 )}
               </div>
             )}
 
-            <div ref={atRefAnchorRef} className="otv-popover-anchor">
+            <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers['at-ref']}
                 type="button"
                 variant="plain"
                 className={cn('otv-dock-ghost-pill', openPop?.kind === 'at-ref' && 'active')}
+                aria-expanded={openPop?.kind === 'at-ref'}
                 onClick={() => {
                   setAtQuery('');
-                  setOpenPop(openPop?.kind === 'at-ref' ? null : { kind: 'at-ref' });
+                  setOpenPop((prev) => (prev?.kind === 'at-ref' ? null : { kind: 'at-ref' }));
                 }}
-                title={isZh ? '插入 @ 引用' : 'Insert @ reference'}
+                aria-label={isZh ? '插入 @ 引用' : 'Insert @ reference'}
                 data-testid="dock-at-ref-btn"
               >
                 <AtSign size={12} aria-hidden="true" />
               </Button>
 
               {openPop?.kind === 'at-ref' && (
-                <div
-                  className="otv-popover otv-dock-popover otv-dock-popover-right"
-                  style={{ width: 268, padding: 'var(--od-space-8)' }}
-                  data-testid="dock-at-ref-popover"
+                <DockPopoverPortal
+                  kind="at-ref"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  repositionKey={atQuery}
+                  className="otv-dock-popover-at-ref"
+                  dataTestId="dock-at-ref-popover"
                 >
                   <div
                     style={{
@@ -583,18 +1000,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     />
                   </div>
                   {filteredRefNodes.length === 0 && filteredRefAssets.length === 0 ? (
-                    <div
-                      className="otv-muted"
-                      style={{
-                        padding: 'var(--od-space-10) var(--od-space-8)',
-                        fontSize: 'var(--od-text-xs)',
-                        textAlign: 'center',
-                      }}
-                    >
+                    <div className="otv-dock-popover-empty">
                       {isZh ? '暂无可引用的节点或资产' : 'No nodes or assets available to reference'}
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', maxHeight: 220, overflowY: 'auto' }}>
+                    <div className="otv-dock-popover-scroll-tight">
                       {filteredRefNodes.map((n) => (
                         <Button
                           key={n.id}
@@ -621,24 +1031,37 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       ))}
                     </div>
                   )}
-                </div>
+                </DockPopoverPortal>
               )}
             </div>
 
             <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers.more}
                 type="button"
                 variant="plain"
-                className="otv-dock-ghost-pill"
-                onClick={() => setOpenPop(openPop?.kind === 'more' ? null : { kind: 'more' })}
-                title={isZh ? '负向词与随机种子' : 'Negative prompt & seed'}
+                className={cn('otv-dock-ghost-pill', openPop?.kind === 'more' && 'active')}
+                aria-expanded={openPop?.kind === 'more'}
+                data-testid="dock-more-btn"
+                onClick={() =>
+                  setOpenPop((prev) => (prev?.kind === 'more' ? null : { kind: 'more' }))
+                }
+                aria-label={isZh ? '负向词与随机种子' : 'Negative prompt & seed'}
               >
                 <MoreHorizontal size={13} aria-hidden="true" />
               </Button>
               {openPop?.kind === 'more' && (
-                <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ padding: 'var(--od-space-10)', minWidth: 230 }}>
-                  <div className="otv-form-stack" style={{ gap: 8 }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                <DockPopoverPortal
+                  kind="more"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  className="otv-dock-popover-more"
+                  dataTestId="dock-more-popover"
+                >
+                  <div className="otv-form-stack" style={{ gap: 'var(--od-space-8)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', fontSize: 'var(--od-text-sm)', cursor: 'pointer' }}>
                       <input
                         type="checkbox"
                         checked={showNegative}
@@ -647,7 +1070,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       <span>{isZh ? '显示负向提示词' : 'Show Negative Prompt'}</span>
                     </label>
                     <div className="otv-form-row">
-                      <span className="otv-muted" style={{ fontSize: 11.5 }}>{isZh ? '随机种子' : 'Seed'}</span>
+                      <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>{isZh ? '随机种子' : 'Seed'}</span>
                       <input
                         type="number"
                         className="otv-input"
@@ -660,7 +1083,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       />
                     </div>
                   </div>
-                </div>
+                </DockPopoverPortal>
               )}
             </div>
           </div>
@@ -674,13 +1097,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             rows={2}
             value={isAudioNode ? (node.data.prompt ?? node.data.dialogueText ?? '') : (node.data.prompt ?? '')}
             onChange={(e) => handlePromptChange(e.target.value)}
-            onMouseDown={() => {
-              if (openPop && openPop.kind !== 'at-ref') {
-                setOpenPop(null);
-              } else if (openPop?.kind === 'at-ref' && !atQuery) {
-                setOpenPop(null);
-              }
-            }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
@@ -715,18 +1131,82 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           />
         )}
 
+        {!nodeModelCheck.ready && (
+          <div
+            data-testid="dock-model-unavailable-banner"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-6)',
+              padding: 'var(--od-space-8) var(--od-space-10)',
+              borderRadius: 'var(--od-radius-md)',
+              background: 'var(--otv-surface-2)',
+              border: '1px solid var(--otv-border)',
+              fontSize: 'var(--od-text-xs)',
+              lineHeight: 1.45,
+            }}
+          >
+            <div className="otv-muted">{nodeModelCheck.reason}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
+              {nodeModelCheck.suggestedModel ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const target = nodeModelCheck.suggestedModel!;
+                    const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
+                    updateNode(node.id, {
+                      model: target.id,
+                      providerId: target.providerId,
+                      ...reconciled,
+                    });
+                  }}
+                >
+                  {isZh
+                    ? `切换为 ${nodeModelCheck.suggestedModel.displayName}`
+                    : `Switch to ${nodeModelCheck.suggestedModel.displayName}`}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setModelTab(nodeModality);
+                    setOpenPop({ kind: 'models' });
+                  }}
+                >
+                  {isZh ? '切换可用模型' : 'Switch Model'}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => openSettings('providers')}
+              >
+                {isZh ? '配置供应商密钥' : 'Configure API Key'}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Row 3: LibTV-style Single-Line Compact Footer (Model | Mode | Params + Generate CTA) */}
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
             {/* Model Picker */}
             <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers.models}
                 type="button"
                 variant="plain"
                 className="otv-dock-inline-btn"
+                aria-expanded={openPop?.kind === 'models'}
+                data-testid="dock-models-btn"
                 onClick={() => {
                   setModelTab(getModalityForNode(node.type));
-                  setOpenPop(openPop?.kind === 'models' ? null : { kind: 'models' });
+                  setOpenPop((prev) => (prev?.kind === 'models' ? null : { kind: 'models' }));
                 }}
               >
                 <Sparkles size={12} aria-hidden="true" />
@@ -735,8 +1215,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               </Button>
 
               {openPop?.kind === 'models' && (
-                <div className="otv-popover otv-dock-popover" style={{ width: 332, maxWidth: '84vw', padding: 'var(--od-space-10)' }}>
-                  <div className="otv-seg-tabs" style={{ marginBottom: 8 }}>
+                <DockPopoverPortal
+                  kind="models"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  repositionKey={`${modelTab}:${modelSearch}`}
+                  className="otv-dock-popover-models"
+                  dataTestId="dock-models-popover"
+                >
+                  <div className="otv-seg-tabs" style={{ marginBottom: 'var(--od-space-8)' }}>
                     {(
                       [
                         { id: 'text', label: isZh ? '文本' : 'Text' },
@@ -757,7 +1246,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     ))}
                   </div>
 
-                  <div className="otv-search-wrap" style={{ marginBottom: 8 }}>
+                  <div className="otv-search-wrap" style={{ marginBottom: 'var(--od-space-8)' }}>
                     <Search size={13} className="otv-subtle" />
                     <input
                       type="text"
@@ -767,51 +1256,89 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     />
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
-                    {filteredModels.map((m: ModelDescriptor) => {
-                      const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                      const active = m.id === modelId;
-                      return (
-                        <Button
-                          key={m.id}
-                          type="button"
-                          variant="plain"
-                          className={cn('otv-mention-item', active && 'active')}
-                          onClick={() => {
-                            const nextPatch: Partial<CanvasNode['data']> = {
-                              model: m.id,
-                              providerId: m.providerId,
-                            };
-                            if (node.type === 'audio' && m.supportedModes?.length === 1) {
-                              const onlyMode = m.supportedModes[0];
-                              nextPatch.mode = onlyMode;
-                              if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
-                              else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
-                              else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
-                            }
-                            updateNode(node.id, nextPatch);
-                            setOpenPop(null);
-                          }}
-                        >
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                            <span style={{ fontWeight: 600 }}>{m.displayName}</span>
-                            <span className="otv-subtle" style={{ fontSize: 10.5 }}>{m.id}</span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                            {savings && (
-                              <span className="otv-badge otv-badge-success" style={{ height: 18, fontSize: 10 }}>
-                                {savings}
-                              </span>
+                  <div className="otv-dock-popover-scroll">
+                    {filteredModels.length > 0 ? (
+                      filteredModels.map((m: ModelDescriptor) => {
+                        const available = isModelAvailable(m);
+                        const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
+                        const active = available && m.id === modelId;
+                        return (
+                          <Button
+                            key={m.id}
+                            type="button"
+                            variant="plain"
+                            disabled={!available}
+                            data-available={available ? 'true' : 'false'}
+                            title={!available ? (m.disabledReason || (isZh ? '当前不可用' : 'Unavailable')) : undefined}
+                            className={cn(
+                              'otv-mention-item',
+                              active && 'active',
+                              !available && 'otv-mention-item--disabled',
                             )}
-                            {m.priceLabel && (
-                              <span className="otv-badge otv-badge-gold" style={{ height: 18, fontSize: 10 }}>
-                                {m.priceLabel}
+                            onClick={() => {
+                              if (!available) return;
+                              const nextPatch: Partial<CanvasNode['data']> = {
+                                model: m.id,
+                                providerId: m.providerId,
+                              };
+                              if (node.type === 'audio' && m.supportedModes?.length === 1) {
+                                const onlyMode = m.supportedModes[0];
+                                nextPatch.mode = onlyMode;
+                                if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
+                                else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
+                                else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                              }
+                              if (node.type === 'image' || node.type === 'video') {
+                                Object.assign(
+                                  nextPatch,
+                                  reconcileNodeParamsForModel(node.type, { ...node.data, ...nextPatch }, m),
+                                );
+                              }
+                              updateNode(node.id, nextPatch);
+                              setOpenPop(null);
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
+                              <span style={{ fontWeight: 600 }}>{m.displayName}</span>
+                              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                                {m.id}
+                                {!available && m.disabledReason ? ` · ${m.disabledReason}` : ''}
                               </span>
-                            )}
-                          </div>
-                        </Button>
-                      );
-                    })}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
+                              {!available ? (
+                                <span className="otv-badge" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                  {isZh ? '不可用' : 'Unavailable'}
+                                </span>
+                              ) : (
+                                <>
+                                  {savings && (
+                                    <span className="otv-badge otv-badge-success" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                      {savings}
+                                    </span>
+                                  )}
+                                  {m.priceLabel && (
+                                    <span className="otv-badge otv-badge-gold" style={{ height: 18, fontSize: 'var(--od-text-xs)' }}>
+                                      {m.priceLabel}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </Button>
+                        );
+                      })
+                    ) : (
+                      <div className="otv-dock-popover-empty">
+                        {modelSearch.trim()
+                          ? isZh
+                            ? `未找到匹配「${modelSearch.trim()}」的模型`
+                            : `No models matching "${modelSearch.trim()}"`
+                          : isZh
+                            ? '当前分类暂无可用模型'
+                            : 'No models available in this category'}
+                      </div>
+                    )}
                   </div>
                   {modelTab === 'video' && !filteredModels.some((m) => m.providerId === 'local-minimax-h3') && (
                     <div
@@ -840,7 +1367,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       </Button>
                     </div>
                   )}
-                </div>
+                </DockPopoverPortal>
               )}
             </div>
 
@@ -849,29 +1376,48 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             {/* Mode Picker */}
             <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers.modes}
                 type="button"
                 variant="plain"
                 className="otv-dock-inline-btn"
-                onClick={() => setOpenPop(openPop?.kind === 'modes' ? null : { kind: 'modes' })}
+                aria-expanded={openPop?.kind === 'modes'}
+                data-testid="dock-modes-btn"
+                onClick={() =>
+                  setOpenPop((prev) => (prev?.kind === 'modes' ? null : { kind: 'modes' }))
+                }
               >
                 <span>{currentModeLabel}</span>
                 <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
               {openPop?.kind === 'modes' && (
-                <div className="otv-popover otv-dock-popover" style={{ minWidth: 168 }}>
-                  {modeOptions.map((m) => (
-                    <Button
-                      key={m.id}
-                      type="button"
-                      variant="plain"
-                      className={cn('otv-mention-item', node.data.mode === m.id && 'active')}
-                      onClick={() => handleSelectMode(m.id)}
-                    >
-                      <span>{m.label}</span>
-                      {node.data.mode === m.id && <Check size={13} aria-hidden="true" />}
-                    </Button>
-                  ))}
-                </div>
+                <DockPopoverPortal
+                  kind="modes"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  className="otv-dock-popover-modes"
+                  dataTestId="dock-modes-popover"
+                >
+                  {modeOptions.length > 0 ? (
+                    modeOptions.map((m) => (
+                      <Button
+                        key={m.id}
+                        type="button"
+                        variant="plain"
+                        className={cn('otv-mention-item', node.data.mode === m.id && 'active')}
+                        onClick={() => handleSelectMode(m.id)}
+                      >
+                        <span>{m.label}</span>
+                        {node.data.mode === m.id && <Check size={13} aria-hidden="true" />}
+                      </Button>
+                    ))
+                  ) : (
+                    <div className="otv-dock-popover-empty">
+                      {isZh ? '暂无可用模式' : 'No modes available'}
+                    </div>
+                  )}
+                </DockPopoverPortal>
               )}
             </div>
 
@@ -880,11 +1426,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             {/* Aspect / Resolution / Duration / Audio Popover */}
             <div className="otv-popover-anchor">
               <Button
+                ref={triggerRefHandlers.params}
                 type="button"
                 variant="plain"
                 className="otv-dock-inline-btn"
                 aria-expanded={openPop?.kind === 'params'}
-                onClick={() => setOpenPop(openPop?.kind === 'params' ? null : { kind: 'params' })}
+                onClick={() =>
+                  setOpenPop((prev) => (prev?.kind === 'params' ? null : { kind: 'params' }))
+                }
                 data-testid="dock-params-btn"
               >
                 <SlidersHorizontal size={12} aria-hidden="true" />
@@ -893,12 +1442,20 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     ? supportsTtsVoice
                       ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
-                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? '720p').toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? 5}s` : ''}`}
+                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
                 </span>
               </Button>
 
               {openPop?.kind === 'params' && (
-                <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 280, padding: 'var(--od-space-12)' }}>
+                <DockPopoverPortal
+                  kind="params"
+                  triggerRefs={triggerRefs}
+                  dockRef={dockRef}
+                  popoverRef={popoverRef}
+                  anchorStyle={anchorStyle}
+                  className="otv-dock-popover-params"
+                  dataTestId="dock-params-popover"
+                >
                   <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
                     {takes.length > 1 && (
                       <div className="otv-form-row">
@@ -932,13 +1489,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {(['auto', '9:16', '16:9', '1:1'] as AspectRatio[]).map((ar) => (
+                          {allowedAspectRatios.map((ar) => (
                             <Button
                               key={ar}
                               type="button"
                               variant="plain"
                               className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
-                              onClick={() => updateNode(node.id, { aspectRatio: ar })}
+                              onClick={() => {
+                                const nextAspect = ar as AspectRatio;
+                                const reconciled = reconcileNodeParamsForModel(
+                                  node.type,
+                                  { ...node.data, aspectRatio: nextAspect },
+                                  effectiveModel,
+                                );
+                                updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                              }}
                             >
                               {ar === 'auto' ? (isZh ? '自适应' : 'Auto') : ar}
                             </Button>
@@ -947,18 +1512,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       </div>
                     )}
 
-                    {(node.type === 'image' || node.type === 'video') && (
+                    {(node.type === 'image' || node.type === 'video') && allowedResolutions.length > 0 && (
                       <div>
-                        <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
+                        <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                           {isZh ? '输出分辨率' : 'Resolution'}
                         </div>
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          {(['720p', '1080p', '2k'] as const).map((res) => (
+                        <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                          {allowedResolutions.map((res) => (
                             <Button
                               key={res}
                               type="button"
                               variant="plain"
-                              className={cn('otv-chip', node.data.resolution === res && 'active')}
+                              className={cn(
+                                'otv-chip',
+                                (node.data.resolution ?? '').toLowerCase() === res.toLowerCase() && 'active',
+                              )}
                               onClick={() => updateNode(node.id, { resolution: res })}
                             >
                               {res.toUpperCase()}
@@ -971,22 +1539,32 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     {node.type === 'video' && (
                       <>
                         <div>
-                          <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
+                          <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
                             {isZh ? '片段时长' : 'Duration'}
                           </div>
-                          <div style={{ display: 'flex', gap: 4 }}>
-                            {[4, 5, 8, 10].map((sec) => (
-                              <Button
-                                key={sec}
-                                type="button"
-                                variant="plain"
-                                className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
-                                onClick={() => updateNode(node.id, { durationSec: sec })}
-                              >
-                                {sec}s
-                              </Button>
-                            ))}
-                          </div>
+                          {allowedDurations.length <= 8 ? (
+                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                              {allowedDurations.map((sec) => (
+                                <Button
+                                  key={sec}
+                                  type="button"
+                                  variant="plain"
+                                  className={cn('otv-chip', (node.data.durationSec ?? allowedDurations[0] ?? 5) === sec && 'active')}
+                                  onClick={() => updateNode(node.id, { durationSec: sec })}
+                                >
+                                  {sec}s
+                                </Button>
+                              ))}
+                            </div>
+                          ) : (
+                            <SelectDropdown
+                              size="md"
+                              value={String(node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? allowedDurations[0])}
+                              onValueChange={(val) => updateNode(node.id, { durationSec: Number(val) })}
+                              ariaLabel={isZh ? '片段时长' : 'Duration'}
+                              options={allowedDurations.map((sec) => ({ value: String(sec), label: `${sec}s` }))}
+                            />
+                          )}
                         </div>
 
                         <div className="otv-form-row">
@@ -1082,31 +1660,34 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       </>
                     )}
                   </div>
-                </div>
+                </DockPopoverPortal>
               )}
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="primary"
-            size="md"
-            className="otv-dock-run-btn"
-            loading={isRunning}
-            icon={isRunning ? undefined : <Zap size={13} aria-hidden="true" />}
-            onClick={handleRun}
-          >
-            <span>
-              {node.type === 'editor'
-                ? isZh
-                  ? '合并导出'
-                  : 'Stitch'
-                : isZh
-                  ? '生成'
-                  : 'Generate'}
-              {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
-            </span>
-          </Button>
+          <span className={cn('otv-dock-run-wrap', isRunning && 'is-running')}>
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              className="otv-dock-run-btn"
+              data-testid="dock-run-btn"
+              loading={isRunning}
+              icon={isRunning ? undefined : <Zap size={13} aria-hidden="true" />}
+              onClick={handleRun}
+            >
+              <span>
+                {node.type === 'editor'
+                  ? isZh
+                    ? '合并导出'
+                    : 'Stitch'
+                  : isZh
+                    ? '生成'
+                    : 'Generate'}
+                {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
+              </span>
+            </Button>
+          </span>
         </div>
       </div>
     </div>

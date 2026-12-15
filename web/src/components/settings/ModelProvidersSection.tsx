@@ -12,9 +12,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
+import { isModelAvailable } from '@shared/model-capabilities';
+import type { ModelCatalogWarning, ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -44,6 +46,7 @@ export function ModelProvidersSection() {
   const isZh = locale === 'zh-CN';
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
+  const modelWarnings = useAppStore((s) => s.modelWarnings);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const userSettings = useAppStore((s) => s.userSettings);
   const saveProvider = useAppStore((s) => s.saveProvider);
@@ -124,16 +127,43 @@ export function ModelProvidersSection() {
 
   const visibleModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
-    return providerModels.filter((m) => {
-      if (modality !== 'all' && m.modality !== modality) return false;
-      if (!q) return true;
-      return (
-        m.name.toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q) ||
-        (m.description ?? '').toLowerCase().includes(q)
-      );
-    });
+    return providerModels
+      .filter((m) => {
+        if (modality !== 'all' && m.modality !== modality) return false;
+        if (!q) return true;
+        return (
+          m.name.toLowerCase().includes(q) ||
+          m.id.toLowerCase().includes(q) ||
+          (m.description ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)));
   }, [providerModels, modality, modelQuery]);
+
+  const activeProviderWarnings = useMemo(() => {
+    if (!activeProvider) return [];
+    if (activeProvider.kind === 'opendesign-account' && !accountStatus?.signedIn) return [];
+    return modelWarnings.filter((w) => w.providerId === activeProvider.id);
+  }, [modelWarnings, activeProvider, accountStatus?.signedIn]);
+
+  const formatCatalogWarning = (warning: ModelCatalogWarning): string => {
+    if (warning.code === 'missing_runtime_key') {
+      return isZh
+        ? '当前 OpenDesign 登录凭证缺少文本模型密钥，暂无法同步文本模型。请前往「账号」重新登录后再点击「同步模型」。'
+        : 'OpenDesign credentials are missing the text model runtime key. Sign in again in Account settings, then sync models.';
+    }
+    if (warning.code === 'text_catalog_failed') {
+      return isZh
+        ? 'OpenDesign 文本模型目录同步失败，已保留已加载的媒体模型。请检查网络或重新登录后点击「同步模型」重试。'
+        : 'Failed to sync OpenDesign text models; loaded media models are preserved. Check your network or sign in again and retry.';
+    }
+    if (warning.code === 'media_catalog_failed') {
+      return isZh
+        ? 'OpenDesign 媒体模型目录同步失败，请稍后点击「同步模型」重试。'
+        : 'Failed to sync OpenDesign media models. Click Sync models to retry.';
+    }
+    return warning.message;
+  };
 
   const handleSaveProvider = async (p: ProviderConfig) => {
     setSavingId(p.id);
@@ -187,8 +217,22 @@ export function ModelProvidersSection() {
   const handleSyncModels = async () => {
     setSyncingModels(true);
     try {
-      await refreshModels({ refresh: true });
-      pushToast(isZh ? '模型目录已刷新' : 'Model catalog synced', 'success');
+      const ok = await refreshModels({ refresh: true });
+      if (!ok) {
+        pushToast(
+          isZh ? '模型目录同步失败，请稍后重试' : 'Failed to sync model catalog. Please try again.',
+          'error',
+        );
+        return;
+      }
+      const activeWarnings = activeProvider
+        ? useAppStore.getState().modelWarnings.filter((w) => w.providerId === activeProvider.id)
+        : [];
+      if (activeWarnings.length > 0) {
+        pushToast(formatCatalogWarning(activeWarnings[0]), 'warning');
+      } else {
+        pushToast(isZh ? '模型目录已刷新' : 'Model catalog synced', 'success');
+      }
     } finally {
       setSyncingModels(false);
     }
@@ -649,20 +693,64 @@ export function ModelProvidersSection() {
                 </div>
               </div>
 
+              {activeProviderWarnings.length > 0 && (
+                <div
+                  role="alert"
+                  className="otv-sc-section-bar otv-go-notice"
+                  data-testid="provider-catalog-warning"
+                >
+                  <div>
+                    {activeProviderWarnings.map((warning) => (
+                      <div key={`${warning.providerId}:${warning.code}`}>{formatCatalogWarning(warning)}</div>
+                    ))}
+                  </div>
+                  {activeProvider.kind === 'opendesign-account' &&
+                    activeProviderWarnings.some((w) => w.code === 'missing_runtime_key') && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="md"
+                        onClick={() => setSettingsSection('account')}
+                      >
+                        {isZh ? '前往账号设置' : 'Account settings'}
+                      </Button>
+                    )}
+                </div>
+              )}
+
               {visibleModels.length > 0 ? (
                 <div className="otv-sc-model-list">
-                  {visibleModels.slice(0, 80).map((m) => {
-                    const isDefault = userSettings.defaultModels?.[m.modality] === m.id;
+                  {visibleModels.slice(0, 200).map((m) => {
+                    const available = isModelAvailable(m);
+                    const isDefault = available && userSettings.defaultModels?.[m.modality] === m.id;
+                    const unavailableTitle =
+                      m.disabledReason ||
+                      (isZh ? '当前账号或套餐暂不可用' : 'Currently unavailable for this account or plan');
                     return (
-                      <div key={`${m.providerId}:${m.id}`} className="otv-sc-model-row">
+                      <div
+                        key={`${m.providerId}:${m.id}`}
+                        className={cn('otv-sc-model-row', !available && 'otv-sc-model-row--disabled')}
+                        data-model-id={m.id}
+                        data-available={available ? 'true' : 'false'}
+                      >
                         <div className="otv-sc-model-main">
                           <div className="otv-sc-model-name">{m.name}</div>
                           <div className="otv-sc-model-meta">
                             {m.id}
                             {m.priceLabel ? ` · ${m.priceLabel}` : ''}
+                            {!available && m.disabledReason ? ` · ${m.disabledReason}` : ''}
                           </div>
                         </div>
                         <div className="otv-sc-model-right">
+                          {!available && (
+                            <span
+                              className="otv-sc-pill otv-sc-pill--disabled"
+                              title={unavailableTitle}
+                              data-testid="model-unavailable-badge"
+                            >
+                              {isZh ? '不可用' : 'Unavailable'}
+                            </span>
+                          )}
                           <span className="otv-sc-pill">
                             {m.modality.charAt(0).toUpperCase() + m.modality.slice(1)}
                           </span>
@@ -670,6 +758,8 @@ export function ModelProvidersSection() {
                             type="button"
                             variant="secondary"
                             size="md"
+                            disabled={!available}
+                            title={!available ? unavailableTitle : undefined}
                             className="otv-sc-default-btn"
                             data-default={isDefault ? 'true' : 'false'}
                             style={
@@ -682,13 +772,22 @@ export function ModelProvidersSection() {
                                 : undefined
                             }
                             onClick={async () => {
-                              await setDefaultModel(m.modality, m.id);
-                              pushToast(
-                                isZh
-                                  ? `已设 ${m.name} 为默认${m.modality}模型`
-                                  : `Set ${m.name} as default ${m.modality} model`,
-                                'success',
-                              );
+                              if (!available) return;
+                              const saved = await setDefaultModel(m.modality, m.id);
+                              if (saved) {
+                                const modalityLabelZh: Record<ModelModality, string> = {
+                                  text: '文本',
+                                  image: '图片',
+                                  video: '视频',
+                                  audio: '音频',
+                                };
+                                pushToast(
+                                  isZh
+                                    ? `已设 ${m.name} 为默认${modalityLabelZh[m.modality]}模型`
+                                    : `Set ${m.name} as default ${m.modality} model`,
+                                  'success',
+                                );
+                              }
                             }}
                           >
                             {isDefault ? (

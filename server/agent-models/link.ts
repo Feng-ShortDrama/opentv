@@ -1,4 +1,4 @@
-import { createLinkCatalog } from '../providers/link.ts';
+import { createLinkCatalog, isLinkTextOutputModel, parseUpstreamAvailability } from '../providers/link.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import { SwitchError } from './error.ts';
 import type { AgentId } from './types.ts';
@@ -31,9 +31,15 @@ export function createLink(profile = getAgentLinkProfile) {
     loadCatalog,
     async load(agent: AgentId) {
       const { linkBaseUrl, apiKey, data } = await loadCatalog();
-      const models = data.map(({ id, name }) => ({
-        id, name: name || id, recommended: recommended[agent] === id,
-      }));
+      const models = data
+        .filter(
+          (item) =>
+            isLinkTextOutputModel(item) &&
+            parseUpstreamAvailability(item as unknown as Record<string, unknown>).available,
+        )
+        .map(({ id, name }) => ({
+          id, name: name || id, recommended: recommended[agent] === id,
+        }));
       return { linkBaseUrl, apiKey, models };
     },
   };

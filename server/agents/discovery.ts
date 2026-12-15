@@ -55,13 +55,13 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
   },
   {
     id: 'dsh',
-    label: 'DeepSeek Harness (dsh)',
+    label: 'DeepSeek Harness',
     bin: 'dsh',
     supportsMcp: true,
-    defaultModels: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat'],
+    defaultModels: ['default', 'deepseek-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat', 'deepseek-v4-pro'],
     description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
     website: 'https://github.com/deepseek-ai/dsh',
-    loginHint: 'Configure API key in DSH Settings or `~/.dsh/.credentials.yaml`',
+    loginHint: 'Set DEEPSEEK_API_KEY in the environment that launches OpenTV',
   },
   {
     id: 'claude',
@@ -123,16 +123,6 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     description: 'GitHub Copilot CLI agent.',
     website: 'https://github.com/github/copilot-cli',
     loginHint: 'Run `/login` inside Copilot CLI',
-  },
-  {
-    id: 'deepseek-harness',
-    label: 'DeepSeek Harness',
-    bin: 'dsh',
-    supportsMcp: true,
-    defaultModels: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
-    description: 'DeepSeek Harness CLI agent.',
-    website: 'https://github.com/deepseek-ai/deepseek-harness',
-    loginHint: 'Configure using the official DeepSeek Harness guide',
   },
   {
     id: 'qwen',
@@ -504,23 +494,10 @@ async function probeBuiltinAgent(
       versionPromise,
       safeExec(binPath, ['--profile', 'headless', '--help'], 4_000),
     ]);
-    if (dumpRes.ok || /headless|dsh/i.test(dumpRes.text)) {
-      auth = 'ready';
+    if (/MISSING_CREDENTIAL/i.test(dumpRes.text)) {
+      auth = 'missing';
     }
-    return {
-      binPath,
-      info: {
-        id: def.id,
-        label: def.label,
-        bin: binPath,
-        installed: true,
-        version: parseVersion(verRes.text),
-        auth,
-        models,
-        supportsMcp: def.supportsMcp,
-        description: def.description,
-      },
-    };
+    return makeResult(verRes.text);
   }
 
   if (def.id === 'opencode' || def.id === 'cursor-agent') {
@@ -586,8 +563,9 @@ async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[
 
   for (const item of [...builtinResults, ...customResults]) {
     const extraModels = Array.isArray(customModelsByAgent[item.info.id]) ? customModelsByAgent[item.info.id] : [];
-    const mergedModels = extraModels.length
-      ? [...new Set([...item.info.models, ...extraModels])]
+    const legacy = item.info.id === 'dsh' ? customModelsByAgent['deepseek-harness'] : undefined;
+    const mergedModels = extraModels.length || Array.isArray(legacy)
+      ? [...new Set([...item.info.models, ...extraModels, ...(Array.isArray(legacy) ? legacy : [])])]
       : item.info.models;
     agents.push({ ...item.info, models: mergedModels });
     if (item.binPath) {

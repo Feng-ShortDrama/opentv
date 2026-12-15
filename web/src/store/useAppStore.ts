@@ -1,6 +1,9 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
+import { selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { pollBrowserLogin } from './login-poll';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -18,6 +21,7 @@ import type {
   LocalAgentInfo,
   MaterialPreset,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   NodeType,
@@ -258,7 +262,12 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     label: labels[nodeType],
     nodeType,
     status: 'idle',
-    ...(nodeType === 'audio' ? {} : { aspectRatio, resolution: '720p' }),
+    ...(nodeType === 'audio'
+      ? {}
+      : {
+          aspectRatio,
+          resolution: nodeType === 'image' ? '1K' : '720p',
+        }),
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
@@ -266,15 +275,29 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.image;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-image';
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.video;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'image-to-video';
     base.durationSec = 5;
     base.generateAudio = false;
+    Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.audio;
+    const picked = selectMediaModel(
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+    );
+    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = 'text-to-speech';
   }
   return base;
@@ -283,6 +306,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
 let loginAttempt = 0;
+let stopLoginPoll: (() => void) | undefined;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -312,8 +336,10 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
+  customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
   jobs: WorkflowJob[];
@@ -465,7 +491,7 @@ export interface AppState {
   saveProvider: (provider: ProviderConfig) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
+  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
@@ -474,8 +500,8 @@ export interface AppState {
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
-  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
+  updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
+  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
@@ -565,8 +591,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelWarnings: [],
   accountStatus: null,
   localAgents: [],
+  customAgents: [],
   sessions: {},
   activeSessionId: {},
   jobs: [],
@@ -648,9 +676,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
         get().refreshModels(),
-        api.listLocalAgents().then((localAgents) => {
-          set({ localAgents });
-        }).catch(() => undefined),
+        get().refreshAgents(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
@@ -1945,12 +1971,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshModels: async (opts) => {
     const request = ++modelRequest;
     try {
-      const models = await api.listModels(opts);
+      const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models });
+        set({ models, modelWarnings: warnings });
       }
+      return true;
     } catch {
       // keep existing catalog
+      return false;
     }
   },
 
@@ -1974,6 +2002,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    stopLoginPoll?.();
     const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin({
       hookId,
@@ -1987,29 +2016,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().refreshModels({ refresh: true });
     } else if (!accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      const deadline = Date.now() + 180_000;
-      const checkLogin = async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+      stopLoginPoll = pollBrowserLogin(async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         const status = await api.getAccountStatus(true).catch(() => null);
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
-        if (status?.signedIn) {
-          set({ accountStatus: status });
-          syncTrackingIdentity(status);
-          await get().refreshModels({ refresh: true });
-        } else if (!status?.error && Date.now() < deadline) {
-          window.setTimeout(checkLogin, 2500);
-        }
-      };
-      window.setTimeout(checkLogin, 2500);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
+        if (!status?.signedIn) return Boolean(status?.error);
+        set({ accountStatus: status });
+        syncTrackingIdentity(status);
+        await get().refreshModels({ refresh: true });
+        return true;
+      });
     }
   },
 
   logoutOpenDesign: async () => {
+    stopLoginPoll?.();
     ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
-      set({ accountStatus });
+      set((state) => ({
+        accountStatus,
+        modelWarnings: state.modelWarnings.filter((w) => w.providerId !== 'opendesign-account'),
+      }));
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
@@ -2020,19 +2049,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshAgents: async (refresh) => {
     try {
       const localAgents = await api.listLocalAgents(refresh);
-      set({ localAgents });
+      set({ localAgents: selectableAgents(localAgents), customAgents: localAgents.filter(a => a.isCustom) });
     } catch {
       // ignore
     }
   },
 
   addCustomAgent: async (agent) => {
-    const agents = await api.saveCustomAgent(agent);
-    if (Array.isArray(agents) && agents.length > 0) {
-      set({ localAgents: agents });
-    } else {
-      await get().refreshAgents(true);
-    }
+    await api.saveCustomAgent(agent);
+    await get().refreshAgents();
   },
 
   deleteCustomAgent: async (agentId) => {
@@ -2074,15 +2099,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
+      return true;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
     }
   },
 
   setDefaultModel: async (modality, modelId) => {
-    const prev = get().userSettings.defaultModels ?? {};
-    await get().updateUserSettings({
-      defaultModels: { ...prev, [modality]: modelId },
+    const target =
+      get().models.find((m) => m.id === modelId && m.modality === modality) ??
+      get().models.find((m) => m.id === modelId);
+    if (target && !isModelAvailable(target)) {
+      const isZh = get().locale === 'zh-CN';
+      get().pushToast(
+        target.disabledReason
+          || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
+        'warning',
+      );
+      return false;
+    }
+    return get().updateUserSettings({
+      defaultModels: { [modality]: modelId },
     });
   },
 
@@ -2286,6 +2324,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       void get().refreshProjectAssets(projectId);
     } catch (err) {
+      // Discovery may have replaced the startup catalog while the picker was open.
+      // Read its cached result without re-running probes or replaying the user's turn.
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
@@ -2504,14 +2545,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
+export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
+export function useAgentTextModels(agentId: string, selected?: string): {
+  textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
+  selectedModelId: string;
+};
 export function useAgentTextModels(agentId: string, selected?: string) {
+  const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
+  const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
   return useMemo(
-    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
-    [models, providers, signedIn, preferred, selected, agentId],
+    () => agentId === 'opentv-native'
+      ? selectTextModels(models, providers, signedIn, preferred, selected)
+      : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
+    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent],
   );
 }
 
@@ -2523,15 +2573,57 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const model = textModels.find((m) => m.id === selected)
-    ?? textModels.find((m) => m.id === preferred)
-    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
-    ?? account ?? textModels[0];
+  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const available = scoped.filter(isModelAvailable);
+  const unavailable = scoped.filter((m) => !isModelAvailable(m));
+  const textModels = [...available, ...unavailable];
+  const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? available.find((m) => m.providerKind === 'opendesign-account');
+  const model = available.find((m) => m.id === selected)
+    ?? available.find((m) => m.id === preferred)
+    ?? (atlas && available.find((m) => m.providerId === atlas.id))
+    ?? account ?? available[0];
   return { textModels, selectedModelId: model?.id ?? '' };
+}
+
+function selectMediaModel(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn: boolean | undefined,
+  modality: 'image' | 'video' | 'audio',
+  preferred?: string,
+): ModelDescriptor | undefined {
+  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
+  if (signedIn && !atlasHasKey) {
+    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
+    if (odModels.length > 0) {
+      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
+      if (fromPreferred) return fromPreferred;
+      const matched = matchOpenDesignModel(
+        preferred ?? '',
+        DEFAULT_MODEL_BY_MODALITY[modality],
+        modality,
+        odModels,
+      );
+      if (matched) return matched;
+      if (modality === 'video') {
+        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
+        if (happywan) return happywan;
+      }
+      if (modality === 'audio') {
+        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
+        if (tts) return tts;
+      }
+      return odModels.find((m) => m.isDefault) ?? odModels[0];
+    }
+  }
+  if (preferred) {
+    const found = pool.find((m) => m.id === preferred);
+    if (found) return found;
+  }
+  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
 }
 
 export function useI18n(): TranslationDict {

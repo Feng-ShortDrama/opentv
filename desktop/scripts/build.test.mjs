@@ -5,6 +5,23 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
+import { generateLicenses } from './licenses.mjs';
+
+test('desktop notices cover both production locks and embedded license texts', () => {
+  const text = generateLicenses(path.resolve(import.meta.dirname, '..'));
+  for (const name of ['react', '@modelcontextprotocol/sdk', 'electron-updater', 'lazy-val']) {
+    assert.ok(text.includes(`\n${name}@`), name);
+  }
+  assert.ok(text.includes('Copyright (c) Vladimir Krivosheev'));
+  assert.ok(text.includes('Copyright (c) 2013 Julian Gruber'));
+  assert.ok(text.includes('Jean-loup Gailly and Mark Adler'));
+  assert.ok(text.includes('remix-icon-LICENSE.txt\n\n'));
+  assert.ok(text.includes('dist/fonts/Albert-Sans-OFL.txt\n\n'));
+  assert.ok(text.includes('dist/fonts/IBM-Plex-Mono-OFL.txt\n\n'));
+  assert.ok(text.includes('专有，经授权再分发'));
+  assert.ok(text.includes(`@powerformer/vela-cli-${process.platform}-${process.arch}@`));
+  assert.ok(!text.includes('\nelectron-builder@'));
+});
 
 const require = createRequire(import.meta.url);
 
@@ -16,7 +33,7 @@ async function fixture(t, file) {
   return root;
 }
 
-test('media preflight uses its own directory and explains missing or mismatched builds', async t => {
+test('package preflight checks platform and requires nonempty third-party licenses', async t => {
   const root = await fixture(t, 'check-media.cjs');
   const check = require(path.join(root, 'scripts', 'check-media.cjs'));
   const target = { electronPlatformName: 'linux', arch: require('electron-builder').Arch.x64 };
@@ -26,6 +43,12 @@ test('media preflight uses its own directory and explains missing or mismatched 
   await writeFile(marker, 'darwin-arm64');
   assert.throws(() => check(target), /darwin-arm64.*linux-x64/);
   await writeFile(marker, 'linux-x64\n');
+  assert.throws(() => check(target), /THIRD_PARTY_LICENSES/);
+  await mkdir(path.join(root, '.stage'));
+  const licenses = path.join(root, '.stage', 'THIRD_PARTY_LICENSES');
+  await writeFile(licenses, '  ');
+  assert.throws(() => check(target), /Empty THIRD_PARTY_LICENSES/);
+  await writeFile(licenses, 'MIT License');
   check(target);
 });
 

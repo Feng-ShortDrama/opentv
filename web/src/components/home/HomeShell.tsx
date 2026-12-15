@@ -2,21 +2,22 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
-  Coins,
+  BarChart3,
   FolderKanban,
   Gem,
   HelpCircle,
-  Home,
   Images,
   Keyboard,
   Languages,
   LogIn,
   LogOut,
+  MessageSquare,
   Palette,
   Plug,
   Puzzle,
   Settings,
   Sparkles,
+  SquarePen,
 } from 'lucide-react';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
@@ -29,6 +30,45 @@ import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
+
+function SidebarUsage() {
+  const t = useI18n();
+  const locale = useAppStore(s => s.locale);
+  const usage = useAppStore(s => s.usageAnalytics);
+  const projectCount = useAppStore(s => s.projectsLoaded ? s.projects.length : null);
+  const refreshUsage = useAppStore(s => s.refreshUsageAnalytics);
+
+  useEffect(() => {
+    // UsageView already refreshes the same summary on a direct visit.
+    if (projectCount !== null && useAppStore.getState().homeTab !== 'usage') void refreshUsage();
+  }, [projectCount, refreshUsage]);
+
+  const count = usage?.totalGenerations;
+  const cost = usage?.totalCostUsd;
+  const amount = cost === undefined ? '' : '$' + cost.toLocaleString(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  });
+  const runs = count === undefined ? '' : locale === 'zh-CN'
+    ? `${count.toLocaleString(locale)} 次生成`
+    : `${count.toLocaleString(locale)} ${count === 1 ? 'run' : 'runs'}`;
+  const summary = usage ? `${runs} · ${amount}` : '—';
+
+  return (
+    <NavLink
+      to={homeTabToPath('usage')}
+      className={({ isActive }) => `otv-nav-item otv-sidebar-usage ${isActive ? 'active' : ''}`}
+      data-testid="nav-usage"
+      title={`${t.app.localUsage} · ${summary}`}
+    >
+      <BarChart3 size={15} strokeWidth={1.7} aria-hidden="true" />
+      <span>
+        {t.app.localUsage}
+        <span className="otv-sidebar-usage-summary">{summary}</span>
+      </span>
+    </NavLink>
+  );
+}
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
   const hostChrome = hostChromeProp ?? isHostChromeMode();
@@ -54,8 +94,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     syncHomeRoute(matchedTab ?? 'home');
   }, [matchedTab, syncHomeRoute]);
 
-  const mainNav: Array<{ id: HomeTab; label: string; icon: typeof Home }> = [
-    { id: 'home', label: t.app.home, icon: Home },
+  const mainNav: Array<{ id: HomeTab; label: string; icon: typeof SquarePen }> = [
+    { id: 'home', label: t.app.home, icon: SquarePen },
     { id: 'projects', label: t.app.projects, icon: FolderKanban },
     { id: 'assets', label: t.app.assets, icon: Images },
     { id: 'mcp', label: t.app.mcp, icon: Plug },
@@ -115,15 +155,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-nav-group" style={{ position: 'relative' }}>
-          <NavLink
-            to={homeTabToPath('usage')}
-            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
-            data-testid="nav-usage"
-          >
-            <Coins size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} />
-            <span>{t.app.creditsCost}</span>
-          </NavLink>
-
           <Button
             type="button"
             variant="plain"
@@ -136,6 +167,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
           </Button>
 
           <Divider hairline="subtle" className="my-1.5" />
+
+          <SidebarUsage />
 
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
             <PopoverTrigger
@@ -251,6 +284,19 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               >
                 <Keyboard size={14} aria-hidden="true" />
                 <span>{t.app.shortcuts}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                data-testid="sidebar-feedback-btn"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  openModal('settings', 'feedback');
+                }}
+              >
+                <MessageSquare size={14} aria-hidden="true" />
+                <span>{t.app.feedback}</span>
               </Button>
               {accountStatus?.signedIn ? (
                 <Button

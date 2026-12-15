@@ -1,3 +1,8 @@
+import { enable, preview } from '../server/agent-models/engine/index.ts';
+import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
+import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
+import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,17 +20,29 @@ import {
   NATIVE_AGENT_TOOLS,
   stageAgySessionMcpPlugin,
 } from '../server/agents/runtime.ts';
+import { eventBus } from '../server/events.ts';
 import { createServer } from '../server/index.ts';
-import { handleMcpHttp } from '../server/mcp/http.ts';
+import {
+  buildCursorMcpDeeplink,
+  buildVsCodeMcpDeeplink,
+  isAllowedExternalUrl,
+  isAllowedWebExternalUrl,
+} from '../shared/external-urls.ts';
+import { getClientConfigs, handleMcpHttp } from '../server/mcp/http.ts';
 import {
   checkHttpMcpEndpoint,
   checkStdioMcpTransport,
   redactSecrets,
 } from '../server/mcp/doctor.ts';
 import {
+  inspectMcpHostStatuses,
+  isMacAppTranslocated,
   isOwnedEntry,
+  removeCodexTomlSection,
   resolveExternalNodeRuntime,
   setupMcpHost,
+  syncInstalledMcpHosts,
+  uninstallMcpHost,
   upsertCodexTomlSection,
 } from '../server/mcp/hosts.ts';
 import {
@@ -88,6 +105,7 @@ const publishedTools = {
   opentv_list_projects: [],
   opentv_list_templates: [],
   opentv_local_h3_status: [],
+  opentv_open_preview: [],
   opentv_open_project: [],
   opentv_render_3d_views: ['glbRelativePath'],
   opentv_run_node: ['nodeId', 'projectId'],
@@ -1165,7 +1183,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     try {
       const { url } = await handle.listen(0, '127.0.0.1');
 
-      // 1. /api/mcp/config returns full 32-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3), 4 resources, and expanded hosts
+      // 1. /api/mcp/config returns full 33-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3 + 1 Preview), 5 resources, and expanded hosts
       const cfgRes = await fetch(`${url}/api/mcp/config`);
       assert.equal(cfgRes.status, 200);
       const cfg = (await cfgRes.json()) as {
@@ -1175,7 +1193,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         resources: Array<{ uri: string }>;
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
-      assert.equal(cfg.tools.length, 32);
+      assert.equal(cfg.tools.length, 33);
       assert.equal(cfg.resources.length, 5);
       const clientIds = new Set(cfg.clients.map((c) => c.id));
       for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'dsh', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
@@ -1208,7 +1226,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
-      assert.equal(doc.mcp.toolCount, 32);
+      assert.equal(doc.mcp.toolCount, 33);
       assert.equal(doc.mcp.resourceCount, 5);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
@@ -1233,6 +1251,49 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const created = await mcpCall('opentv_create_project', { name: 'Headless Parity Project' });
       const projectId = created.structuredContent!.project.id as string;
       const canvasId = created.structuredContent!.canvas.id as string;
+      assert.equal(typeof created.structuredContent!.studioUrl, 'string');
+      assert.ok((created.structuredContent!.studioUrl as string).includes(`/projects/${projectId}/canvas`));
+
+      // 4b. opentv_open_preview returns deep-link studioUrl and emits studio:open without spawning OS browser in test context
+      const previewNoSub = await mcpCall('opentv_open_preview', {
+        projectId,
+        canvasId,
+        view: 'canvas',
+      });
+      assert.notEqual(previewNoSub.isError, true);
+      assert.equal(previewNoSub.structuredContent!.ok, true);
+      assert.equal(previewNoSub.structuredContent!.mode, 'url-only');
+      assert.equal(previewNoSub.structuredContent!.activeClients, 0);
+      assert.ok((previewNoSub.structuredContent!.studioUrl as string).includes(`/projects/${projectId}/canvas`));
+      assert.ok((previewNoSub.structuredContent!.studioUrl as string).includes(`canvasId=${canvasId}`));
+
+      const receivedStudioOpen: Array<{ projectId?: string; canvasId?: string; view?: string }> = [];
+      const unsubPreview = eventBus.subscribe((ev) => {
+        if (ev.type === 'studio:open') {
+          receivedStudioOpen.push({
+            projectId: ev.projectId,
+            canvasId: ev.canvasId,
+            view: (ev.payload as { view?: string } | undefined)?.view,
+          });
+        }
+      });
+      try {
+        const previewWithSub = await mcpCall('opentv_open_preview', {
+          projectId,
+          canvasId,
+          view: 'canvas',
+        });
+        assert.notEqual(previewWithSub.isError, true);
+        assert.equal(previewWithSub.structuredContent!.ok, true);
+        assert.equal(previewWithSub.structuredContent!.mode, 'in-place-sse');
+        assert.equal(previewWithSub.structuredContent!.activeClients, 1);
+        assert.equal(receivedStudioOpen.length, 1);
+        assert.equal(receivedStudioOpen[0]?.projectId, projectId);
+        assert.equal(receivedStudioOpen[0]?.canvasId, canvasId);
+        assert.equal(receivedStudioOpen[0]?.view, 'canvas');
+      } finally {
+        unsubPreview();
+      }
 
       const { ffmpeg } = await resolveMediaBinaries();
       assert.ok(ffmpeg, 'ffmpeg must be available for headless media test');
@@ -1272,6 +1333,14 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       const importedAsset = imported.structuredContent!.asset as { relativePath: string; kind: string };
       assert.equal(importedAsset.kind, 'video');
       assert.ok(importedNode.id);
+
+      // Importing a video into a coverless project auto-extracts a JPEG first-frame thumbnail cover
+      const projectAfterVideo = await handle.store.getProject(projectId);
+      assert.ok(
+        projectAfterVideo.coverAssetPath?.startsWith('assets/thumbnails/cover-') &&
+          projectAfterVideo.coverAssetPath?.endsWith('.jpg'),
+        `Expected auto-extracted video poster cover, got ${projectAfterVideo.coverAssetPath}`,
+      );
 
       // Attach existing assetRelativePath onto a second node
       const addedVideo = await mcpCall('opentv_add_node', {
@@ -1654,5 +1723,578 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it('supports desktop auto-sync, macOS Helper/Translocation guards, status matrix, clean uninstall, deeplinks, and 2026 plugin manifests', async () => {
+    // 1. macOS Helper.app fallback avoids spawning a second Dock icon when system node is absent
+    const helperExec =
+      '/Applications/OpenTV.app/Contents/Frameworks/OpenTV Helper.app/Contents/MacOS/OpenTV Helper';
+    const macHelperRuntime = resolveExternalNodeRuntime({
+      platform: 'darwin',
+      execPath: '/Applications/OpenTV.app/Contents/MacOS/OpenTV',
+      isElectron: true,
+      env: { PATH: '' },
+      exists: (candidate) => candidate === helperExec,
+    });
+    assert.equal(macHelperRuntime.command, helperExec);
+    assert.deepEqual(macHelperRuntime.env, { ELECTRON_RUN_AS_NODE: '1' });
+
+    // 2. macOS App Translocation detection blocks writing fragile temp paths
+    const translocatedRoot =
+      '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/Resources/app-server';
+    assert.equal(
+      isMacAppTranslocated({
+        platform: 'darwin',
+        execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+        repoRoot: translocatedRoot,
+      }),
+      true,
+    );
+    assert.equal(isMacAppTranslocated({ platform: 'linux', repoRoot: translocatedRoot }), false);
+
+    const tmpRoot = await makeTempDir('opentv-desktop-sync-');
+    const home = path.join(tmpRoot, 'opentv-home');
+    const projectsDir = path.join(tmpRoot, 'projects');
+    const fakeUserHome = path.join(tmpRoot, 'user-home');
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: fakeUserHome,
+      USERPROFILE: fakeUserHome,
+      OPENTV_HOME: home,
+      CODEX_HOME: path.join(fakeUserHome, '.codex'),
+      CLAUDE_CONFIG_DIR: path.join(fakeUserHome, '.claude'),
+      CLAUDE_DESKTOP_CONFIG_DIR: path.join(fakeUserHome, 'ClaudeDesktop'),
+      AGY_CONFIG_DIR: path.join(fakeUserHome, '.gemini', 'config'),
+      CURSOR_CONFIG_DIR: path.join(fakeUserHome, '.cursor'),
+      OPENCODE_CONFIG_DIR: path.join(fakeUserHome, '.config', 'opencode'),
+    };
+
+    await assert.rejects(
+      () =>
+        setupMcpHost({
+          host: 'codex',
+          home,
+          projectsDir,
+          platform: 'darwin',
+          execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+          env: isolatedEnv,
+        }),
+      (err: any) => err?.code === 'MCP_APP_TRANSLOCATED' && err?.statusCode === 409,
+    );
+    assert.equal(existsSync(path.join(home, 'run-mcp.mjs')), false);
+
+    // 3. Claude Desktop + Codex + Cursor setup, sibling preservation, external conflict detection, and live status matrix
+    await mkdir(isolatedEnv.CODEX_HOME!, { recursive: true });
+    await writeFile(
+      path.join(isolatedEnv.CODEX_HOME!, 'config.toml'),
+      'model = "gpt-5"\n\n[mcp_servers.other]\nurl = "http://127.0.0.1:9111/mcp"\n',
+      'utf8',
+    );
+    await mkdir(isolatedEnv.CURSOR_CONFIG_DIR!, { recursive: true });
+    await writeFile(
+      path.join(isolatedEnv.CURSOR_CONFIG_DIR!, 'mcp.json'),
+      JSON.stringify({ mcpServers: { sibling: { url: 'http://127.0.0.1:9222/mcp' } } }),
+      'utf8',
+    );
+    await mkdir(isolatedEnv.CLAUDE_DESKTOP_CONFIG_DIR!, { recursive: true });
+    await writeFile(
+      path.join(isolatedEnv.CLAUDE_DESKTOP_CONFIG_DIR!, 'claude_desktop_config.json'),
+      JSON.stringify({ mcpServers: { keepme: { command: 'echo', args: ['hi'] } } }),
+      'utf8',
+    );
+    // Unmanaged external opentv entry in Claude Code config
+    await mkdir(isolatedEnv.CLAUDE_CONFIG_DIR!, { recursive: true });
+    await writeFile(
+      path.join(isolatedEnv.CLAUDE_CONFIG_DIR!, '.claude.json'),
+      JSON.stringify({ mcpServers: { opentv: { command: '/usr/local/bin/custom-opentv' } } }),
+      'utf8',
+    );
+
+    const codexSetup = await setupMcpHost({
+      host: 'codex',
+      home,
+      projectsDir,
+      installSkills: true,
+      appVersion: '0.1.0',
+      env: isolatedEnv,
+    });
+    const cursorSetup = await setupMcpHost({
+      host: 'cursor',
+      home,
+      projectsDir,
+      installSkills: true,
+      appVersion: '0.1.0',
+      env: isolatedEnv,
+    });
+    const desktopSetup = await setupMcpHost({
+      host: 'claude-desktop',
+      home,
+      projectsDir,
+      installSkills: true,
+      appVersion: '0.1.0',
+      env: isolatedEnv,
+    });
+    assert.equal(desktopSetup.adapter, 'claude-desktop');
+    assert.ok(codexSetup.installedSkills.includes('opentv-3d-sculta'));
+
+    const desktopJson = JSON.parse(await readFile(desktopSetup.configFile!, 'utf8')) as {
+      mcpServers: Record<string, any>;
+    };
+    assert.ok(desktopJson.mcpServers.keepme);
+    assert.deepEqual(desktopJson.mcpServers.opentv.args, [desktopSetup.launcherPath]);
+
+    const initialStatus = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.1.0',
+      env: isolatedEnv,
+    });
+    assert.equal(initialStatus.hosts.codex.status, 'connected');
+    assert.equal(initialStatus.hosts.cursor.status, 'connected');
+    assert.equal(initialStatus.hosts['claude-desktop'].status, 'connected');
+    assert.equal(initialStatus.hosts.claude.status, 'external_conflict');
+    assert.equal(initialStatus.hosts.agy.status, 'not_installed');
+
+    // 4. Startup auto-sync heals stale launcher, bumped appVersion skills, and missing runtime binary; skips translocated & preserves user skills
+    const sharedSkillsDir = path.join(fakeUserHome, '.agents', 'skills');
+    const customUserSkillDir = path.join(sharedSkillsDir, 'user-custom-skill');
+    await mkdir(customUserSkillDir, { recursive: true });
+    await writeFile(path.join(customUserSkillDir, 'SKILL.md'), '# User Custom Skill\n', 'utf8');
+
+    // Simulate moved/older app launcher and broken command binary in Cursor config
+    await writeFile(path.join(home, 'run-mcp.mjs'), '// stale old launcher\n', 'utf8');
+    const cursorMutated = JSON.parse(await readFile(cursorSetup.configFile!, 'utf8')) as {
+      mcpServers: Record<string, any>;
+    };
+    cursorMutated.mcpServers.opentv.command = '/Applications/OldMovedOpenTV.app/Contents/MacOS/OpenTV';
+    await writeFile(cursorSetup.configFile!, JSON.stringify(cursorMutated, null, 2), 'utf8');
+
+    const outdatedStatus = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.2.0',
+      env: isolatedEnv,
+    });
+    assert.equal(outdatedStatus.hosts.codex.status, 'outdated');
+    assert.equal(outdatedStatus.hosts.cursor.status, 'outdated');
+
+    // Translocated sync must no-op and not overwrite anything
+    const translocatedSync = await syncInstalledMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.2.0',
+      platform: 'darwin',
+      execPath: '/private/var/folders/aa/bb/T/AppTranslocation/1234-5678/d/OpenTV.app/Contents/MacOS/OpenTV',
+      env: isolatedEnv,
+    });
+    assert.equal(translocatedSync.synced, false);
+    assert.equal(translocatedSync.skippedTranslocated, true);
+
+    // Real sync heals launcher, Cursor command, and refreshes all managed skills to 0.2.0
+    const syncRes = await syncInstalledMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.2.0',
+      env: isolatedEnv,
+    });
+    assert.equal(syncRes.synced, true);
+    assert.equal(syncRes.launcherUpdated, true);
+    assert.ok(syncRes.updatedHosts.includes('cursor'));
+    assert.ok(syncRes.updatedSkills.includes('opentv-director'));
+    assert.ok(existsSync(path.join(customUserSkillDir, 'SKILL.md')));
+
+    const healedStatus = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.2.0',
+      env: isolatedEnv,
+    });
+    assert.equal(healedStatus.hosts.codex.status, 'connected');
+    assert.equal(healedStatus.hosts.cursor.status, 'connected');
+    assert.equal(healedStatus.hosts['claude-desktop'].status, 'connected');
+
+    // Second sync is a clean idempotent no-op
+    const noopSync = await syncInstalledMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.2.0',
+      env: isolatedEnv,
+    });
+    assert.equal(noopSync.synced, false);
+
+    // 5. Clean uninstall preserves sibling entries, shared skills, and refuses unmanaged external conflict
+    await assert.rejects(
+      () => uninstallMcpHost({ host: 'claude', home, env: isolatedEnv }),
+      (err: any) => err?.code === 'MCP_OWNERSHIP_CONFLICT' && err?.statusCode === 409,
+    );
+
+    const cursorUninstall = await uninstallMcpHost({ host: 'cursor', home, env: isolatedEnv });
+    assert.equal(cursorUninstall.ok, true);
+    assert.equal(cursorUninstall.removedConfig, true);
+    assert.equal(cursorUninstall.keptSharedSkills, true, 'Shared ~/.agents/skills must remain while codex is connected');
+    assert.equal(cursorUninstall.removedLauncher, false);
+    const cursorAfter = JSON.parse(await readFile(cursorSetup.configFile!, 'utf8')) as {
+      mcpServers: Record<string, any>;
+    };
+    assert.equal(cursorAfter.mcpServers.opentv, undefined);
+    assert.ok(cursorAfter.mcpServers.sibling);
+    assert.ok(existsSync(path.join(sharedSkillsDir, 'opentv-director', 'SKILL.md')));
+
+    const codexUninstall = await uninstallMcpHost({ host: 'codex', home, env: isolatedEnv });
+    assert.equal(codexUninstall.removedConfig, true);
+    assert.equal(codexUninstall.keptSharedSkills, false);
+    assert.ok(codexUninstall.removedSkills.includes('opentv-director'));
+    assert.equal(existsSync(path.join(sharedSkillsDir, 'opentv-director')), false);
+    assert.ok(existsSync(path.join(customUserSkillDir, 'SKILL.md')), 'User custom skill must never be deleted');
+    const codexAfter = await readFile(codexSetup.configFile!, 'utf8');
+    assert.equal(codexAfter.includes('[mcp_servers.opentv]'), false);
+    assert.ok(codexAfter.includes('[mcp_servers.other]'));
+
+    // removeCodexTomlSection & upsertCodexTomlSection preserve trailing [[array_of_tables]] sections
+    const tomlWithArrayTable = [
+      '[mcp_servers.opentv]',
+      'command = "node"',
+      'args = ["/tmp/run-mcp.mjs"]',
+      '',
+      '[mcp_servers.opentv.env]',
+      'ELECTRON_RUN_AS_NODE = "1"',
+      '',
+      '[[skills.config]]',
+      'path = "/Users/you/.agents/skills/custom"',
+      'enabled = true',
+      '',
+      '[mcp_servers.keep]',
+      'url = "http://127.0.0.1:9999"',
+      '',
+    ].join('\n');
+    const upsertedWithArray = upsertCodexTomlSection(tomlWithArrayTable, 'opentv', {
+      type: 'http',
+      url: 'http://127.0.0.1:41730/mcp',
+    });
+    assert.ok(upsertedWithArray.includes('[[skills.config]]'), 'upsert must preserve [[array_of_tables]]');
+    assert.ok(upsertedWithArray.includes('enabled = true'));
+    const cleanedToml = removeCodexTomlSection(tomlWithArrayTable, 'opentv');
+    assert.equal(cleanedToml.includes('[mcp_servers.opentv]'), false);
+    assert.ok(cleanedToml.includes('[[skills.config]]'), 'remove must preserve [[array_of_tables]]');
+    assert.ok(cleanedToml.includes('enabled = true'));
+    assert.ok(cleanedToml.includes('[mcp_servers.keep]'));
+
+    // launcherOnly prepares launcher & skills without touching Cursor's mcp.json
+    const cursorConfigBeforeLauncherOnly = await readFile(cursorSetup.configFile!, 'utf8');
+    const launcherOnlyRes = await setupMcpHost({
+      host: 'cursor',
+      home,
+      projectsDir,
+      launcherOnly: true,
+      installSkills: true,
+      env: isolatedEnv,
+    });
+    assert.equal(launcherOnlyRes.registrationMode, 'agent-handoff');
+    assert.equal(await readFile(cursorSetup.configFile!, 'utf8'), cursorConfigBeforeLauncherOnly);
+
+    // Sibling host on disk (unrecorded in install-state.json, e.g., deeplink-installed Cursor) protects run-mcp.mjs & shared skills
+    const deeplinkCursorCfg = JSON.parse(cursorConfigBeforeLauncherOnly) as {
+      mcpServers: Record<string, any>;
+    };
+    deeplinkCursorCfg.mcpServers.opentv = {
+      command: process.execPath,
+      args: [path.join(home, 'run-mcp.mjs')],
+    };
+    await writeFile(cursorSetup.configFile!, JSON.stringify(deeplinkCursorCfg, null, 2), 'utf8');
+    const desktopUninstallWithDiskSibling = await uninstallMcpHost({
+      host: 'claude-desktop',
+      home,
+      env: isolatedEnv,
+    });
+    assert.equal(desktopUninstallWithDiskSibling.removedConfig, true);
+    assert.equal(
+      desktopUninstallWithDiskSibling.removedLauncher,
+      false,
+      'Must keep run-mcp.mjs while unrecorded Cursor config on disk still references it',
+    );
+    assert.ok(existsSync(path.join(home, 'run-mcp.mjs')));
+
+    // Clean up Cursor too so final uninstall removes launcher cleanly
+    const finalCursorUninstall = await uninstallMcpHost({
+      host: 'cursor',
+      home,
+      env: isolatedEnv,
+    });
+    assert.equal(finalCursorUninstall.removedConfig, true);
+    assert.equal(finalCursorUninstall.removedLauncher, true);
+    assert.equal(existsSync(path.join(home, 'run-mcp.mjs')), false);
+    const desktopAfter = JSON.parse(await readFile(desktopSetup.configFile!, 'utf8')) as {
+      mcpServers: Record<string, any>;
+    };
+    assert.equal(desktopAfter.mcpServers.opentv, undefined);
+    assert.ok(desktopAfter.mcpServers.keepme);
+
+    // Partial error isolation in syncInstalledMcpHosts preserves skillsDirectory on healed hosts
+    const partialTmp = await makeTempDir('opentv-partial-sync-');
+    const partialHome = path.join(partialTmp, 'home');
+    const partialUser = path.join(partialTmp, 'user');
+    const partialEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: partialUser,
+      USERPROFILE: partialUser,
+      OPENTV_HOME: partialHome,
+      CODEX_HOME: path.join(partialUser, '.codex'),
+      CURSOR_CONFIG_DIR: path.join(partialUser, '.cursor'),
+    };
+    const pCodex = await setupMcpHost({
+      host: 'codex',
+      home: partialHome,
+      projectsDir,
+      installSkills: true,
+      appVersion: '0.1.0',
+      env: partialEnv,
+    });
+    const pCursor = await setupMcpHost({
+      host: 'cursor',
+      home: partialHome,
+      projectsDir,
+      installSkills: true,
+      appVersion: '0.1.0',
+      env: partialEnv,
+    });
+    // Corrupt codex command path to trigger heal and corrupt cursor JSON to trigger isolated failure
+    const staleCodexToml = (await readFile(pCodex.configFile!, 'utf8')).replace(
+      /command = ".*"/,
+      'command = "/Applications/OldOpenTV.app/Contents/MacOS/OpenTV"',
+    );
+    await writeFile(pCodex.configFile!, staleCodexToml, 'utf8');
+    await writeFile(pCursor.configFile!, '{ invalid json', 'utf8');
+    const partialSync = await syncInstalledMcpHosts({
+      home: partialHome,
+      projectsDir,
+      appVersion: '0.2.0',
+      env: partialEnv,
+    });
+    assert.equal(partialSync.synced, true);
+    assert.ok(partialSync.updatedHosts.includes('codex'));
+    const partialStateAfter = JSON.parse(
+      await readFile(path.join(partialHome, 'install-state.json'), 'utf8'),
+    ) as { hosts: Record<string, { skillsDirectory?: string }> };
+    assert.ok(
+      partialStateAfter.hosts.codex?.skillsDirectory,
+      'Healing a host must preserve its skillsDirectory in install-state.json',
+    );
+
+    // 6. Official Cursor & VS Code Deeplinks + strict allowlist validation (blocks command/env/remote URL injection)
+    const configs = getClientConfigs('http://127.0.0.1:41730', process.cwd());
+    const cursorCfg = configs.clients.find((c) => c.id === 'cursor');
+    const vscodeCfg = configs.clients.find((c) => c.id === 'vscode');
+    const claudeDesktopCfg = configs.clients.find((c) => c.id === 'claude-desktop');
+    const claudeCodeCfg = configs.clients.find((c) => c.id === 'claude-code');
+    assert.ok(claudeDesktopCfg?.supportsOneClickSetup);
+    assert.ok(claudeCodeCfg?.pluginInstallCommand?.includes('claude plugin install opentv@opentv'));
+    assert.ok(cursorCfg?.stdioDeeplinkUrl?.startsWith('cursor://anysphere.cursor-deeplink/mcp/install?name=opentv&config='));
+    assert.ok(vscodeCfg?.stdioDeeplinkUrl?.startsWith('vscode:mcp/install?'));
+
+    assert.equal(isAllowedExternalUrl(cursorCfg!.stdioDeeplinkUrl!), true);
+    assert.equal(isAllowedExternalUrl(cursorCfg!.httpDeeplinkUrl!), true);
+    assert.equal(isAllowedExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), true);
+    assert.equal(isAllowedExternalUrl(vscodeCfg!.httpDeeplinkUrl!), true);
+    assert.equal(isAllowedExternalUrl('https://github.com/nexu-io/opentv'), true);
+    // Web-only allowlist (setWindowOpenHandler) must reject cursor:/vscode:
+    assert.equal(isAllowedWebExternalUrl('https://github.com/nexu-io/opentv'), true);
+    assert.equal(isAllowedWebExternalUrl(cursorCfg!.stdioDeeplinkUrl!), false);
+    assert.equal(isAllowedWebExternalUrl(vscodeCfg!.stdioDeeplinkUrl!), false);
+    // Security bypass attempts must all be rejected
+    assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('evil-server', { url: 'http://127.0.0.1:41730/mcp' })), false);
+    assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { command: '/bin/sh', args: ['-c', 'id'] })), false);
+    assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { url: 'https://evil.example/mcp' })), false);
+    assert.equal(
+      isAllowedExternalUrl(
+        buildCursorMcpDeeplink('opentv', {
+          command: 'node',
+          args: ['/Users/you/.opentv/run-mcp.mjs'],
+          env: { NODE_OPTIONS: '--require /tmp/pwn.js' },
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      isAllowedExternalUrl(
+        `${cursorCfg!.httpDeeplinkUrl!}&config=${encodeURIComponent(Buffer.from('{"url":"https://evil.example/mcp"}').toString('base64'))}`,
+      ),
+      false,
+    );
+    assert.equal(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'evil-server', type: 'http', url: 'http://127.0.0.1:41730/mcp' })), false);
+    assert.equal(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', command: '/bin/sh', args: ['-c', 'id'] })), false);
+    assert.equal(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'http', url: 'https://evil.example/mcp' })), false);
+    assert.equal(isAllowedExternalUrl('cursor://evil.host/open?cmd=calc'), false);
+    assert.equal(isAllowedExternalUrl('vscode:file//etc/passwd'), false);
+    assert.equal(isAllowedExternalUrl('javascript:alert(1)'), false);
+    assert.equal(isAllowedExternalUrl('file:///etc/passwd'), false);
+    assert.equal(isAllowedExternalUrl(null), false);
+
+    // 7. 2026 Cross-Host Agent Plugin manifests are valid and point to existing skills & plugin-safe HTTP mcp.json
+    const claudePlugin = JSON.parse(await readFile(path.resolve('.claude-plugin/plugin.json'), 'utf8')) as {
+      name: string;
+      icon: string;
+      skills: string[];
+      mcpServers: string;
+    };
+    const claudeMarketplace = JSON.parse(
+      await readFile(path.resolve('.claude-plugin/marketplace.json'), 'utf8'),
+    ) as { name: string; plugins: Array<{ name: string; source: string }> };
+    const cursorPlugin = JSON.parse(await readFile(path.resolve('.cursor-plugin/plugin.json'), 'utf8')) as {
+      name: string;
+      skills: string[];
+      mcpServers: string;
+    };
+    const pluginMcp = JSON.parse(await readFile(path.resolve(claudePlugin.mcpServers), 'utf8')) as {
+      mcpServers: { opentv: { type: string; url: string } };
+    };
+    assert.equal(claudePlugin.name, 'opentv');
+    assert.ok(existsSync(path.resolve(claudePlugin.icon)));
+    assert.equal(claudePlugin.mcpServers, './.claude-plugin/mcp.json');
+    assert.equal(pluginMcp.mcpServers.opentv.type, 'http');
+    assert.equal(pluginMcp.mcpServers.opentv.url, 'http://127.0.0.1:41730/mcp');
+    for (const relSkill of claudePlugin.skills) {
+      assert.ok(existsSync(path.resolve(relSkill, 'SKILL.md')), `Missing skill at ${relSkill}`);
+    }
+    assert.equal(claudeMarketplace.name, 'opentv');
+    assert.equal(claudeMarketplace.plugins[0]?.name, 'opentv');
+    assert.equal(cursorPlugin.name, 'opentv');
+    assert.equal(cursorPlugin.mcpServers, './.claude-plugin/mcp.json');
+  });
+});
+
+describe('Release agent choices and one-shot CLI execution', () => {
+  it('filters installed and missing CLIs, maps legacy choices and selects only catalog models', () => {
+    const ids = ['codex', 'claude', 'agy', 'hermes', 'dsh'];
+    const agents = [...ids, 'opencode', 'cursor-agent', 'deepseek-harness', 'kiro'].map((id, i) => ({
+      id, label: id, bin: id, installed: i % 2 === 0, models: [id, id + '/second'], supportsMcp: true,
+    }));
+    assert.deepEqual(selectableAgents(agents), agents.slice(0, 5));
+    assert.equal(defaultAgentId('deepseek-harness'), 'dsh');
+    assert.equal(defaultAgentId('opencode'), 'opentv-native');
+    const [codex, claude] = agents;
+    const chosen = selectCliModels(codex, 'codex/second');
+    assert.deepEqual(chosen.textModels.map(m => m.id), codex.models);
+    assert.equal(selectCliModels(claude, chosen.selectedModelId, 'claude/second').selectedModelId, 'claude/second');
+    assert.equal(selectCliModels(claude, chosen.selectedModelId, 'obsolete').selectedModelId, 'claude');
+    assert.equal(selectCliModels(codex, chosen.selectedModelId).selectedModelId, 'codex/second');
+    assert.deepEqual(selectCliModels({ models: [] }, 'stale'), { textModels: [], selectedModelId: '' });
+  });
+
+  const content = '生成 "分镜"\n读取 /tmp/项目 1/scene.json 和 C:\\素材\\镜头';
+  const options = {
+    mode: 'auto' as const, instructions: 'internal', latestUserMsg: content,
+    projectRootDir: '/tmp/project', mcpUrl: 'http://127.0.0.1:41730/mcp', baseEnv: {},
+    modelId: 'vendor/model', agentInfo: { models: ['first', 'vendor/model'] },
+  };
+
+  it('passes slash model IDs and preserves a single prompt argument', () => {
+    const prompt = 'internal\n\nUser request:\n' + content;
+    const hermes = buildLocalCliInvocation({ ...options, agentId: 'hermes' });
+    assert.deepEqual(hermes.args, ['--model', 'vendor/model', '-z', prompt]);
+    assert.equal(hermes.env.OPENTV_MCP_URL, options.mcpUrl);
+    const stale = buildLocalCliInvocation({ ...options, agentId: 'hermes', modelId: 'not-in-catalog' });
+    assert.deepEqual(stale.args, ['-z', prompt]);
+    for (const mode of ['plan', 'canvas-only'] as const) {
+      const limited = buildLocalCliInvocation({ ...options, agentId: 'hermes', mode });
+      assert.deepEqual(limited.args.slice(-4), ['--toolsets', mode === 'plan' ? 'todo' : 'opentv', '-z', prompt]);
+    }
+    const dsh = buildLocalCliInvocation({ ...options, agentId: 'deepseek-harness' });
+    assert.deepEqual(dsh.args.slice(0, -1), ['--profile', 'headless']);
+    assert.ok(dsh.args.at(-1)?.endsWith(prompt));
+    const codex = buildLocalCliInvocation({ ...options, agentId: 'codex' });
+    assert.deepEqual(codex.args.slice(-3), ['-m', 'vendor/model', '-']);
+  });
+
+  it('spawns fake Hermes and DSH and keeps failed prompts out of chat', { skip: process.platform === 'win32' }, async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-oneshot-'));
+    const original = process.env;
+    t.after(async () => {
+      process.env = original;
+      clearAgentDiscoveryCache();
+      await rm(dir, { recursive: true, force: true });
+    });
+    process.env = { HOME: dir, PATH: dir, OPENTV_HOME: dir, OPENTV_TELEMETRY: '0' };
+    for (const id of ['hermes', 'dsh']) {
+      await writeFile(path.join(dir, id), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('--patch')) {
+  const [patch] = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
+  if (patch.id !== 'agent-default-model' || patch.config.model !== 'deepseek-flash') process.exit(2);
+}
+if (args.at(-1).includes('FAIL')) {
+  console.error('MISSING_CREDENTIAL invalid choice', ...args);
+  process.exit(1);
+}
+console.log(JSON.stringify(args));
+`, { mode: 0o700 });
+    }
+    clearAgentDiscoveryCache();
+    const agents = await discoverLocalAgents({ refresh: true });
+    assert.deepEqual(agents.filter(a => a.id === 'dsh' || a.id === 'deepseek-harness').map(a => a.id), ['dsh']);
+    const config = path.join(dir, 'settings.json');
+    await writeFile(config, JSON.stringify({ settings: { defaultAgent: { agentId: 'deepseek-harness' } } }));
+    const providers = new ProviderService(config);
+    assert.equal((await providers.getUserSettings()).defaultAgent?.agentId, 'dsh');
+    const projectStore = new ProjectStore(dir);
+    const { project } = await projectStore.createProject({ name: 'Private Project' });
+    const runtime = new AgentRuntime({ projectStore, providers });
+    for (const agentId of ['hermes', 'dsh']) {
+      const modelId = agentId === 'hermes' ? 'default' : 'deepseek-flash';
+      const session = await runtime.createSession(project.id, { agentId, modelId });
+      if (agentId === 'dsh') {
+        await writeFile(path.join(project.rootDir, 'sessions', session.id + '.json'),
+          JSON.stringify({ ...session, agentId: 'deepseek-harness' }));
+        assert.equal((await runtime.listSessions(project.id)).find(s => s.id === session.id)?.agentId, 'dsh');
+      }
+      const result = await runtime.sendMessage(project.id, session.id, { content });
+      assert.equal(result.agentId, agentId);
+      const args = JSON.parse(result.messages.at(-1)!.content) as string[];
+      assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      if (agentId === 'hermes') {
+        assert.deepEqual(args.slice(0, -1), ['-z']);
+        const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
+        await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
+        const model = 'provider/switched';
+        const file = path.join(dir, 'model.json');
+        const plan = async () => [{ file, format: 'json' as const, edits: [{ path: ['model'], value: model }] }];
+        const { signature } = await preview(dir, agentId, plan, 'fixture');
+        await enable(dir, agentId, model, plan, 'fixture', signature, async () => true);
+        const resumed = await runtime.sendMessage(project.id, old.id, { content });
+        assert.equal(resumed.modelId, model);
+        assert.equal(resumed.messages.at(-1)?.modelId, model);
+      } else {
+        assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
+        assert.equal(args.length, 5);
+        assert.equal(existsSync(args[3]), false);
+      }
+      await assert.rejects(runtime.sendMessage(project.id, session.id, { content: 'FAIL ' + content }),
+        agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
+      const saved = await runtime.getSession(project.id, session.id);
+      assert.doesNotMatch(saved!.messages.at(-1)!.content, /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
+    }
+  });
+
+  it('rechecks pending login on focus or visibility and removes listeners after success', async () => {
+    const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+    let calls = 0;
+    const stop = pollBrowserLogin(async () => ++calls === 3, win as unknown as Window & typeof globalThis, doc as unknown as Document);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls, 0);
+    win.dispatchEvent(new Event('focus'));
+    win.dispatchEvent(new Event('focus'));
+    doc.visibilityState = 'visible';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls, 1);
+    await Promise.resolve();
+    assert.equal(calls, 2);
+    await Promise.resolve();
+    assert.equal(calls, 2);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    win.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    win.dispatchEvent(new Event('focus'));
+    assert.equal(calls, 3);
+    stop();
   });
 });

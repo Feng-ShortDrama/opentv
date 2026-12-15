@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenTV"></p>
 
-<p align="center"><strong>Open-Source Alternative to Higgsfield &amp; LibTV — Cut AI Video Cost 10×, Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
+<p align="center"><strong>Open-Source LibTV &amp; Higgsfield Alternative — Direct AI Films at 1/10 Cost</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenTV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">
@@ -104,44 +104,111 @@ node --experimental-strip-types integrations/dsh/start.ts
 
 <a id="showcase"></a>
 
-## 🎬 Drama Templates, Real Productions & Studio Showcase
+## 🎬 Real Productions, 8 Built-In Templates & Studio Resources
 
-OpenTV ships with **complete end-to-end sample productions** (`examples/`) and **one-click remix workflow templates** (`server/projects/templates.ts`) — including editable canvas DAGs, locked character sheets, itemized cost ledgers, and playable FFmpeg `final.mp4` masters.
+OpenTV ships out of the box with **2 complete end-to-end sample productions** (`examples/`), **8 one-click remix workflow templates** (`web/src/data/featuredCases.ts` + `templates/workflows/`), **Pure-Rust Sculta 3D white-box blocking**, and **4 built-in director skills** — all local, editable, and ready to run.
 
-### Real End-to-End Productions & Built-In Remix Templates
+### 1. Real End-to-End Productions (Animated Previews, Playable MP4s & Verified Ledgers)
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — Real 9:16 Short Drama animated preview produced for $0.3383"></picture><br>
-<strong>《霓虹雨夜 · Neon Rain》</strong> · <code>9:16 Short Drama · $0.338 Total · -76% Cost</code><br>
+<strong>《霓虹雨夜 · Neon Rain》</strong> · <code>9:16 Short Drama · $0.338 Total · −76% Cost</code><br>
 Real dual-shot animated master: <code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg SRT.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">Watch final.mp4</a> · <a href="docs/assets/readme/showcase/neon-rain-cover.png">Cost Card</a> · <a href="examples/short-drama-neon-rain/cost-report.json">Ledger →</a>
+<a href="examples/short-drama-neon-rain/final.mp4">Watch final.mp4</a> · <a href="examples/short-drama-neon-rain/canvases/canvas-1.canvas.json">Canvas DAG</a> · <a href="examples/short-drama-neon-rain/cost-report.json">Ledger →</a>
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — Real 16:9 Guofeng Cyber Motion Comic animated preview authored by Codex CLI"></picture><br>
 <strong>《赛博长安 · Cyber Chang’an》</strong> · <code>16:9 Motion Comic · $0.614 Total · Codex CLI</code><br>
 Authored end-to-end by <strong>Codex CLI</strong>: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="docs/assets/readme/showcase/cyber-changan-cover.png">Cover</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Ledger →</a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/lipsync-ad-cover.png" width="100%" alt="AI Presenter & UGC Lip-Sync Ad Template"><br>
-<strong>AI Presenter &amp; UGC Lip-Sync Ad</strong> · <code>9:16 · VEED Lip-Sync ($0.013) · 1-Click Remix</code><br>
-Turn a single character portrait and hook script into talking-head UGC ads, product demos, or localized dubs with synchronized lips and subtitles.<br>
-<a href="server/projects/templates.ts">Inspect template graph →</a>
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/video-arena-cover.png" width="100%" alt="1/10-Cost Video Arena A/B Shootout Template"><br>
-<strong>1/10-Cost Video Arena A/B Shootout</strong> · <code>MiniMax H3 vs. HappyWan · Live Spend</code><br>
-Branch any keyframe across competing video models side by side, inspect motion quality per dollar, and track exact savings against flagship pricing.<br>
-<a href="server/projects/templates.ts">Inspect template graph →</a>
+<a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="examples/comic-drama-cyber-changan/canvases/canvas-1.canvas.json">Canvas DAG</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Ledger →</a>
 </td>
 </tr>
 </table>
 
-### Studio Workspace & Production Views
+### 2. Pure-Rust Sculta 3D Blocking → Cinema Shot & Template Gallery
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<img src="docs/assets/readme/showcase/sculta-3d-to-cinema.webp" width="100%" alt="Pure-Rust Sculta 3D white-box blocking transformed into a 1:1 camera-matched rainy neon cinema frame"><br>
+<strong>Pure-Rust Sculta 3D → Camera-Matched Shot</strong> · <code>38ms Zero-GPU · stage3d</code><br>
+Block exact camera lenses, elevated monorails, and character staging in pure-Rust <code>.glb</code> white-box views, then stylize 1:1 into <code>Nano Banana 3</code> → <code>HappyWan</code> / <code>MiniMax H3</code>.<br>
+<a href="skills/opentv-3d-sculta/SKILL.md">Read Sculta 3D Skill →</a>
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/home-flow-featured.png" width="100%" alt="OpenTV Home Featured Template Wall showing 8 built-in short drama, motion comic, lip-sync, and A/B benchmark workflows"><br>
+<strong>8-Template Built-In Home Wall</strong> · <code>1-Click Local Remix · Prism CMS + R2</code><br>
+Filter across Vertical Short Dramas, Guofeng Motion Comics, Lip-Sync Ads, and A/B Model Shootouts — preview or clone any full multi-node graph locally in one click.<br>
+<a href="templates/README.md">Explore template pipeline →</a>
+</td>
+</tr>
+</table>
+
+### 3. Built-In One-Click Remix Workflows (6 More Genres Ready to Run)
+
+<table width="100%">
+<tr>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker — 9:16 Xianxia Motion Comic Template"><br>
+<strong>Cloudbreaker · 《青锋破云》</strong><br>
+<code>9:16 Xianxia Comic · 7 Nodes · ~$0.26</code><br>
+Cliff swordsman + spirit blade array (<code>NB3</code> + <code>GPT Image 2.5</code> → <code>H3</code> + <code>MAGI-2</code> + TTS).<br>
+<a href="web/src/data/featuredCases.ts">Inspect DAG →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal — 9:16 Urban Twist Short Drama Template"><br>
+<strong>Black Card Reveal · 《黑卡归来》</strong><br>
+<code>9:16 Twist Drama · 7 Nodes · ~$0.24</code><br>
+3-second viral ballroom hook + identity reveal close-up (<code>NB3</code> → <code>H3</code> + <code>HappyWan</code> + TTS).<br>
+<a href="web/src/data/featuredCases.ts">Inspect DAG →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome — 16:9 Mecha Wasteland Motion Comic Template"><br>
+<strong>Iron Dome · 《铁穹纪元》</strong><br>
+<code>16:9 Mecha Sci-Fi · 5 Nodes · ~$0.20</code><br>
+Widescreen sandstorm mecha keyframe + tracking motion + <code>ElevenLabs SFX</code> mix.<br>
+<a href="web/src/data/featuredCases.ts">Inspect DAG →</a>
+</td>
+</tr>
+<tr>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call — 9:16 Psychological Thriller Short Drama Template"><br>
+<strong>Midnight Call · 《午夜来电》</strong><br>
+<code>9:16 Thriller · 5 Nodes · ~$0.14</code><br>
+Flickering late-night subway suspense push-in + eerie whisper voiceover + 1080p cut.<br>
+<a href="web/src/data/featuredCases.ts">Inspect DAG →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Human Lip-Sync Presenter & UGC Ad Template"><br>
+<strong>Digital Human Lip-Sync</strong><br>
+<code>9:16 UGC &amp; Presenter · 5 Nodes · ~$0.18</code><br>
+Single portrait + hook script → base motion + <code>Gemini TTS</code> + <code>VEED Lip-Sync</code>.<br>
+<a href="templates/workflows/tpl-digital-human-lipsync/template.json">Template JSON →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/ab-compare.jpg" width="100%" alt="MiniMax H3 vs HappyWan Side-by-Side A/B Model Shootout Template"><br>
+<strong>H3 vs. HappyWan A/B Arena</strong><br>
+<code>1/10-Cost Shootout · 4 Nodes · ~$0.31</code><br>
+Branch one keyframe across <code>MiniMax H3</code> &amp; <code>HappyWan</code> to compare motion per dollar live.<br>
+<a href="templates/workflows/tpl-ab-compare-h3-happywan/template.json">Template JSON →</a>
+</td>
+</tr>
+</table>
+
+### 4. Built-In Resource Inventory (What Ships in This Repo)
+
+| Resource Pack | Count | Location | What You Get Out of the Box |
+| --- | --- | --- | --- |
+| **End-to-End Sample Productions** | **2 full projects** | [`examples/`](examples/) | Complete `canvas-1.canvas.json`, keyframes, clips, TTS audio, `final.mp4`, `final.srt` & itemized `cost-report.json` |
+| **One-Click Remix Templates** | **8 workflows** | [`featuredCases.ts`](web/src/data/featuredCases.ts) · [`templates/`](templates/) | 4 server/R2 workflow templates + 4 extra genre templates (Short Drama, Xianxia, Mecha, Thriller, Lip-Sync, A/B Arena) |
+| **Director & 3D Skills** | **4 `SKILL.md` playbooks** | [`skills/`](skills/) | `opentv-director`, `opentv-short-drama`, `opentv-comic-drama`, `opentv-3d-sculta` (auto-exposed as MCP resources) |
+| **Headless MCP Surface** | **32 tools + 5 resources** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | Full project, entity, Sculta 3D, canvas DAG, async generation, FFmpeg export & local H3 status control |
+| **Agent & IDE Integrations** | **22 agents + DSH plugin** | [`scripts/setup-mcp.ts`](scripts/setup-mcp.ts) · [`integrations/dsh/`](integrations/dsh/) | 1-command MCP setup for 22 CLI agents, experimental `cc-switch` model sync, and native DeepSeek Harness split-pane |
+| **Video & Multimodal Models** | **Local H3 (`$0/s`) + 631+ cloud** | [`scripts/local-h3/`](scripts/local-h3/README.md) · [`server/providers/`](server/providers/) | 1-click local MiniMax H3 (`FreeVideo`/`h3.c`/`ComfyUI`) + login-free BYOK (`AtlasCloud`, `Fal`, `WaveSpeed`) or OpenDesign Go |
+
+### 5. Studio Workspace & Production Views
 
 <table width="100%">
 <tr>
@@ -158,26 +225,26 @@ Lock character and visual identity across every shot, edit dialogue and voices i
 </tr>
 <tr>
 <td width="50%" valign="top">
+<img src="docs/assets/export-video.png" width="100%" alt="OpenTV Local FFmpeg Video Export Dialog"><br>
+<strong>One-Click Local FFmpeg Export</strong> · <code>1080p H.264 + AAC · Audio Mix · .opentv.zip</code><br>
+Preview assembled shots inline and export broadcast-ready MP4s locally or back into an editor node at <code>$0</code> compute cost.
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/changan-quick-edit.png" width="100%" alt="OpenTV Quick Story, Visual & Camera Edit Bar"><br>
+<strong>Quick Story, Cast &amp; Camera Remix</strong> · <code>1-Click Post-Remix Controls</code><br>
+After remixing any template, swap plot beats, lock new characters, or adjust camera motion directly from the floating quick-edit bar.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <img src="docs/assets/agent-mentions.png" width="100%" alt="OpenTV BYOA Agent Sidebar with @ Mentions"><br>
 <strong>BYOA Agent Sidebar</strong> · <code>@model · @node · @asset Mentions</code><br>
 Direct your canvas in natural language with live tool streaming, or detach the agent into a draggable floating window.
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenTV Floating Node Parameter Dock"><br>
-<strong>Floating Node Parameter Dock</strong> · <code>Lip-Sync · Ref2V · First/Last Frame · 1/10 Price</code><br>
-Fine-tune any individual shot with direct model switching, aspect ratio, duration, camera controls, and live price estimates.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
 <img src="docs/assets/usage-analytics.png" width="100%" alt="OpenTV Usage and 10x Cost Savings Analytics"><br>
 <strong>10× Cost &amp; Usage Analytics</strong> · <code>Real Spend vs. Flagship Benchmark</code><br>
 Audit exact per-project and per-model spend across image, video, audio, and LLM calls with real-time savings percentages.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/home-dashboard.png" width="100%" alt="OpenTV Home Dashboard and Local Library"><br>
-<strong>Home Studio &amp; Local Library</strong> · <code>Local Folders · .opentv.zip · Templates</code><br>
-Launch from a single prompt, open any local project folder, or remix featured short-drama and motion-comic templates in one click.
 </td>
 </tr>
 </table>

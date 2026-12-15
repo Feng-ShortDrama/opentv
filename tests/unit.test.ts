@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -381,5 +381,25 @@ describe('OpenTV Stage B Unit Tests', () => {
     assert.equal(probed.width, 720);
     assert.equal(probed.height, 1280);
     assert.ok(probed.durationSec >= 1.8);
+
+    // Video-only project automatically extracts a first-frame JPEG cover under assets/thumbnails/
+    // without polluting the project's asset library listing.
+    const coverStore = new ProjectStore(await makeTempDir('opentv-video-cover-'));
+    const { project: videoProj } = await coverStore.createProject({ name: 'Video Only Cover Test' });
+    assert.equal(videoProj.coverAssetPath, undefined);
+    await coverStore.importAssetFile(videoProj.id, clip1, {
+      filename: 'shot-01.mp4',
+      kind: 'video',
+      source: 'generated',
+    });
+    const updatedProj = await coverStore.getProject(videoProj.id);
+    assert.ok(updatedProj.coverAssetPath?.startsWith('assets/thumbnails/cover-'));
+    assert.ok(updatedProj.coverAssetPath?.endsWith('.jpg'));
+    const coverAbs = await coverStore.resolveAssetAbsolutePath(videoProj.id, updatedProj.coverAssetPath!);
+    const coverStat = await stat(coverAbs);
+    assert.ok(coverStat.size > 500, 'extracted JPEG cover should be a valid non-empty image');
+    const listedAssets = await coverStore.listProjectAssets(videoProj.id);
+    assert.equal(listedAssets.length, 1, 'thumbnail cover should not pollute listProjectAssets');
+    assert.equal(listedAssets[0]?.kind, 'video');
   });
 });

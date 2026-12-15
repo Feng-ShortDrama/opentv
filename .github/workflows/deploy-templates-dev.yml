@@ -1,4 +1,4 @@
-name: Deploy Templates to Prism Dev
+name: Deploy Template Preview
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Plan diff only or publish to Prism dev/default'
+        description: 'Plan diff only or publish to the preview catalog'
         type: choice
         options:
           - plan
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           lfs: false
 
@@ -39,7 +39,7 @@ jobs:
         run: git -c lfs.fetchexclude="" lfs pull --include "templates/**"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -51,7 +51,7 @@ jobs:
         run: node --experimental-strip-types scripts/template-publication.ts --stage-prism "${{ runner.temp }}/prism-stage"
 
       - name: Upload staged Prism artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: opentv-prism-templates-stage
           path: ${{ runner.temp }}/prism-stage
@@ -59,28 +59,28 @@ jobs:
 
   deploy:
     needs: stage
-    if: github.repository == 'nexu-io/opentv' && github.ref == 'refs/heads/main'
+    if: github.repository == 'nexu-io/opentv' && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
-    environment: prism-dev
+    environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
     steps:
       - name: Checkout deploy scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           lfs: false
 
       - name: Download staged Prism artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: opentv-prism-templates-stage
           path: ${{ runner.temp }}/prism-stage
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
-      - name: Check Warp secrets configured
-        id: check-warp
+      - name: Check preview credentials
+        id: check-preview
         env:
           MACHINE_TOKEN: ${{ secrets.OPENTV_PRISM_MACHINE_WARP_TOKEN }}
           CHANNELS_TOKEN: ${{ secrets.OPENTV_PRISM_CHANNELS_WARP_TOKEN }}
@@ -88,26 +88,23 @@ jobs:
         run: |
           if [ -z "$MACHINE_TOKEN" ] || [ -z "$CHANNELS_TOKEN" ] || [ -z "$PRISM_TOKEN" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Warp or Prism dev tokens are not fully provisioned yet; skipping Prism dev sync."
+            echo "::notice::Preview credentials are missing. Skipping catalog sync."
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Sync OpenTV templates to Prism dev/default via Warp
-        if: steps.check-warp.outputs.configured == 'true'
+      - name: Sync OpenTV templates to the preview catalog
+        if: steps.check-preview.outputs.configured == 'true'
         env:
           PRISM_TOKEN: ${{ secrets.PRISM_TOKEN }}
           OPENTV_PRISM_WORKSPACE: ${{ secrets.OPENTV_PRISM_WORKSPACE }}
           OPENTV_PRISM_RESOURCE_ID: ${{ vars.OPENTV_PRISM_RESOURCE_ID }}
           OPENTV_PRISM_FOLDER: ${{ secrets.OPENTV_PRISM_FOLDER }}
           OPENTV_PRISM_DEV_CHANNEL_URL: ${{ secrets.OPENTV_PRISM_DEV_CHANNEL_URL }}
-          OPENTV_PRISM_INTERNAL_ORIGIN: ${{ secrets.OPENTV_PRISM_INTERNAL_ORIGIN }}
           OPENTV_PRISM_MACHINE_WARP_URL: ${{ secrets.OPENTV_PRISM_MACHINE_WARP_URL }}
           OPENTV_PRISM_MACHINE_WARP_TOKEN: ${{ secrets.OPENTV_PRISM_MACHINE_WARP_TOKEN }}
           OPENTV_PRISM_CHANNELS_WARP_URL: ${{ secrets.OPENTV_PRISM_CHANNELS_WARP_URL }}
           OPENTV_PRISM_CHANNELS_WARP_TOKEN: ${{ secrets.OPENTV_PRISM_CHANNELS_WARP_TOKEN }}
-          OPENTV_PRISM_FILES_WARP_URL: ${{ secrets.OPENTV_PRISM_FILES_WARP_URL }}
-          OPENTV_PRISM_FILES_WARP_TOKEN: ${{ secrets.OPENTV_PRISM_FILES_WARP_TOKEN }}
         run: |
           MODE="${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'publish' }}"
           python3 scripts/deploy-templates-dev.py \

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Plan or publish staged OpenTV templates into Prism CMS dev/default via Warp.
+"""Plan or publish staged OpenTV templates into the preview catalog.
 
 Design goals:
 - Idempotent & editorial-safe: preserves manual Prism card order, `isVisible`,
   CMS-only cards, custom cover/preview media URLs, and SEO copy.
 - Safe by default: newly synced Git templates default to `isVisible: false`
-  so editors review & toggle visibility in Prism Admin before promoting to prod.
-- Never touches Prism production; prod release remains a manual Prism Admin step.
+  so editors can review new templates before promotion.
+- Production releases require a separate manual step.
 """
 
 from __future__ import annotations
@@ -202,18 +202,18 @@ def verify_dev_channel_readback(
 ) -> str:
     pub_id = channel_doc.get("publicationId")
     if not isinstance(pub_id, str) or not pub_id.strip():
-        raise PrismWarpError("Prism dev/default readback is missing a non-empty publicationId")
+        raise PrismWarpError("preview catalog readback is missing a non-empty publicationId")
     if expected_publication_id and pub_id != expected_publication_id:
         raise PrismWarpError(
-            f"Prism dev/default readback publicationId mismatch: got {pub_id}, expected {expected_publication_id}"
+            f"preview catalog readback publicationId mismatch: got {pub_id}, expected {expected_publication_id}"
         )
     if channel_doc.get("resourceId") and channel_doc.get("resourceId") != resource_id:
         raise PrismWarpError(
-            f"Prism dev/default readback resourceId mismatch: got {channel_doc.get('resourceId')}, expected {resource_id}"
+            f"preview catalog readback resourceId mismatch: got {channel_doc.get('resourceId')}, expected {resource_id}"
         )
     content = channel_doc.get("content")
     if not isinstance(content, dict) or not content:
-        raise PrismWarpError("Prism dev/default readback is missing content map")
+        raise PrismWarpError("preview catalog readback is missing content map")
 
     expected_ids = {
         str(entry["id"])
@@ -223,21 +223,21 @@ def verify_dev_channel_readback(
     for locale in SUPPORTED_LOCALES:
         page = content.get(locale)
         if not isinstance(page, dict) or page.get("pageId") != PAGE_ID:
-            raise PrismWarpError(f"Prism dev/default readback missing page {PAGE_ID} for locale {locale}")
+            raise PrismWarpError(f"preview catalog readback missing page {PAGE_ID} for locale {locale}")
         cards = page.get("templates")
         if not isinstance(cards, list):
-            raise PrismWarpError(f"Prism dev/default readback templates for locale {locale} is not a list")
+            raise PrismWarpError(f"preview catalog readback templates for locale {locale} is not a list")
         present_ids = {str(c.get("id")) for c in cards if isinstance(c, dict) and c.get("id")}
         missing_ids = sorted(expected_ids - present_ids)
         if missing_ids:
             raise PrismWarpError(
-                f"Prism dev/default readback for locale {locale} is missing synced templates: {missing_ids}"
+                f"preview catalog readback for locale {locale} is missing synced templates: {missing_ids}"
             )
     return pub_id
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Plan or publish staged OpenTV templates to Prism dev/default")
+    parser = argparse.ArgumentParser(description="Plan or publish staged OpenTV templates to preview catalog")
     parser.add_argument("--staged-dir", required=True, help="Directory produced by template-publication.ts --stage-prism")
     parser.add_argument("--mode", choices=("plan", "publish"), default="plan")
     parser.add_argument("--commit-message", default="", help="Optional Prism editorial commit message")
@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         base_version_id=base_version_id,
         commit_message=commit_msg,
     )
-    print(f"Published OpenTV templates to Prism dev/default: {json.dumps(result, ensure_ascii=False)[:400]}")
+    print(f"Published OpenTV templates to preview catalog: {json.dumps(result, ensure_ascii=False)[:400]}")
 
     expected_pub_id = result.get("publicationId") or (
         result.get("publication", {}).get("id") if isinstance(result.get("publication"), dict) else None
@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         resource_id=config.resource_id,
         expected_publication_id=str(expected_pub_id) if expected_pub_id else None,
     )
-    print(f"Verified Prism dev/default readback (publicationId={pub_id})")
+    print(f"Verified preview catalog readback (publicationId={pub_id})")
     return 0
 
 
