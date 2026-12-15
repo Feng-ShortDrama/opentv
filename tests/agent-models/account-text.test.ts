@@ -288,7 +288,11 @@ test('a final stream error interrupts the native turn without exposing diagnosti
   await signIn();
   state.streamError = true;
   const events: string[] = [];
-  t.after(eventBus.subscribe(event => events.push(event.type)));
+  const failures: unknown[] = [];
+  t.after(eventBus.subscribe(event => {
+    events.push(event.type);
+    if (event.type === 'agent:error') failures.push(event.payload);
+  }));
   const session = await runtime.createSession(project.id, { agentId: 'builtin' });
   assert.equal(session.agentId, 'opentv-native');
   await assert.rejects(runtime.sendMessage(project.id, session.id, { agentId: 'builtin', content: 'Hello' }),
@@ -300,6 +304,11 @@ test('a final stream error interrupts the native turn without exposing diagnosti
     });
   assert.ok(events.includes('agent:delta'));
   assert.ok(events.includes('agent:error'));
+  assert.equal(failures.length, 1);
+  assert.partialDeepStrictEqual(failures[0], {
+    billing: { code: 'tier_limit_exceeded', rechargeUrl: 'https://go.open-design.ai/' },
+  });
+  assert.doesNotMatch(JSON.stringify(failures), /private upstream|hidden reasoning/);
   assert.ok(!events.includes('agent:done'));
   const saved = await runtime.getSession(project.id, session.id);
   assert.doesNotMatch(JSON.stringify(saved), /private upstream|hidden reasoning/);

@@ -164,8 +164,11 @@ export interface ToastItem {
 }
 
 function linkBilling(error: unknown): LinkBilling | undefined {
-  if (!(error instanceof ApiError)) return;
-  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
+  return error instanceof ApiError ? billingFromPayload(error.body) : undefined;
+}
+
+function billingFromPayload(payload: unknown): LinkBilling | undefined {
+  const billing = (payload as { billing?: LinkBilling } | undefined)?.billing;
   if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
   return billing;
 }
@@ -3081,7 +3084,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -3486,6 +3489,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
+
+      if (event.type === 'agent:error' && event.projectId === state.activeProjectId &&
+          event.sessionId === state.activeSessionId[event.projectId]) {
+        const billing = billingFromPayload(event.payload);
+        if (billing) state.pushToast(errMsg ?? '', 'error', billing);
+      }
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
