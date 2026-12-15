@@ -20,7 +20,7 @@ export interface FeaturedCanvasCase {
   posterAccent: string;
   posterTagZh: string;
   posterTagEn: string;
-  coverImage: string;
+  coverImage?: string;
   coverPosition?: string;
   buildGraph?: () => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }

@@ -1351,7 +1351,11 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
             const deltaKb = kb - lastDiskProgressSample.kb;
             const deltaSec = (now - lastDiskProgressSample.at) / 1000;
             if (deltaKb > 0 && deltaSec > 0) {
-              speedMbPerSec = deltaKb / 1024 / deltaSec;
+              const instantMbPerSec = deltaKb / 1024 / deltaSec;
+              speedMbPerSec =
+                speedMbPerSec !== undefined
+                  ? speedMbPerSec * 0.65 + instantMbPerSec * 0.35
+                  : instantMbPerSec;
             }
             lastDiskProgressSample = { kb, at: now, speedMbPerSec };
           } else if (!lastDiskProgressSample) {
@@ -1367,7 +1371,18 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
             speedMbPerSec !== undefined && speedMbPerSec >= 0.05
               ? ` · ${speedMbPerSec.toFixed(1)} MB/s`
               : '';
-          progressDetail = `${sizeLabel} / ${totalGb} GB${speedSuffix}`;
+          let etaSuffix = '';
+          const remainingMb = Math.max(0, totalGb * 1024 - downloadedMb);
+          if (speedMbPerSec !== undefined && speedMbPerSec >= 0.05 && remainingMb > 0) {
+            const etaSec = Math.round(remainingMb / speedMbPerSec);
+            const hours = Math.floor(etaSec / 3600);
+            const mins = Math.floor((etaSec % 3600) / 60);
+            const secs = etaSec % 60;
+            const etaText =
+              hours > 0 ? `${hours}h ${mins}m` : mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+            etaSuffix = ` · ETA ~${etaText}`;
+          }
+          progressDetail = `${sizeLabel} / ${totalGb} GB${speedSuffix}${etaSuffix}`;
         }
       } catch {
         // Ignore transient du failure

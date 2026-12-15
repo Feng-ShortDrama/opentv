@@ -252,8 +252,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     label: labels[nodeType],
     nodeType,
     status: 'idle',
-    aspectRatio,
-    resolution: '720p',
+    ...(nodeType === 'audio' ? {} : { aspectRatio, resolution: '720p' }),
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
@@ -416,7 +415,7 @@ export interface AppState {
   connectNodes: (source: string, target: string, sourceHandle?: string | null, targetHandle?: string | null) => void;
   selectNode: (nodeId: string | null) => void;
   setSelectedNodeIds: (ids: string[]) => void;
-  saveActiveCanvas: () => Promise<void>;
+  saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
   pushHistorySnapshot: () => void;
   undo: () => void;
@@ -727,7 +726,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.listJobs().then((jobs) => {
           set({ jobs });
         }).catch(() => undefined),
-        api.listTemplates().then((templates) => {
+        api.listTemplates({ locale: get().locale }).then((templates) => {
           set({ templates });
         }).catch(() => undefined),
       ]);
@@ -1519,15 +1518,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  saveActiveCanvas: async () => {
+  saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
     if (!targetProjectId || !targetCanvasId) return;
     if (saveCanvasTimer !== null) {
       window.clearTimeout(saveCanvasTimer);
+      saveCanvasTimer = null;
     }
     set({ syncState: 'syncing' });
-    saveCanvasTimer = window.setTimeout(async () => {
-      saveCanvasTimer = null;
+    const persistNow = async () => {
       const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
       if (!doc) return;
       try {
@@ -1536,13 +1535,66 @@ export const useAppStore = create<AppState>((set, get) => ({
       } catch {
         set({ syncState: 'error' });
       }
+    };
+    if (immediate) {
+      await persistNow();
+      return;
+    }
+    saveCanvasTimer = window.setTimeout(() => {
+      saveCanvasTimer = null;
+      void persistNow();
     }, 250);
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId) return;
-    await get().saveActiveCanvas();
+    const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
+    const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
+
+    // Block empty text nodes before saving/creating any job
+    if (targetNode?.type === 'text') {
+      const promptText = String(
+        (overrides?.prompt as string | undefined) ?? targetNode.data.prompt ?? '',
+      ).trim();
+      const presets = targetNode.data.presets;
+      const hasPreset = Boolean(
+        presets &&
+          (presets.styleId ||
+            presets.paletteId ||
+            presets.compositionId ||
+            presets.rhythmId ||
+            presets.cameraId ||
+            (presets.characterIds && presets.characterIds.length > 0)),
+      );
+      const upstreamIds = new Set(
+        (currentCanvas?.edges ?? [])
+          .filter((e) => e.target === nodeId)
+          .map((e) => e.source),
+      );
+      const hasUpstreamContent = (currentCanvas?.nodes ?? []).some((n) => {
+        if (!upstreamIds.has(n.id)) return false;
+        if (n.type === 'text' || n.type === 'script' || n.type === 'director') {
+          return Boolean(
+            (n.data.outputText || n.data.prompt || '').trim() ||
+              (n.data.scriptShots && n.data.scriptShots.length > 0),
+          );
+        }
+        return false;
+      });
+      if (!promptText && !hasPreset && !hasUpstreamContent) {
+        get().pushToast(
+          locale === 'zh-CN'
+            ? '请先填写文本内容、选择预设或连接有内容的上游节点'
+            : 'Enter text, choose a preset, or connect an upstream node with content first',
+          'warning',
+        );
+        return;
+      }
+    }
+
+    // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
+    await get().saveActiveCanvas(true);
     get().updateNode(nodeId, { status: 'running', errorMessage: undefined }, false);
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
@@ -1571,6 +1623,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   runWorkflow: async (nodeIds) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    await get().saveActiveCanvas(true);
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
@@ -1719,7 +1772,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshTemplates: async () => {
     try {
-      const templates = await api.listTemplates();
+      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
       set({ templates });
     } catch {
       // ignore if backend initializing
