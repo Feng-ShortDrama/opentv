@@ -953,6 +953,26 @@ export const MODEL_ALIASES: Record<string, string> = (() => {
   return map;
 })();
 
+// Approximate pricing reference mapping for OpenDesign AMR / Link model IDs.
+// Used strictly by findCuratedModel() for cost estimation fallback, never by resolveModelAlias(),
+// so bare upstream model IDs (e.g. seedream-5.5, happywan-lite) are never rewritten for routing.
+const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
+  'doubao-seedance-2-5-260628': 'bytedance/seedance-2.5/image-to-video',
+  'doubao-seedance-2-5-flash-261115': 'bytedance/seedance-2.5-flash/image-to-video',
+  'kling-4.5-preview': 'kwaivgi/kling-v3.0-pro/image-to-video',
+  'happywan-lite': 'alibaba/happywan/image-to-video',
+  'nano-banana-3-lite': 'google/nano-banana-3/text-to-image',
+  'nano-banana-2-lite': 'google/nano-banana-2/text-to-image',
+  'seedream-5.0-flash': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'seedream-5.0-pro': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'seedream-5.5': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'gpt-image-2': 'openai/gpt-image-2.6-flare/text-to-image',
+  'elevenlabs-v3': 'elevenlabs/v4-turbo/text-to-speech',
+  'elevenlabs-music-v2': 'elevenlabs/music-v2.5/text-to-music',
+  'elevenlabs-sound-v3': 'elevenlabs/sfx-v3/text-to-sound-effects',
+  'byteplus-tts-2': 'alibaba/qwen-audio-3.1-tts-flash/text-to-speech',
+};
+
 export function resolveModelAlias(idOrAlias: string): string {
   const trimmed = idOrAlias.trim();
   if (!trimmed) return trimmed;
@@ -962,25 +982,89 @@ export function resolveModelAlias(idOrAlias: string): string {
 }
 
 export function findCuratedModel(idOrAlias: string): ModelDescriptor | undefined {
-  const resolved = resolveModelAlias(idOrAlias);
-  return CURATED_MODELS.find((m) => m.id === resolved);
+  const trimmed = idOrAlias.trim();
+  const bare = trimmed.startsWith('opendesign:') ? trimmed.slice('opendesign:'.length).trim() : trimmed;
+  const resolved = resolveModelAlias(bare);
+  const direct = CURATED_MODELS.find((m) => m.id === resolved);
+  if (direct) return direct;
+  const costMapped = OPENDESIGN_COST_MODEL_MAP[bare.toLowerCase()];
+  return costMapped ? CURATED_MODELS.find((m) => m.id === costMapped) : undefined;
+}
+
+function positiveFinite(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 export function computeEstimatedCostUsd(
   modelId: string,
-  opts: { durationSec?: number; count?: number } = {},
+  opts: { durationSec?: number; count?: number; charCount?: number; totalTokens?: number } = {},
 ): number {
   const model = findCuratedModel(modelId);
-  if (!model || model.priceUsd === undefined) return 0;
-  const count = opts.count ?? 1;
+  if (!model || typeof model.priceUsd !== 'number' || !Number.isFinite(model.priceUsd) || model.priceUsd <= 0) {
+    return 0;
+  }
+  const count = Math.max(1, positiveFinite(opts.count, 1));
   if (model.priceUnit === 'second') {
-    return Number((model.priceUsd * (opts.durationSec ?? 5) * count).toFixed(4));
+    return Number((model.priceUsd * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
   }
   if (model.priceUnit === '1m-tokens') {
-    // Approximate 2k tokens per director/chat turn
-    return Number(((model.priceUsd / 1000) * 2 * count).toFixed(5));
+    const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
+    return Number(((model.priceUsd / 1_000_000) * tokens * count).toFixed(5));
+  }
+  if (model.priceUnit === '1k-chars') {
+    const chars = Math.max(100, positiveFinite(opts.charCount, 200));
+    return Number(((model.priceUsd / 1000) * chars * count).toFixed(5));
   }
   return Number((model.priceUsd * count).toFixed(4));
+}
+
+export function estimateModelGenerationCostUsd(
+  model: Pick<ModelDescriptor, 'id' | 'modality' | 'providerKind' | 'priceUsd' | 'priceUnit'>,
+  opts: {
+    actualCostUsd?: number;
+    durationSec?: number;
+    count?: number;
+    charCount?: number;
+    totalTokens?: number;
+  } = {},
+): number {
+  if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd > 0) {
+    return Number(opts.actualCostUsd.toFixed(5));
+  }
+  const count = Math.max(1, positiveFinite(opts.count, 1));
+  if (typeof model.priceUsd === 'number' && Number.isFinite(model.priceUsd) && model.priceUsd > 0) {
+    if (model.priceUnit === 'second') {
+      return Number((model.priceUsd * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
+    }
+    if (model.priceUnit === '1m-tokens') {
+      const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
+      return Number(((model.priceUsd / 1_000_000) * tokens * count).toFixed(5));
+    }
+    if (model.priceUnit === '1k-chars') {
+      const chars = Math.max(100, positiveFinite(opts.charCount, 200));
+      return Number(((model.priceUsd / 1000) * chars * count).toFixed(5));
+    }
+    return Number((model.priceUsd * count).toFixed(4));
+  }
+
+  const fromCurated = computeEstimatedCostUsd(model.id, opts);
+  if (fromCurated > 0) return fromCurated;
+
+  if (model.providerKind === 'opendesign-account') {
+    switch (model.modality) {
+      case 'video':
+        return Number((0.045 * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
+      case 'image':
+        return Number((0.02 * count).toFixed(4));
+      case 'audio':
+        return Number((0.01 * count).toFixed(4));
+      case 'text': {
+        const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
+        return Number(((0.5 / 1_000_000) * tokens * count).toFixed(5));
+      }
+    }
+  }
+  return 0;
 }
 
 export const FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC = 0.125; // Seedance 2.5 baseline

@@ -976,6 +976,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               signedIn: account.signedIn,
               mode: account.mode,
               plan: account.plan ?? null,
+              workspaceId: account.workspaceId ?? null,
+              workspaceName: account.workspaceName ?? null,
+              workspaceType: account.workspaceType ?? null,
+              balanceUsd: account.billing?.balanceUsd ?? null,
               connectorInstalled: account.connectorInstalled,
             }
           : null,
