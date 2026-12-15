@@ -750,13 +750,12 @@ export interface AppState {
   handleAppEvent: (event: AppEvent) => void;
 }
 
-const preferences = getHost().preferences;
-const initialTheme = preferences?.theme ?? readStoredTheme();
-if (!preferences) applyThemeToDom(initialTheme);
+const initialTheme = readStoredTheme();
+applyThemeToDom(initialTheme);
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
-  locale: preferences?.locale ?? readStoredLocale(),
+  locale: readStoredLocale(),
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -916,7 +915,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTheme: (theme) => {
-    if (getHost().preferences) return;
     applyThemeToDom(theme);
     try {
       localStorage.setItem(STORAGE_THEME, theme);
@@ -932,7 +930,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLocale: (locale) => {
-    if (getHost().preferences) return;
     try {
       localStorage.setItem(STORAGE_LOCALE, locale);
     } catch {

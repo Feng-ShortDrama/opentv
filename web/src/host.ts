@@ -43,8 +43,6 @@ export interface ProductHost extends UniversalHostBridge {
   platform: ClientPlatform;
   surface: 'web' | 'desktop';
   insets?: { paddingLeft?: number; paddingRight?: number };
-  // A mounted entry supplies html[data-theme] and i18n@1 values before store creation.
-  readonly preferences?: Readonly<{ theme: Theme; locale: 'zh-CN' | 'en-US' }>;
 }
 
 function clientPlatform(nav?: HostWindow['navigator']): ClientPlatform {

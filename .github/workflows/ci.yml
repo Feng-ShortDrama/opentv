@@ -155,6 +155,7 @@ jobs:
             tests/templates-cms.test.ts \
             tests/opendesign-media-contract.test.ts \
             tests/tracert-tracking.test.ts \
+            tests/host.test.ts \
             tests/router-spa.test.ts \
             tests/node-param-dock-popovers.test.ts \
             tests/agent-composer-layout.test.ts \

@@ -91,12 +91,14 @@ test('menu subscriptions filter by capability and event and release the preload 
   assert.equal(listeners.size, 0);
 });
 
-test('an explicitly bound host takes precedence and releases its preference snapshot', () => {
-  const injected = { ...createStandaloneHost(), preferences: { theme: 'light', locale: 'en-US' } as const };
+test('an explicitly bound host takes precedence until released', () => {
+  const injected = createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } });
   const release = bindHost(injected);
   assert.equal(getHost(), injected);
+  assert.ok(getHost().available(folder));
   release();
-  assert.equal(getHost().preferences, undefined);
+  assert.notEqual(getHost(), injected);
+  assert.equal(getHost().available(folder), false);
 });
 
 test('only the host adapter can inspect preload globals or browser platform hints', async () => {
