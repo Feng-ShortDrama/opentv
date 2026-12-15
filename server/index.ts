@@ -65,6 +65,7 @@ import {
   mimeTypeFromFilename,
   ProjectStore,
 } from './projects/store.ts';
+import { ProjectSchemaError } from './projects/schema.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import {
@@ -258,6 +259,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof ProjectSchemaError) {
+      return c.json({ error: err.message }, 400);
+    }
     if (err instanceof CanvasRevisionConflictError) {
       return c.json(
         {
@@ -384,8 +388,9 @@ export async function createServer(
   // ==================== PROJECTS ====================
 
   app.get('/api/projects', async (c) => {
-    const projects = await store.listProjects();
-    return c.json({ projects });
+    const warnings = new Set<string>();
+    const projects = await store.listProjects((message) => warnings.add(message));
+    return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
   });
 
   app.post('/api/projects', async (c) => {
@@ -522,10 +527,14 @@ export async function createServer(
   app.get('/api/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
+    await store.readAssetIndex(project.rootDir);
     const canvasRefs = await store.listCanvases(projectId);
     const canvases: CanvasDocument[] = [];
     for (const ref of canvasRefs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch(() => null);
+      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
+        if (error instanceof ProjectSchemaError) throw error;
+        return null;
+      });
       if (doc) canvases.push(doc);
     }
     const activeCanvas =
@@ -629,7 +638,10 @@ export async function createServer(
     const refs = await store.listCanvases(projectId);
     const canvases: CanvasDocument[] = [];
     for (const ref of refs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch(() => null);
+      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
+        if (error instanceof ProjectSchemaError) throw error;
+        return null;
+      });
       if (doc) canvases.push(doc);
     }
     return c.json({ canvases });

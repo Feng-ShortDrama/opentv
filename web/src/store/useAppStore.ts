@@ -553,7 +553,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const run = (async () => {
       const fastPromise = Promise.allSettled([
-        api.listProjects(),
+        api.listProjects((message) => get().pushToast(message, 'error')),
         api.getHealth(),
         api.getAccountStatus(),
         api.getSettings(),
@@ -686,7 +686,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshProjects: async () => {
     try {
-      const projects = await api.listProjects();
+      const projects = await api.listProjects((message) => get().pushToast(message, 'error'));
       set({ projects, projectsLoaded: true });
     } catch (err) {
       set({ projectsLoaded: true });

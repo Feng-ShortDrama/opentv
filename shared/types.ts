@@ -53,6 +53,7 @@ export interface CanvasRef {
 }
 
 export interface ProjectMetadata {
+  schemaVersion?: number;
   id: string;
   name: string;
   description?: string;
@@ -238,6 +239,7 @@ export interface CanvasViewport {
 }
 
 export interface CanvasDocument {
+  schemaVersion?: number;
   id: string;
   projectId: string;
   name: string;
