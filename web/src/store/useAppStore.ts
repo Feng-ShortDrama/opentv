@@ -421,6 +421,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
@@ -855,6 +856,7 @@ function createAppStore(
 
   providers: [],
   models: CURATED_MODELS,
+  modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
   localAgents: [],
@@ -2257,12 +2259,13 @@ function createAppStore(
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Node execution failed';
-      const isValidationError =
-        err instanceof ApiError &&
-        typeof err.body === 'object' &&
-        err.body !== null &&
-        (err.body as { code?: unknown }).code === 'node_validation_error';
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
+      if (missing) void get().refreshModels({ refresh: true });
+      const msg = missing
+        ? (await import('@shared/account-models')).missingAccountModelMessage(missing, locale === 'zh-CN')
+        : err instanceof Error ? err.message : 'Node execution failed';
+      const isValidationError = detail?.code === 'node_validation_error';
       if (isValidationError) {
         get().updateNode(
           nodeId,
@@ -2695,7 +2698,7 @@ function createAppStore(
     try {
       const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models, modelWarnings: warnings });
+        set({ models, modelsLoaded: true, modelWarnings: warnings });
       }
       return true;
     } catch {
