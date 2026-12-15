@@ -191,8 +191,10 @@ test('invalid and unknown state versions return useful status and reject writes 
   const { request, home } = await fixture(t);
   const tx = new Transaction(home);
   await request('status');
+  await writeFile(tx.state, JSON.stringify({ agents: {} }));
+  assert.deepEqual((await tx.readState()).agents, {});
   const badVersions = [null, 0, 2, '1'].map(version => JSON.stringify({ version, agents: {} }));
-  for (const invalid of ['{', ...badVersions,
+  for (const invalid of ['{', ...badVersions, '{"agents":{"unknown":{}}}',
     '{"version":1,"agents":{},"pending":[{}]}', '{"version":1,"agents":{"codex":{"model":"test","files":[{}]}}}']) {
     await writeFile(tx.state, invalid);
     const response = await request('status');

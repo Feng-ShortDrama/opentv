@@ -84,7 +84,7 @@ const linkFailure = z.object({
     details: z.object({
       reset_at: z.string().max(40).datetime({ offset: true })
         .refine(value => Number.isFinite(Date.parse(value))).optional().catch(undefined),
-      recharge_url: z.unknown(),
+      recharge_url: z.unknown().optional(),
     }).optional().catch(undefined),
   }),
 });

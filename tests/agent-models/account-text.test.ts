@@ -342,6 +342,9 @@ test('Link billing details survive extraction while invalid fields and oversized
     assert.equal(error.billing?.rechargeUrl, 'https://open-design.ai/plans');
     return true;
   });
+  const resetOnly = new LinkError(402, { error: { details: { reset_at: resetAt } } });
+  assert.equal(resetOnly.billing?.resetAt, resetAt);
+  assert.equal(resetOnly.billing?.rechargeUrl, 'https://go.open-design.ai/');
   for (const url of ['http://open-design.ai', 'https://open-design.ai.evil.test/', 'https://evilopen-design.ai',
     'https://open-design.ai@evil.test', 'https://user@go.open-design.ai', 'javascript:alert(1)', 123]) {
     const error = new LinkError(402, { error: { details: { recharge_url: url, reset_at: '2026-02-31T00:00:00Z' } } });

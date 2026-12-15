@@ -1837,7 +1837,10 @@ esac
         canvasId,
         type: 'image',
         label: 'Target Node',
+        data: { prompt: 'From node data', width: 640 },
       });
+      assert.equal(addedNode.structuredContent!.node.data.prompt, 'From node data');
+      assert.equal(addedNode.structuredContent!.node.data.width, 640);
       const nodeId = addedNode.structuredContent!.node.id as string;
 
       const mutualReject = await mcpCall('opentv_import_asset', {
