@@ -1189,6 +1189,27 @@ export function buildOpenDesignVideoPayload(
   };
 }
 
+export function dedupeOpenDesignVideoReferenceImages(opts: {
+  image?: string | Buffer;
+  lastImage?: string | Buffer;
+  referenceImages?: Array<string | Buffer>;
+}): Array<string | Buffer> {
+  if (!opts.referenceImages?.length) return [];
+  const sameInput = (a: string | Buffer | undefined, b: string | Buffer): boolean => {
+    if (a === undefined) return false;
+    if (typeof a === 'string' && typeof b === 'string') return a === b;
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return a.equals(b);
+    return false;
+  };
+  const deduped: Array<string | Buffer> = [];
+  for (const ref of opts.referenceImages) {
+    if (sameInput(opts.image, ref) || sameInput(opts.lastImage, ref)) continue;
+    if (deduped.some((existing) => sameInput(existing, ref))) continue;
+    deduped.push(ref);
+  }
+  return deduped;
+}
+
 export async function generateOpenDesignVideo(opts: {
   model: string;
   prompt: string;
@@ -1235,9 +1256,13 @@ export async function generateOpenDesignVideo(opts: {
     );
     images.push({ asset_id: id, role: 'last_frame' });
   }
-  if (opts.referenceImages?.length) {
+  // Never re-upload first/last frame paths as redundant `reference` entries;
+  // workflow executor includes frame paths inside `referenceImagePaths`, which
+  // otherwise causes AMR models with max_input_images=2 (e.g. Kling 4.5) to HTTP 400.
+  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
+  if (uniqueRefs.length) {
     const refIds = await Promise.all(
-      opts.referenceImages.map((ref, idx) =>
+      uniqueRefs.map((ref, idx) =>
         uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, taskKey, `ref-${idx}`),
       ),
     );

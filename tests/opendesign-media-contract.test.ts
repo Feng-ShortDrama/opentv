@@ -7,6 +7,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import {
   buildOpenDesignImagePayload,
   buildOpenDesignVideoPayload,
+  dedupeOpenDesignVideoReferenceImages,
   deriveOpenDesignUploadKeys,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
@@ -386,5 +387,29 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('deduplicates first_frame and last_frame out of referenceImages to avoid exceeding max_input_images', () => {
+    const bufA = Buffer.from([1, 2, 3]);
+    const bufB = Buffer.from([4, 5, 6]);
+    const bufExtra = Buffer.from([7, 8, 9]);
+
+    assert.deepEqual(
+      dedupeOpenDesignVideoReferenceImages({
+        image: '/tmp/frame-a.png',
+        lastImage: '/tmp/frame-b.png',
+        referenceImages: ['/tmp/frame-a.png', '/tmp/frame-b.png'],
+      }),
+      [],
+    );
+
+    assert.deepEqual(
+      dedupeOpenDesignVideoReferenceImages({
+        image: bufA,
+        lastImage: bufB,
+        referenceImages: [Buffer.from([1, 2, 3]), bufExtra, Buffer.from([7, 8, 9]), Buffer.from([4, 5, 6])],
+      }),
+      [bufExtra],
+    );
   });
 });
