@@ -47,6 +47,7 @@ import {
   audioTrackForBinding,
   loadGraphModels,
   modelUpdateModes,
+  normalizeCanvasMedia,
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
@@ -1203,6 +1204,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.projectId),
         args.canvasId,
       );
+      await normalizeCanvasMedia(deps.providers, canvas.nodes);
       rememberCurrent(deps, canvas.projectId, canvas.id);
       return { canvas, canvasRevision: canvas.revision };
     },
@@ -1228,6 +1230,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!node) {
         throw new Error(`Node not found: ${nodeId}`);
       }
+      await normalizeCanvasMedia(deps.providers, [node]);
       rememberCurrent(deps, canvas.projectId, canvas.id);
       const incomingEdges = canvas.edges.filter((e) => e.target === nodeId);
       const outgoingEdges = canvas.edges.filter((e) => e.source === nodeId);
@@ -1300,8 +1303,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
-      const routing = await loadGraphModels(deps.providers);
+      const routing = await loadGraphModels(deps.providers, [{ ...dataPatch, type: nodeType }]);
       const binding = await deps.providers.resolveNodeModelBinding({
+        graphMedia: routing?.select,
         nodeType,
         model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
         providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
@@ -1420,6 +1424,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 : undefined;
           resolvedBinding = await deps.providers.resolveNodeModelBinding({
             nodeType: target.type,
+            previousProviderId: target.data.providerId,
             model: nextModel,
             providerId: nextProviderId,
             ...modelUpdateModes(target, {
@@ -1745,8 +1750,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
-      const routing = await loadGraphModels(deps.providers);
       const rawNodes = args.nodes as Array<Record<string, any>>;
+      const routing = await loadGraphModels(deps.providers, rawNodes.map(node => ({ ...node.data, ...node })));
       const rawEdges = (args.edges ?? []) as Array<Record<string, any>>;
 
       const aliasTypeMap = new Map<string, NodeType>();
@@ -1804,6 +1809,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ? rawNode.data
             : {}) as Record<string, unknown>;
           return deps.providers.resolveNodeModelBinding({
+            graphMedia: routing?.select,
             nodeType: rawNode.type as NodeType,
             model:
               rawNode.model !== undefined

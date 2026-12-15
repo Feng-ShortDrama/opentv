@@ -63,6 +63,7 @@ import {
   audioTrackForBinding,
   loadGraphModels,
   modelUpdateModes,
+  normalizeCanvasMedia,
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
@@ -1491,6 +1492,7 @@ ${voiceLines ? `配音节点的 voiceId 只能从对应模型的音色中选择�
 ${channelModelGuidance}
 
 可用 MCP / 原生工作流建议:
+- 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
 - 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
 ${choiceHint}
@@ -1633,6 +1635,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     switch (name) {
       case 'get_project_snapshot': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             project,
@@ -1683,12 +1686,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         // A text node created by create_canvas_node defaults to inference so routing treats it as LLM text.
         const requestedModel =
           typeof args.model === 'string' && args.model
-            ? resolveModelAlias(args.model)
+            ? typeof args.providerId === 'string' ? args.model : resolveModelAlias(args.model)
             : type === 'text'
               ? DEFAULT_MODEL_BY_MODALITY.text
               : undefined;
-        const routing = await loadGraphModels(this.providers);
+        const routing = await loadGraphModels(this.providers, [{ ...args, type, model: requestedModel }]);
         const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
           nodeType: type,
           model: requestedModel,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
@@ -1781,7 +1785,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const providerId = args.providerId ?? nested.providerId;
         const mode = args.mode ?? nested.mode;
         const role = args.audioTrackKind ?? nested.audioTrackKind;
-        if (typeof model === 'string') patch.model = resolveModelAlias(model);
+        if (typeof model === 'string') patch.model = model;
         if (typeof providerId === 'string') patch.providerId = providerId;
         if (typeof mode === 'string') patch.mode = mode;
         if (role === 'voiceover' || role === 'bgm' || role === 'sfx') patch.audioTrackKind = role;
@@ -1796,6 +1800,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (patch.model !== undefined || patch.providerId !== undefined || patch.mode !== undefined || patch.audioTrackKind !== undefined) {
           const binding = await this.providers.resolveNodeModelBinding({
             nodeType: target.type,
+            previousProviderId: target.data.providerId,
             model: patch.model ?? target.data.model,
             providerId: patch.providerId ?? (patch.model === undefined ? target.data.providerId : undefined),
             ...modelUpdateModes(target, patch),
@@ -2023,6 +2028,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'get_canvas': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             id: canvas.id,
@@ -2035,8 +2041,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'add_node': {
         const nodeType = args.type as NodeType;
-        const routing = await loadGraphModels(this.providers);
+        const routing = await loadGraphModels(this.providers, [{ ...args, type: nodeType }]);
         const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
           nodeType,
           model: typeof args.model === 'string' ? args.model : undefined,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
@@ -2116,8 +2123,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'batch_build_workflow': {
-        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
+        const routing = await loadGraphModels(this.providers, nodesInput);
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
 
         // Validate node types and resolve channel-aware model bindings before the sync canvas mutation.
@@ -2177,6 +2184,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             const hasRef = aliases.some((a) => incomingRefImage.has(a));
             const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
             return this.providers.resolveNodeModelBinding({
+              graphMedia: routing?.select,
               nodeType: item.type as NodeType,
               model: typeof item.model === 'string' ? item.model : undefined,
               providerId: typeof item.providerId === 'string' ? item.providerId : undefined,

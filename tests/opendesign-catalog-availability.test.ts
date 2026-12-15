@@ -388,8 +388,13 @@ test('OPEND-7130: a disabled or removed audio provider cannot redirect dialogue 
     id: 'openai', kind: 'openai-compatible', enabled: true, apiKey: '', baseUrl: `${apiUrl}/openai`,
   });
   for (const providerId of ['private-a', 'removed', 'openai']) {
-    const binding = await providers.resolveNodeModelBinding({ nodeType: 'audio', model: 'custom-tts', providerId });
+    const request = { model: 'custom-tts', providerId };
+    const graphMedia = await providers.mediaCatalog([request]);
+    const binding = await providers.resolveNodeModelBinding({ nodeType: 'audio', ...request, graphMedia });
     assert.deepEqual(binding, { model: 'custom-tts', providerId });
+    if (providerId !== 'removed') {
+      await assert.rejects(providers.resolveNodeModelBinding({ nodeType: 'audio', ...request }), MissingProviderCredentialsError);
+    }
     await assert.rejects(providers.generateAudio({ ...binding, prompt: '对白' }),
       MissingProviderCredentialsError);
   }
@@ -484,10 +489,10 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
   await signIn();
   await providers.upsertProvider({
     id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
-    customModels: [{
-      id: 'custom-voice', name: 'Custom Voice', displayName: 'Custom Voice', providerId: 'byok',
+    customModels: ['custom-voice', 'private-voice'].map(id => ({
+      id, name: id, displayName: id, providerId: 'byok',
       providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
-    }],
+    })),
   });
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
@@ -579,7 +584,14 @@ test('OPEND-7130: MCP take metadata cannot override a different target model or 
 });
 
 test('OPEND-7130: catalog failure during a canvas switch keeps the original canvas and custom provider', async t => {
-  const { home, providers } = await createCatalogFixture(t);
+  const { home, providers, apiUrl } = await createCatalogFixture(t);
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`,
+    customModels: [{
+      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
   const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
   const { project, canvas } = await deps.projectStore.createProject({ name: 'Voice edit' });
   const { node } = await deps.projectStore.addNode(project.id, canvas.id, {

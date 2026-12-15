@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { AgentRuntime } from '../server/agents/runtime.ts';
+import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -35,12 +37,178 @@ async function setup(context: TestContext, responses: Response[] = []) {
       const ids = [model, 'doubao-seedance-1-5-pro-251215', image, 'doubao-seed-2-0-pro', 'doubao-tts'];
       return Response.json({ data: ids.map(id => ({ id })) });
     }
+    if (url.endsWith('/api/v1/models')) {
+      return Response.json({ data: [{ model: 'google/imagen-4/text-to-image', categories: ['TEXT-TO-IMAGE'] }] });
+    }
+    if (url === 'https://relay.example/models') return new Response(null, { status: 503 });
+    if (url === 'https://images.example/models') return Response.json({ data: [{ id: `${providerId}/${image}` }] });
     calls.push({ url, method: options.method ?? 'GET', body: options.body && JSON.parse(String(options.body)),
       auth: new Headers(options.headers).get('authorization') });
     return responses.shift() ?? Response.json({}, { status: 500 });
   });
   return { service, root, calls };
 }
+
+async function graph(context: TestContext) {
+  const { service, root, calls } = await setup(context);
+  const projectStore = new ProjectStore(root);
+  const { project, canvas } = await projectStore.createProject({ name: 'Rain' });
+  const deps = { projectStore, providers: service, executor: new WorkflowExecutor(projectStore, createWorkflowProviderAdapter(service)) };
+  const runtime = new AgentRuntime(deps);
+  const session = await runtime.createSession(project.id);
+  return { service, calls, projectStore, project, canvas, deps, runtime, session };
+}
+
+test('OPEND-7178 native and MCP graphs store Ark pins separately and report missing speech', async context => {
+  const { service, calls, projectStore, project, canvas, deps, runtime, session } = await graph(context);
+  await service.upsertProvider({ id: 'atlascloud', apiKey: 'test' });
+  const nodes = [
+    { type: 'image', model: `${providerId}/${image}` },
+    { type: 'video', providerId, model },
+    { type: 'audio', model: `${providerId}/audio-tts` },
+  ];
+  for (const result of [
+    await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes }),
+    await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({ projectId: project.id, nodes }, deps),
+  ]) {
+    const { blockedNodes } = result as { blockedNodes: { reason: string }[] };
+    assert.equal(blockedNodes?.length, 1);
+    assert.match(blockedNodes[0].reason, /audio-tts.*可用模型/);
+  }
+  const file = path.join(project.rootDir, project.canvases[0].file);
+  const saved: typeof canvas = JSON.parse(await readFile(file, 'utf8'));
+  const expected = [image, model, 'audio-tts'].map(id => [providerId, id]);
+  assert.deepEqual(saved.nodes.map(node => [node.data.providerId, node.data.model]), [...expected, ...expected]);
+  const nodeId = saved.nodes[2].id;
+  await assert.rejects(runtime.executeNativeTool(session, 'update_canvas_node', {
+    nodeId, model: 'missing-speech',
+  }), /missing-speech.*可用模型/);
+  await OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
+    projectId: project.id, nodeId, data: { model: `${providerId}/doubao-tts` },
+  }, deps);
+  assert.equal((await projectStore.getCanvas(project.id)).nodes[2].data.model, 'doubao-tts');
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7178 only strips the compatible provider prefix, preserving nested model IDs and Atlas presets', async context => {
+  const { service, calls, projectStore, project, runtime, session } = await graph(context);
+  const [descriptor] = await service.listModels({ providerId, modality: 'image' });
+  const customId = 'studio';
+  const nested = 'vendor/one/image';
+  await service.upsertProvider({ id: customId, baseUrl, apiKey: key, customModels: [{ ...descriptor, id: nested }] });
+  await service.upsertProvider({ id: 'atlascloud', apiKey: 'test' });
+  const preset = 'openai/gpt-image-2.6-flare/text-to-image';
+  await runtime.executeNativeTool(session, 'create_canvas_node', { type: 'image', model: `${customId}/${nested}` });
+  await runtime.executeNativeTool(session, 'add_node', { type: 'image', model: preset });
+  const { nodes } = await projectStore.getCanvas(project.id);
+  assert.deepEqual(nodes.map(node => [node.data.providerId, node.data.model]), [[customId, nested], ['atlascloud', preset]]);
+  assert.equal((await service.resolveModel(`${customId}/${nested}`, 'image')).model.id, nested);
+  await assert.rejects(service.resolveModel(`${providerId}/${image}`, 'image', 'atlascloud'), /可用模型/);
+  await assert.rejects(runtime.executeNativeTool(session, 'add_node', {
+    type: 'image', providerId: 'atlascloud', model: `${providerId}/${image}`,
+  }), /可用模型/);
+  assert.equal((await projectStore.getCanvas(project.id)).nodes.length, 2);
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7178 full catalog IDs win over matching vendor prefixes and bare updates respect the saved provider', async context => {
+  const { service, calls, projectStore, project, runtime, session } = await graph(context);
+  const [descriptor] = await service.listModels({ providerId, modality: 'image' });
+  const full = 'google/imagen-4/text-to-image';
+  const relay = 'google/gpt-image-1';
+  await service.upsertProvider({ id: 'atlascloud', apiKey: 'test' });
+  await service.upsertProvider({ id: 'google', baseUrl, customModels:
+    [relay, 'gpt-image-1', 'imagen-4/text-to-image'].map(id => ({ ...descriptor, id })) });
+  await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: [
+    { type: 'image', model: full }, { type: 'image', model: relay, providerId: 'google' },
+  ] });
+  const { nodes } = await projectStore.getCanvas(project.id);
+  assert.deepEqual(nodes.map(node => [node.data.providerId, node.data.model]), [['atlascloud', full], ['google', relay]]);
+  assert.equal((await service.resolveModel(full, 'image')).provider.id, 'atlascloud');
+  assert.equal((await service.resolveModel(relay, 'image', 'google')).model.id, relay);
+  await runtime.executeNativeTool(session, 'update_node', { nodeId: nodes[1].id, model: image });
+  assert.equal((await projectStore.getCanvas(project.id)).nodes[1].data.providerId, 'google');
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7178 a full relay ID starting with the Ark provider survives creation, reopen and resolution', async context => {
+  const { service, calls, projectStore, project, canvas, runtime, session } = await graph(context);
+  const [descriptor] = await service.listModels({ providerId, modality: 'audio' });
+  const full = `${providerId}/doubao-tts`;
+  await service.upsertProvider({ id: 'relay', baseUrl, customModels: [{ ...descriptor, id: full }] });
+  await runtime.executeNativeTool(session, 'add_node', { type: 'audio', model: full });
+  await projectStore.addNode(project.id, canvas.id, { type: 'audio', data: { model: full } });
+  const reopened = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
+  for (const { data } of reopened.canvas.nodes) assert.deepEqual([data.providerId, data.model], ['relay', full]);
+  assert.equal((await service.resolveModel(full, 'audio')).provider.id, 'relay');
+  assert.equal((await service.resolveModel(full, 'audio', 'relay')).model.id, full);
+  const complete = `${providerId}/${image}`;
+  await service.upsertProvider({ id: 'relay', baseUrl: 'https://images.example', customModels: [] });
+  await projectStore.addNode(project.id, canvas.id, { type: 'image', data: { model: complete } });
+  const latest = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
+  assert.equal(latest.canvas.nodes[2].data.providerId, 'relay');
+  assert.equal((await service.resolveModel(complete, 'image')).model.id, complete);
+  await service.upsertProvider({ id: 'relay', baseUrl: 'https://relay.example', customModels: [] });
+  const snapshot = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
+  assert.equal(snapshot.canvas.nodes[1].data.providerId, undefined);
+  await assert.rejects(service.generateAudio({ model: full, prompt: 'Rain' }), /可用模型/);
+  assert.equal((await service.resolveModel(full, 'audio', providerId)).model.id, 'doubao-tts');
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7178 unlisted bare audio cannot be substituted or billed to Atlas', async context => {
+  const { service, calls, runtime, session } = await graph(context);
+  await service.upsertProvider({ id: providerId, defaultAudioModel: 'doubao-tts' });
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  for (const apiKey of ['', 'test']) {
+    await service.upsertProvider({ id: 'atlascloud', apiKey });
+    for (const data of [{ model: 'audio-tts' }, { model: 'seedance' }, { model: 'vendor/audio-tts' },
+      { providerId: 'atlascloud', model: 'google/audio-tts' }]) {
+      const result = await runtime.executeNativeTool(session, 'add_node', { type: 'audio', ...data });
+      assert.match(JSON.stringify(result), /blockedNodes.*可用模型/);
+      await assert.rejects(service.generateAudio({ ...data, prompt: 'Rain' }), /可用模型/);
+    }
+  }
+  await assert.rejects(service.generateAudio({ providerId: 'atlascloud', model: 'audio-tts', prompt: 'Rain' }), /可用模型/);
+  await service.upsertProvider({ id: providerId, defaultAudioModel: 'audio-tts' });
+  await assert.rejects(service.generateAudio({ providerId, prompt: 'Rain' }), /可用模型/);
+  assert.equal(calls.length, 0);
+});
+
+test('OPEND-7178 legacy Ark canvas reopens without rewriting history or breaking revision checks', async context => {
+  const { projectStore: store, project, canvas, deps } = await graph(context);
+  await store.addNode(project.id, canvas.id, { type: 'video', data: { model: `${providerId}/${model}` } });
+  const file = path.join(project.rootDir, project.canvases[0].file);
+  const original = await readFile(file, 'utf8');
+  const { canvas: reopened } = await OPENTV_MCP_TOOL_MAP.get('opentv_get_canvas')!.handler(
+    { projectId: project.id }, deps) as { canvas: typeof canvas };
+  assert.equal(await readFile(file, 'utf8'), original);
+  const data = reopened.nodes[0].data;
+  assert.deepEqual([data.providerId, data.model], [providerId, model]);
+  await store.updateNode(project.id, canvas.id, reopened.nodes[0].id, { data: { ...data, prompt: 'street' } },
+    { expectedRevision: reopened.revision });
+  assert.equal((await store.getCanvas(project.id)).nodes[0].data.model, model);
+});
+
+test('OPEND-7178 prefixed Ark requests never fall through to Atlas or accept a wrong catalog entry', async context => {
+  const { service, calls } = await setup(context);
+  for (const apiKey of ['', 'test']) {
+    await service.upsertProvider({ id: 'atlascloud', apiKey });
+    for (const [type, id] of [['image', image], ['video', model]] as const) {
+      const resolved = await service.resolveModel(`${providerId}/${id}`, type);
+      assert.deepEqual([resolved.provider.id, resolved.model.id], [providerId, id]);
+    }
+    await assert.rejects(service.generateAudio({ model: `${providerId}/audio-tts`, prompt: 'Rain' }), /audio-tts.*可用模型/);
+    await assert.rejects(service.generateImage({ ...request, model }), /可用模型/);
+    await assert.rejects(service.generateVideo({ ...request, model: `${providerId}/seedance-invented` }), /可用模型/);
+    await assert.rejects(service.generateImage({ ...request, model: `${providerId}/missing` }), /可用模型/);
+  }
+  await service.upsertProvider({ id: providerId, enabled: false });
+  await assert.rejects(service.resolveModel(`${providerId}/${model}`, 'video'), /disabled/);
+  await service.deleteProvider(providerId);
+  await assert.rejects(service.resolveModel(`${providerId}/audio-tts`, 'audio'), /missing or disabled/);
+  assert.equal(calls.length, 0);
+});
 
 test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in text', async context => {
   const { service } = await setup(context);
@@ -138,6 +306,9 @@ for (const type of ['image', 'stage3d'] as const) {
     const alias = await store.updateNode(project.id, canvas.id, target.node.id, { data: { model: 'studio-video' } });
     assert.equal(validateCanvasNodeInputs(alias.canvas, alias.node)?.code, 'video_i2v_missing_first_frame');
     await assert.rejects(executor.runNode(project.id, canvas.id, target.node.id), { code: 'video_i2v_missing_first_frame' });
+    const legacy = await store.addNode(project.id, canvas.id, { type: 'video', data: { model: `${providerId}/${model}`, prompt: 'roll' } });
+    await store.connectNodes(project.id, canvas.id, { source: source.node.id, target: legacy.node.id, sourceHandle: 'out_image' });
+    await assert.rejects(executor.runNode(project.id, canvas.id, legacy.node.id), { code: 'video_i2v_missing_first_frame' });
     assert.equal(calls.length, 0);
   });
 }

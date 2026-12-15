@@ -59,6 +59,7 @@ import {
   testCompatibleConnection,
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -188,6 +189,8 @@ export interface ResolveModelContext {
 
 export interface NodeModelBindingInput {
   nodeType: NodeType;
+  previousProviderId?: string;
+  graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
   model?: string;
   providerId?: string;
   mode?: string;
@@ -1047,6 +1050,7 @@ export class ProviderService {
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
     opts: { modality?: ModelModality; query?: string; refresh?: boolean },
+    onCatalogFailure?: () => void,
   ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
@@ -1061,6 +1065,7 @@ export class ProviderService {
         }
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
+            onCatalogFailure,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             forceRefresh: opts.refresh,
@@ -1069,6 +1074,7 @@ export class ProviderService {
         }
         if (p.kind === 'openai-compatible' && p.baseUrl) {
           const models = await listCompatibleModels({
+            onCatalogFailure,
             providerId: p.id,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
@@ -1129,6 +1135,22 @@ export class ProviderService {
     return models;
   }
 
+  async mediaCatalog(requests: MediaRequest[], providers?: ProviderConfig[], accountModels?: ModelDescriptor[]) {
+    const all = providers ?? (requests.length ? await this.loadInternalProviders() : []);
+    const channels = all.filter(p => (p.kind === 'openai-compatible' || p.kind === 'atlascloud') &&
+      isByokProviderReady(p) && requests.some(req => !req.providerId || p.id === req.providerId));
+    let incomplete = false;
+    const { models } = await this.collectModelsWithWarnings(channels, {}, () => { incomplete = true; });
+    const atlas = channels.some(p => p.kind === 'atlascloud');
+    const useAccount = (req: MediaRequest) => !req.prefix && (req.providerId === 'opendesign-account' ||
+      (!atlas && (!req.providerId || req.providerId === 'atlascloud')));
+    const account = requests.some(useAccount) ? accountModels ?? await this.collectModels(
+      all.filter(p => p.enabled && p.kind === 'opendesign-account'), {},
+    ) : [];
+    return (type: string, request: MediaRequest) =>
+      matchMedia(models, type, request, incomplete && channels.length > 1, useAccount(request) ? account : []);
+  }
+
   async resolveModel(
     modelIdOrAlias?: string,
     fallbackModality: ModelModality = 'text',
@@ -1155,7 +1177,32 @@ export class ProviderService {
       return undefined;
     };
 
-    const rawId = modelIdOrAlias?.trim() || '';
+    let pinned = pickProvider(explicitProviderId);
+    let rawId = modelIdOrAlias?.trim() || '';
+    if (!rawId && fallbackModality !== 'text' && pinned?.kind === 'openai-compatible') {
+      const defaults = { image: pinned.defaultImageModel, video: pinned.defaultVideoModel, audio: pinned.defaultAudioModel };
+      rawId = defaults[fallbackModality]?.trim() ?? '';
+      if (!rawId) throw new MissingProviderCredentialsError(missingMediaModel(pinned.id, fallbackModality, rawId));
+    }
+    const media = fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
+    if (media) {
+      const select = await this.mediaCatalog([media], providers);
+      const { entry: model, providerId, conflict } = select(fallbackModality, media);
+      const provider = pickProvider(providerId);
+      if (!conflict && providerId && !provider) {
+        throw new MissingProviderCredentialsError(`Provider "${providerId}" is missing or disabled.`);
+      }
+      const reason = missingMediaModel(media.providerId ?? providerId, fallbackModality, rawId);
+      if (provider && (providerNeedsApiKey(provider) || (!model && findCuratedModel(rawId)?.modality === fallbackModality))) {
+        throw new MissingProviderCredentialsError([getProviderMissingCredentialReason(provider), reason].filter(Boolean).join('. '));
+      }
+      if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
+      if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
+      if (provider.kind !== 'opendesign-account') return { model, provider };
+      rawId = model.id;
+      pinned = provider;
+      explicitProviderId = provider.id;
+    }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
     const resolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
 
@@ -1163,7 +1210,6 @@ export class ProviderService {
     // Resolve account text lazily so BYOK turns never wait on Link or media discovery.
     const text = fallbackModality === 'text';
     const originalExplicitProviderId = explicitProviderId;
-    const pinned = pickProvider(explicitProviderId);
     const storedPinned = explicitProviderId
       ? providers.find((p) => p.id === explicitProviderId)
       : undefined;
@@ -1191,7 +1237,7 @@ export class ProviderService {
         }
       }
     }
-    if (['image', 'video', 'audio'].includes(fallbackModality) && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
+    if (!text && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
       throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
     }
     if (fallbackModality === 'audio' && pinned && pinned.kind !== 'atlascloud' && providerNeedsApiKey(pinned)) {
@@ -1615,6 +1661,12 @@ export class ProviderService {
           : fallbackModality === 'image'
             ? compat.defaultImageModel || resolvedId
             : compat.defaultAudioModel || resolvedId;
+      if (!text) {
+        const { entry: model } = matchMedia(allModels, fallbackModality, { providerId: compat.id, model: compatDefault });
+        if (!model) throw new ModelUnavailableError(compatDefault, missingMediaModel(compat.id, fallbackModality, compatDefault));
+        if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
+        return { model, provider: compat };
+      }
       return {
         model: {
           id: compatDefault,
@@ -1656,7 +1708,7 @@ export class ProviderService {
     const modality = modalityForNodeType(input.nodeType);
     if (!modality) return {};
 
-    const rawModel = input.model?.trim() || '';
+    let rawModel = input.model?.trim() || '';
     const rawProviderId = input.providerId?.trim() || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
 
@@ -1695,6 +1747,20 @@ export class ProviderService {
       }
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
+
+    const media = modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
+    if (media && input.graphMedia) {
+      const match = input.graphMedia(input.nodeType, media);
+      if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
+      if (match.entry?.providerKind !== 'opendesign-account') return { model: match.model, providerId: match.providerId };
+      rawModel = match.model;
+    } else if (media) {
+      const previous = providers.find(p => p.id === input.previousProviderId && p.kind === 'openai-compatible');
+      const target = media.providerId ?? (media.prefix ? undefined : previous?.id);
+      const { model, provider } = await this.resolveModel(rawModel, modality, target, undefined, input);
+      if (provider.kind !== 'opendesign-account') return { model: model.id, providerId: provider.id };
+      rawModel = model.id;
+    }
 
     // Explicit provider-prefixed models always own their canonical provider (never inherit stale providerId),
     // but an OpenDesign-prefixed model that cannot serve the requested mode/track must rebind or clear.
