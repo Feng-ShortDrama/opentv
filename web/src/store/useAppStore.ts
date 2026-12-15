@@ -2821,6 +2821,7 @@ function createAppStore(
 
     const prevStatus = targetNode?.data.status ?? 'idle';
     const prevErrorMessage = targetNode?.data.errorMessage;
+    const prevErrorCode = targetNode?.data.errorCode;
     const prevStale = targetNode?.data.stale;
     const prevStaleReason = targetNode?.data.staleReason;
     const prevStaleSince = targetNode?.data.staleSince;
@@ -2881,6 +2882,7 @@ function createAppStore(
             {
               status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
               errorMessage: prevErrorMessage,
+              errorCode: prevErrorCode,
               stale: prevStale,
               staleReason: prevStaleReason,
               staleSince: prevStaleSince,
@@ -2891,9 +2893,21 @@ function createAppStore(
         get().pushToast(msg, 'warning');
         return;
       }
-      const errorCode = classifyNodeError(err);
-      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (detail?.code === 'missing_provider_credentials') {
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(
+            nodeId,
+            {
+              status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
+              errorMessage: prevErrorMessage,
+              errorCode: prevErrorCode,
+              stale: prevStale,
+              staleReason: prevStaleReason,
+              staleSince: prevStaleSince,
+            },
+            false,
+          );
+        }
         trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
         set({
           modal: {
@@ -2915,6 +2929,8 @@ function createAppStore(
         get().pushToast(msg, 'warning');
         return;
       }
+      const errorCode = classifyNodeError(err);
+      get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
