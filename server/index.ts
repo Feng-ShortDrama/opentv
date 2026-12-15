@@ -89,6 +89,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
+import { HttpJobs } from './workflows/http-jobs.ts';
 import { WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -242,6 +243,7 @@ export async function createServer(
     createWorkflowProviderAdapter(providers),
   );
 
+  const jobs = new HttpJobs(executor);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
@@ -508,22 +510,28 @@ export async function createServer(
       customName = c.req.query('name') || undefined;
     }
 
-    const result = await importProjectZip(store, buffer, { name: customName });
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
-    emitEvent({
-      type: 'project:updated',
-      projectId: result.project.id,
-      payload: { project: result.project },
-    });
-    tracker.trackWorkCreated({
-      source: 'import_zip',
-      kind: result.project.kind,
-      aspectRatio: result.project.aspectRatio,
-      ctx: extractRequestTrackingContext(c.req.raw),
-    });
-    return c.json(result, 201);
+    return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
+      const result = await importProjectZip(store, buffer, {
+        name: customName,
+        onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
+      });
+      progress(90, '正在注册项目');
+      if (options.enableWatcher !== false) {
+        watcher.watchProject(result.project);
+      }
+      emitEvent({
+        type: 'project:updated',
+        projectId: result.project.id,
+        payload: { project: result.project },
+      });
+      tracker.trackWorkCreated({
+        source: 'import_zip',
+        kind: result.project.kind,
+        aspectRatio: result.project.aspectRatio,
+        ctx: extractRequestTrackingContext(c.req.raw),
+      });
+      return result;
+    }, 201);
   });
 
   app.get('/api/projects/:id', async (c) => {
@@ -573,19 +581,22 @@ export async function createServer(
       createMaterialPresets?: boolean;
       model?: string;
     };
-    const result = await extractProjectEntities(
-      store,
-      createWorkflowProviderAdapter(providers),
-      projectId,
-      {
-        text: body.text,
-        canvasId: body.canvasId,
-        createCharacterNodes: body.createCharacterNodes,
-        createMaterialPresets: body.createMaterialPresets,
-        model: body.model,
-      },
-    );
-    return c.json(result);
+    return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
+      return extractProjectEntities(
+        store,
+        createWorkflowProviderAdapter(providers),
+        projectId,
+        {
+          signal,
+          onPersist: () => progress(85, '正在保存实体', false),
+          text: body.text,
+          canvasId: body.canvasId,
+          createCharacterNodes: body.createCharacterNodes,
+          createMaterialPresets: body.createMaterialPresets,
+          model: body.model,
+        },
+      );
+    });
   });
 
   app.delete('/api/projects/:id', async (c) => {
@@ -603,34 +614,40 @@ export async function createServer(
 
   app.get('/api/projects/:id/export', async (c) => {
     const projectId = c.req.param('id');
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const { buffer, filename } = await exportProjectZip(store, projectId);
-      tracker.trackExportFinished({
-        exportKind: 'project_zip',
-        durationMs: Date.now() - startedAt,
-        outcome: 'success',
-        ctx,
-      });
-      return new Response(new Uint8Array(buffer), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-          'Content-Length': String(buffer.length),
-        },
-      });
-    } catch (error) {
-      tracker.trackExportFinished({
-        exportKind: 'project_zip',
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    return jobs.run(c, { kind: 'export', projectId, message: '正在打包项目' }, async ({ jobId, progress }) => {
+      const startedAt = Date.now();
+      const ctx = extractRequestTrackingContext(c.req.raw);
+      try {
+        const { buffer, filename } = await exportProjectZip(store, projectId, percent => {
+          progress(percent, '正在压缩项目');
+        });
+        const archive = jobId ? await jobs.archive(jobId, buffer, filename, c.req.url) : undefined;
+        tracker.trackExportFinished({
+          exportKind: 'project_zip',
+          durationMs: Date.now() - startedAt,
+          outcome: 'success',
+          ctx,
+        });
+        if (archive) return archive;
+        return new Response(new Uint8Array(buffer), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+            'Content-Length': String(buffer.length),
+          },
+        });
+      } catch (error) {
+        tracker.trackExportFinished({
+          exportKind: 'project_zip',
+          durationMs: Date.now() - startedAt,
+          outcome: 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
+    });
   });
 
   // ==================== CANVASES ====================
@@ -779,20 +796,22 @@ export async function createServer(
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);
     const file = await store.resolveAssetAbsolutePath(sourceProjectId, relativePath);
-    const asset = await store.importAssetFile(projectId, file, {
-      filename: source.name,
-      kind: source.kind,
-      category: source.category,
-      role: source.role,
-      mimeType: source.mimeType,
-      width: source.width,
-      height: source.height,
-      durationSec: source.durationSec,
-      model: source.model,
-      prompt: source.prompt,
-    });
-    emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
-    return c.json({ asset }, 201);
+    return jobs.run(c, { kind: 'asset-copy', projectId, message: '正在复制素材' }, async () => {
+      const asset = await store.importAssetFile(projectId, file, {
+        filename: source.name,
+        kind: source.kind,
+        category: source.category,
+        role: source.role,
+        mimeType: source.mimeType,
+        width: source.width,
+        height: source.height,
+        durationSec: source.durationSec,
+        model: source.model,
+        prompt: source.prompt,
+      });
+      emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
+      return { asset };
+    }, 201);
   });
 
   app.post('/api/projects/:id/assets', async (c) => {
@@ -865,26 +884,28 @@ export async function createServer(
       buffer = Buffer.from(await c.req.arrayBuffer());
     }
 
-    const asset = await store.saveAssetBuffer(projectId, {
-      buffer,
-      filename,
-      kind: kind ?? inferAssetKindFromFilename(filename),
-      category,
-      role,
-      mimeType,
-      canvasId,
-      nodeId,
-      source: 'uploaded',
-    });
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
+      const asset = await store.saveAssetBuffer(projectId, {
+        buffer,
+        filename,
+        kind: kind ?? inferAssetKindFromFilename(filename),
+        category,
+        role,
+        mimeType,
+        canvasId,
+        nodeId,
+        source: 'uploaded',
+      });
 
-    emitEvent({
-      type: 'assets:updated',
-      projectId,
-      canvasId,
-      payload: { asset },
-    });
+      emitEvent({
+        type: 'assets:updated',
+        projectId,
+        canvasId,
+        payload: { asset },
+      });
 
-    return c.json({ asset }, 201);
+      return { asset };
+    }, 201);
   });
 
   app.delete('/api/projects/:id/assets', async (c) => {
@@ -993,42 +1014,41 @@ export async function createServer(
       string,
       unknown
     >;
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId }) => {
+      const startedAt = Date.now();
+      const ctx = extractRequestTrackingContext(c.req.raw);
 
-    try {
-      const result = await executor.runNode(projectId, canvasId, nodeId, {
-        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-      });
-      const outcome =
-        result.job.status === 'cancelled'
-          ? 'cancelled'
-          : result.job.status === 'error'
-            ? 'failure'
-            : 'success';
-      tracker.trackGenerationFinished({
-        nodeType: result.node.type,
-        model: result.node.data.model,
-        durationMs: Date.now() - startedAt,
-        estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
-        outcome,
-        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
-        ctx,
-      });
-      return c.json({
-        job: result.job,
-        node: result.node,
-        canvas: result.canvas,
-      });
-    } catch (error) {
-      tracker.trackGenerationFinished({
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+      try {
+        const result = await executor.runNode(projectId, canvasId, nodeId, {
+          jobId,
+          overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        });
+        const outcome =
+          result.job.status === 'cancelled'
+            ? 'cancelled'
+            : result.job.status === 'error'
+              ? 'failure'
+              : 'success';
+        tracker.trackGenerationFinished({
+          nodeType: result.node.type,
+          model: result.node.data.model,
+          durationMs: Date.now() - startedAt,
+          estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
+          outcome,
+          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackGenerationFinished({
+          durationMs: Date.now() - startedAt,
+          outcome: 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
+    });
   });
 
   app.post('/api/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
@@ -1056,38 +1076,41 @@ export async function createServer(
       concurrency?: number;
       stopOnError?: boolean;
     };
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    try {
-      const result = await executor.runWorkflow(projectId, canvasId, {
-        nodeIds: body.nodeIds,
-        concurrency: body.concurrency,
-        stopOnError: body.stopOnError,
-      });
-      const outcome =
-        result.job.status === 'cancelled'
-          ? 'cancelled'
-          : result.job.status === 'error'
-            ? 'failure'
-            : 'success';
-      tracker.trackWorkflowRunFinished({
-        totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
-        durationMs: Date.now() - startedAt,
-        outcome,
-        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
-        ctx,
-      });
-      return c.json({ job: result.job, canvas: result.canvas });
-    } catch (error) {
-      tracker.trackWorkflowRunFinished({
-        totalNodes: body.nodeIds?.length ?? 0,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx,
-      });
-      throw error;
-    }
+    return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId }) => {
+      const startedAt = Date.now();
+      const ctx = extractRequestTrackingContext(c.req.raw);
+      try {
+        const result = await executor.runWorkflow(projectId, canvasId, {
+          jobId,
+          nodeIds: body.nodeIds,
+          concurrency: body.concurrency,
+          stopOnError: body.stopOnError,
+        });
+        const outcome =
+          result.job.status === 'cancelled'
+            ? 'cancelled'
+            : result.job.status === 'error'
+              ? 'failure'
+              : 'success';
+        tracker.trackWorkflowRunFinished({
+          totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
+          durationMs: Date.now() - startedAt,
+          outcome,
+          ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+          ctx,
+        });
+        return result;
+      } catch (error) {
+        tracker.trackWorkflowRunFinished({
+          totalNodes: body.nodeIds?.length ?? 0,
+          durationMs: Date.now() - startedAt,
+          outcome: 'failure',
+          error,
+          ctx,
+        });
+        throw error;
+      }
+    });
   });
 
   app.post('/api/projects/:id/canvases/:cid/stitch', async (c) => {
@@ -1105,265 +1128,243 @@ export async function createServer(
       burnSubtitles?: boolean;
     };
 
-    const project = await store.getProject(projectId);
-    let canvas = await store.getCanvas(projectId, canvasId);
+    return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+      const project = await store.getProject(projectId);
+      let canvas = await store.getCanvas(projectId, canvasId);
 
-    const clipRelPaths: string[] = body.clipPaths?.length
-      ? body.clipPaths
-      : [...canvas.nodes]
-          .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
-          .sort((a, b) =>
-            Math.abs(a.position.y - b.position.y) > 20
-              ? a.position.y - b.position.y
-              : a.position.x - b.position.x,
-          )
-          .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
-
-    if (clipRelPaths.length === 0) {
-      // Fall back to generated image frames if no video clips exist yet
-      for (const n of [...canvas.nodes].sort((a, b) =>
-        Math.abs(a.position.y - b.position.y) > 20
-          ? a.position.y - b.position.y
-          : a.position.x - b.position.x,
-      )) {
-        if (n.type === 'image' && n.data.outputAssets?.length) {
-          clipRelPaths.push(n.data.outputAssets[0].relativePath);
-        }
-      }
-    }
-
-    if (clipRelPaths.length === 0) {
-      return c.json(
-        { error: '没有可合并的视频或画面片段，请先生成镜头。' },
-        400,
-      );
-    }
-
-    const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-      body.audioPaths?.length
-        ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+      const clipRelPaths: string[] = body.clipPaths?.length
+        ? body.clipPaths
         : [...canvas.nodes]
-            .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+            .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
             .sort((a, b) =>
               Math.abs(a.position.y - b.position.y) > 20
                 ? a.position.y - b.position.y
                 : a.position.x - b.position.x,
             )
-            .flatMap((n) =>
-              n.data.outputAssets!.map((a) => ({
-                path: a.relativePath,
-                role:
-                  n.data.audioTrackKind ??
-                  (a.role === 'bgm'
-                    ? ('bgm' as const)
-                    : a.role === 'sfx'
-                      ? ('sfx' as const)
-                      : ('voiceover' as const)),
-              })),
-            );
+            .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-    const absClips: Array<{ path: string }> = [];
-    for (const rel of clipRelPaths) {
-      const abs = path.isAbsolute(rel)
-        ? rel
-        : await store.resolveAssetAbsolutePath(projectId, rel);
-      absClips.push({ path: abs });
-    }
-
-    const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
-    for (const entry of audioRelPaths) {
-      const abs = path.isAbsolute(entry.path)
-        ? entry.path
-        : await store.resolveAssetAbsolutePath(projectId, entry.path);
-      rawAudios.push({
-        path: abs,
-        role: entry.role,
-        volume: entry.role === 'bgm' ? 0.25 : 1.0,
-      });
-    }
-    const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
-      absClips,
-      rawAudios,
-    );
-
-    const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
-    const outName = body.outputName?.trim()
-      ? body.outputName.trim().endsWith('.mp4')
-        ? body.outputName.trim()
-        : `${body.outputName.trim()}.mp4`
-      : `final-${Date.now()}.mp4`;
-    const relativePath = `assets/videos/${outName}`;
-    const absOutputPath = path.join(project.rootDir, relativePath);
-
-    let resolvedSrt = body.subtitlesSrt;
-    if (!resolvedSrt && body.subtitles?.length) {
-      resolvedSrt = buildSrtFromCues(body.subtitles);
-    }
-    if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
-      const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-      if (shots.length > 0) {
-        resolvedSrt = buildSrtFromShots(shots);
+      if (clipRelPaths.length === 0) {
+        // Fall back to generated image frames if no video clips exist yet
+        for (const n of [...canvas.nodes].sort((a, b) =>
+          Math.abs(a.position.y - b.position.y) > 20
+            ? a.position.y - b.position.y
+            : a.position.x - b.position.x,
+        )) {
+          if (n.type === 'image' && n.data.outputAssets?.length) {
+            clipRelPaths.push(n.data.outputAssets[0].relativePath);
+          }
+        }
       }
-    }
 
-    const jobId = `stitch-${randomUUID().slice(0, 8)}`;
-    const startedAt = new Date().toISOString();
+      if (clipRelPaths.length === 0) {
+        const error = '没有可合并的视频或画面片段，请先生成镜头。';
+        if (submittedId) throw new Error(error);
+        return c.json({ error }, 400);
+      }
 
-    emitEvent({
-      type: 'job:progress',
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      jobId,
-      payload: {
-        job: {
-          id: jobId,
-          projectId,
-          canvasId,
-          nodeId: body.nodeId,
-          kind: 'stitch',
-          status: 'running',
-          progress: 30,
-          message: 'FFmpeg 正在合成最终成片...',
-          startedAt,
-        },
-      },
-    });
+      const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
+        body.audioPaths?.length
+          ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+          : [...canvas.nodes]
+              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .sort((a, b) =>
+                Math.abs(a.position.y - b.position.y) > 20
+                  ? a.position.y - b.position.y
+                  : a.position.x - b.position.x,
+              )
+              .flatMap((n) =>
+                n.data.outputAssets!.map((a) => ({
+                  path: a.relativePath,
+                  role:
+                    n.data.audioTrackKind ??
+                    (a.role === 'bgm'
+                      ? ('bgm' as const)
+                      : a.role === 'sfx'
+                        ? ('sfx' as const)
+                        : ('voiceover' as const)),
+                })),
+              );
 
-    const stitchStartedMs = Date.now();
-    const stitchCtx = extractRequestTrackingContext(c.req.raw);
+      const absClips: Array<{ path: string }> = [];
+      for (const rel of clipRelPaths) {
+        const abs = path.isAbsolute(rel)
+          ? rel
+          : await store.resolveAssetAbsolutePath(projectId, rel);
+        absClips.push({ path: abs });
+      }
 
-    let stitched;
-    try {
-      stitched = await ffmpegMedia.stitchClips({
-        clips: absClips,
-        audioTracks: absAudios,
-        outputPath: absOutputPath,
-        width: dims.width,
-        height: dims.height,
-        fps: 24,
-        subtitlesSrt: resolvedSrt,
-        subtitles: body.subtitles,
-      });
-    } catch (error) {
-      tracker.trackExportFinished({
-        exportKind: 'video_stitch',
-        durationMs: Date.now() - stitchStartedMs,
-        outcome: 'failure',
-        clipCount: absClips.length,
-        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-        error,
-        ctx: stitchCtx,
-      });
-      throw error;
-    }
+      const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+      for (const entry of audioRelPaths) {
+        const abs = path.isAbsolute(entry.path)
+          ? entry.path
+          : await store.resolveAssetAbsolutePath(projectId, entry.path);
+        rawAudios.push({
+          path: abs,
+          role: entry.role,
+          volume: entry.role === 'bgm' ? 0.25 : 1.0,
+        });
+      }
+      signal?.throwIfAborted();
+      const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
+        absClips,
+        rawAudios,
+        signal,
+      );
 
-    if (stitched.srtPath) {
-      const srtRel = path
-        .relative(project.rootDir, stitched.srtPath)
-        .split(path.sep)
-        .join('/');
-      await store
-        .registerExistingAsset(projectId, srtRel, {
-          kind: 'script',
-          category: 'script',
-          name: path.basename(stitched.srtPath),
-          canvasId,
-          nodeId: body.nodeId,
-          source: 'generated',
-        })
-        .catch(() => undefined);
-    }
+      const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
+      const outName = body.outputName?.trim()
+        ? body.outputName.trim().endsWith('.mp4')
+          ? body.outputName.trim()
+          : `${body.outputName.trim()}.mp4`
+        : `final-${Date.now()}.mp4`;
+      const relativePath = `assets/videos/${outName}`;
+      const absOutputPath = path.join(project.rootDir, relativePath);
 
-    const asset = await store.registerExistingAsset(projectId, relativePath, {
-      kind: 'video',
-      category: 'final',
-      role: 'final',
-      name: outName,
-      width: stitched.width,
-      height: stitched.height,
-      durationSec: stitched.durationSec,
-      canvasId,
-      nodeId: body.nodeId,
-      source: 'generated',
-    });
+      let resolvedSrt = body.subtitlesSrt;
+      if (!resolvedSrt && body.subtitles?.length) {
+        resolvedSrt = buildSrtFromCues(body.subtitles);
+      }
+      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
+        const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        if (shots.length > 0) {
+          resolvedSrt = buildSrtFromShots(shots);
+        }
+      }
 
-    if (body.nodeId) {
-      const assetRef: AssetRef = {
-        id: asset.id,
-        relativePath: asset.relativePath,
+      const jobId = submittedId ?? `stitch-${randomUUID().slice(0, 8)}`;
+      const startedAt = new Date().toISOString();
+      const stitchJob = {
+        id: jobId, projectId, canvasId, nodeId: body.nodeId, kind: 'stitch' as const,
+        cancellable: false, startedAt,
+      };
+      if (!submittedId) {
+        const job = { ...stitchJob, status: 'running', progress: 30, message: 'FFmpeg 正在合成最终成片...' };
+        emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
+      }
+
+      const stitchStartedMs = Date.now();
+      const stitchCtx = extractRequestTrackingContext(c.req.raw);
+
+      let stitched;
+      try {
+        stitched = await ffmpegMedia.stitchClips({
+          signal,
+          onProgress: percent => progress(percent, 'FFmpeg 正在合成最终成片...', percent < 95),
+          clips: absClips,
+          audioTracks: absAudios,
+          outputPath: absOutputPath,
+          width: dims.width,
+          height: dims.height,
+          fps: 24,
+          subtitlesSrt: resolvedSrt,
+          subtitles: body.subtitles,
+        });
+      } catch (error) {
+        tracker.trackExportFinished({
+          exportKind: 'video_stitch',
+          durationMs: Date.now() - stitchStartedMs,
+          outcome: 'failure',
+          clipCount: absClips.length,
+          hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+          error,
+          ctx: stitchCtx,
+        });
+        throw error;
+      }
+
+      if (stitched.srtPath) {
+        const srtRel = path
+          .relative(project.rootDir, stitched.srtPath)
+          .split(path.sep)
+          .join('/');
+        await store
+          .registerExistingAsset(projectId, srtRel, {
+            kind: 'script',
+            category: 'script',
+            name: path.basename(stitched.srtPath),
+            canvasId,
+            nodeId: body.nodeId,
+            source: 'generated',
+          })
+          .catch(() => undefined);
+      }
+
+      const asset = await store.registerExistingAsset(projectId, relativePath, {
         kind: 'video',
         category: 'final',
         role: 'final',
-        mimeType: 'video/mp4',
-        name: asset.name,
-        width: asset.width,
-        height: asset.height,
-        durationSec: asset.durationSec,
-        sizeBytes: asset.sizeBytes,
-        createdAt: asset.createdAt,
-      };
-      const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
-        data: {
-          status: 'completed',
-          outputAssets: [assetRef],
-        },
-      });
-      canvas = updated.canvas;
-      emitEvent({
-        type: 'node:updated',
-        projectId,
+        name: outName,
+        width: stitched.width,
+        height: stitched.height,
+        durationSec: stitched.durationSec,
         canvasId,
         nodeId: body.nodeId,
-        payload: { node: updated.node },
+        source: 'generated',
       });
+
+      if (body.nodeId) {
+        const assetRef: AssetRef = {
+          id: asset.id,
+          relativePath: asset.relativePath,
+          kind: 'video',
+          category: 'final',
+          role: 'final',
+          mimeType: 'video/mp4',
+          name: asset.name,
+          width: asset.width,
+          height: asset.height,
+          durationSec: asset.durationSec,
+          sizeBytes: asset.sizeBytes,
+          createdAt: asset.createdAt,
+        };
+        const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
+          data: {
+            status: 'completed',
+            outputAssets: [assetRef],
+          },
+        });
+        canvas = updated.canvas;
+        emitEvent({
+          type: 'node:updated',
+          projectId,
+          canvasId,
+          nodeId: body.nodeId,
+          payload: { node: updated.node },
+        });
+        emitEvent({
+          type: 'canvas:updated',
+          projectId,
+          canvasId,
+          payload: { canvas },
+        });
+      }
+
       emitEvent({
-        type: 'canvas:updated',
+        type: 'assets:updated',
         projectId,
         canvasId,
-        payload: { canvas },
+        payload: { asset },
       });
-    }
 
-    emitEvent({
-      type: 'assets:updated',
-      projectId,
-      canvasId,
-      payload: { asset },
+      const completedJob = {
+        ...stitchJob, status: 'completed' as const, progress: 100, message: '成片导出完成',
+        finishedAt: new Date().toISOString(),
+      };
+      if (!submittedId) {
+        emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job: completedJob } });
+      }
+
+      tracker.trackExportFinished({
+        exportKind: 'video_stitch',
+        durationMs: Date.now() - stitchStartedMs,
+        outcome: 'success',
+        clipCount: absClips.length,
+        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+        ctx: stitchCtx,
+      });
+
+      return { job: completedJob, asset, canvas };
     });
-
-    const completedJob = {
-      id: jobId,
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      kind: 'stitch' as const,
-      status: 'completed' as const,
-      progress: 100,
-      message: '成片导出完成',
-      startedAt,
-      finishedAt: new Date().toISOString(),
-    };
-
-    emitEvent({
-      type: 'job:progress',
-      projectId,
-      canvasId,
-      nodeId: body.nodeId,
-      jobId,
-      payload: { job: completedJob },
-    });
-
-    tracker.trackExportFinished({
-      exportKind: 'video_stitch',
-      durationMs: Date.now() - stitchStartedMs,
-      outcome: 'success',
-      clipCount: absClips.length,
-      hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-      ctx: stitchCtx,
-    });
-
-    return c.json({ job: completedJob, asset, canvas });
   });
 
   app.get('/api/jobs', (c) => {
@@ -1376,8 +1377,10 @@ export async function createServer(
     if (!job) {
       return c.json({ error: 'Job not found' }, 404);
     }
-    return c.json({ job });
+    return c.json({ job, result: jobs.result(job.id) }, 200, { 'Cache-Control': 'no-store' });
   });
+
+  app.get('/api/jobs/:jid/download', (c) => jobs.download(c.req.param('jid')));
 
   app.post('/api/jobs/:jid/cancel', (c) => {
     const jid = c.req.param('jid');
@@ -1577,16 +1580,18 @@ export async function createServer(
     if (!body?.code?.trim()) {
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
-    const result = await buildScultaAsset(store, projectId, {
-      name: body.name,
-      code: body.code,
-      unit: body.unit,
-      views: body.views,
-      strict: body.strict,
-      drawBlueprint: body.drawBlueprint,
-      canvasId: body.canvasId,
-    });
-    return c.json(result, 201);
+    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal }) => {
+      return buildScultaAsset(store, projectId, {
+        signal,
+        name: body.name,
+        code: body.code,
+        unit: body.unit,
+        views: body.views,
+        strict: body.strict,
+        drawBlueprint: body.drawBlueprint,
+        canvasId: body.canvasId,
+      });
+    }, 201);
   });
 
   app.post('/api/projects/:id/3d/sculta/render', async (c) => {
@@ -1600,13 +1605,15 @@ export async function createServer(
     if (!body?.glbRelativePath?.trim()) {
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
-    const result = await renderScultaGlbView(store, projectId, {
-      glbRelativePath: body.glbRelativePath,
-      views: body.views,
-      outputName: body.outputName,
-      canvasId: body.canvasId,
+    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal }) => {
+      return renderScultaGlbView(store, projectId, {
+        signal,
+        glbRelativePath: body.glbRelativePath,
+        views: body.views,
+        outputName: body.outputName,
+        canvasId: body.canvasId,
+      });
     });
-    return c.json(result);
   });
 
   // ==================== LOCAL MINIMAX H3 ====================
@@ -2113,6 +2120,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     watcher.closeAll();
+    await jobs.close();
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

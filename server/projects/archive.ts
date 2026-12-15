@@ -138,6 +138,7 @@ async function addDirectoryToZip(
 export async function exportProjectZip(
   store: ProjectStore,
   projectId: string,
+  onProgress?: (percent: number) => void,
 ): Promise<{ buffer: Buffer; filename: string }> {
   const project = await store.getProject(projectId);
   const slug = sanitizeFilename(project.name || project.id)
@@ -172,10 +173,17 @@ export async function exportProjectZip(
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
   await addDirectoryToZip(rootFolder, project.rootDir, 'sessions', serialize);
 
+  let lastPercent = 0;
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
+  }, ({ percent }) => {
+    const step = Math.min(95, Math.floor(percent / 5) * 5);
+    if (step > lastPercent) {
+      lastPercent = step;
+      onProgress?.(step);
+    }
   });
 
   return {
@@ -187,7 +195,7 @@ export async function exportProjectZip(
 export async function importProjectZip(
   store: ProjectStore,
   zipBuffer: Buffer,
-  opts: { name?: string } = {},
+  opts: { name?: string; onProgress?: (percent: number) => void } = {},
 ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
   if (!zipBuffer || zipBuffer.length === 0) {
     throw new Error('Archive buffer is empty');
@@ -226,6 +234,7 @@ export async function importProjectZip(
   }
 
   const fileMap = new Map<string, Buffer>();
+  let reported = 0;
   for (const [rawName, entry] of rawEntries) {
     const relName = prefix ? rawName.slice(prefix.length) : rawName;
     if (!isSafeArchiveRelativePath(relName)) {
@@ -233,6 +242,11 @@ export async function importProjectZip(
     }
     const data = await entry.async('nodebuffer');
     fileMap.set(relName, data);
+    const step = Math.floor(12 * fileMap.size / rawEntries.length) * 5;
+    if (step > reported) {
+      reported = step;
+      opts.onProgress?.(step);
+    }
   }
 
   const projectJsonBuf = fileMap.get('project.json');
@@ -264,6 +278,7 @@ export async function importProjectZip(
       : `proj-${randomUUID().slice(0, 8)}`;
 
   const destRoot = path.join(store.projectsRoot, newProjectId);
+  opts.onProgress?.(70);
   await store.ensureProjectLayout(destRoot);
 
   const now = new Date().toISOString();

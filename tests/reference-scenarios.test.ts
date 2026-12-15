@@ -416,7 +416,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
       assert.equal(delTplRes.status, 200);
 
       // SC-02 live extract-entities endpoint
-      const extRes = await fetch(`${baseUrl}/api/projects/${tplProj.project.id}/extract-entities`, {
+      const extRes = await fetch(`${baseUrl}/api/projects/${tplProj.project.id}/extract-entities?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

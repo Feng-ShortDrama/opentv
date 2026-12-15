@@ -456,7 +456,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const created = (await createRes.json()) as { project: { id: string } };
 
       // 3. Project ZIP export triggers export_finished
-      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export`, {
+      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export?wait=1`, {
         headers: {
           'X-Tracert-Session-Id': 'sess-corr-1',
           'X-Tracert-Anonymous-Id': 'anon-corr-1',

@@ -450,7 +450,8 @@ export interface WorkflowJob {
   projectId: string;
   canvasId: string;
   nodeId?: string;
-  kind: 'node' | 'workflow' | 'stitch' | 'director';
+  kind: 'node' | 'workflow' | 'stitch' | 'director' | 'extract-entities' | 'export' | 'import' | 'asset-copy' | 'asset-upload' | 'sculta-build' | 'sculta-render';
+  cancellable?: boolean;
   status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled';
   progress: number;
   message?: string;

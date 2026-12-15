@@ -124,6 +124,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  jobId?: string;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
@@ -283,7 +284,7 @@ export class WorkflowExecutor {
 
   cancelJob(jobId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
+    if (!job || job.cancellable === false || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
       return false;
     }
     this.cancelledJobs.add(jobId);
@@ -309,7 +310,16 @@ export class WorkflowExecutor {
     return true;
   }
 
-  private upsertJob(job: WorkflowJob): WorkflowJob {
+  forgetJob(id: string): void {
+    this.jobs.delete(id);
+    this.cancelledJobs.delete(id);
+    this.abortControllers.delete(id);
+  }
+
+  upsertJob(job: WorkflowJob, controller?: AbortController): WorkflowJob {
+    if (controller) this.abortControllers.set(job.id, controller);
+    const current = this.jobs.get(job.id);
+    if (current?.status === 'cancelled') return current;
     this.jobs.set(job.id, job);
     emitEvent({
       type: 'job:progress',
@@ -667,6 +677,7 @@ export class WorkflowExecutor {
       throw new Error(`Node not found: ${nodeId}`);
     }
 
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
     const jobId = options.jobId ?? `job-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
@@ -1082,6 +1093,7 @@ export class WorkflowExecutor {
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
+          signal: controller.signal,
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
@@ -1117,6 +1129,7 @@ export class WorkflowExecutor {
       }
 
       const durationMs = Date.now() - startMs;
+      controller.signal.throwIfAborted();
       const latestNode = canvas.nodes.find((n) => n.id === nodeId) ?? currentNode;
       const take: NodeTake = {
         id: `take-${randomUUID().slice(0, 6)}`,
@@ -1439,7 +1452,8 @@ export class WorkflowExecutor {
     const levels = this.computeTopologicalLevels(initialCanvas, targetIds);
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
 
-    const jobId = `wf-${randomUUID().slice(0, 8)}`;
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
+    const jobId = options.jobId ?? `wf-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const wfController = new AbortController();
     this.abortControllers.set(jobId, wfController);
@@ -1478,6 +1492,7 @@ export class WorkflowExecutor {
         }
 
         for (let i = 0; i < level.length; i += concurrency) {
+          wfController.signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
           const results = await Promise.allSettled(
             batch.map((node) =>
@@ -1507,6 +1522,7 @@ export class WorkflowExecutor {
       }
 
       const finalCanvas = await this.store.getCanvas(project.id, initialCanvas.id);
+      wfController.signal.throwIfAborted();
       job = this.upsertJob({
         ...job,
         status: 'completed',

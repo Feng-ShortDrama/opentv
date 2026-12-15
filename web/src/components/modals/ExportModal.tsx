@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Archive, Download, Film, Scissors, X } from 'lucide-react';
+import { Download, Film, Scissors, X } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { ProjectDownload } from '../ProjectDownload';
 import { api } from '../../api/client';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
@@ -78,15 +79,7 @@ export function ExportModal() {
                     : 'Includes canvas JSON, scripts, media assets, and agent sessions'}
                 </div>
               </div>
-              <a
-                data-odui-component="link-button"
-                className={buttonClasses('secondary', buttonSizes.lg)}
-                href={api.getExportProjectUrl(project.id)}
-                download={`${project.name}.opentv.zip`}
-              >
-                <Archive size={14} aria-hidden="true" />
-                <span>{locale === 'zh-CN' ? '下载 ZIP' : 'Download ZIP'}</span>
-              </a>
+              <ProjectDownload projectId={project.id} />
             </div>
           </div>
 

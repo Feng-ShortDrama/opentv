@@ -182,6 +182,43 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
+export class JobCancelledError extends Error {}
+
+let reportJob: ((job: WorkflowJob) => void) | undefined;
+export function observeJobs(observer: (job: WorkflowJob) => void) {
+  reportJob = observer;
+}
+
+async function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
+  const { jobId, job } = await request<{ jobId: string; job: WorkflowJob }>(url, init);
+  reportJob?.(job);
+  let failures = 0;
+  let delay = 100;
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, delay * (1 + failures)));
+    delay = 750;
+    let snapshot: { job: WorkflowJob; result?: T };
+    try {
+      snapshot = await request(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+      failures = 0;
+    } catch (error) {
+      // Retry reads only. Replaying submission could generate or charge twice.
+      if ((error instanceof ApiError && error.status < 500) || ++failures > 3) throw error;
+      continue;
+    }
+    reportJob?.(snapshot.job);
+    switch (snapshot.job.status) {
+      case 'completed':
+        if (snapshot.result === undefined) throw new Error('Missing job result');
+        return snapshot.result;
+      case 'error':
+        throw new Error(snapshot.job.error || snapshot.job.message || 'Job failed');
+      case 'cancelled':
+        throw new JobCancelledError(snapshot.job.message || 'Job cancelled');
+    }
+  }
+}
+
 function unwrap<T>(data: unknown, key: string): T {
   if (data && typeof data === 'object' && key in data) {
     return (data as Record<string, T>)[key];
@@ -261,15 +298,15 @@ export const api = {
   async importProjectZip(file: File): Promise<{ project: ProjectMetadata }> {
     const form = new FormData();
     form.append('file', file);
-    const data = await request<Record<string, unknown>>('/api/projects/import', {
+    const data = await requestJob<Record<string, unknown>>('/api/projects/import', {
       method: 'POST',
       body: form,
     });
     return { project: unwrap<ProjectMetadata>(data, 'project') };
   },
 
-  getExportProjectUrl(projectId: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/export`;
+  async exportProject(projectId: string): Promise<{ downloadUrl: string; filename: string }> {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/export`, { cache: 'no-store' });
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -324,7 +361,7 @@ export const api = {
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+    const data = await requestJob<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
     });
@@ -332,7 +369,7 @@ export const api = {
   },
 
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+    const data = await requestJob<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
       method: 'POST',
       body: JSON.stringify({ sourceProjectId, relativePath }),
     });
@@ -345,7 +382,7 @@ export const api = {
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       body: JSON.stringify(overrides ?? {}),
     });
@@ -355,7 +392,7 @@ export const api = {
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       body: JSON.stringify({ nodeIds }),
     });
@@ -375,7 +412,7 @@ export const api = {
       burnSubtitles?: boolean;
     },
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     });
@@ -412,7 +449,7 @@ export const api = {
     projectId: string,
     input: { text: string; canvasId?: string; createCharacterNodes?: boolean },
   ): Promise<{ entities: StoryEntity[]; project?: ProjectMetadata; canvas?: CanvasDocument }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/extract-entities`, {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/extract-entities`, {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -655,7 +692,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<ScultaBuildResult> {
-    return request<ScultaBuildResult>(
+    return requestJob<ScultaBuildResult>(
       `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
       {
         method: 'POST',
@@ -673,7 +710,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<{ previewAsset: AssetItem; durationMs: number }> {
-    return request<{ previewAsset: AssetItem; durationMs: number }>(
+    return requestJob<{ previewAsset: AssetItem; durationMs: number }>(
       `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
       {
         method: 'POST',

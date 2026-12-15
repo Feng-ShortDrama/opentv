@@ -13,6 +13,8 @@ import type { ProjectStore } from './store.ts';
 const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
 export interface ExtractEntitiesOptions {
+  signal?: AbortSignal;
+  onPersist?: () => void;
   text?: string;
   canvasId?: string;
   createCharacterNodes?: boolean;
@@ -194,12 +196,15 @@ ${sourceText}
       systemPrompt:
         '你是 OpenTV 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。',
       responseFormatJson: true,
+      signal: opts.signal,
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch {
     extracted = deterministicFallbackEntities(sourceText);
   }
 
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   if (extracted.length === 0) {
     extracted = deterministicFallbackEntities(sourceText);
   }

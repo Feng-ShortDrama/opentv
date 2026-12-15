@@ -157,7 +157,7 @@ test('legacy references keep their owner while new project copies survive source
   assert.equal(legacy.sourceProjectId, source.id);
   assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
 
-  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+  const response = await app.request(`/api/projects/${project.id}/assets/copy?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
   });

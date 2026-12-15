@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
   Clapperboard,
-  Download,
   FolderOpen,
   Layers,
   Plus,
@@ -9,10 +8,11 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { Button, buttonClasses } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
+import { ProjectDownload } from '../ProjectDownload';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -31,6 +31,7 @@ export function ProjectsView() {
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const createProject = useAppStore((s) => s.createProject);
   const deleteProject = useAppStore((s) => s.deleteProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -80,9 +81,10 @@ export function ProjectsView() {
             variant="secondary"
             size="lg"
             icon={<Upload size={14} aria-hidden="true" />}
+            disabled={!!importing}
             onClick={() => fileRef.current?.click()}
           >
-            <span>{t.home.importZip}</span>
+            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
           </Button>
           <input
             ref={fileRef}
@@ -260,16 +262,7 @@ export function ProjectsView() {
                       style={{ display: 'flex', alignItems: 'center', gap: 2 }}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <a
-                        data-odui-component="icon-button"
-                        className={buttonClasses('ghost', 'size-ctl')}
-                        href={api.getExportProjectUrl(p.id)}
-                        download
-                        title="Export .opentv.zip"
-                        aria-label="Export .opentv.zip"
-                      >
-                        <Download size={13} aria-hidden="true" />
-                      </a>
+                      <ProjectDownload projectId={p.id} compact />
                       <IconButton
                         type="button"
                         variant="ghost"

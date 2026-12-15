@@ -419,7 +419,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     <span style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>{j.kind.toUpperCase()}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                       <span className="otv-badge">{j.status} · {j.progress}%</span>
-                      {(j.status === 'running' || j.status === 'queued') && (
+                      {j.cancellable !== false && (j.status === 'running' || j.status === 'queued') && (
                         <IconButton
                           type="button"
                           variant="ghost"

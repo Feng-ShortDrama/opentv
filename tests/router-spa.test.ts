@@ -394,6 +394,25 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       );
       assert.equal(titleVal, 'Router Test Drama');
 
+      // Verify the standalone UI follows 202 -> polling -> attachment, without navigation.
+      const downloadPath = await makeTempDir('opentv-download-');
+      const client = await page.createCDPSession();
+      await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+      await page.click('[data-testid="export-settings-btn"]');
+      await page.waitForSelector('[data-testid="download-project"]');
+      const polled = page.waitForResponse(r => r.url().startsWith(url + '/api/jobs/') && r.status() === 200);
+      const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);
+      await page.click('[data-testid="download-project"]');
+      const { jobId } = await (await exported).json() as { jobId: string };
+      assert.equal((await polled).url(), `${url}/api/jobs/${jobId}`);
+      const zipPath = path.join(downloadPath, 'router-test-drama.opentv.zip');
+      for (let i = 0; i < 100 && !existsSync(zipPath); i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal((await readFile(zipPath)).subarray(0, 2).toString(), 'PK');
+      assert.equal(await page.evaluate(() => window.location.pathname), canvas2Path);
+      await page.click('[data-testid="export-modal"] .otv-modal-header button');
+
       // 5. Switch to Storyboard via CanvasBottomBar -> URL updates, reload works, Back/Forward syncs!
       await page.evaluate(() => {
         const btns = [...document.querySelectorAll('.otv-canvas-bottom-bar button')];

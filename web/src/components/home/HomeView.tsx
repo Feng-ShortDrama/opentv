@@ -38,6 +38,7 @@ export function HomeView() {
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const deleteProject = useAppStore((s) => s.deleteProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -263,9 +264,10 @@ export function HomeView() {
               type="button"
               variant="secondary"
               size="md"
+              disabled={!!importing}
               onClick={() => zipInputRef.current?.click()}
             >
-              <span>ZIP</span>
+              <span>{importing ? `ZIP · ${importing.progress}%` : 'ZIP'}</span>
             </Button>
             <input
               ref={zipInputRef}
