@@ -482,6 +482,7 @@ OpenTV はプロジェクト管理、8 ノードキャンバスグラフ、純 R
 
 | カテゴリ | MCP ツール | 用途 |
 | --- | --- | --- |
+| **アカウント** | `opentv_account_login`, `opentv_account_status` | [ブラウザで OpenDesign にログイン](docs/MCP.md)し、ログイン状況と API キーの設定を確認 |
 | **プロジェクト＆診断 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | ワークスペース・FFmpeg・プロバイダの準備状況診断、ローカル / リンクフォルダ管理、Studio プレビュー起動、複数キャンバスタブ管理 |
 | **キャンバスグラフ編集 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | グラフ全体や単一ノード（`takeHistory` 含む）の取得、テイク切替、SHA-256 楽観ロック付き 8 ノード DAG（`stage3d` 含む）一括構築 |
 | **素材・エンティティ・メディア QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | ローカルファイルを `assets/` へ取り込みノードへ 1 ステップ接続、キャラ / ボイス抽出、FFprobe による再生品質検証 |

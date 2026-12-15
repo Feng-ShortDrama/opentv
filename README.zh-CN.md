@@ -482,6 +482,7 @@ OpenTV 同时通过 Streamable HTTP（`/mcp`）与受管本地 Stdio（`~/.opent
 
 | 分组 | MCP 工具 | 用途 |
 | --- | --- | --- |
+| **账号** | `opentv_account_login`, `opentv_account_status` | [在浏览器中登录 OpenDesign](docs/MCP.md)，查询登录进度和自带密钥配置状态 |
 | **项目与诊断（7）** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 一键自检环境/FFmpeg/供应商就绪态，管理本地或挂载目录项目、打开 Studio 预览与多画布 Tab |
 | **画布图谱编排（8）** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | 全画布或单节点详情（含 `takeHistory`）读取、切 take、原子批建 8 类节点 DAG（含 `stage3d`）与 SHA-256 乐观锁 |
 | **资源管理与质检（4）** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | 本地文件一步导入 `assets/` 并挂节点、自动抽角色/场景/音色、调用 FFprobe 验收媒体可播性与规格 |

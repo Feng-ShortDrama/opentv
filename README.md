@@ -482,6 +482,7 @@ OpenTV exposes a complete headless surface across projects, 8-node canvas graphs
 
 | Category | MCP Tools | Purpose |
 | --- | --- | --- |
+| **Account** | `opentv_account_login`, `opentv_account_status` | [Sign in to OpenDesign](docs/MCP.md) in a browser and check sign-in or API key status |
 | **Projects &amp; Doctor (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | Check workspace/FFmpeg/provider readiness, manage local or linked project folders, open Studio previews, and manage multi-canvas tabs |
 | **Canvas Graph Authoring (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | Read full graphs or single nodes (with `takeHistory`), switch takes, and atomically wire 8-node DAGs (`incl. stage3d`) with SHA-256 optimistic locking |
 | **Assets, Entities &amp; Media QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | Import local files into `assets/` and attach to canvas nodes in 1 step, extract characters/voices, and validate media playability with FFprobe |

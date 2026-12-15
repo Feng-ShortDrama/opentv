@@ -482,6 +482,7 @@ OpenTV는 프로젝트, 8종 노드 캔버스 그래프, 순수 Rust Sculta 3D �
 
 | 카테고리 | MCP 도구 | 용도 |
 | --- | --- | --- |
+| **계정** | `opentv_account_login`, `opentv_account_status` | [브라우저에서 OpenDesign에 로그인](docs/MCP.md)하고 로그인 진행 상황과 API 키 설정 확인 |
 | **프로젝트 &amp; 진단 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 워크스페이스/FFmpeg/프로바이더 준비 상태 점검, 로컬·링크 폴더 관리, Studio 미리보기 열기 및 멀티 캔버스 탭 관리 |
 | **캔버스 그래프 저작 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | 전체 그래프 또는 단일 노드(`takeHistory` 포함) 조회, 테이크 전환, SHA-256 낙관적 잠금 기반 8종 노드 DAG(`stage3d` 포함) 원자적 구성 |
 | **에셋·엔티티·미디어 QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | 로컬 파일을 `assets/`로 가져와 캔버스 노드에 1단계 연결, 캐릭터/음성 추출, FFprobe 기반 재생 가능 여부 검증 |

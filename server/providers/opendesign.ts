@@ -358,7 +358,24 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
   return status;
 }
 
+export function isLoginPending(): boolean {
+  return pendingLogin !== null;
+}
+
+// Share the initial URL wait as well as the child across Studio and MCP requests.
+let startingLogin: Promise<AccountStatus> | undefined;
+
 export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  if (startingLogin) return startingLogin;
+  startingLogin = beginLogin(options);
+  try {
+    return await startingLogin;
+  } finally {
+    startingLogin = undefined;
+  }
+}
+
+async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const hookId = parseOpenTvHookId(options?.attribution?.hookId) ?? 'settings_account_signin';
   const entryId = parseTrackingUuid(options?.attribution?.entryId) ?? randomUUID();
   const rawEntryAt = options?.attribution?.entryOccurredAt;
@@ -492,6 +509,7 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
     waitAbort.abort();
   }
 
+  if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
   const refreshed = await getAccountStatus(true);
   return {
     ...refreshed,
