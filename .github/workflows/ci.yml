@@ -149,6 +149,7 @@ jobs:
         if: steps.scope.outputs.run_core == 'true'
         run: |
           node --experimental-strip-types --test \
+            tests/provider-setup-gate.test.ts \
             tests/unit.test.ts \
             tests/templates-cms.test.ts \
             tests/opendesign-media-contract.test.ts \

@@ -40,6 +40,7 @@ import {
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -160,6 +161,8 @@ export interface MediaGenerationResult {
   estimatedCostUsd: number;
   outputs: MediaAssetBuffer[];
 }
+
+export { MissingProviderCredentialsError };
 
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
@@ -718,7 +721,7 @@ export class ProviderService {
     }
     if (provider.kind === 'fal') {
       const started = Date.now();
-      if (!provider.apiKey) return { ok: false, message: 'fal API key is required.' };
+      if (!provider.apiKey?.trim()) return { ok: false, message: 'fal API key is required.' };
       const models = await listFalModels({ apiKey: provider.apiKey, forceRefresh: true });
       return {
         ok: models.length > 0,
@@ -729,7 +732,7 @@ export class ProviderService {
     }
     if (provider.kind === 'wavespeed') {
       const started = Date.now();
-      if (!provider.apiKey) return { ok: false, message: 'WaveSpeed API key is required.' };
+      if (!provider.apiKey?.trim()) return { ok: false, message: 'WaveSpeed API key is required.' };
       const models = await listWaveSpeedModels({ apiKey: provider.apiKey, baseUrl: provider.baseUrl, forceRefresh: true });
       return {
         ok: models.length > 0,
@@ -853,6 +856,10 @@ export class ProviderService {
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
     const enabled = providers.filter((p) => p.enabled);
+
+    if (!enabled.length) {
+      throw new MissingProviderCredentialsError('No provider is enabled. Enable a provider in Settings.');
+    }
 
     const pickProvider = (providerId?: string, kind?: ProviderKind): ProviderConfig | undefined => {
       if (providerId) {
@@ -1171,7 +1178,7 @@ export class ProviderService {
       };
     }
 
-    throw new Error(`No enabled provider available for model "${rawId || fallbackModality}". Configure AtlasCloud API key or sign in to OpenDesign in Settings.`);
+    throw new MissingProviderCredentialsError(`No enabled provider available for model "${rawId || fallbackModality}". Configure AtlasCloud API key or sign in to OpenDesign in Settings.`);
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
@@ -1189,7 +1196,7 @@ export class ProviderService {
     const { model, provider } = resolved;
 
     if (provider.kind === 'atlascloud') {
-      if (!provider.apiKey) throw new Error('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -1251,7 +1258,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(req.model, 'image', req.providerId);
 
     if (provider.kind === 'atlascloud') {
-      if (!provider.apiKey) throw new Error('AtlasCloud API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasImage({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -1316,7 +1323,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'fal') {
-      if (!provider.apiKey) throw new Error('fal API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
       const res = await generateFalMedia({
         apiKey: provider.apiKey,
         model: model.id,
@@ -1339,7 +1346,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey) throw new Error('WaveSpeed API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       const res = await generateWaveSpeedMedia({
         apiKey: provider.apiKey,
         model: model.id,
@@ -1390,7 +1397,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(req.model, 'video', req.providerId);
 
     if (provider.kind === 'atlascloud') {
-      if (!provider.apiKey) throw new Error('AtlasCloud API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasVideo({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -1427,6 +1434,7 @@ export class ProviderService {
         image: req.image,
         lastImage: req.lastImage,
         referenceImages: req.referenceImages,
+        video: req.video,
         duration: req.duration,
         resolution: req.resolution,
         aspectRatio: req.aspectRatio,
@@ -1448,7 +1456,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'fal') {
-      if (!provider.apiKey) throw new Error('fal API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
       const res = await generateFalMedia({
         apiKey: provider.apiKey,
         model: model.id,
@@ -1471,7 +1479,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey) throw new Error('WaveSpeed API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       const res = await generateWaveSpeedMedia({
         apiKey: provider.apiKey,
         model: model.id,
@@ -1527,7 +1535,7 @@ export class ProviderService {
     const { model, provider } = await this.resolveModel(req.model, 'audio', req.providerId);
 
     if (provider.kind === 'atlascloud') {
-      if (!provider.apiKey) throw new Error('AtlasCloud API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -1592,7 +1600,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'fal') {
-      if (!provider.apiKey) throw new Error('fal API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
       const res = await generateFalMedia({
         apiKey: provider.apiKey,
         model: model.id,
@@ -1614,7 +1622,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey) throw new Error('WaveSpeed API key is missing.');
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       const res = await generateWaveSpeedMedia({
         apiKey: provider.apiKey,
         model: model.id,

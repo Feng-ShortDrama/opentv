@@ -49,6 +49,11 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import {
+  needsProviderSetupForNode,
+  needsProviderSetupForWorkflow,
+} from '../utils/providerReadiness';
+import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -122,7 +127,8 @@ export type ModalState =
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
-  | { kind: 'sculta-3d'; initialAssetPath?: string };
+  | { kind: 'sculta-3d'; initialAssetPath?: string }
+  | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface ToastItem {
   id: string;
@@ -1498,7 +1504,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -1544,6 +1550,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
+    const requestedNode = targetNode && overrides
+      ? { ...targetNode, data: { ...targetNode.data, ...overrides } }
+      : targetNode;
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-node',
+            nodeId,
+            overrides,
+            nodeType: targetNode?.type,
+            nodeTitle:
+              typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
+                ? targetNode.data.title
+                : targetNode?.data.label,
+          },
+        },
+      });
+      return;
+    }
+
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
     get().updateNode(nodeId, { status: 'running', errorMessage: undefined }, false);
@@ -1572,8 +1601,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId } = get();
+    const { activeProjectId, activeCanvasId, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    const activeNodes = get().getActiveCanvas()?.nodes ?? [];
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'run-workflow',
+            nodeIds,
+          },
+        },
+      });
+      return;
+    }
     await get().saveActiveCanvas(true);
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);

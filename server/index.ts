@@ -89,6 +89,7 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
+  MissingProviderCredentialsError,
   ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
@@ -276,6 +277,9 @@ export async function createServer(
   app.onError((err, c) => {
     if (err instanceof LinkError && err.billing) {
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
+    if (err instanceof MissingProviderCredentialsError) {
+      return c.json({ error: err.message, code: 'missing_provider_credentials' }, 400);
     }
     if (err instanceof ModelUnavailableError) {
       return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
