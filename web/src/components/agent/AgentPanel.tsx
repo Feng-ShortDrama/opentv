@@ -28,10 +28,9 @@ import type {
   AgentPermissionMode,
 } from '@shared/agent-types';
 import { summarizeAgentSession } from '@shared/agent-utils';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -94,13 +93,14 @@ export const AgentPanel: React.FC = () => {
   const rawDefId = userSettings.defaultAgent?.agentId;
   const defaultAgentId =
     !rawDefId || rawDefId === 'builtin' || rawDefId === 'native' ? 'opentv-native' : rawDefId;
-  const defaultModelId = userSettings.defaultAgent?.modelId || DEFAULT_MODEL_BY_MODALITY.text;
   const defaultReasoning = userSettings.defaultAgent?.reasoning;
 
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const currentModelId = activeSession?.modelId ?? defaultModelId;
+  const { selectedModelId: currentModelId } = useAgentTextModels(
+    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
+  );
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? 'auto';
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? 'auto';
@@ -262,7 +262,7 @@ export const AgentPanel: React.FC = () => {
     if (activeSession) return activeSession;
     return createSession(activeProjectId, {
       agentId: defaultAgentId,
-      modelId: defaultModelId,
+      modelId: currentModelId,
       reasoning: defaultReasoning,
       mode: 'auto',
     });
@@ -415,7 +415,7 @@ export const AgentPanel: React.FC = () => {
       ];
 
   return (
-    <aside className={panelClass}>
+    <aside className={panelClass} aria-label="OpenTV Agent">
       {/* Header */}
       <div className="otv-agent-header">
         <div className="otv-agent-header-row">
@@ -515,8 +515,8 @@ export const AgentPanel: React.FC = () => {
             </div>
             <div style={{ fontSize: 'var(--od-text-sm)', color: 'var(--otv-text-2)', lineHeight: 1.5 }}>
               {isZh
-                ? '可调用 29+ 本地 CLI 与原生工作流工具：剧本策划、@人物资产锁定、节点搭建与成片合成。'
-                : 'Orchestrates canvas DAGs, @character bible entities, and 29+ local CLIs.'}
+                ? '可调用本地 CLI 与原生工作流工具：剧本策划、@人物资产锁定、节点搭建与成片合成。'
+                : 'Orchestrates canvas DAGs, @character bible entities, and local CLIs.'}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%', marginTop: 'var(--od-space-6)' }}>
               {starterPrompts.map((p, idx) => (
@@ -847,6 +847,7 @@ export const AgentPanel: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   type="button"
+                  className="otv-turn-action"
                   onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '停止当前执行' : 'Stop'}
                 >
@@ -858,7 +859,7 @@ export const AgentPanel: React.FC = () => {
                   variant="primary"
                   size="sm"
                   type="button"
-                  className="otv-btn-primary"
+                  className="otv-btn-primary otv-turn-action"
                   disabled={!input.trim()}
                   onClick={() => void handleSendText(input)}
                 >

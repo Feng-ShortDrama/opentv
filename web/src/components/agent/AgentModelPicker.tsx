@@ -19,7 +19,8 @@ import {
   matchSupportedReasoning,
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { isModelAvailable } from '@shared/model-capabilities';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
 const FAVORITES_KEY = 'opentv.agent.favorites.v1';
@@ -80,7 +81,8 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   isZh = true,
 }) => {
   const localAgents = useAppStore((s) => s.localAgents);
-  const models = useAppStore((s) => s.models);
+  const { textModels } = useAgentTextModels('opentv-native');
+  const unavailable = useMemo(() => new Set(textModels.filter(m => !isModelAvailable(m)).map(m => m.id)), [textModels]);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
 
@@ -141,6 +143,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   useEffect(() => {
     if (!open) return;
     updatePopoverPosition();
+    void refreshAgents();
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) {
@@ -161,10 +164,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
       window.removeEventListener('resize', updatePopoverPosition);
       window.removeEventListener('scroll', updatePopoverPosition, true);
     };
-  }, [open, updatePopoverPosition]);
+  }, [open, updatePopoverPosition, refreshAgents]);
 
   const nativeEntry: LocalAgentInfo = useMemo(() => {
-    const textModels = models.filter((m) => m.modality === 'text');
     const items: AgentModelOption[] = textModels.map((m) => ({
       id: m.id,
       label: m.displayName || m.name,
@@ -184,7 +186,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
         ? '内置原生视频导演引擎，直接操控画布节点、故事资产库与 FFmpeg 剪辑'
         : 'Built-in director engine with native canvas, story bible, and FFmpeg tools',
     };
-  }, [models, isZh]);
+  }, [textModels, isZh]);
 
   const allAgents = useMemo(() => {
     const list = [nativeEntry, ...localAgents.filter((a) => a.id !== 'opentv-native')];
@@ -207,6 +209,14 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
     );
   }, [browsingAgent, search]);
 
+  useEffect(() => {
+    if (!open || search) return;
+    const frame = requestAnimationFrame(() => {
+      popoverRef.current?.querySelector('.otv-picker-model-row.is-active')?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, modelItems, modelId, search]);
+
   const currentModelForBrowse = useMemo(() => {
     if (browsingAgent.id === agentId && modelId) {
       return modelItems.find((i) => i.id === modelId) ?? { id: modelId, label: modelId, source: 'cli' as const };
@@ -228,6 +238,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const saveSelection = (nextAgentId: string, nextModelId: string, nextReasoning?: string) => {
     const targetAgent = allAgents.find((a) => a.id === nextAgentId);
     const targetItem = getAgentModelItems(targetAgent).find((m) => m.id === nextModelId);
+    if (!targetAgent?.installed || (nextAgentId === 'opentv-native' && (!targetItem || unavailable.has(nextModelId)))) return;
     const supported = targetItem?.reasoning;
     const resolvedReasoning =
       matchSupportedReasoning(supported, nextReasoning) ??
@@ -287,8 +298,13 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
         ref={triggerRef}
         type="button"
         className="otv-picker-trigger"
+        data-value={modelId}
         disabled={disabled}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          setSearch('');
+          setBrowsingAgentId(canonicalAgentId);
+          setOpen((o) => !o);
+        }}
         title={`${activeAgent.label} · ${triggerModelLabel}`}
       >
         <Bot size={13} className="otv-picker-icon" />
@@ -316,6 +332,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   const ag = allAgents.find((a) => a.id === fav.agentId);
                   if (!ag) return null;
                   const item = getAgentModelItems(ag).find((m) => m.id === fav.modelId);
+                  if (!item || !ag.installed || (ag.id === 'opentv-native' && unavailable.has(item.id))) return null;
                   const isActive = agentId === fav.agentId && modelId === fav.modelId;
                   return (
                     <Button variant="plain"
@@ -353,9 +370,10 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   return (
                     <Button variant="plain"
                       key={ag.id}
+                      data-agent={ag.id}
                       type="button"
                       className={`otv-picker-agent-item ${selected ? 'is-selected' : ''} ${!ag.installed ? 'is-uninstalled' : ''}`}
-                      onClick={() => setBrowsingAgentId(ag.id)}
+                      onClick={() => { setSearch(''); setBrowsingAgentId(ag.id); }}
                     >
                       <span className={`otv-picker-dot ${statusClass}`} />
                       <span className="otv-truncate">{ag.label}</span>
@@ -385,6 +403,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
               <Search size={13} />
               <input
                 type="text"
+                autoFocus
                 data-panel-search-input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -426,7 +445,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
               {modelItems.length === 0 ? (
                 <div className="otv-picker-empty">
                   {isZh ? '没有匹配的模型，可使用默认配置' : 'No matching models'}
-                  {browsingAgent.installed && (
+                  {browsingAgent.installed && browsingAgent.id !== 'opentv-native' && !search && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -442,6 +461,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                 </div>
               ) : (
                 modelItems.map((item) => {
+                  const restricted = browsingAgent.id === 'opentv-native' && unavailable.has(item.id);
                   const isCurrent = agentId === browsingAgent.id && modelId === item.id;
                   const isFav = favorites.some(
                     (f) => f.agentId === browsingAgent.id && f.modelId === item.id,
@@ -453,7 +473,8 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     >
                       <Button variant="plain"
                         type="button"
-                        disabled={!browsingAgent.installed}
+                        data-model={item.id}
+                        disabled={!browsingAgent.installed || restricted}
                         className="otv-picker-model-select"
                         onClick={() => {
                           saveSelection(browsingAgent.id, item.id, reasoning);
@@ -462,7 +483,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                           }
                         }}
                       >
-                        <span className="otv-picker-model-label otv-truncate">{item.label}</span>
+                        <span className="otv-picker-model-label otv-truncate">{item.label}{restricted && (isZh ? ' · 不可用' : ' · Unavailable')}</span>
                         {item.id !== item.label && (
                           <span className="otv-picker-model-id otv-truncate">{item.id}</span>
                         )}

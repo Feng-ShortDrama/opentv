@@ -2996,6 +2996,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
     } catch (err) {
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents(true);
       const msg = err instanceof Error ? err.message : '发送消息失败';
       get().pushToast(msg, 'error');
     }

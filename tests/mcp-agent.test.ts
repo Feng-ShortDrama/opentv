@@ -2284,7 +2284,11 @@ console.log(JSON.stringify(args));
       await assert.rejects(runtime.sendMessage(project.id, session.id, { content: 'FAIL ' + content }),
         agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
       const saved = await runtime.getSession(project.id, session.id);
-      assert.doesNotMatch(saved!.messages.at(-1)!.content, /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
+      // The async runtime retains the user's own message and puts failures in session.error.
+      assert.equal(saved?.state, 'failed');
+      assert.match(saved!.error!, agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
+      const replies = saved!.messages.slice(result.messages.length).filter(m => m.role !== 'user');
+      assert.doesNotMatch(JSON.stringify([saved!.error, replies]), /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
     }
   });
 
