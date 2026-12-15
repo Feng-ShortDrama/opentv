@@ -206,6 +206,33 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
+  await t.test('legacy tool previews omit the deployment prefix', async t => {
+    const previous = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previous;
+    });
+    // Tool output previews are truncated JSON persisted in the session and sent over SSE.
+    const native = await agentRuntime.createSession(project.id, {});
+    t.mock.method(handle.providers, 'listModels', async () => []);
+    const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
+    const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
+    generate.mock.mockImplementationOnce(async () => ({
+      ...model, content: '',
+      toolCalls: [{
+        id: 'import', type: 'function' as const,
+        function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
+      }],
+    }));
+    const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
+    const tool = turn.messages.at(-1)?.toolCalls?.[0];
+    assert.equal(tool?.status, 'completed');
+    const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+    assert.ok(preview && preview.includes(asset.relativePath));
+    assert.doesNotMatch(preview, /\/api\//);
+    assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
+  });
   await stubAgentReply(t, 'Offline reply');
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;

@@ -36,6 +36,15 @@ function licenseText(dir, pkg) {
     return read(join(import.meta.dirname, 'lazy-val.LICENSE'));
   }
 
+  if (pkg.name === 'lightningcss-wasm' && pkg.version === '1.33.0' && pkg.license === 'MPL-2.0') {
+    // https://github.com/parcel-bundler/lightningcss/blob/v1.33.0/LICENSE
+    return read(join(import.meta.dirname, 'lightningcss-wasm.LICENSE'));
+  }
+  if (pkg.name === 'napi-wasm' && pkg.version === '1.1.3' && pkg.license === 'MIT') {
+    // Bundled by lightningcss-wasm. Credit the author from the published package.json.
+    return read(join(import.meta.dirname, 'napi-wasm.LICENSE'));
+  }
+
   // Include separately licensed assets (e.g. bundled fonts and icons), but
   // leave nested npm packages to their own lockfile entries.
   const files = readdirSync(dir, { recursive: true }).filter(file =>
