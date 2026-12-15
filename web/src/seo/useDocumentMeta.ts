@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { PortalContainer } from '../productRoot';
+import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
 import { useAppStore } from '../store/useAppStore';
 
@@ -18,6 +19,7 @@ function upsertMeta(attrName: 'name' | 'property', key: string, content: string)
  * synchronized with active route, workspace view, project name, locale, and theme.
  */
 export function useDocumentMeta(): void {
+  const productRoot = use(PortalContainer);
   const locale = useAppStore((s) => s.locale);
   const setLocale = useAppStore((s) => s.setLocale);
   const theme = useAppStore((s) => s.theme);
@@ -29,6 +31,7 @@ export function useDocumentMeta(): void {
 
   // Sync optional `?lang=en|zh` query param once on mount for SEO alternate links.
   useEffect(() => {
+    if (productRoot) return;
     try {
       const langParam = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
       if (langParam === 'en' || langParam === 'en-us') {
@@ -39,9 +42,10 @@ export function useDocumentMeta(): void {
     } catch {
       // Ignore query parsing failures
     }
-  }, [setLocale]);
+  }, [productRoot, setLocale]);
 
   useEffect(() => {
+    if (productRoot) return;
     const isZh = locale === 'zh-CN';
     const activeProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
 
@@ -153,5 +157,5 @@ export function useDocumentMeta(): void {
     return () => {
       mq?.removeEventListener('change', syncThemeColor);
     };
-  }, [locale, theme, route, homeTab, viewMode, activeProjectId, projects]);
+  }, [productRoot, locale, theme, route, homeTab, viewMode, activeProjectId, projects]);
 }

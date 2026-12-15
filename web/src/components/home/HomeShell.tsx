@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useState } from 'react';
 import {
   Cloud,
   FolderKanban,
@@ -66,7 +67,8 @@ function SidebarUsage({
 }
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
-  const hostChrome = hostChromeProp ?? isHostChromeMode();
+  const portalContainer = use(PortalContainer);
+  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
@@ -201,6 +203,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </div>
 
             <PopoverContent
+              container={portalContainer}
               placement="top-start"
               arrow={false}
               sideOffset={6}

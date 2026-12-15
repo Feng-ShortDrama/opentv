@@ -1,3 +1,5 @@
+import { use } from 'react';
+import { PortalContainer } from '../../productRoot';
 import { compatibleMediaFallback, isArkVideoModel } from '@shared/compatible-provider';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
@@ -268,7 +270,7 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
     >
       {children}
     </div>,
-    document.body,
+    use(PortalContainer) ?? document.body,
   );
 };
 

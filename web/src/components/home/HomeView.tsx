@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Clapperboard,
@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
@@ -41,7 +42,7 @@ import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { ModelAvatar } from '../common/BrandIcons';
 import {
   ComposerAttachmentTray,
@@ -814,7 +815,7 @@ export function HomeView() {
                       />
                     }
                   />
-                  <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+                  <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                     <DropdownItem
                       data-testid="home-attach-files"
                       onClick={() => attachFilesInputRef.current?.click()}

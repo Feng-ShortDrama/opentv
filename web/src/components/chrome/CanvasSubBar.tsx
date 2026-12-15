@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -87,6 +88,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const saveStatus = useCanvasSaveStatus();
+  const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
   const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
@@ -116,6 +118,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const pushToast = useAppStore((s) => s.pushToast);
+  const portalContainer = use(PortalContainer);
 
   const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
@@ -1019,6 +1022,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             }
           />
           <DropdownContent
+            container={portalContainer}
             placement="bottom-end"
             positionerClassName="otv-od-positioner"
             style={{ width: 240 }}
@@ -1199,6 +1203,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             }
           />
           <DropdownContent
+            container={portalContainer}
             placement="bottom-end"
             positionerClassName="otv-od-positioner"
             className="otv-subbar-more-menu"

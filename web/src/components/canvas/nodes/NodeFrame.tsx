@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { AlertCircle, ArrowUpRight, KeyRound, Loader2, LogIn, RefreshCw } from 'lucide-react';
@@ -177,7 +178,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning || isUploading ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isRunning || isUploading ? <Loader2 ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={data.label}>
             {data.label}
@@ -259,7 +260,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
         {!isRunning && isUploading && (
           <div role="status" className="otv-node-uploading-badge">
-            <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+            <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             <span>{isZh ? '上传中…' : 'Uploading…'}</span>
           </div>
         )}

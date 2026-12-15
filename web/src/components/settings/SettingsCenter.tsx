@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
@@ -189,6 +190,7 @@ export function SettingsCenter() {
 
   const [navSearch, setNavSearch] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
+  const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
   const trackingStatus = useSyncExternalStore(
@@ -215,7 +217,7 @@ export function SettingsCenter() {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
-    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
   const modelsByModality = useMemo(() => {

@@ -1,3 +1,4 @@
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useState } from 'react';
 import {
   Check,
@@ -428,7 +429,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             disabled={isWorkflowRunning}
             icon={
               isWorkflowRunning ? (
-                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
                 <Play size={12} aria-hidden="true" />
               )

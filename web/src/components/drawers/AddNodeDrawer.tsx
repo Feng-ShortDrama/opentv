@@ -114,7 +114,7 @@ export const AddNodeDrawer: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const handleAdd = (type: NodeType) => {
-    window.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
+    useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: type } }));
     if (document.querySelector('.otv-flow-wrap') === null) {
       addNode(type);
     }

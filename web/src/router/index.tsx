@@ -4,7 +4,6 @@ import {
   useParams,
   type RouteObject,
 } from 'react-router';
-import { RootLayout } from '../layouts/RootLayout';
 import { useAppStore } from '../store/useAppStore';
 import {
   AssetsPage,
@@ -37,7 +36,7 @@ function ProjectIndexRedirect() {
 export const appRoutes: RouteObject[] = [
   {
     path: '/',
-    element: <RootLayout />,
+    lazy: async () => ({ Component: (await import('../layouts/RootLayout')).RootLayout }),
     children: [
       {
         path: 'settings/:section?',
@@ -68,6 +67,6 @@ export const appRoutes: RouteObject[] = [
   },
 ];
 
-export function createAppRouter() {
-  return createBrowserRouter(appRoutes);
+export function createAppRouter(basename?: string) {
+  return createBrowserRouter(appRoutes, { basename });
 }
