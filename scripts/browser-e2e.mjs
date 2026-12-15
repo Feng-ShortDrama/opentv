@@ -66,7 +66,18 @@ async function capture(page, artifactFilename, docsFilename, description) {
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   await mkdir(DOCS_ASSETS_DIR, { recursive: true });
   const outPath = path.join(SCREENSHOT_DIR, artifactFilename);
-  await page.screenshot({ path: outPath, fullPage: false });
+  // These screenshots are also published in the README, even on signed-in machines.
+  const mask = await page.addStyleTag({
+    content: `
+      [data-testid="sidebar-user-btn"],
+      [data-testid="settings-providers-panel"] .otv-sc-detail-sub { visibility: hidden !important; }
+    `,
+  });
+  try {
+    await page.screenshot({ path: outPath, fullPage: false });
+  } finally {
+    await mask.evaluate((style) => style.remove());
+  }
   if (docsFilename) {
     const docsPath = path.join(DOCS_ASSETS_DIR, docsFilename);
     await cp(outPath, docsPath);
@@ -131,7 +142,12 @@ async function main() {
     // 1. Load Home Dashboard (1440x900, Dark Theme)
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForSelector('[data-testid="home-view"]', { timeout: 15_000 });
-    await waitForSelectorText(page, '[data-testid="sidebar-user-btn"]', 'OpenDesign Cloud', 10_000);
+    const expectedEmail = process.env.OPENTV_LIVE_TEST_EMAIL?.trim();
+    if (expectedEmail) {
+      await waitForSelectorText(page, '[data-testid="sidebar-user-btn"]', 'OpenDesign Cloud', 10_000);
+    } else {
+      console.log('Skipping OpenDesign account checks: OPENTV_LIVE_TEST_EMAIL is not set');
+    }
     await sleep(500);
     await assertNoHorizontalOverflow(page, 'Home 1440px');
     await capture(
@@ -469,18 +485,19 @@ async function main() {
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-models"]');
     await page.waitForSelector('[data-testid="settings-providers-panel"]', { timeout: 10_000 });
-    await waitForSelectorText(
-      page,
-      '[data-testid="settings-providers-panel"]',
-      'huan1043269994@gmail.com',
-      10_000,
-    );
+    if (expectedEmail) {
+      await page.waitForFunction(
+        (email) => document.querySelector('[data-testid="settings-providers-panel"]')?.textContent.includes(email),
+        { timeout: 10_000 },
+        expectedEmail,
+      );
+    }
     await sleep(300);
     await capture(
       page,
       'e2e-07-settings-models.png',
       'settings-models.png',
-      'Settings Model Providers showing OpenDesign signed-in account and AtlasCloud BYOK providers',
+      'Settings Model Providers showing OpenDesign and AtlasCloud BYOK providers',
     );
 
     await page.click('[data-testid="settings-nav-agents"]');
