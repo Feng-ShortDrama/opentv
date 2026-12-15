@@ -48,7 +48,7 @@
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
     "lint:ui": "odui-lint --changed",
     "lint:ui:all": "odui-lint --all",
-    "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts tests/agents/*.test.ts",
     "test:e2e": "node --experimental-strip-types scripts/browser-e2e.mjs",
     "test:scenarios": "node --experimental-strip-types --test tests/reference-scenarios.test.ts",
     "verify:release": "node --experimental-strip-types scripts/verify-all.ts"

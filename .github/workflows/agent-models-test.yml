@@ -35,7 +35,7 @@ jobs:
           npm run build
           chrome="$(command -v google-chrome)"
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
-      - name: Test agent models with a temporary home
+      - name: Test agent models and tools with a temporary home
         env:
           HOME: ${{ runner.temp }}/opentv-home
           USERPROFILE: ${{ runner.temp }}/opentv-home
@@ -61,4 +61,4 @@ jobs:
           NO_PROXY: localhost,127.0.0.1,[::1]
         run: |
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
-          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts"
+          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts" "tests/agents/*.test.ts"

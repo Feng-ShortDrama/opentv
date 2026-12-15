@@ -62,6 +62,7 @@ export interface SubtitleCue {
 }
 
 export interface StitchOptions {
+  signal?: AbortSignal;
   clips: StitchClipInput[];
   audioTracks?: StitchAudioInput[];
   outputPath: string;
@@ -180,7 +181,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -199,7 +200,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
       '-show_streams',
       filePath,
     ],
-    { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+    { signal, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
   );
 
   const parsed = JSON.parse(stdout) as {
@@ -245,17 +246,24 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
   };
 }
 
-async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000): Promise<string> {
+async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const running = execFileAsync(ffmpegBin, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+  // execFile's built-in abort rejects before exit. Wait for close before
+  // cleaning temporary files or letting the next writer use the same output.
+  const abort = () => running.child.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
   try {
-    const { stdout } = await execFileAsync(ffmpegBin, args, {
-      timeout,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const { stdout } = await running;
+    signal?.throwIfAborted();
     return stdout;
   } catch (error) {
+    signal?.throwIfAborted();
     const err = error as Error & { stderr?: string };
     const stderrTail = err.stderr ? err.stderr.slice(-1200) : err.message;
     throw new Error(`FFmpeg failed: ${stderrTail}`);
+  } finally {
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -288,6 +296,7 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
 }
 
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
+  options.signal?.throwIfAborted();
   if (!options.clips || options.clips.length === 0) {
     throw new Error('stitchClips requires at least one input clip');
   }
@@ -297,6 +306,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
   }
 
+  const run = (args: string[]) => runFfmpeg(ffmpeg, args, undefined, options.signal);
   const width = options.width ?? 1080;
   const height = options.height ?? 1920;
   const fps = options.fps ?? 24;
@@ -319,7 +329,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       if (isImage) {
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
-        await runFfmpeg(ffmpeg, [
+        await run([
           '-y',
           '-loop',
           '1',
@@ -353,7 +363,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         continue;
       }
 
-      const probe = await probeMedia(absClipPath);
+      const probe = await probeMedia(absClipPath, options.signal);
       if (!probe.hasVideo) {
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
@@ -414,7 +424,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         segPath,
       );
 
-      await runFfmpeg(ffmpeg, args);
+      await run(args);
       normalizedPaths.push(segPath);
     }
 
@@ -425,7 +435,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     await writeFile(concatListPath, concatContent, 'utf8');
 
     const stitchedVideoPath = path.join(tempDir, 'stitched-video.mp4');
-    await runFfmpeg(ffmpeg, [
+    await run([
       '-y',
       '-f',
       'concat',
@@ -452,7 +462,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
     if (hasExtraAudio) {
       const mixedPath = path.join(tempDir, 'mixed.mp4');
-      const stitchedProbe = await probeMedia(stitchedVideoPath);
+      const stitchedProbe = await probeMedia(stitchedVideoPath, options.signal);
       const totalVideoDur = Math.max(1, stitchedProbe.durationSec || 5);
 
       const mixArgs: string[] = ['-y', '-i', stitchedVideoPath];
@@ -513,7 +523,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         mixedPath,
       );
 
-      await runFfmpeg(ffmpeg, mixArgs);
+      await run(mixArgs);
       currentVideoPath = mixedPath;
     }
 
@@ -527,7 +537,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
       try {
-        await runFfmpeg(ffmpeg, [
+        await run([
           '-y',
           '-i',
           currentVideoPath,
@@ -553,11 +563,12 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         ]);
         currentVideoPath = subPath;
       } catch {
+        options.signal?.throwIfAborted();
         // Fallback silently to non-subtitled MP4 if mov_text muxing fails
       }
     }
 
-    await runFfmpeg(ffmpeg, [
+    await run([
       '-y',
       '-i',
       currentVideoPath,
@@ -570,7 +581,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       options.outputPath,
     ]);
 
-    const finalProbe = await probeMedia(options.outputPath);
+    const finalProbe = await probeMedia(options.outputPath, options.signal);
     return {
       outputPath: options.outputPath,
       ...(savedSrtPath ? { srtPath: savedSrtPath } : {}),

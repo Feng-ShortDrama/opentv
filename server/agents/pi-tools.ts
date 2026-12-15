@@ -1,8 +1,8 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { readFile, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { AspectRatio, CanvasNode } from '../../shared/types.ts';
-import { eventBus } from '../events.ts';
-import { redactSecrets } from '../mcp/doctor.ts';
+import { createLocalPathRedactor } from '../projects/archive.ts';
 import {
   callOpenTvMcpTool,
   listMcpToolSchemas,
@@ -10,18 +10,18 @@ import {
   type McpDeps,
   type McpToolResultPayload,
 } from '../mcp/tools.ts';
-import type { OpenTvAgentTool, OpenTvToolContext, OpenTvToolResult } from './pi-contract.ts';
+import type { OpenTvAgentTool, OpenTvToolResult } from './pi-contract.ts';
 
 const executionOrExport = new Set([
   'opentv_run_node', 'opentv_run_workflow', 'opentv_cancel_job', 'opentv_stitch_video',
-  'opentv_export_project', 'opentv_build_3d_sculta', 'opentv_render_3d_views',
+  'opentv_extract_entities', 'opentv_export_project', 'opentv_build_3d_sculta', 'opentv_render_3d_views',
 ]);
 
 // Confirmation is static per tool. A batch may replace the entire graph.
 const confirmTools = new Set([
   'opentv_run_node', 'opentv_run_workflow', 'opentv_cancel_job', 'opentv_stitch_video',
   'opentv_export_project', 'opentv_extract_entities', 'opentv_batch_build_workflow',
-  'opentv_create_project', 'opentv_stage_update',
+  'opentv_build_3d_sculta', 'opentv_render_3d_views', 'opentv_stage_update',
 ]);
 
 const canvasWrites = new Set([
@@ -61,45 +61,112 @@ async function waitForResult(result: Promise<OpenTvToolResult>, signal?: AbortSi
   }
 }
 
-// runWorkflow exposes cancelJob but no signal option. Capture only the job started
-// by this async call, even if the UI starts another workflow on the same canvas.
-const workflowCall = new AsyncLocalStorage<symbol>();
-async function runWorkflow(args: Args, deps: McpDeps, signal: AbortSignal) {
-  const token = Symbol();
-  let jobId: string | undefined;
-  const cancel = () => {
-    if (jobId) deps.executor.cancelJob(jobId);
-  };
-  const unsubscribe = eventBus.subscribe(event => {
-    if (jobId || event.type !== 'job:progress' || workflowCall.getStore() !== token) return;
-    if (event.jobId && deps.executor.getJob(event.jobId)?.kind === 'workflow') {
-      jobId = event.jobId;
-      if (signal.aborted) cancel();
+const workspaceTools = new Set(['opentv_create_project', 'opentv_list_projects', 'opentv_open_project']);
+const projectDescriptions: Record<string, string> = {
+  opentv_export_project: 'Save a new ZIP archive in this project’s exports folder.',
+  opentv_import_asset: 'Attach an existing project asset by assetRelativePath or create a media node for it.',
+  opentv_inspect_media: 'Probe an existing project asset by relativePath or a node’s outputs by nodeId.',
+  opentv_instantiate_template: 'Create a new canvas in the current project from a template.',
+  opentv_list_jobs: 'List recent and active jobs in this project, optionally filtered by status.',
+};
+
+// Zod emits draft-07 tuples and empty record schemas. Chat completions expects
+// a single items schema. The only tuples here are homogeneous XYZ coordinates.
+function compatibleSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(compatibleSchema);
+  if (!value || typeof value !== 'object') return value;
+  const result: Args = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === '$schema') continue;
+    if (key === 'type' && Array.isArray(child)) {
+      result.anyOf = child.map(type => ({ type }));
+    } else if (key === 'items' && Array.isArray(child)) {
+      result.items = compatibleSchema(child[0]);
+      result.minItems = result.maxItems = child.length;
+    } else if (key === 'additionalProperties' && child && typeof child === 'object' && !Object.keys(child).length) {
+      // Omitting this keyword allows arbitrary JSON values in a record.
+      continue;
+    } else {
+      result[key] = compatibleSchema(child);
     }
-  });
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    return await workflowCall.run(token, () => callOpenTvMcpTool('opentv_run_workflow', args, deps));
-  } finally {
-    unsubscribe();
-    signal.removeEventListener('abort', cancel);
   }
+  return result;
 }
 
 function parametersFor(name: string, schema: Args) {
   const properties = { ...schema.properties as Args };
   delete properties.projectId;
-  delete properties.canvasId;
-  // Linking a directory writes project metadata even though open_project is read-only.
-  if (name === 'opentv_open_project') delete properties.rootDir;
+  delete properties.outputPath;
+  delete properties.filePath;
+  delete properties.sourcePath;
+  const required = (schema.required as string[] | undefined)?.filter(key =>
+    key !== 'projectId' && !(name === 'opentv_stitch_video' && key === 'clipPaths')) ?? [];
+  if (name === 'opentv_import_asset') required.push('assetRelativePath');
   if (name === 'opentv_stitch_video') {
     properties.aspectRatio = { type: 'string', enum: ['9:16', '16:9', '1:1', '4:3', '3:4'] };
     const audio = properties.audioPaths as Args;
-    properties.audioPaths = { ...audio, items: { anyOf: [audio.items, { type: 'string' }] } };
+    properties.audioPaths = { ...audio, items: { anyOf: [audio.items, { type: 'string', minLength: 1 }] } };
   }
-  const required = (schema.required as string[] | undefined)?.filter(key =>
-    key !== 'projectId' && key !== 'canvasId' && !(name === 'opentv_stitch_video' && key === 'clipPaths'));
-  return { ...schema, properties, required: required ?? [] };
+  return compatibleSchema({ ...schema, properties, required }) as Args;
+}
+
+// Check each component so a linked ancestor or dangling symlink cannot
+// redirect a later read or write. The project root is already canonical.
+async function checkProjectPath(root: string, relative: string) {
+  const segments = relative.split('/');
+  if (segments.some(part => !part || part === '.' || part === '..' || /[\\:\x00]/.test(part))) {
+    throw new Error('Invalid project path.');
+  }
+  let current = root;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const info = await lstat(current).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info) return;
+    if (info.isSymbolicLink()) throw new Error('Symbolic links are not permitted in project paths.');
+  }
+  if (path.relative(root, await realpath(current)) !== path.normalize(relative)) {
+    throw new Error('Path is outside the project.');
+  }
+}
+
+async function validateProjectFiles(root: string, name: string, args: Args, buildsScene: boolean) {
+  await checkProjectPath(root, 'assets');
+  const input = args.assetRelativePath ?? args.relativePath ?? args.glbRelativePath;
+  if (typeof input === 'string' && input) {
+    if (!input.startsWith('assets/')) throw new Error('Expected a project asset path.');
+    await checkProjectPath(root, input);
+  }
+  if (name === 'opentv_export_project') {
+    for (const file of ['canvases', 'sessions', 'assets-index.json', 'exports']) await checkProjectPath(root, file);
+  }
+  if (name === 'opentv_stitch_video') {
+    await checkProjectPath(root, 'assets/videos');
+    if (typeof args.outputFilename === 'string' && args.outputFilename) {
+      const file = args.outputFilename.trim();
+      if (!file || /[\\/:\x00-\x1f]/.test(file)) throw new Error('Invalid video filename.');
+      const video = 'assets/videos/' + (/\.mp4$/i.test(file) ? file : file + '.mp4');
+      await checkProjectPath(root, video);
+      await checkProjectPath(root, video.replace(/\.mp4$/i, '.srt'));
+    }
+  }
+  if (name === 'opentv_build_3d_sculta' || name === 'opentv_render_3d_views' || buildsScene) {
+    for (const dir of ['scripts', 'images', '3d']) await checkProjectPath(root, 'assets/' + dir);
+  }
+}
+
+async function writeArchive(root: string, filename: string, buffer: Buffer, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const directory = path.join(root, 'exports');
+  await mkdir(directory).catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  await checkProjectPath(root, 'exports');
+  const stem = filename.replace(/\.opentv\.zip$/i, '').replace(/[^\p{L}\p{N}_-]/gu, '-').slice(0, 48);
+  const file = `${stem || 'project'}-${randomUUID()}.opentv.zip`;
+  await writeFile(path.join(directory, file), buffer, { flag: 'wx', signal });
+  return 'exports/' + file;
 }
 
 async function prepareStitch(args: Args, deps: McpDeps, projectId: string) {
@@ -124,12 +191,21 @@ async function prepareStitch(args: Args, deps: McpDeps, projectId: string) {
   }
 }
 
-function sanitize(text: string) {
-  return text
-    .replace(/\bsk-[\w.-]+/gi, '[redacted]')
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/\b(?:runtime|control|api)[_-]?key["']?\s*[:=]\s*["']?[^"',\s}]+/gi, '[redacted]')
-    .replace(/(?:^|(?<=[\s"'=(,:：\[]))(?:file:\/\/|[a-z]:[\\/]|\\\\|\/(?!\s))[^"'\r\n,]*/gi, '[path]');
+const secretField = /(?:token|secret|password|authorization|(?:api|runtime|control)[_-]?key|cookie|credential)$/i;
+
+async function resultSanitizer(projectRoot: string) {
+  const redactPath = await createLocalPathRedactor(projectRoot);
+  const secrets = Object.entries(process.env)
+    .filter(([key, value]) => secretField.test(key) && value && value.length >= 4)
+    .map(([, value]) => value!);
+  return (text: string, key = '') => {
+    for (const secret of secrets) text = text.replaceAll(secret, '[redacted]');
+    const clean = text
+      .replace(/\bsk-[\w.-]+/gi, '[redacted]')
+      .replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer [redacted]')
+      .replace(/(?<![\w-])([\w-]*(?:token|secret|password|authorization|(?:api|runtime|control)[_-]?key|cookie|credential)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, '$1[redacted]');
+    return redactPath(clean, /(?:path|dir|file|url|cwd|root|home)$/i.test(key));
+  };
 }
 
 const maxText = 24_000;
@@ -140,13 +216,14 @@ async function toResult(
   payload: McpToolResultPayload,
   deps: McpDeps,
   projectId: string,
+  sanitize: Awaited<ReturnType<typeof resultSanitizer>>,
 ): Promise<OpenTvToolResult> {
   const data = payload.structuredContent ?? {};
   const text = payload.isError
     ? sanitize(payload.content.map(part => part.text).join('\n'))
     : JSON.stringify(data, (key, value) => {
-        if (/^(?:api[_-]?key|runtimeKey|controlKey|authorization|password|secret|token)$/i.test(key)) return '[redacted]';
-        return typeof value === 'string' ? sanitize(value) : value;
+        if (secretField.test(key)) return '[redacted]';
+        return typeof value === 'string' ? sanitize(value, key) : value;
       });
   const result: OpenTvToolResult = {
     content: [{ type: 'text', text: text.length > maxText
@@ -187,47 +264,77 @@ async function appendPreview(result: OpenTvToolResult, data: Args, deps: McpDeps
 }
 
 export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
-  return listMcpToolSchemas().map(({ name, description, inputSchema, annotations }) => {
-    // Archive export writes (and can overwrite) a file despite its MCP hint.
+  return listMcpToolSchemas().filter(tool => !workspaceTools.has(tool.name)).map((tool): OpenTvAgentTool => {
+    const { name, description, inputSchema, annotations } = tool;
+    // Archive export writes a file despite its MCP read-only hint.
     const readOnly = annotations?.readOnlyHint === true && name !== 'opentv_export_project';
+    const parameters = parametersFor(name, inputSchema);
+    const allowed = new Set(Object.keys(parameters.properties as Args));
     return {
       name,
-      description: name === 'opentv_open_project' ? 'Open the current project and canvas.' : description,
-      parameters: parametersFor(name, inputSchema),
+      description: projectDescriptions[name] ?? description,
+      parameters,
       readOnly,
       needsConfirm: annotations?.destructiveHint === true || confirmTools.has(name),
-      async execute(raw, ctx: OpenTvToolContext) {
-        const { projectId, canvasId, mode, signal } = ctx;
-        const args: Args = {
-          ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}),
-          projectId,
-          canvasId,
-        };
-        const buildsScene = name === 'opentv_stage_update' && args.presetId && !args.glbRelativePath;
+      async execute(raw, ctx) {
+        const { projectId, mode, signal } = ctx;
+        const args: Args = { projectId };
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          for (const [key, value] of Object.entries(raw)) {
+            if (allowed.has(key)) args[key] = value;
+          }
+        }
+        const buildsScene = name === 'opentv_stage_update' && Boolean(args.presetId) && !args.glbRelativePath;
         if ((mode === 'plan' && !readOnly) || (mode === 'canvas-only' && (executionOrExport.has(name) || buildsScene))) {
           return failure(`Tool ${name} is disabled in ${mode} mode.`);
         }
-        if (name === 'opentv_open_project') delete args.rootDir;
         const run = async () => {
           signal?.throwIfAborted();
-          const local = { ...deps, signal, state: { currentProjectId: projectId, currentCanvasId: canvasId } };
-          if ((name === 'opentv_get_job' || name === 'opentv_cancel_job') && typeof args.jobId === 'string') {
-            const job = deps.executor.getJob(args.jobId);
-            if (job && job.projectId !== projectId) return failure('Job not found in this project.');
+          const projectRoot = await deps.projectStore.resolveProjectRoot(projectId);
+          if ((await lstat(projectRoot)).isSymbolicLink()) return failure('Linked project roots are not permitted.');
+          const root = await realpath(projectRoot);
+          const sanitize = await resultSanitizer(projectRoot);
+          try {
+            const canvasId = args.canvasId ?? ctx.canvasId;
+            if (canvasId !== undefined && typeof canvasId !== 'string') return failure('Invalid canvas ID.');
+            if (args.canvasId !== undefined) {
+              const canvases = await deps.projectStore.listCanvases(projectId);
+              if (!canvases.some(c => c.id === canvasId)) {
+                return failure('Canvas not found in this project.');
+              }
+            }
+            args.canvasId = canvasId;
+            const local: McpDeps = {
+              ...deps, signal,
+              projectScope: { id: projectId, writeArchive: (file, data) => writeArchive(root, file, data, signal) },
+              state: { currentProjectId: projectId, currentCanvasId: canvasId },
+            };
+            if ((name === 'opentv_get_job' || name === 'opentv_cancel_job') && typeof args.jobId === 'string') {
+              const job = deps.executor.getJob(args.jobId);
+              if (job && job.projectId !== projectId) return failure('Job not found in this project.');
+            }
+            if (name === 'opentv_import_asset' && !args.assetRelativePath) {
+              return failure('Provide an existing project assetRelativePath.');
+            }
+            if (name === 'opentv_inspect_media' && !args.relativePath && !args.nodeId) {
+              return failure('Provide a project relativePath or nodeId.');
+            }
+            await validateProjectFiles(root, name, args, buildsScene);
+            if (name === 'opentv_stitch_video') await prepareStitch(args, local, projectId);
+            if (name === 'opentv_extract_entities') args.createMaterialPresets ??= false;
+            const payload = await callOpenTvMcpTool(name, args, local);
+            signal?.throwIfAborted();
+            return await toResult(name, payload, local, projectId, sanitize);
+          } catch (error) {
+            return failure(signal?.aborted ? 'Tool call aborted.' : sanitize(String(error)));
           }
-          if (name === 'opentv_stitch_video') await prepareStitch(args, local, projectId);
-          if (name === 'opentv_extract_entities') args.createMaterialPresets ??= false;
-          const payload = name === 'opentv_run_workflow' && signal
-            ? await runWorkflow(args, local, signal)
-            : await callOpenTvMcpTool(name, args, local);
-          signal?.throwIfAborted();
-          return toResult(name, payload, local, projectId);
         };
+        if (signal?.aborted) return failure('Tool call aborted.');
+        const lock = !readOnly && name !== 'opentv_export_project';
         try {
-          signal?.throwIfAborted();
-          return await waitForResult(readOnly ? run() : serializeWrite(projectId, run), signal);
-        } catch (error) {
-          return failure(signal?.aborted ? 'Tool call aborted.' : sanitize(redactSecrets(String(error))));
+          return await waitForResult(lock ? serializeWrite(projectId, run) : run(), signal);
+        } catch {
+          return failure(signal?.aborted ? 'Tool call aborted.' : 'Cannot open the session project.');
         }
       },
     };

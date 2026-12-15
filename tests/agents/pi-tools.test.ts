@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -42,7 +42,7 @@ function text(result: OpenTvToolResult) {
   return first.text;
 }
 
-test('all 32 MCP tools execute in process against a session project', async t => {
+test('all 29 project tools execute in process against a session project', async t => {
   const { deps, ctx, tool, tools, root } = await fixture(t);
   const { projectStore, providers } = deps;
   t.mock.method(providers, 'listProviders', async () => []);
@@ -69,7 +69,7 @@ test('all 32 MCP tools execute in process against a session project', async t =>
   const passed = new Set<string>();
   async function call(name: string, args = {}, changed = false) {
     const item = tool(name);
-    const result = await item.execute({ projectId: 'wrong', canvasId: 'wrong', ...args }, ctx);
+    const result = await item.execute({ projectId: 'wrong', ...args }, ctx);
     assert.ok(!result.isError, name + ' ' + text(result));
     assert.equal(Boolean(result.canvasChanged), changed, name);
     assert.ok(!text(result).includes(root));
@@ -81,9 +81,6 @@ test('all 32 MCP tools execute in process against a session project', async t =>
   }
 
   assert.equal((await call('doctor')).workspace.activeCanvasId, ctx.canvasId);
-  await call('create_project', { name: 'Other' });
-  assert.equal((await call('list_projects')).totalCount, 2);
-  assert.equal((await call('open_project', { rootDir: 'ignored' })).project.id, ctx.projectId);
   await call('create_canvas', { name: 'Other tab' }, true);
   await call('list_canvases');
   assert.equal((await call('get_canvas')).canvas.id, ctx.canvasId);
@@ -105,7 +102,9 @@ test('all 32 MCP tools execute in process against a session project', async t =>
   await call('import_asset', { assetRelativePath: image.relativePath });
   await call('import_asset', { assetRelativePath: image.relativePath, createNode: true }, true);
   assert.equal((await call('inspect_media', { relativePath: image.relativePath })).ok, true);
+  const presets = t.mock.method(projectStore, 'createUserMaterial', async () => ({}));
   await call('extract_entities', { text: 'June', createCharacterNodes: true }, true);
+  assert.equal(presets.mock.callCount(), 0);
   await call('list_templates');
   const [template] = await deps.templateStore!.listTemplates();
   await call('instantiate_template', { templateId: template.id }, true);
@@ -122,9 +121,13 @@ test('all 32 MCP tools execute in process against a session project', async t =>
     assert.deepEqual(opts.clips.map(c => path.basename(c.path)), [path.basename(clip.relativePath)]);
     assert.equal(opts.audioTracks?.[0].role, 'voiceover');
   }
-  await call('export_project', { outputPath: path.join(root, 'test.zip') });
+  const exported = await call('export_project');
+  assert.match(exported.relativePath, /^exports\/test-[a-f0-9-]+\.opentv\.zip$/);
+  const project = await projectStore.getProject(ctx.projectId);
+  const zip = await readFile(path.join(project.rootDir, exported.relativePath));
+  assert.equal(zip.subarray(0, 2).toString(), 'PK');
   assert.deepEqual(deps.state, {});
-  assert.equal(passed.size, 32);
+  assert.equal(passed.size, 29);
   assert.deepEqual(passed, new Set(tools.map(tool => tool.name)));
 });
 
@@ -132,19 +135,23 @@ test('schemas hide session IDs, retain native capabilities and leave MCP frozen'
   const { tools, tool } = await fixture(t);
   assert.equal(NATIVE_AGENT_TOOLS.length, 21);
   for (const entry of NATIVE_AGENT_TOOLS) tool(entry.function.name);
+  for (const name of ['opentv_create_project', 'opentv_list_projects', 'opentv_open_project']) {
+    assert.ok(OPENTV_MCP_TOOL_MAP.has(name));
+    assert.ok(!tools.some(t => t.name === name));
+  }
   for (const { parameters } of tools) {
-    for (const id of ['projectId', 'canvasId']) {
+    for (const id of ['projectId', 'outputPath', 'filePath', 'sourcePath']) {
       assert.ok(!Object.hasOwn(parameters.properties as object, id));
       assert.ok(!(parameters.required as string[]).includes(id));
     }
   }
-  assert.ok(!Object.hasOwn(tool('open_project').parameters.properties as object, 'rootDir'));
+  assert.ok(Object.hasOwn(tool('get_canvas').parameters.properties as object, 'canvasId'));
   assert.deepEqual(tool('stitch_video').parameters.required, []);
   assert.deepEqual(listMcpToolSchemas().find(t => t.name === 'opentv_stitch_video')!.inputSchema.required,
     ['projectId', 'clipPaths']);
   assert.deepEqual(tools.filter(t => t.needsConfirm).map(t => t.name.slice(7)).sort(), [
-    'batch_build_workflow', 'cancel_job', 'create_project', 'delete_node', 'disconnect_nodes', 'export_project',
-    'extract_entities', 'run_node', 'run_workflow', 'stage_update', 'stitch_video',
+    'batch_build_workflow', 'build_3d_sculta', 'cancel_job', 'delete_node', 'disconnect_nodes', 'export_project',
+    'extract_entities', 'render_3d_views', 'run_node', 'run_workflow', 'stage_update', 'stitch_video',
   ]);
 });
 
@@ -156,7 +163,7 @@ test('modes enforce read-only and execution boundaries before invoking handlers'
     }
   }
   for (const name of ['run_node', 'run_workflow', 'cancel_job', 'stitch_video', 'export_project',
-    'build_3d_sculta', 'render_3d_views']) {
+    'build_3d_sculta', 'render_3d_views', 'extract_entities']) {
     assert.match(text(await tool(name).execute({}, { ...ctx, mode: 'canvas-only' })), /disabled in canvas-only/);
   }
   assert.equal(tool('export_project').readOnly, false);
@@ -187,7 +194,8 @@ test('writes serialize across factories, cancelled waiters never start, reads an
   controller.abort();
   assert.match(text(await queued), /aborted/);
   const last = write('last');
-  await other.execute({ type: 'text', label: 'parallel' }, { ...ctx, projectId: 'other' });
+  const { project } = await deps.projectStore.createProject({ name: 'Other' });
+  await other.execute({ type: 'text', label: 'parallel' }, { ...ctx, projectId: project.id });
   assert.ok(!(await tool('get_canvas').execute({}, ctx)).isError);
   assert.deepEqual(seen, ['first', 'parallel']);
   release.resolve();
@@ -261,4 +269,171 @@ test('session boundaries also apply to jobs, indirect scene builds and large ima
   assert.ok(!preview.isError);
   assert.equal(preview.content[1].type, 'text');
   assert.match(preview.content[1].text, /omitted/);
+});
+
+test('serialized chat tools use single-schema array items and preserve XYZ validation', async t => {
+  const { tools, tool, ctx } = await fixture(t);
+  const serialized = JSON.stringify(tools.map(({ name, description, parameters }) => ({
+    type: 'function', function: { name, description, parameters },
+  })));
+  let tuples = 0;
+  let unions = 0;
+  function visit(schema: Record<string, unknown>) {
+    assert.ok(!Object.hasOwn(schema, '$schema'));
+    assert.ok(!Array.isArray(schema.type));
+    assert.notDeepEqual(schema.additionalProperties, {});
+    if (schema.type === 'array') {
+      assert.ok(schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items));
+      if (schema.maxItems === 3) {
+        assert.equal(schema.minItems, 3);
+        assert.deepEqual(schema.items, { type: 'number' });
+        tuples++;
+      }
+      visit(schema.items as Record<string, unknown>);
+    }
+    if (schema.anyOf) {
+      assert.ok(Array.isArray(schema.anyOf) && schema.anyOf.length > 1);
+      for (const option of schema.anyOf) {
+        assert.ok(option.type);
+        visit(option);
+      }
+      unions++;
+    }
+    for (const property of Object.values(schema.properties ?? {})) visit(property);
+  }
+  for (const entry of JSON.parse(serialized)) visit(entry.function.parameters);
+  assert.equal(tuples, 3);
+  assert.ok(unions > 0);
+  const invalid = await tool('stage_update').execute({
+    actors: [{ id: 'a', label: 'Actor', color: 'red', position: [1, 2] }],
+  }, ctx);
+  assert.ok(invalid.isError && !invalid.canvasChanged);
+});
+
+test('a newly created tab can be targeted but a foreign canvas cannot', async t => {
+  const { tool, ctx, deps } = await fixture(t);
+  const created = await tool('create_canvas').execute({ activate: false }, ctx);
+  const canvasId = JSON.parse(text(created)).canvas.id;
+  assert.notEqual(canvasId, ctx.canvasId);
+  assert.ok((await tool('add_node').execute({ canvasId, type: 'text' }, ctx)).canvasChanged);
+  assert.equal(JSON.parse(text(await tool('get_canvas').execute({ canvasId }, ctx))).canvas.nodes.length, 1);
+  assert.equal(JSON.parse(text(await tool('get_canvas').execute({}, ctx))).canvas.nodes.length, 0);
+  const { project } = await deps.projectStore.createProject({ name: 'Second' });
+  const foreign = await deps.projectStore.createCanvas(project.id, { id: 'foreign-tab' });
+  const result = await tool('add_node').execute({ projectId: project.id, canvasId: foreign.id, type: 'text' }, ctx);
+  assert.ok(result.isError);
+  assert.equal((await deps.projectStore.getCanvas(project.id, foreign.id)).nodes.length, 0);
+});
+
+test('export ignores user paths, creates unique archives and refuses a linked export directory', async t => {
+  const { deps, ctx, root, tool } = await fixture(t);
+  const { rootDir } = await deps.projectStore.getProject(ctx.projectId);
+  await deps.projectStore.updateProject(ctx.projectId, { name: '../a:b?c' });
+  const target = path.join(root, 'outside.zip');
+  await writeFile(target, 'unchanged');
+  for (const outputPath of [target, '../../outside.zip']) {
+    const result = await tool('export_project').execute({ outputPath }, ctx);
+    assert.ok(!result.isError, text(result));
+    assert.match(JSON.parse(text(result)).relativePath, /^exports\/[\w-]+\.opentv\.zip$/);
+  }
+  assert.equal(await readFile(target, 'utf8'), 'unchanged');
+  const dir = path.join(rootDir, 'exports');
+  assert.equal((await readdir(dir)).length, 2);
+  await rm(dir, { recursive: true });
+  const outside = path.join(root, 'external');
+  await mkdir(outside);
+  await symlink(outside, dir, 'junction');
+  assert.ok((await tool('export_project').execute({}, ctx)).isError);
+  assert.deepEqual(await readdir(outside), []);
+});
+
+test('media paths cannot select other projects, traverse directories or follow symlinks', async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  const store = deps.projectStore;
+  const { project } = await store.createProject({ name: 'Other' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'outside.png', buffer: Buffer.from('other') });
+  const outside = await store.resolveAssetAbsolutePath(project.id, asset.relativePath);
+  const { rootDir } = await store.getProject(ctx.projectId);
+  const probe = t.mock.method(ffmpegMedia, 'probeMedia', async () => ({}));
+  assert.ok((await tool('inspect_media').execute({ filePath: outside }, ctx)).isError);
+  assert.ok((await tool('import_asset').execute({ sourcePath: outside }, ctx)).isError);
+  await symlink(path.dirname(outside), path.join(rootDir, 'assets', 'linked'), 'junction');
+  for (const rel of [outside, 'assets/../../other.png', 'assets/linked/' + path.basename(outside)]) {
+    assert.ok((await tool('inspect_media').execute({ relativePath: rel }, ctx)).isError);
+    assert.ok((await tool('import_asset').execute({ assetRelativePath: rel }, ctx)).isError);
+  }
+  assert.equal(probe.mock.callCount(), 0);
+  assert.ok((await tool('stitch_video').execute({ outputFilename: '../outside.mp4' }, ctx)).isError);
+});
+
+test('successful results redact secrets and local paths without truncating prose or URLs', async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  const { rootDir } = await deps.projectStore.getProject(ctx.projectId);
+  const api = '/api/projects/p/assets/images/1.png';
+  const url = 'https://example.org/path?next=/home/test';
+  const long = 'start' + 'x'.repeat(2000) + 'end';
+  t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_get_canvas')!, 'handler', async () => ({
+    accessToken: 'sensitiveA', clientSecret: 'sensitiveB', 'x-api-key': 'sensitiveC',
+    ATLASCLOUD_API_KEY: 'sensitiveD', note: 'accessToken=sensitiveE clientSecret: sensitiveF',
+    description: '路径/home/alice/private.mp4，保留这句话。目录' + rootDir + '。' + api + ' ' + url,
+    apiUrl: api, url, long,
+  }));
+  const result = await tool('get_canvas').execute({}, ctx);
+  assert.doesNotMatch(text(result), /sensitive|alice|private|pi-tools-/);
+  const data = JSON.parse(text(result));
+  assert.ok(data.description.includes('，保留这句话。'));
+  assert.ok(data.description.endsWith(api + ' ' + url));
+  assert.deepEqual([data.apiUrl, data.url, data.long], [api, url, long]);
+});
+
+test('aborted extraction never falls back, creates presets or writes project or canvas data', { timeout: 5000 }, async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  const started = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  t.mock.method(deps.providers, 'generateText', async ({ signal }: { signal: AbortSignal }) => {
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw new Error('cancelled');
+  });
+  const project = t.mock.method(deps.projectStore, 'updateProject');
+  const canvas = t.mock.method(deps.projectStore, 'updateCanvas');
+  const preset = t.mock.method(deps.projectStore, 'createUserMaterial');
+  const result = tool('extract_entities').execute({
+    text: '主角名叫小明', createCharacterNodes: true, createMaterialPresets: true,
+  }, { ...ctx, signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  assert.match(text(await result), /aborted/);
+  assert.ok((await tool('add_node').execute({ type: 'text' }, ctx)).canvasChanged);
+  assert.deepEqual([project, canvas, preset].map(m => m.mock.callCount()), [0, 0, 0]);
+});
+
+test('an export never holds the canvas write lock and a cancelled stitch releases it', { timeout: 5000 }, async t => {
+  const { ctx, tool } = await fixture(t);
+  const add = () => tool('add_node').execute({ type: 'text' }, ctx);
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_export_project')!, 'handler', async () => {
+    entered.resolve();
+    await finish.promise;
+    return {};
+  });
+  const exporting = tool('export_project').execute({}, ctx);
+  await entered.promise;
+  assert.ok((await add()).canvasChanged);
+  finish.resolve();
+  await exporting;
+  const started = Promise.withResolvers<AbortSignal>();
+  t.mock.method(ffmpegMedia, 'stitchClips', async ({ signal }: StitchOptions) => {
+    started.resolve(signal!);
+    await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+    throw new Error('aborted');
+  });
+  const controller = new AbortController();
+  const stitching = tool('stitch_video').execute({ clipPaths: ['assets/videos/clip.mp4'], audioPaths: [] },
+    { ...ctx, signal: controller.signal });
+  assert.equal(await started.promise, controller.signal);
+  controller.abort();
+  assert.match(text(await stitching), /aborted/);
+  assert.ok((await add()).canvasChanged);
 });

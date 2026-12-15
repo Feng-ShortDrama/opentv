@@ -124,6 +124,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  signal?: AbortSignal;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
@@ -1082,6 +1083,7 @@ export class WorkflowExecutor {
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
+          signal: controller.signal,
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
@@ -1442,6 +1444,8 @@ export class WorkflowExecutor {
     const jobId = `wf-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const wfController = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, wfController.signal]) : wfController.signal;
+    signal.throwIfAborted();
     this.abortControllers.set(jobId, wfController);
 
     let job = this.upsertJob({
@@ -1473,7 +1477,7 @@ export class WorkflowExecutor {
 
     try {
       for (const level of levels) {
-        if (this.cancelledJobs.has(jobId) || wfController.signal.aborted) {
+        if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
         }
 
@@ -1483,11 +1487,12 @@ export class WorkflowExecutor {
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 autoCreateWorkflow: false,
-                signal: wfController.signal,
+                signal,
               }),
             ),
           );
 
+          signal.throwIfAborted();
           for (const res of results) {
             completedCount += 1;
             if (res.status === 'fulfilled') {
@@ -1518,7 +1523,7 @@ export class WorkflowExecutor {
       return { canvas: finalCanvas, job };
     } catch (error) {
       const isCancelled =
-        this.cancelledJobs.has(jobId) || wfController.signal.aborted;
+        this.cancelledJobs.has(jobId) || signal.aborted;
       const msg = isCancelled
         ? '工作流已取消'
         : error instanceof Error
