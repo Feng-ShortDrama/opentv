@@ -673,11 +673,22 @@ export async function createServer(
         outcome: 'success',
         ctx,
       });
+      const safeFilename = filename.toWellFormed();
+      const asciiStem =
+        safeFilename
+          .replace(/\.opentv\.zip$/i, '')
+          .replace(/[^A-Za-z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || projectId;
+      const asciiFilename = `${asciiStem}.opentv.zip`;
+      const encodedFilename = encodeURIComponent(safeFilename).replace(
+        /[!'()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+      );
       return new Response(new Uint8Array(buffer), {
         status: 200,
         headers: {
           'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+          'Content-Disposition': `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodedFilename}`,
           'Content-Length': String(buffer.length),
         },
       });
