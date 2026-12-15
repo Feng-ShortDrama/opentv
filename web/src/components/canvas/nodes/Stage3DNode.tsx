@@ -38,7 +38,7 @@ import {
   type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
-import { useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { NodeFrame } from './NodeFrame';
 
@@ -1205,9 +1205,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       }
 
       setAgentDock('sidebar');
-      let sessionId = activeSessionId[project.id];
+      let sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)];
       if (!sessionId) {
-        const created = await createSession(project.id);
+        const created = await createSession(project.id, { canvasId: activeCanvasId });
         sessionId = created?.id;
       }
       if (sessionId) {
@@ -1216,7 +1216,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
           'success',
         );
-        void sendAgentMessage(project.id, sessionId, { content: fullPrompt });
+        void sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId });
       }
     } catch (err) {
       pushToast(

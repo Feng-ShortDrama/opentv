@@ -3662,10 +3662,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const target = canvasId.trim();
     if (!target) return [];
     const matchingIds: string[] = [];
-    for (const [sid, run] of this.activeRuns.entries()) {
+    for (const run of this.activeRuns.values()) {
       if (run.projectId !== projectId) continue;
       if (run.session.canvasId === target || (!run.session.canvasId && target === 'canvas-1')) {
-        matchingIds.push(sid);
+        matchingIds.push(run.session.id);
       }
     }
     if (matchingIds.length === 0) return [];

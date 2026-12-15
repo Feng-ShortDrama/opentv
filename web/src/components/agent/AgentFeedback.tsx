@@ -1,4 +1,5 @@
 import { safeRechargeUrl } from '@shared/link-billing';
+import { external, getHost } from '@/host';
 import { getTranslations } from '@/i18n';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
@@ -6,19 +7,13 @@ import type { AgentTurnError } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 
 async function openRecharge(url: string) {
-  const desktop = window.__OPENTV_DESKTOP__ as {
-    openExternal?: (url: string) => Promise<{ ok: boolean }>;
-  } | undefined;
-  if (!desktop?.openExternal) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    return;
-  }
   const showFailure = () => {
     const state = useAppStore.getState();
     state.pushToast(getTranslations(state.locale).agentFeedback.openFailed, 'error');
   };
   try {
-    if (!(await desktop.openExternal(url)).ok) showFailure();
+    const result = await getHost().invoke<{ ok: boolean }>(external, 'openExternal', { url });
+    if (!result.ok || !result.data?.ok) showFailure();
   } catch {
     showFailure();
   }
@@ -67,7 +62,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
         area="agent_error"
         element={hookId}
         billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
-        onOpenExternal={window.__OPENTV_DESKTOP__ ? openRecharge : undefined}
+        onOpenExternal={getHost().available(external) ? openRecharge : undefined}
       >
         {action}
       </AttributedOutboundLink>
