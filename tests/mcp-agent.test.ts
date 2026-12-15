@@ -8,6 +8,7 @@ import {
   createWorkflowProviderAdapter,
   MissingProviderCredentialsError,
   ModelUnavailableError,
+  NoAccountModelError,
   ProviderService,
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
@@ -2948,7 +2949,8 @@ console.log(JSON.stringify(args));
     await assert.rejects(
       () => handle.providers.resolveModel(undefined, 'image'),
       (err: unknown) => {
-        assert.ok(err instanceof ModelUnavailableError);
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
         assert.match(err.message, /OpenDesign/);
         assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
         return true;
@@ -2964,8 +2966,9 @@ console.log(JSON.stringify(args));
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(runEmptyRes.status, 400);
-    const runEmptyBody = (await runEmptyRes.json()) as { error?: string; code?: string };
-    assert.equal(runEmptyBody.code, 'model_unavailable');
+    const runEmptyBody = (await runEmptyRes.json()) as { error?: string; code?: string; modality?: string };
+    assert.equal(runEmptyBody.code, 'no_account_model_for_modality');
+    assert.equal(runEmptyBody.modality, 'image');
     assert.match(runEmptyBody.error ?? '', /OpenDesign/);
     assert.doesNotMatch(runEmptyBody.error ?? '', /AtlasCloud API key is missing/i);
 
@@ -2989,7 +2992,8 @@ console.log(JSON.stringify(args));
     await assert.rejects(
       () => handle.providers.resolveModel(undefined, 'image'),
       (err: unknown) => {
-        assert.ok(err instanceof ModelUnavailableError);
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
         assert.match(err.message, /OpenDesign/);
         assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
         return true;
@@ -3008,7 +3012,8 @@ console.log(JSON.stringify(args));
     await assert.rejects(
       () => handle.providers.resolveModel(undefined, 'image'),
       (err: unknown) => {
-        assert.ok(err instanceof ModelUnavailableError);
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
         assert.match(err.message, /OpenDesign/);
         return true;
       },

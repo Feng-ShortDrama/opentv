@@ -28,7 +28,7 @@ export interface SelectDropdownProps {
   icon?: ReactNode;
   disabled?: boolean;
   size?: ButtonSize;
-  variant?: 'secondary' | 'ghost';
+  variant?: 'secondary' | 'outline' | 'ghost';
   placement?: DropdownPlacement;
   className?: string;
   style?: CSSProperties;
@@ -45,7 +45,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
     placeholder,
     icon,
     disabled,
-    size = 'lg',
+    size = 'sm',
     variant = 'secondary',
     placement = 'bottom-start',
     className,

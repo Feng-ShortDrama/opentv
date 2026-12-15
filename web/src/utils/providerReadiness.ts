@@ -1,6 +1,5 @@
 import type { AccountStatus, CanvasNode, ProviderConfig } from '../../../shared/types.ts';
-
-const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
+import { KEY_REQUIRED_PRESETS } from '../../../shared/compatible-provider.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -134,4 +133,18 @@ export function needsProviderSetupForWorkflow(
       !isCoveredByRemoteProviderForNode(node, accountStatus, providers) &&
       !isCoveredByLocalVideoProvider(node, providers),
   );
+}
+
+export function needsProviderSetupForAgent(
+  agentId: string | undefined,
+  accountStatus: AccountStatus | null | undefined,
+  providers: readonly ProviderConfig[],
+  bootstrapped: boolean,
+): boolean {
+  if (!bootstrapped) return false;
+  if (providers.length === 0 || !accountStatus) return false;
+  const normalized = (agentId ?? '').trim().toLowerCase();
+  const isBuiltInAgent = !normalized || normalized === 'opentv-native' || normalized === 'builtin';
+  if (!isBuiltInAgent) return false;
+  return !hasConfiguredRemoteProvider(accountStatus, providers);
 }

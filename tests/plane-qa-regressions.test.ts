@@ -21,6 +21,7 @@ import {
   createWorkflowProviderAdapter,
   MissingProviderCredentialsError,
   ModelUnavailableError,
+  NoAccountModelError,
   ProviderService,
 } from '../server/providers/store.ts';
 import {
@@ -944,7 +945,8 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     await assert.rejects(
       () => providers.resolveModel(undefined, 'image'),
       (err: unknown) =>
-        err instanceof ModelUnavailableError &&
+        err instanceof NoAccountModelError &&
+        err.modality === 'image' &&
         /OpenDesign/.test(err.message) &&
         !/AtlasCloud API key is missing/i.test(err.message),
     );

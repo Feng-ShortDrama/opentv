@@ -1,3 +1,5 @@
+import { compatibleMediaFallback, KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
+import { missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -17,6 +19,7 @@ import {
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
+import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type {
   AccountStatus,
   AspectRatio,
@@ -53,6 +56,7 @@ import { MissingProviderCredentialsError } from './errors.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
+  detectLocalVideoEngine,
   generateLocalImage,
   generateLocalVideo,
   listLocalVideoModels,
@@ -126,6 +130,7 @@ export interface ImageGenerationRequest {
 
 export interface VideoGenerationRequest {
   model?: string;
+  mode?: string;
   providerId?: string;
   prompt: string;
   image?: string | Buffer;
@@ -133,7 +138,6 @@ export interface VideoGenerationRequest {
   referenceImages?: Array<string | Buffer>;
   video?: string | Buffer;
   audio?: string | Buffer;
-  mode?: string;
   duration?: number;
   resolution?: string;
   aspectRatio?: string;
@@ -208,14 +212,6 @@ export interface MediaGenerationResult {
 
 export { MissingProviderCredentialsError };
 
-const KEY_REQUIRED_COMPAT_PRESET_IDS = new Set([
-  'openrouter',
-  'openai',
-  'gemini',
-  'deepseek',
-  'new-api',
-]);
-
 const MODALITY_ZH: Record<ModelModality, string> = {
   text: '文本',
   image: '图片',
@@ -227,7 +223,7 @@ export function providerNeedsApiKey(provider: ProviderConfig): boolean {
   if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
     return !provider.apiKey?.trim();
   }
-  if (provider.kind === 'openai-compatible' && KEY_REQUIRED_COMPAT_PRESET_IDS.has(provider.id)) {
+  if (provider.kind === 'openai-compatible' && KEY_REQUIRED_PRESETS.has(provider.id)) {
     return !provider.apiKey?.trim();
   }
   return false;
@@ -331,6 +327,16 @@ function modalityForNodeType(nodeType: NodeType): ModelModality | null {
   return null;
 }
 
+export class NoAccountModelError extends Error {
+  readonly modality: ModelModality;
+
+  constructor(modality: ModelModality) {
+    super(`${missingAccountModelMessage(modality, false)} ${missingAccountModelMessage(modality, true)}`);
+    this.name = 'NoAccountModelError';
+    this.modality = modality;
+  }
+}
+
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
 
@@ -395,6 +401,10 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
 export function getOpenTvConfigPath(): string {
   loadLocalEnvOnce();
   return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(os.homedir(), '.opentv', 'config.json');
+}
+
+function isConfigured(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
 }
 
 function maskApiKey(key?: string): string | undefined {
@@ -650,6 +660,17 @@ export class ProviderService {
   async listProviders(): Promise<ProviderConfig[]> {
     const providers = await this.loadInternalProviders();
     return providers.map(sanitizeProviderForClient);
+  }
+
+  async listProviderDiagnostics() {
+    const providers = await this.loadInternalProviders();
+    return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+        ? kind : 'unknown',
+      enabled: enabled === true,
+      hasApiKey: isConfigured(apiKey),
+      hasBaseUrl: isConfigured(baseUrl),
+    }));
   }
 
   async getCustomAgents(): Promise<CustomAgentConfig[]> {
@@ -1068,7 +1089,9 @@ export class ProviderService {
     if (
       explicitProviderId &&
       ((pinned && providerNeedsApiKey(pinned)) ||
-        (!pinned && storedPinned && storedPinned.kind !== 'opendesign-account'))
+        (!pinned &&
+          ((storedPinned && storedPinned.kind !== 'opendesign-account') ||
+            explicitProviderId === 'atlascloud')))
     ) {
       explicitProviderId = undefined;
     }
@@ -1122,14 +1145,16 @@ export class ProviderService {
                 .join('、');
               throw buildUnavailableModelError(matched, suggestions || undefined);
             }
-            if (matched) {
-              return { model: matched, provider };
-            }
+            if (matched) return { model: matched, provider };
+            if (!odCatalog.some(isModelAvailable)) throw new NoAccountModelError('text');
+            // Link returns model_not_found for stale IDs even on the correct endpoint.
+            throw new ModelUnavailableError(resolvedId,
+              'This text model is no longer in your OpenDesign catalog. Switch to an available model. 当前 OpenDesign 账号目录不含此文本模型，请切换可用模型。');
           }
         } else {
           const odStatus = await getOpenDesignAccountStatus(false);
           if (odStatus.signedIn) {
-            const { models: odCatalog } = await listOpenDesignModelsWithWarnings(false);
+            const { models: odCatalog, warnings } = await listOpenDesignModelsWithWarnings(false);
             const matched = odCatalog.find((m) => m.id === resolvedId);
             if (matched) {
               if (matched.modality !== fallbackModality) {
@@ -1146,6 +1171,10 @@ export class ProviderService {
                 throw buildUnavailableModelError(matched, suggestions || undefined);
               }
               return { model: matched, provider };
+            }
+            if (!warnings.some(w => w.code === 'media_catalog_failed') &&
+                !odCatalog.some(m => m.modality === fallbackModality && isModelAvailable(m))) {
+              throw new NoAccountModelError(fallbackModality);
             }
           }
         }
@@ -1263,13 +1292,11 @@ export class ProviderService {
     }
 
     // If AtlasCloud has no key, try OpenDesign account or OpenAI-compatible provider automatically.
+    let compat: ProviderConfig | undefined;
     const opendesign = pickProvider('opendesign-account', 'opendesign-account');
-    let signedInOpenDesign = false;
-    let openDesignEmptyReason: string | undefined;
     if (opendesign) {
       const odStatus = await getOpenDesignAccountStatus(false);
       if (odStatus.signedIn) {
-        signedInOpenDesign = true;
         const odCatalog = text
           ? await listOpenDesignTextModels(false, signal)
           : candidates.some((p) => p.id === opendesign.id)
@@ -1352,15 +1379,12 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
-        if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
-        const modalityZh = MODALITY_ZH[fallbackModality];
-        openDesignEmptyReason = unavailableOdModels.length > 0
-          ? `No available OpenDesign ${fallbackModality} models for your current plan. 当前已登录的 OpenDesign 账号套餐下暂无可用的${modalityZh}模型（目录中模型暂未对当前套餐开放）。请升级 OpenDesign 账号套餐，或前往「设置 → 模型供应商」配置 AtlasCloud / BYOK API Key。`
-          : `Your current OpenDesign account catalog has no available ${fallbackModality} models. 当前已登录的 OpenDesign 账号套餐/目录不含可用的${modalityZh}模型。请升级 OpenDesign 账号套餐，或前往「设置 → 模型供应商」配置 AtlasCloud / BYOK API Key。`;
+        compat = compatibleMediaFallback(enabled, fallbackModality, resolvedId, explicitProviderId);
+        if (!compat) throw new NoAccountModelError(fallbackModality);
       }
     }
 
-    const compat =
+    compat ??=
       fallbackModality !== 'video'
         ? enabled.find((p) => {
             if (p.kind !== 'openai-compatible' || !p.baseUrl?.trim() || providerNeedsApiKey(p)) {
@@ -1397,12 +1421,6 @@ export class ProviderService {
         },
         provider: compat,
       };
-    }
-
-    // Never silently fall through to a keyless AtlasCloud provider when the user is signed in
-    // to OpenDesign and the modality catalog is empty (OPEND-7080).
-    if (signedInOpenDesign && openDesignEmptyReason) {
-      throw new ModelUnavailableError(resolvedId || fallbackModality, openDesignEmptyReason);
     }
 
     if (atlas) {
@@ -1584,6 +1602,15 @@ export class ProviderService {
     const matchedFamily = rawModel
       ? matchOpenDesignModel(rawModel, resolvedAlias, modality, odModels)
       : undefined;
+
+    // Never silently substitute an unrelated general model when the node requests a specialized
+    // mode/preset (lipsync, upscale, video-extend) without a matching OpenDesign model.
+    if (!matchedFamily && requiresSpecializedModel({ model: rawModel || undefined, mode: input.mode })) {
+      return {
+        ...(rawModel ? { model: rawModel } : {}),
+        ...(rawProviderId ? { providerId: rawProviderId } : {}),
+      };
+    }
 
     const picked =
       matchedFamily ??
@@ -1837,6 +1864,13 @@ export class ProviderService {
       hasVideoInput: Boolean(req.video),
       hasAudioInput: Boolean(req.audio),
     });
+    const referenceOnly = normalizeVideoMode(req.mode) === 'reference-to-video';
+    const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
+    const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
+    if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
+      throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
+    }
+    const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -1844,6 +1878,7 @@ export class ProviderService {
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,
+        referenceOnly,
         prompt: req.prompt,
         image: req.image,
         lastImage: req.lastImage,
@@ -1904,7 +1939,7 @@ export class ProviderService {
         model: model.id,
         modality: 'video',
         prompt: req.prompt,
-        image: req.image,
+        image,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
@@ -1927,7 +1962,7 @@ export class ProviderService {
         model: model.id,
         modality: 'video',
         prompt: req.prompt,
-        image: req.image,
+        image,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
@@ -1950,7 +1985,7 @@ export class ProviderService {
         notes: provider.notes,
         model: model.id,
         prompt: req.prompt,
-        image: req.image,
+        image,
         lastImage: req.lastImage,
         referenceImages: req.referenceImages,
         duration: req.duration,
@@ -2201,6 +2236,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     }) {
       const res = await service.generateVideo({
         model: input.model,
+        mode: input.mode,
         providerId: input.providerId,
         prompt: input.prompt,
         image: input.firstFramePath,
@@ -2208,7 +2244,6 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         referenceImages: input.referenceImagePaths,
         video: input.videoPath,
         audio: input.audioPath,
-        mode: input.mode,
         duration: input.durationSec,
         resolution: input.resolution,
         aspectRatio: input.aspectRatio,

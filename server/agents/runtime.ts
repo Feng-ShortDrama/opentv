@@ -28,6 +28,7 @@ import {
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
+import { requiresSpecializedModel } from '../../shared/account-models.ts';
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -54,6 +55,8 @@ import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
+import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import {
@@ -933,16 +936,6 @@ export class AgentRuntime {
     this.defaultMcpUrl = mcpUrl;
   }
 
-  private async sessionsDir(projectId: string): Promise<string> {
-    const rootDir = await this.resolveProjectDir(projectId);
-    return path.join(rootDir, 'agent', 'sessions');
-  }
-
-  private async sessionFile(projectId: string, sessionId: string): Promise<string> {
-    const dir = await this.sessionsDir(projectId);
-    return path.join(dir, `${sanitizeId(sessionId)}.json`);
-  }
-
   subscribeSession(sessionId: string, listener: (session: AgentSession) => void): () => void {
     let set = this.sessionListeners.get(sessionId);
     if (!set) {
@@ -981,7 +974,7 @@ export class AgentRuntime {
     }
   }
 
-  private async normalizeSession(session: AgentSession): Promise<AgentSession> {
+  private async normalizeSession(session: AgentSession, persist: boolean): Promise<AgentSession> {
     let dirty = false;
     const resolvedAgent = resolveAgentIdAlias(session.agentId || NATIVE_AGENT_ID);
     if (resolvedAgent !== session.agentId) {
@@ -1020,31 +1013,44 @@ export class AgentRuntime {
       dirty = true;
     }
 
-    if (dirty) {
+    if (dirty && persist) {
       await this.saveSession(session);
     }
     return session;
   }
 
-  async listSessions(projectId: string): Promise<AgentSession[]> {
-    let dir: string;
-    try {
-      dir = await this.sessionsDir(projectId);
-    } catch {
-      return [];
+  private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
+    for (const dir of SESSION_DIRECTORIES) {
+      try {
+        const raw = await readFile(path.join(root, dir, `${id}.json`), 'utf8');
+        const session = JSON.parse(raw) as AgentSession;
+        if (session?.id !== id || !Array.isArray(session.messages)) continue;
+        // A linked or imported folder may have been assigned a different ID.
+        session.projectId = projectId;
+        // Keep legacy files untouched. The first explicit save writes the
+        // current format atomically and shadows the original on later reads.
+        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS);
+      } catch {
+        // A missing or corrupt copy must not hide a readable conversation.
+      }
     }
+    return null;
+  }
+
+  async listSessions(projectId: string): Promise<AgentSession[]> {
     try {
-      const files = await readdir(dir);
-      const list: AgentSession[] = [];
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        try {
-          const raw = await readFile(path.join(dir, file), 'utf8');
-          const parsed = JSON.parse(raw) as AgentSession;
-          list.push(await this.normalizeSession(parsed));
-        } catch {
-          // ignore malformed session file
+      const root = await this.resolveProjectDir(projectId);
+      const ids = new Set<string>();
+      for (const dir of SESSION_DIRECTORIES) {
+        const files = await readdir(path.join(root, dir)).catch(() => []);
+        for (const file of files) {
+          if (/^[a-zA-Z0-9_-]+\.json$/.test(file)) ids.add(file.slice(0, -5));
         }
+      }
+      const list: AgentSession[] = [];
+      for (const id of ids) {
+        const session = await this.readSession(root, projectId, id);
+        if (session) list.push(session);
       }
       return list.sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -1072,19 +1078,15 @@ export class AgentRuntime {
 
   async getSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     try {
-      const file = await this.sessionFile(projectId, sessionId);
-      const raw = await readFile(file, 'utf8');
-      return await this.normalizeSession(JSON.parse(raw) as AgentSession);
+      return await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
     } catch {
       return null;
     }
   }
 
   async saveSession(session: AgentSession): Promise<AgentSession> {
-    const dir = await this.sessionsDir(session.projectId);
-    await mkdir(dir, { recursive: true });
-    const file = await this.sessionFile(session.projectId, session.id);
-    await writeJsonAtomic(file, session);
+    const root = await this.resolveProjectDir(session.projectId);
+    await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
     return session;
   }
 
@@ -1166,8 +1168,11 @@ export class AgentRuntime {
       this.activeRuns.delete(sessionId);
     }
     try {
-      const file = await this.sessionFile(projectId, sessionId);
-      await rm(file, { force: true });
+      const root = await this.resolveProjectDir(projectId);
+      // Delete the shadowed original first so it cannot reappear.
+      for (const dir of [...SESSION_DIRECTORIES].reverse()) {
+        await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
+      }
       emitEvent({
         type: 'agent:session',
         projectId,
@@ -1534,6 +1539,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
         const type = (args.type as NodeType) || 'text';
         const index = canvas.nodes.length;
+        const modality: 'text' | 'image' | 'video' | 'audio' | undefined =
+          type === 'text' || type === 'script' || type === 'director'
+            ? 'text'
+            : type === 'video'
+              ? 'video'
+              : type === 'audio'
+                ? 'audio'
+                : type === 'image'
+                  ? 'image'
+                  : undefined;
         const requestedAspectRatio = (args.aspectRatio as AspectRatio) || '16:9';
         const requestedDurationSec =
           typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined;
@@ -1543,9 +1558,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             : type === 'video'
               ? '720p'
               : undefined;
+        // A text node created by create_canvas_node defaults to inference so routing treats it as LLM text.
+        const requestedModel =
+          typeof args.model === 'string' && args.model
+            ? resolveModelAlias(args.model)
+            : type === 'text'
+              ? DEFAULT_MODEL_BY_MODALITY.text
+              : undefined;
+        const routing = await loadGraphModels(this.providers);
         const binding = await this.providers.resolveNodeModelBinding({
           nodeType: type,
-          model: typeof args.model === 'string' && args.model ? args.model : undefined,
+          model: requestedModel,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
           mode: typeof args.mode === 'string' ? args.mode : undefined,
           audioTrackKind:
@@ -1560,7 +1583,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           label: String(args.title || `${type.toUpperCase()} 节点`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
-          ...(typeof args.model === 'string' && args.model ? { model: resolveModelAlias(args.model) } : {}),
+          ...(requestedModel ? { model: requestedModel } : {}),
           ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
           ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
           ...(typeof args.audioTrackKind === 'string'
@@ -1573,7 +1596,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (binding.model !== undefined) nodeData.model = binding.model;
         if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
         if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
-
+        // Let account defaults win and leave dedicated modes to the executor.
+        if (!nodeData.model && modality && !requiresSpecializedModel(nodeData)) {
+          nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
+        }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type,
           position: {
@@ -1589,7 +1615,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           payload: { reason: 'agent-create-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId },
+          result: {
+            ...routing?.report([node]),
+            nodeId: node.id,
+            title: node.data.label,
+            model: node.data.model,
+            ...(node.data.providerId ? { providerId: node.data.providerId } : {}),
+          },
           nodeId: node.id,
         };
       }
@@ -1830,7 +1862,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           })
         ).filter(isModelAvailable);
         return {
-          result: models.slice(0, 30).map((m) => ({
+          result: models.filter(isModelAvailable).slice(0, 30).map((m) => ({
             id: m.id,
             displayName: m.displayName,
             modality: m.modality,
@@ -1856,6 +1888,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'add_node': {
         const nodeType = args.type as NodeType;
+        const routing = await loadGraphModels(this.providers);
         const binding = await this.providers.resolveNodeModelBinding({
           nodeType,
           model: typeof args.model === 'string' ? args.model : undefined,
@@ -1893,7 +1926,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           data: nodeData,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
+        return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
       }
       case 'update_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -2002,6 +2035,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'batch_build_workflow': {
+        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
 
@@ -2175,6 +2209,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
           result: {
+            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
             createdEdges: meta.createdEdges,
@@ -2306,7 +2341,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           this.projectStore,
           projectId,
           templateId,
-          { name: typeof args.name === 'string' ? args.name : undefined },
+          { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined },
         );
         emitEvent({
           type: 'canvas:updated',
@@ -2316,6 +2351,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         return {
           result: {
+            ...(res.blockedNodes ? { blockedNodes: res.blockedNodes } : {}),
             canvasId: res.canvas.id,
             name: res.canvas.name,
             nodeCount: res.canvas.nodes.length,

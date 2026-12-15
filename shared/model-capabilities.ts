@@ -19,6 +19,21 @@ export function isModelAvailable(
   return model != null && model.available !== false;
 }
 
+const EXCLUSIVE_FRAME_MODELS = new Map([
+  ['opendesign:happywan', 'HappyWan'],
+  ['alibaba/happywan/image-to-video', 'HappyWan'],
+  ['opendesign:magi-2', 'Magi-2'],
+  ['sand-ai/magi-2/image-to-video', 'Magi-2'],
+]);
+
+export function getFrameReferenceConflictModel(modelId?: string, model?: ModelDescriptor): string | undefined {
+  const known = EXCLUSIVE_FRAME_MODELS.get(modelId?.trim() ?? '');
+  if (known) return known;
+  const limit = model?.capabilities?.maxInputImages;
+  if (limit !== undefined && limit <= 1) return model?.displayName || modelId;
+  return undefined;
+}
+
 export function isVideoResolution(res?: string): boolean {
   return Boolean(res && /^\d+p$/i.test(res.trim()));
 }

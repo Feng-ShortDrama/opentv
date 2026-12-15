@@ -87,6 +87,19 @@ const SEEDREAM_FLASH_ROW = {
 };
 
 describe('OpenDesign AMR media model contracts & wire parameter mapping', () => {
+  it('distinguishes multi-reference support from permission to mix frames and references', () => {
+    const model = normalizeOpenDesignRow({ ...MAGI_2_ROW, recommended_capabilities: ['MULTI_REFERENCE'] });
+    assert.ok(model);
+    assert.ok(model.supportedModes?.includes('reference-to-video'));
+    assert.ok(!model.supportedModes?.includes('video-to-video'));
+    const references = [{ asset_id: 'a', role: 'reference' }, { asset_id: 'b', role: 'reference' }];
+    const input = { modelId: 'magi-2', prompt: 'walk', images: references };
+    assert.deepEqual(buildOpenDesignVideoPayload(input, model).images, references);
+    assert.throws(() => buildOpenDesignVideoPayload({
+      ...input, images: [{ asset_id: 'frame', role: 'first_frame' }, ...references],
+    }, model), /Magi-2.*首帧.*参考图/);
+  });
+
   it('populates supportedModes, defaultParams, paramSpecs, and capabilities for Seedance 2.5 Flash', () => {
     const desc = normalizeOpenDesignRow(SEEDANCE_FLASH_ROW);
     assert.ok(desc);

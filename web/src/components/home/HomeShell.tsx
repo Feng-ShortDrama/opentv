@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
-  BarChart3,
+  Cloud,
   Coins,
   FolderKanban,
   Gem,
@@ -27,46 +27,52 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { api } from '../../api/client';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-function SidebarUsage() {
+function SidebarUsage({ signedIn }: { signedIn: boolean }) {
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const usage = useAppStore(s => s.usageAnalytics);
-  const projectCount = useAppStore(s => s.projectsLoaded ? s.projects.length : null);
-  const refreshUsage = useAppStore(s => s.refreshUsageAnalytics);
+  const [balance, setBalance] = useState<number | null>(null);
 
   useEffect(() => {
-    // UsageView already refreshes the same summary on a direct visit.
-    if (projectCount !== null && useAppStore.getState().homeTab !== 'usage') void refreshUsage();
-  }, [projectCount, refreshUsage]);
+    if (!signedIn) return;
+    const controller = new AbortController();
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      const value = await api.getAccountBalanceUsd(controller.signal).catch(() => null);
+      if (!controller.signal.aborted) setBalance(value);
+      loading = false;
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', refresh);
+    };
+  }, [signedIn]);
 
-  const count = usage?.totalGenerations;
-  const cost = usage?.totalCostUsd;
-  const amount = cost === undefined ? '' : '$' + cost.toLocaleString(locale, {
+  const amount = balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const runs = count === undefined ? '' : locale === 'zh-CN'
-    ? `${count.toLocaleString(locale)} 次生成`
-    : `${count.toLocaleString(locale)} ${count === 1 ? 'run' : 'runs'}`;
-  const summary = usage ? `${runs} · ${amount}` : '—';
+  const description = amount ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}` : t.app.usageDetails;
 
   return (
     <NavLink
       to={homeTabToPath('usage')}
-      className={({ isActive }) => `otv-nav-item otv-sidebar-usage ${isActive ? 'active' : ''}`}
-      data-testid="nav-usage"
-      title={`${t.app.localUsage} · ${summary}`}
+      className="otv-sidebar-usage"
+      data-testid="account-usage"
+      title={description}
+      aria-label={description}
+      data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      <BarChart3 size={15} strokeWidth={1.7} aria-hidden="true" />
-      <span>
-        {t.app.localUsage}
-        <span className="otv-sidebar-usage-summary">{summary}</span>
-      </span>
+      {amount ? <><span>{t.app.balance} </span>{amount}</> : t.app.usageDetails}
     </NavLink>
   );
 }
@@ -180,44 +186,44 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </span>
           </Button>
 
+          {!accountStatus?.signedIn && (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
+              icon={<LogIn size={13} aria-hidden="true" />}
+              data-testid="sidebar-quick-signin-btn"
+              onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
+            >
+              <span>{t.app.signIn}</span>
+            </Button>
+          )}
+
           <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
-          <SidebarUsage />
-
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  style={{ height: 42 }}
-                  data-testid="sidebar-user-btn"
-                >
-                  <Avatar
-                    size={28}
-                    variant="accent"
-                    fallback={avatarInitial}
-                    alt={userLabel}
-                  />
-                  <div className="otv-sidebar-user-meta" style={{ minWidth: 0, textAlign: 'left' }}>
-                    <div
-                      style={{
-                        fontSize: 'var(--od-text-sm)',
-                        fontWeight: 600,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {userLabel}
-                    </div>
-                    <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '自配密钥模式' : 'Local Keys'}
-                    </div>
-                  </div>
-                </Button>
-              }
-            />
+            <div className="otv-sidebar-account">
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="plain"
+                    className="otv-nav-item otv-sidebar-user"
+                    data-testid="sidebar-user-btn"
+                  >
+                    <Avatar size={28} variant="accent" fallback={avatarInitial} alt="" />
+                    <span className="otv-sidebar-name" title={userLabel}>
+                      {accountStatus?.signedIn ? userLabel : t.app.localKeys}
+                    </span>
+                  </Button>
+                }
+              />
+              <SidebarUsage
+                key={accountStatus?.signedIn ? accountStatus.userId || accountStatus.email || 'cloud' : 'local'}
+                signedIn={Boolean(accountStatus?.signedIn)}
+              />
+            </div>
 
             <PopoverContent
               placement="top-start"
@@ -226,6 +232,17 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               positionerClassName="otv-od-positioner"
               className="otv-user-popover"
             >
+              {accountStatus?.signedIn && (
+                <>
+                  <div className="otv-user-pref-row">
+                    <span className="otv-user-pref-title">
+                      <Cloud size={14} aria-hidden="true" />
+                      OpenDesign Cloud
+                    </span>
+                  </div>
+                  <Divider hairline="subtle" />
+                </>
+              )}
               <div className="otv-user-pref-row">
                 <span className="otv-user-pref-title">
                   <Palette size={14} aria-hidden="true" />
@@ -277,7 +294,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
-                data-testid="sidebar-settings-btn"
+                data-testid="sidebar-membership-btn"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('pricing');
@@ -290,6 +307,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
+                data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('settings', 'models');
