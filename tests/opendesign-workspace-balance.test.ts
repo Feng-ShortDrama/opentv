@@ -875,11 +875,14 @@ test('account status syncs workspaces and balances, switches to team workspace, 
   assert.equal(bobBody.account.workspaceId, 'ws_personal_bob');
   assert.equal(bobBody.account.workspaceType, 'personal');
   assert.equal(bobBody.account.billing.balanceUsd, 9.5);
-  for (const action of ['run', 'nodes/stale/run']) {
-    const stale = await fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
-      method: 'POST', headers: { 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
-    });
-    assert.equal(stale.status, 409);
+  for (const prefix of ['/api', '/api/opentv']) {
+    for (const action of ['run', 'nodes/stale/run']) {
+      const stale = await fetch(`${url}${prefix}/projects/stale/canvases/stale/${action}`, {
+        method: 'POST', headers: { 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
+      });
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).code, 'account_changed');
+    }
   }
 
   // 7. Signed-out degrades cleanly with no errors.

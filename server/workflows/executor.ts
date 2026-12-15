@@ -9,10 +9,11 @@ import {
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  connectedImageAssets,
   formatWorkflowValidationIssue,
   normalizeAudioMode,
   normalizeImageMode,
-  normalizeVideoMode,
+  resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
   validateResolvedNodeInputs,
   type NodeValidationReasonCode,
@@ -50,6 +51,7 @@ export interface ProviderGatewayLike {
   generateText(input: {
     model?: string;
     providerId?: string;
+    conversationKey?: string;
     prompt: string;
     systemPrompt?: string;
     temperature?: number;
@@ -127,6 +129,7 @@ export interface ProviderGatewayLike {
 
 export interface RunNodeOptions {
   jobId?: string;
+  conversationKey?: string;
   idempotencyKey?: string;
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
@@ -147,6 +150,7 @@ export interface RunNodeOptions {
 
 export interface RunWorkflowOptions {
   idempotencyKey?: string;
+  conversationKey?: string;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
@@ -734,7 +738,8 @@ export class WorkflowExecutor {
           }
         }
       }
-      if (up.type === 'image') {
+      const imageAssets = connectedImageAssets(up, node.type, targetHandle);
+      if (imageAssets) {
         if (willRunUpstream) {
           plannedImageEntries.push({
             path: `__planned_image__:${up.id}`,
@@ -748,12 +753,9 @@ export class WorkflowExecutor {
             targetHandle,
           });
         } else {
-          const refs = up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? [];
-          for (const r of refs) {
-            if (r.kind === 'image') {
-              imageEntries.push({ ref: r, targetHandle });
+          for (const ref of imageAssets) {
+            if (ref.kind === 'image') {
+              imageEntries.push({ ref, targetHandle });
             }
           }
         }
@@ -979,13 +981,14 @@ export class WorkflowExecutor {
       upstream.promptParts,
     );
     const videoMode = effectiveNode.type === 'video'
-      ? normalizeVideoMode(effectiveNode.data.mode, effectiveNode.data.model, upstream.directImagePaths.length > 0)
+      ? resolveCanvasVideoMode(canvas, effectiveNode, upstream.directImagePaths.length > 0)
       : undefined;
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
+      videoMode,
       combinedPrompt,
       directImageCount: upstream.directImagePaths.length,
       hasDirectFirstFrame: Boolean(firstFramePath),
@@ -1096,6 +1099,7 @@ export class WorkflowExecutor {
           const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
             model,
+            conversationKey: options.conversationKey,
             providerId: effectiveNode.data.providerId,
             prompt: combinedPrompt,
             systemPrompt:
@@ -1120,6 +1124,7 @@ export class WorkflowExecutor {
           const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
             model,
+            conversationKey: options.conversationKey,
             providerId: effectiveNode.data.providerId,
             prompt: `请把以下故事或创意拆解为 3-5 个适合竖屏短剧/漫剧制作的分镜 JSON：\n\n${combinedPrompt}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
             systemPrompt:
@@ -1143,6 +1148,7 @@ export class WorkflowExecutor {
         const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
         const res = await this.providers.generateText({
           model,
+          conversationKey: options.conversationKey,
           providerId: effectiveNode.data.providerId,
           prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
@@ -1947,6 +1953,7 @@ export class WorkflowExecutor {
           const results = await Promise.allSettled(
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
+                conversationKey: options.conversationKey,
                 autoCreateWorkflow: false,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 signal: wfController.signal,
