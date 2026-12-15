@@ -536,6 +536,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
 
     // 2. Release hygiene checks
     assert.ok(existsSync(path.resolve('LICENSE')), 'LICENSE file must exist');
+    assert.ok(existsSync(path.resolve('NOTICE')), 'NOTICE file must exist');
     assert.ok(existsSync(path.resolve('web', 'dist', 'index.html')), 'web/dist/index.html must exist');
     const pkg = JSON.parse(await readFile(path.resolve('package.json'), 'utf8')) as {
       license?: string;
@@ -543,6 +544,16 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
       scripts?: Record<string, string>;
     };
     assert.equal(pkg.license, 'Apache-2.0');
+    const desktopPkg = JSON.parse(await readFile(path.resolve('desktop', 'package.json'), 'utf8')) as {
+      license?: string;
+    };
+    assert.equal(desktopPkg.license, 'Apache-2.0');
+    const settingsCenterSrc = await readFile(
+      path.resolve('web', 'src', 'components', 'settings', 'SettingsCenter.tsx'),
+      'utf8',
+    );
+    assert.ok(settingsCenterSrc.includes('Apache License 2.0'), 'SettingsCenter must display Apache License 2.0');
+    assert.ok(!settingsCenterSrc.includes('MIT License'), 'SettingsCenter must not display MIT License');
     assert.ok(pkg.devDependencies?.['puppeteer-core']);
     assert.ok(pkg.scripts?.['test:e2e']);
     assert.ok(pkg.scripts?.['test:scenarios']);

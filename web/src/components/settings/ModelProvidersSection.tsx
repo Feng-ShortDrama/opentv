@@ -1,0 +1,713 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  Eye,
+  EyeOff,
+  Filter,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
+import { useAppStore } from '../../store/useAppStore';
+
+type ModalityFilter = 'all' | ModelModality;
+
+const PROVIDER_MONOGRAM: Record<string, string> = {
+  'opendesign-account': 'OD',
+  atlascloud: 'AC',
+  fal: 'FL',
+  wavespeed: 'WS',
+  openrouter: 'OR',
+  'new-api': 'NA',
+  openai: 'OA',
+  gemini: 'GM',
+  deepseek: 'DS',
+  comfyui: 'CF',
+};
+
+function getProviderMonogram(provider: ProviderConfig): string {
+  return PROVIDER_MONOGRAM[provider.id] ?? provider.name.slice(0, 2).toUpperCase();
+}
+
+export function ModelProvidersSection() {
+  const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
+  const providers = useAppStore((s) => s.providers);
+  const models = useAppStore((s) => s.models);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const userSettings = useAppStore((s) => s.userSettings);
+  const saveProvider = useAppStore((s) => s.saveProvider);
+  const deleteProvider = useAppStore((s) => s.deleteProvider);
+  const testProvider = useAppStore((s) => s.testProvider);
+  const refreshModels = useAppStore((s) => s.refreshModels);
+  const setDefaultModel = useAppStore((s) => s.setDefaultModel);
+  const setSettingsSection = useAppStore((s) => s.setSettingsSection);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [providerQuery, setProviderQuery] = useState('');
+  const [onlyConfigured, setOnlyConfigured] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>(() => providers[0]?.id ?? 'opendesign-account');
+  const [creating, setCreating] = useState(false);
+
+  // Model list filters
+  const [modality, setModality] = useState<ModalityFilter>('all');
+  const [modelQuery, setModelQuery] = useState('');
+  const [syncingModels, setSyncingModels] = useState(false);
+
+  // BYOK provider draft edits
+  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
+  const [draftUrls, setDraftUrls] = useState<Record<string, string>>({});
+  const [revealKey, setRevealKey] = useState<Record<string, boolean>>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
+  // Add custom provider form
+  const [newName, setNewName] = useState('');
+  const [newKind, setNewKind] = useState<ProviderKind>('openai-compatible');
+  const [newBaseUrl, setNewBaseUrl] = useState('');
+  const [newApiKey, setNewApiKey] = useState('');
+
+  const isConfigured = (p: ProviderConfig): boolean => {
+    if (p.kind === 'opendesign-account') return Boolean(accountStatus?.signedIn);
+    return Boolean(p.hasApiKey && p.enabled);
+  };
+
+  const filteredProviders = useMemo(() => {
+    const q = providerQuery.trim().toLowerCase();
+    return providers.filter((p) => {
+      if (onlyConfigured && !isConfigured(p)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        (p.notes ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [providers, providerQuery, onlyConfigured, accountStatus?.signedIn]);
+
+  const activeProvider =
+    providers.find((p) => p.id === selectedId) ?? filteredProviders[0] ?? providers[0] ?? null;
+
+  const providerModels = useMemo(() => {
+    if (!activeProvider) return [];
+    const direct = models.filter((m) => m.providerId === activeProvider.id);
+    // If provider is AtlasCloud or OpenDesign, show its models; if empty for other BYOK providers, show matching kind
+    return direct;
+  }, [models, activeProvider]);
+
+  const modalityCounts = useMemo(() => {
+    const counts: Record<ModalityFilter, number> = {
+      all: providerModels.length,
+      text: 0,
+      image: 0,
+      video: 0,
+      audio: 0,
+    };
+    for (const m of providerModels) {
+      if (m.modality in counts) {
+        counts[m.modality] += 1;
+      }
+    }
+    return counts;
+  }, [providerModels]);
+
+  const visibleModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return providerModels.filter((m) => {
+      if (modality !== 'all' && m.modality !== modality) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q) ||
+        (m.description ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [providerModels, modality, modelQuery]);
+
+  const handleSaveProvider = async (p: ProviderConfig) => {
+    setSavingId(p.id);
+    try {
+      const nextKey = draftKeys[p.id];
+      const nextUrl = draftUrls[p.id];
+      await saveProvider({
+        ...p,
+        enabled: true,
+        ...(nextKey?.trim() ? { apiKey: nextKey.trim() } : {}),
+        ...(nextUrl !== undefined ? { baseUrl: nextUrl.trim() } : {}),
+      });
+      setDraftKeys((prev) => {
+        const copy = { ...prev };
+        delete copy[p.id];
+        return copy;
+      });
+      pushToast(isZh ? `已保存 ${p.name}` : `Saved ${p.name}`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Save failed', 'error');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleToggleEnabled = async (p: ProviderConfig) => {
+    try {
+      await saveProvider({ ...p, enabled: !p.enabled });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  };
+
+  const handleTestProvider = async (p: ProviderConfig) => {
+    setTestingId(p.id);
+    try {
+      const res = await testProvider(p.id);
+      pushToast(
+        res.ok
+          ? isZh
+            ? `${p.name} 连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
+            : `${p.name} connected${res.modelCount ? ` (${res.modelCount} models)` : ''}`
+          : res.message || (isZh ? '连接失败' : 'Connection failed'),
+        res.ok ? 'success' : 'error',
+      );
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleSyncModels = async () => {
+    setSyncingModels(true);
+    try {
+      await refreshModels({ refresh: true });
+      pushToast(isZh ? '模型目录已刷新' : 'Model catalog synced', 'success');
+    } finally {
+      setSyncingModels(false);
+    }
+  };
+
+  const handleCreateProvider = async () => {
+    if (!newName.trim()) {
+      pushToast(isZh ? '请输入供应商名称' : 'Enter a provider name', 'warning');
+      return;
+    }
+    const slug =
+      newName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `provider-${Date.now()}`;
+    try {
+      await saveProvider({
+        id: slug,
+        kind: newKind,
+        name: newName.trim(),
+        enabled: true,
+        ...(newBaseUrl.trim() ? { baseUrl: newBaseUrl.trim() } : {}),
+        ...(newApiKey.trim() ? { apiKey: newApiKey.trim() } : {}),
+      });
+      setSelectedId(slug);
+      setCreating(false);
+      setNewName('');
+      setNewBaseUrl('');
+      setNewApiKey('');
+      pushToast(isZh ? '已添加供应商' : 'Provider added', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to add provider', 'error');
+    }
+  };
+
+  const handleDeleteProvider = async (p: ProviderConfig) => {
+    await deleteProvider(p.id);
+    setSelectedId(providers.find((x) => x.id !== p.id)?.id ?? 'opendesign-account');
+    pushToast(isZh ? `已移除 ${p.name}` : `Removed ${p.name}`, 'info');
+  };
+
+  const modalityTabs: Array<{ id: ModalityFilter; label: string }> = [
+    { id: 'all', label: isZh ? '全部' : 'All' },
+    { id: 'text', label: isZh ? '文本' : 'Text' },
+    { id: 'image', label: isZh ? '图片' : 'Image' },
+    { id: 'video', label: isZh ? '视频' : 'Video' },
+    { id: 'audio', label: isZh ? '音频' : 'Audio' },
+  ];
+
+  const isBuiltinProvider = (id: string) =>
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui'].includes(id);
+
+  return (
+    <div className="otv-sc-split" data-testid="settings-providers-panel">
+      {/* Middle Column: Searchable Provider List */}
+      <div className="otv-sc-list-col">
+        <div className="otv-sc-list-top">
+          <div className="otv-sc-list-search-row">
+            <div className="otv-sc-search-wrap">
+              <Search size={13} />
+              <input
+                className="otv-sc-search-input"
+                value={providerQuery}
+                onChange={(e) => setProviderQuery(e.target.value)}
+                placeholder={isZh ? '搜索供应商...' : 'Search providers...'}
+              />
+            </div>
+            <IconButton
+              type="button"
+              variant={onlyConfigured ? 'primary' : 'secondary'}
+              size="lg"
+              title={isZh ? '仅显示已配置' : 'Filter configured only'}
+              aria-label={isZh ? '仅显示已配置' : 'Filter configured only'}
+              icon={<Filter size={13} aria-hidden="true" />}
+              onClick={() => setOnlyConfigured((v) => !v)}
+            />
+          </div>
+          <div className="otv-sc-list-meta">
+            <span>
+              {isZh ? '全部供应商' : 'All providers'} · {filteredProviders.length}
+            </span>
+          </div>
+        </div>
+
+        <div className="otv-sc-list-scroll">
+          {filteredProviders.map((p) => {
+            const configured = isConfigured(p);
+            const active = !creating && activeProvider?.id === p.id;
+            return (
+              <Button
+                key={p.id}
+                type="button"
+                variant="plain"
+                className="otv-sc-list-item"
+                data-active={active ? 'true' : 'false'}
+                onClick={() => {
+                  setCreating(false);
+                  setSelectedId(p.id);
+                  setModality('all');
+                  setModelQuery('');
+                }}
+              >
+                <span className="otv-sc-list-badge">{getProviderMonogram(p)}</span>
+                <span className="otv-sc-list-item-name">{p.name}</span>
+                {p.kind === 'opendesign-account' && (
+                  <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
+                )}
+                {configured && <span className="otv-sc-dot" title={isZh ? '已配置' : 'Configured'} />}
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="otv-sc-list-footer">
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            className="w-full"
+            icon={<Plus size={14} aria-hidden="true" />}
+            onClick={() => setCreating(true)}
+          >
+            <span>{isZh ? '添加供应商' : 'Add provider'}</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Right Column: Provider Detail or Add Provider Form */}
+      <div className="otv-sc-detail-col">
+        <div className="otv-sc-detail-inner">
+          {creating ? (
+            <>
+              <div className="otv-sc-page-header">
+                <h2 className="otv-sc-page-title">{isZh ? '添加模型供应商' : 'Add model provider'}</h2>
+                <p className="otv-sc-page-desc">
+                  {isZh
+                    ? '接入自定义 OpenAI 兼容网关、fal.ai、WaveSpeedAI 或 AtlasCloud。配置后可在任意画布节点与 Agent 中选用。'
+                    : 'Connect an OpenAI-compatible relay, fal.ai, WaveSpeedAI, or AtlasCloud endpoint for canvas nodes and Agents.'}
+                </p>
+              </div>
+              <div className="otv-sc-card">
+                <div className="otv-sc-card-pad">
+                  <div className="otv-sc-form-grid">
+                    <label className="otv-sc-field">
+                      <span className="otv-sc-field-label">{isZh ? '名称' : 'Display name'}</span>
+                      <input
+                        className="otv-sc-input"
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder="e.g. My Gateway"
+                      />
+                    </label>
+                    <label className="otv-sc-field">
+                      <span className="otv-sc-field-label">{isZh ? '协议类型' : 'Protocol'}</span>
+                      <select
+                        className="otv-sc-select"
+                        value={newKind}
+                        onChange={(e) => setNewKind(e.target.value as ProviderKind)}
+                      >
+                        <option value="openai-compatible">OpenAI-Compatible</option>
+                        <option value="atlascloud">AtlasCloud</option>
+                        <option value="fal">fal.ai</option>
+                        <option value="wavespeed">WaveSpeedAI</option>
+                      </select>
+                    </label>
+                    <label className="otv-sc-field">
+                      <span className="otv-sc-field-label">Base URL</span>
+                      <input
+                        className="otv-sc-input"
+                        value={newBaseUrl}
+                        onChange={(e) => setNewBaseUrl(e.target.value)}
+                        placeholder="https://api.example.com/v1"
+                      />
+                    </label>
+                    <label className="otv-sc-field">
+                      <span className="otv-sc-field-label">API Key</span>
+                      <input
+                        type="password"
+                        className="otv-sc-input"
+                        value={newApiKey}
+                        onChange={(e) => setNewApiKey(e.target.value)}
+                        placeholder="sk-..."
+                      />
+                    </label>
+                  </div>
+                  <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
+                    <Button type="button" variant="secondary" size="lg" onClick={() => setCreating(false)}>
+                      {isZh ? '取消' : 'Cancel'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      onClick={() => void handleCreateProvider()}
+                    >
+                      {isZh ? '保存供应商' : 'Save provider'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : activeProvider ? (
+            <>
+              {/* Provider Header */}
+              <div className="otv-sc-detail-header">
+                <div className="otv-sc-detail-ident">
+                  <span className="otv-sc-list-badge otv-sc-list-badge--lg">
+                    {getProviderMonogram(activeProvider)}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="otv-sc-detail-title-row">
+                      <h2 className="otv-sc-detail-title">{activeProvider.name}</h2>
+                      {activeProvider.kind === 'opendesign-account' && (
+                        <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
+                      )}
+                      {activeProvider.kind === 'opendesign-account' && accountStatus?.plan && (
+                        <span className="otv-sc-pill">{accountStatus.plan}</span>
+                      )}
+                      {isConfigured(activeProvider) && (
+                        <span className="otv-sc-pill otv-sc-pill--success">
+                          {isZh ? '已配置' : 'Configured'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="otv-sc-detail-sub">
+                      {activeProvider.kind === 'opendesign-account'
+                        ? accountStatus?.signedIn
+                          ? `${accountStatus.email || accountStatus.displayName || 'OpenDesign'} · ${isZh ? '你的账号' : 'Your account'}`
+                          : isZh
+                            ? '登录 OpenDesign 账号后自动解锁全套文本、图片、视频与音频模型'
+                            : 'Sign in with OpenDesign to use all text, image, video, and audio models automatically'
+                        : activeProvider.notes || activeProvider.baseUrl || activeProvider.id}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="otv-sc-row-actions">
+                  {activeProvider.kind === 'opendesign-account' ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      onClick={() => setSettingsSection('account')}
+                    >
+                      <span>{isZh ? '管理账号' : 'Manage account'}</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="lg"
+                        loading={testingId === activeProvider.id}
+                        icon={testingId === activeProvider.id ? undefined : <Zap size={13} aria-hidden="true" />}
+                        onClick={() => void handleTestProvider(activeProvider)}
+                      >
+                        <span>
+                          {testingId === activeProvider.id
+                            ? isZh
+                              ? '测试中...'
+                              : 'Testing...'
+                            : isZh
+                              ? '测试连接'
+                              : 'Test'}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="lg"
+                        loading={savingId === activeProvider.id}
+                        onClick={() => void handleSaveProvider(activeProvider)}
+                      >
+                        <span>
+                          {savingId === activeProvider.id
+                            ? isZh
+                              ? '保存中...'
+                              : 'Saving...'
+                            : isZh
+                              ? '保存配置'
+                              : 'Save'}
+                        </span>
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* BYOK Configuration Card (only for non-account providers) */}
+              {activeProvider.kind !== 'opendesign-account' && (
+                <div className="otv-sc-card">
+                  <div className="otv-sc-row">
+                    <div className="otv-sc-row-info">
+                      <div className="otv-sc-row-label">{isZh ? '启用此供应商' : 'Enable provider'}</div>
+                      <div className="otv-sc-row-desc">
+                        {isZh
+                          ? '关闭后该供应商的模型不会参与自动路由'
+                          : 'Disabled providers are excluded from automatic routing'}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="plain"
+                      role="switch"
+                      aria-checked={activeProvider.enabled}
+                      aria-label={isZh ? '启用此供应商' : 'Enable provider'}
+                      className="otv-sc-switch"
+                      onClick={() => void handleToggleEnabled(activeProvider)}
+                    >
+                      <span className="otv-sc-switch-thumb" />
+                    </Button>
+                  </div>
+                  <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
+                    <div className="otv-sc-form-grid">
+                      <label className="otv-sc-field">
+                        <span className="otv-sc-field-label">
+                          API Key{' '}
+                          {activeProvider.apiKeyPreview ? (
+                            <span style={{ color: 'var(--otv-success)', marginLeft: 4 }}>
+                              ({activeProvider.apiKeyPreview})
+                            </span>
+                          ) : null}
+                        </span>
+                        <div className="otv-sc-input-wrap">
+                          <input
+                            type={revealKey[activeProvider.id] ? 'text' : 'password'}
+                            value={draftKeys[activeProvider.id] ?? ''}
+                            onChange={(e) =>
+                              setDraftKeys((prev) => ({ ...prev, [activeProvider.id]: e.target.value }))
+                            }
+                            placeholder={
+                              activeProvider.hasApiKey
+                                ? isZh
+                                  ? '输入新 Key 以替换'
+                                  : 'Enter new key to replace'
+                                : 'sk-...'
+                            }
+                          />
+                          <IconButton
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={
+                              revealKey[activeProvider.id]
+                                ? isZh
+                                  ? '隐藏密钥'
+                                  : 'Hide API key'
+                                : isZh
+                                  ? '显示密钥'
+                                  : 'Show API key'
+                            }
+                            icon={
+                              revealKey[activeProvider.id] ? (
+                                <EyeOff size={13} aria-hidden="true" />
+                              ) : (
+                                <Eye size={13} aria-hidden="true" />
+                              )
+                            }
+                            onClick={() =>
+                              setRevealKey((prev) => ({
+                                ...prev,
+                                [activeProvider.id]: !prev[activeProvider.id],
+                              }))
+                            }
+                          />
+                        </div>
+                      </label>
+
+                      <label className="otv-sc-field">
+                        <span className="otv-sc-field-label">Base URL</span>
+                        <input
+                          className="otv-sc-input"
+                          value={draftUrls[activeProvider.id] ?? activeProvider.baseUrl ?? ''}
+                          onChange={(e) =>
+                            setDraftUrls((prev) => ({ ...prev, [activeProvider.id]: e.target.value }))
+                          }
+                          placeholder="https://api.example.com/v1"
+                        />
+                      </label>
+                    </div>
+
+                    {!isBuiltinProvider(activeProvider.id) && (
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="lg"
+                          icon={<Trash2 size={13} aria-hidden="true" />}
+                          onClick={() => void handleDeleteProvider(activeProvider)}
+                        >
+                          <span>{isZh ? '删除供应商' : 'Delete provider'}</span>
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Models Section */}
+              <div className="otv-sc-section-bar">
+                <h3 className="otv-sc-section-title">{isZh ? '模型列表' : 'Models'}</h3>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  loading={syncingModels}
+                  icon={syncingModels ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                  onClick={() => void handleSyncModels()}
+                >
+                  <span>
+                    {syncingModels
+                      ? isZh
+                        ? '同步中...'
+                        : 'Syncing...'
+                      : isZh
+                        ? '同步模型'
+                        : 'Sync models'}
+                  </span>
+                </Button>
+              </div>
+
+              <div className="otv-sc-filter-bar">
+                <div className="otv-sc-seg">
+                  {modalityTabs.map((tab) => (
+                    <Button
+                      key={tab.id}
+                      type="button"
+                      variant="plain"
+                      className="otv-sc-seg-btn"
+                      data-active={modality === tab.id ? 'true' : 'false'}
+                      onClick={() => setModality(tab.id)}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="otv-sc-seg-count">{modalityCounts[tab.id]}</span>
+                    </Button>
+                  ))}
+                </div>
+
+                <div className="otv-sc-search-wrap" style={{ width: 220 }}>
+                  <Search size={13} />
+                  <input
+                    className="otv-sc-search-input"
+                    value={modelQuery}
+                    onChange={(e) => setModelQuery(e.target.value)}
+                    placeholder={isZh ? '搜索模型...' : 'Search models...'}
+                  />
+                </div>
+              </div>
+
+              {visibleModels.length > 0 ? (
+                <div className="otv-sc-model-list">
+                  {visibleModels.slice(0, 80).map((m) => {
+                    const isDefault = userSettings.defaultModels?.[m.modality] === m.id;
+                    return (
+                      <div key={`${m.providerId}:${m.id}`} className="otv-sc-model-row">
+                        <div className="otv-sc-model-main">
+                          <div className="otv-sc-model-name">{m.name}</div>
+                          <div className="otv-sc-model-meta">
+                            {m.id}
+                            {m.priceLabel ? ` · ${m.priceLabel}` : ''}
+                          </div>
+                        </div>
+                        <div className="otv-sc-model-right">
+                          <span className="otv-sc-pill">
+                            {m.modality.charAt(0).toUpperCase() + m.modality.slice(1)}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="md"
+                            className="otv-sc-default-btn"
+                            data-default={isDefault ? 'true' : 'false'}
+                            style={
+                              isDefault
+                                ? {
+                                    background: 'var(--otv-success-soft)',
+                                    color: 'var(--otv-success)',
+                                    borderColor: 'transparent',
+                                  }
+                                : undefined
+                            }
+                            onClick={async () => {
+                              await setDefaultModel(m.modality, m.id);
+                              pushToast(
+                                isZh
+                                  ? `已设 ${m.name} 为默认${m.modality}模型`
+                                  : `Set ${m.name} as default ${m.modality} model`,
+                                'success',
+                              );
+                            }}
+                          >
+                            {isDefault ? (
+                              <>
+                                <Check size={12} aria-hidden="true" />
+                                <span>{isZh ? '默认' : 'Default'}</span>
+                              </>
+                            ) : (
+                              <span>{isZh ? '设为默认' : 'Use model'}</span>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="otv-sc-card">
+                  <div className="otv-sc-empty">
+                    {activeProvider.kind === 'opendesign-account' && !accountStatus?.signedIn
+                      ? isZh
+                        ? '登录后点击「同步模型」即可加载 OpenDesign 全套多模态模型。'
+                        : 'Sign in and click Sync models to load the OpenDesign catalog.'
+                      : isZh
+                        ? '当前筛选条件下暂无模型。填写 API Key 并点击「同步模型」以拉取列表。'
+                        : 'No models match this filter. Save an API key and click Sync models to fetch available models.'}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

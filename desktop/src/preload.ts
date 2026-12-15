@@ -61,3 +61,4 @@ const bridge: OpenTVDesktopBridge = {
 };
 
 contextBridge.exposeInMainWorld('__OPENTV_DESKTOP__', bridge);
+contextBridge.exposeInMainWorld('opentvDesktop', { selectFolder: bridge.selectFolder });

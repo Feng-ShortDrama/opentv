@@ -1,132 +1,118 @@
-:root,
-:root[data-theme='dark'] {
-  color-scheme: dark;
-
+/* OpenTV semantic token bridge to open-design-ui's public theme layer.
+ * Never override open-design-ui tokens locally; dark/light values switch
+ * automatically via <html data-odui data-theme="dark"|"light">.
+ */
+:root {
   /* Core surfaces */
-  --otv-bg: #0d0d0f;
-  --otv-surface-1: #141418;
-  --otv-surface-2: #1c1c22;
-  --otv-surface-3: #24242c;
-  --otv-inset: #101014;
-  --otv-elevated: #1e1e26;
-  --otv-hover: #272730;
-  --otv-active: #2e2e38;
-  --otv-canvas-bg: #0b0b0e;
-  --otv-dot-color: #272732;
-  --otv-overlay: rgba(8, 8, 12, 0.74);
+  --otv-shell-bg: color-mix(in srgb, var(--color-bg-0) 65%, var(--color-bg-2));
+  --otv-bg: color-mix(in srgb, var(--color-bg-0) 88%, var(--color-card));
+  --otv-canvas-bg: color-mix(in srgb, var(--color-bg-0) 55%, var(--color-bg-2));
+  --otv-surface-1: color-mix(in srgb, var(--color-bg-0) 35%, var(--color-card));
+  --otv-surface-2: color-mix(in srgb, var(--color-card) 55%, var(--color-hover));
+  --otv-surface-3: var(--color-hover);
+  --otv-inset: color-mix(in srgb, var(--color-bg-0) 25%, var(--color-bg-2));
+  --otv-elevated: color-mix(in srgb, var(--color-card) 75%, var(--color-raised));
+  --otv-hover: var(--color-hover);
+  --otv-active: var(--color-on);
+  --otv-dot-color: color-mix(in srgb, var(--color-border) 65%, transparent);
+  --otv-overlay: color-mix(in srgb, var(--color-black) 56%, transparent);
 
   /* Text hierarchy */
-  --otv-text-1: #f4f4f6;
-  --otv-text-2: #a4a4b2;
-  --otv-text-3: #6e6e7e;
-  --otv-text-inverse: #0d0d0f;
-  --otv-text-on-accent: #ffffff;
+  --otv-text-1: var(--color-text-0);
+  --otv-text-2: var(--color-text-2);
+  --otv-text-3: var(--color-text-muted);
+  --otv-text-inverse: var(--color-bg-0);
+  --otv-text-on-accent: var(--color-on-accent);
+  --otv-on-brand: var(--color-black);
 
-  /* Brand & Cinema Accents */
-  --otv-accent: #7c5cff;
-  --otv-accent-hover: #8f73ff;
-  --otv-accent-soft: #1f1b33;
-  --otv-accent-text: #c7b8ff;
-  --otv-cyan: #22d3ee;
-  --otv-cyan-soft: #10262c;
-  --otv-gold: #f5b942;
-  --otv-gold-soft: #2b2312;
+  /* Primary inverted CTA (mirrors open-design-ui primary button action tokens) */
+  --otv-cta-bg: var(--color-text-0);
+  --otv-cta-hover: color-mix(in srgb, var(--color-text-0) 86%, var(--color-bg-0));
+  --otv-cta-text: var(--color-bg-0);
+  --otv-hero-tile-bg: var(--color-white);
+  --otv-hero-tile-text: var(--color-black);
+  --otv-hero-tile-border: color-mix(in srgb, var(--color-text-0) 20%, transparent);
 
-  /* Semantic Status */
-  --otv-success: #22c55e;
-  --otv-success-soft: #10271a;
-  --otv-warning: #f59e0b;
-  --otv-warning-soft: #2b200e;
-  --otv-danger: #ef4444;
-  --otv-danger-soft: #2b1214;
+  /* Brand & semantic accents (unified with open-design-ui) */
+  --otv-accent: var(--color-accent);
+  --otv-accent-hover: var(--color-accent-hover);
+  --otv-accent-soft: color-mix(in srgb, var(--color-accent) 14%, var(--otv-surface-1));
+  --otv-accent-text: var(--color-success);
+  --otv-cyan: var(--color-info);
+  --otv-cyan-soft: color-mix(in srgb, var(--color-info) 14%, var(--otv-surface-1));
+  --otv-gold: var(--color-warning-ink);
+  --otv-gold-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
 
-  /* Borders & Focus */
-  --otv-border: #262630;
-  --otv-border-subtle: #1d1d25;
-  --otv-focus: #7c5cff;
+  /* Semantic status */
+  --otv-success: var(--color-success);
+  --otv-success-soft: color-mix(in srgb, var(--color-success) 15%, var(--otv-surface-1));
+  --otv-warning: var(--color-warning-ink);
+  --otv-warning-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
+  --otv-danger: var(--color-danger-ink);
+  --otv-danger-soft: color-mix(in srgb, var(--color-danger) 15%, var(--otv-surface-1));
 
-  /* Gradients */
-  --otv-grad-agent: linear-gradient(135deg, #7c5cff 0%, #22d3ee 100%);
-  --otv-grad-banner: linear-gradient(90deg, #1d1836 0%, #14222c 100%);
-  --otv-grad-promo: linear-gradient(135deg, #241b40 0%, #161822 100%);
+  /* Borders, edges, focus & scrollbars */
+  --otv-border: var(--color-border);
+  --otv-border-subtle: color-mix(in srgb, var(--color-border) 55%, transparent);
+  --otv-node-selected: color-mix(in srgb, var(--color-text-0) 88%, var(--color-bg-0));
+  --otv-edge-stroke: var(--color-border-strong);
+  --otv-focus: var(--color-ring);
+  --otv-scrollbar-thumb: color-mix(in srgb, var(--color-border-strong) 55%, transparent);
+  --otv-scrollbar-thumb-hover: color-mix(in srgb, var(--color-border-strong) 80%, transparent);
+  --otv-scrollbar-thumb-active: var(--color-text-muted);
+
+  /* Brand gradients derived from open-design-ui brand gradient tokens */
+  --otv-grad-agent: linear-gradient(
+    135deg,
+    var(--color-brand-gradient-from) 0%,
+    var(--color-brand-gradient-to) 100%
+  );
+  --otv-grad-banner: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-brand-gradient-to) 14%, var(--otv-surface-1)) 0%,
+    color-mix(in srgb, var(--color-brand-gradient-from) 14%, var(--otv-surface-1)) 100%
+  );
+  --otv-banner-text: var(--otv-text-1);
+  --otv-banner-cta-bg: var(--otv-cta-bg);
+  --otv-banner-cta-text: var(--otv-cta-text);
+  --otv-grad-promo: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-brand-gradient-to) 18%, var(--otv-surface-1)) 0%,
+    var(--otv-surface-1) 100%
+  );
 
   /* Shadows */
-  --otv-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
-  --otv-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
-  --otv-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.56);
+  --otv-shadow-sm: var(--shadow-menu);
+  --otv-shadow-md: var(--shadow-menu);
+  --otv-shadow-lg: var(--shadow-popover);
 
-  /* Dimensions & Controls */
-  --otv-control-h: 32px;
+  /* Dimensions & controls */
+  --otv-control-h-sm: var(--spacing-ctl-sm);
+  --otv-control-h-md: var(--spacing-ctl);
+  --otv-control-h: var(--spacing-ctl-lg);
   --otv-row-1-h: 40px;
-  --otv-row-2-h: 48px;
-  --otv-rail-w: 60px;
-  --otv-drawer-w: 320px;
-  --otv-agent-w: 380px;
-  --otv-sidebar-w: 224px;
-  --otv-radius-xs: 6px;
-  --otv-radius-sm: 8px;
-  --otv-radius-md: 12px;
-  --otv-radius-lg: 16px;
-  --otv-radius-pill: 999px;
+  --otv-row-2-h: 46px;
+  --otv-rail-w: 58px;
+  --otv-drawer-w: 316px;
+  --otv-agent-w: 368px;
+  --otv-sidebar-w: 212px;
+  --otv-radius-xs: var(--radius-sm);
+  --otv-radius-sm: var(--radius-md);
+  --otv-radius-md: var(--radius-lg);
+  --otv-radius-lg: var(--radius-xl);
+  --otv-radius-pill: 9999px;
 
   /* Typography */
-  --otv-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', Roboto, sans-serif;
-  --otv-font-mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
-}
+  --otv-font-sans: var(--font-sans);
+  --otv-font-mono: var(--font-mono);
 
-:root[data-theme='light'] {
-  color-scheme: light;
-
-  /* Core surfaces */
-  --otv-bg: #f4f5f7;
-  --otv-surface-1: #ffffff;
-  --otv-surface-2: #eef0f4;
-  --otv-surface-3: #e3e6ed;
-  --otv-inset: #f0f2f6;
-  --otv-elevated: #ffffff;
-  --otv-hover: #e6e9f0;
-  --otv-active: #dce0ea;
-  --otv-canvas-bg: #f7f8fa;
-  --otv-dot-color: #d4d8e2;
-  --otv-overlay: rgba(15, 18, 28, 0.44);
-
-  /* Text hierarchy */
-  --otv-text-1: #111318;
-  --otv-text-2: #4b5162;
-  --otv-text-3: #788092;
-  --otv-text-inverse: #ffffff;
-  --otv-text-on-accent: #ffffff;
-
-  /* Brand & Cinema Accents */
-  --otv-accent: #6846ff;
-  --otv-accent-hover: #5835f0;
-  --otv-accent-soft: #edeaff;
-  --otv-accent-text: #4d2ee0;
-  --otv-cyan: #0891b2;
-  --otv-cyan-soft: #e0f5f9;
-  --otv-gold: #c9860a;
-  --otv-gold-soft: #fef3dc;
-
-  /* Semantic Status */
-  --otv-success: #16a34a;
-  --otv-success-soft: #e6f7ec;
-  --otv-warning: #d97706;
-  --otv-warning-soft: #fef3e2;
-  --otv-danger: #dc2626;
-  --otv-danger-soft: #fde8e8;
-
-  /* Borders & Focus */
-  --otv-border: #dde1ea;
-  --otv-border-subtle: #e9ecf2;
-  --otv-focus: #6846ff;
-
-  /* Gradients */
-  --otv-grad-agent: linear-gradient(135deg, #6846ff 0%, #0891b2 100%);
-  --otv-grad-banner: linear-gradient(90deg, #edeaff 0%, #e0f5f9 100%);
-  --otv-grad-promo: linear-gradient(135deg, #edeaff 0%, #f4f5f7 100%);
-
-  /* Shadows */
-  --otv-shadow-sm: 0 2px 8px rgba(17, 19, 24, 0.08);
-  --otv-shadow-md: 0 8px 24px rgba(17, 19, 24, 0.12);
-  --otv-shadow-lg: 0 18px 48px rgba(17, 19, 24, 0.16);
+  /* Theme-invariant mini-window preview swatches (derived from public black/white tokens) */
+  --otv-preview-light-bg: var(--color-white);
+  --otv-preview-light-surface: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
+  --otv-preview-light-bar: color-mix(in srgb, var(--color-white) 88%, var(--color-black));
+  --otv-preview-light-ink: color-mix(in srgb, var(--color-black) 90%, var(--color-white));
+  --otv-preview-dark-bg: color-mix(in srgb, var(--color-black) 93%, var(--color-white));
+  --otv-preview-dark-surface: color-mix(in srgb, var(--color-black) 88%, var(--color-white));
+  --otv-preview-dark-bar: color-mix(in srgb, var(--color-black) 82%, var(--color-white));
+  --otv-preview-dark-ink: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
 }

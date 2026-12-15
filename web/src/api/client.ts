@@ -20,9 +20,11 @@ import type {
   ScultaStatus,
   StoryEntity,
   UsageAnalyticsSummary,
+  UserSettingsConfig,
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
+import { detectClientSurface, isBrowserDntEnabled } from '../tracking/tracert';
 
 export interface HealthResponse {
   ok: boolean;
@@ -34,16 +36,89 @@ export interface HealthResponse {
 
 export interface McpClientConfig {
   id: string;
+  hostId?: string;
   name: string;
   format: 'json' | 'toml';
   configText: string;
+  stdioConfigText?: string;
+  httpConfigText?: string;
   pathHint?: string;
+  setupCommand?: string;
+  stdioSetupCommand?: string;
+  httpSetupCommand?: string;
+  supportsOneClickSetup?: boolean;
+}
+
+export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
+
+export interface McpToolCatalogItem {
+  name: string;
+  title?: string;
+  description?: string;
+  category?: McpToolCategory;
+  readOnly?: boolean;
+  destructive?: boolean;
+  params?: string[];
+}
+
+export interface McpResourceCatalogItem {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
 }
 
 export interface McpConfigResponse {
   endpoint: string;
   stdioCommand: string;
+  managedLauncherPath?: string;
+  recommendedTimeoutSec?: number;
   clients: McpClientConfig[];
+  tools?: McpToolCatalogItem[];
+  resources?: McpResourceCatalogItem[];
+}
+
+export interface McpProbeResult {
+  ok: boolean;
+  transport: 'stdio' | 'http';
+  target: string;
+  serverName?: string;
+  serverVersion?: string;
+  protocolVersion?: string;
+  toolCount?: number;
+  resourceCount?: number;
+  projectCount?: number;
+  latencyMs: number;
+  code?: string;
+  error?: string;
+}
+
+export interface McpCheckResponse {
+  ok: boolean;
+  endpoint: string;
+  http: McpProbeResult | null;
+  stdio: McpProbeResult | null;
+  checkedAt: string;
+}
+
+export interface McpSetupResponse {
+  setup: {
+    ok: boolean;
+    host: string;
+    adapter: string;
+    transport: 'stdio' | 'http';
+    dryRun: boolean;
+    serverName: string;
+    launcherPath: string;
+    endpoint: string;
+    configFile?: string;
+    skillsDirectory?: string;
+    installedSkills: string[];
+    registrationMode: string;
+    notes: string[];
+  };
+  verification: McpProbeResult | null;
 }
 
 export class ApiError extends Error {
@@ -59,10 +134,14 @@ export class ApiError extends Error {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const surface = detectClientSurface();
+  const dnt = isBrowserDntEnabled();
   const res = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
+      ...(dnt ? { 'X-OpenTV-DNT': '1' } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -398,17 +477,19 @@ export const api = {
     });
   },
 
-  async listModels(opts?: { modality?: ModelModality; q?: string }): Promise<ModelDescriptor[]> {
+  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
+    if (opts?.providerId) params.set('providerId', opts.providerId);
     if (opts?.q) params.set('q', opts.q);
+    if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
     const data = await request<unknown>(`/api/models${qs ? `?${qs}` : ''}`);
     return unwrap<ModelDescriptor[]>(data, 'models');
   },
 
-  async getAccountStatus(): Promise<AccountStatus> {
-    const data = await request<unknown>('/api/account/status');
+  async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
+    const data = await request<unknown>(`/api/account/status${refresh ? '?refresh=true' : ''}`);
     return unwrap<AccountStatus>(data, 'account');
   },
 
@@ -428,17 +509,38 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
-  async listLocalAgents(): Promise<LocalAgentInfo[]> {
-    const data = await request<unknown>('/api/agents');
+  async listLocalAgents(refresh?: boolean): Promise<LocalAgentInfo[]> {
+    const data = await request<unknown>(`/api/agents${refresh ? '?refresh=true' : ''}`);
     return unwrap<LocalAgentInfo[]>(data, 'agents');
   },
 
-  async saveCustomAgent(agent: LocalAgentInfo): Promise<LocalAgentInfo> {
+  async saveCustomAgent(agent: LocalAgentInfo): Promise<LocalAgentInfo[]> {
     const data = await request<unknown>('/api/agents/custom', {
       method: 'POST',
       body: JSON.stringify(agent),
     });
-    return unwrap<LocalAgentInfo>(data, 'agent');
+    return unwrap<LocalAgentInfo[]>(data, 'agents');
+  },
+
+  async deleteCustomAgent(agentId: string): Promise<void> {
+    await request(`/api/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+  },
+
+  async getSettings(): Promise<UserSettingsConfig> {
+    const data = await request<unknown>('/api/settings');
+    return unwrap<UserSettingsConfig>(data, 'settings');
+  },
+
+  async updateSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
+    const data = await request<unknown>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return unwrap<UserSettingsConfig>(data, 'settings');
+  },
+
+  getDiagnosticsExportUrl(): string {
+    return '/api/diagnostics/export';
   },
 
   async listAgentSessions(projectId: string): Promise<AgentSession[]> {
@@ -562,5 +664,25 @@ export const api = {
         body: JSON.stringify(input ?? {}),
       },
     );
+  },
+
+  async checkMcpConnection(mode: 'both' | 'http' | 'stdio' = 'both'): Promise<McpCheckResponse> {
+    return request<McpCheckResponse>('/api/mcp/check', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    });
+  },
+
+  async setupMcpHost(input: {
+    host: string;
+    transport?: 'stdio' | 'http';
+    installSkills?: boolean;
+    force?: boolean;
+    verify?: boolean;
+  }): Promise<McpSetupResponse> {
+    return request<McpSetupResponse>('/api/mcp/setup', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 };

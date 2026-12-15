@@ -1,9 +1,16 @@
 import React, { useEffect } from 'react';
 import { Box, Clapperboard, Film, Layers, Mic, Plus, Scissors, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 
 export const AllToolsDrawer: React.FC = () => {
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const viewMode = useAppStore((s) => s.viewMode);
   const templates = useAppStore((s) => s.templates);
   const refreshTemplates = useAppStore((s) => s.refreshTemplates);
   const createCanvasFromTemplate = useAppStore((s) => s.createCanvasFromTemplate);
@@ -299,14 +306,14 @@ export const AllToolsDrawer: React.FC = () => {
     <aside className="otv-drawer" aria-label={isZh ? '全部功能' : 'All Tools'}>
       <div className="otv-drawer-header">
         <h3 className="otv-drawer-title">{isZh ? '全部功能' : 'All Tools'}</h3>
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="md"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
+          icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
-        >
-          <X size={15} />
-        </button>
+        />
       </div>
 
       <div className="otv-drawer-body">
@@ -315,7 +322,7 @@ export const AllToolsDrawer: React.FC = () => {
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {tools.map((tool) => (
-            <button key={tool.id} type="button" className="otv-menu-node-item" onClick={tool.onClick}>
+            <Button key={tool.id} type="button" variant="plain" className="otv-menu-node-item" onClick={tool.onClick}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                 <span className="otv-menu-node-icon">{tool.icon}</span>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -325,7 +332,7 @@ export const AllToolsDrawer: React.FC = () => {
                   </span>
                 </div>
               </div>
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -345,14 +352,15 @@ export const AllToolsDrawer: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600 }}>{tpl.name}</span>
                     {!tpl.builtin && (
-                      <button
+                      <IconButton
                         type="button"
-                        className="otv-node-icon-btn"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={isZh ? '删除自定义模板' : 'Delete template'}
                         title={isZh ? '删除自定义模板' : 'Delete template'}
+                        icon={<Trash2 size={12} aria-hidden="true" />}
                         onClick={() => void deleteTemplate(tpl.id)}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      />
                     )}
                   </div>
                   <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
@@ -362,14 +370,19 @@ export const AllToolsDrawer: React.FC = () => {
                     <span className="otv-badge">
                       {tpl.aspectRatio} · {tpl.nodes.length} {isZh ? '节点' : 'nodes'}
                     </span>
-                    <button
+                    <Button
                       type="button"
-                      className="otv-btn otv-btn-primary"
-                      style={{ height: 26, fontSize: 11, padding: '0 9px' }}
-                      onClick={() => void createCanvasFromTemplate(tpl.id, tpl.name)}
+                      variant="primary"
+                      size="sm"
+                      onClick={async () => {
+                        const created = await createCanvasFromTemplate(tpl.id, tpl.name);
+                        if (created && activeProjectId) {
+                          void navigate(buildWorkspacePath(activeProjectId, viewMode, created.id));
+                        }
+                      }}
                     >
                       {isZh ? '新建模板画布' : 'Use Template'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}

@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { test } from 'node:test';
+
+const require = createRequire(import.meta.url);
+
+async function fixture(t, file) {
+  const root = await mkdtemp(path.join(import.meta.dirname, '../.opentv-test-tmp-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'scripts'));
+  await copyFile(path.join(import.meta.dirname, file), path.join(root, 'scripts', file));
+  return root;
+}
+
+test('media preflight uses its own directory and explains missing or mismatched builds', async t => {
+  const root = await fixture(t, 'check-media.cjs');
+  const check = require(path.join(root, 'scripts', 'check-media.cjs'));
+  const target = { electronPlatformName: 'linux', arch: require('electron-builder').Arch.x64 };
+  assert.throws(() => check(target), /Missing desktop media tools.*npm --prefix desktop run media/);
+  await mkdir(path.join(root, '.media'));
+  const marker = path.join(root, '.media', 'platform');
+  await writeFile(marker, 'darwin-arm64');
+  assert.throws(() => check(target), /darwin-arm64.*linux-x64/);
+  await writeFile(marker, 'linux-x64\n');
+  check(target);
+});
+
+test('a corrupt download never reaches the cache and the next run retries',
+  { skip: process.platform === 'win32' }, async t => {
+    const root = await fixture(t, 'media.sh');
+    await writeFile(path.join(root, 'curl'), `#!/bin/sh
+echo called >> "$PWD/requests"
+while [ "$1" != "--output" ]; do shift; done
+echo corrupt > "$2"
+`, { mode: 0o755 });
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync('bash', ['scripts/media.sh'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', PATH: root + ':' + process.env.PATH },
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stdout + result.stderr, /FAILED/);
+      assert.equal(existsSync(path.join(root, '.media-src', 'ffmpeg-8.1.4.tar.xz')), false);
+    }
+    assert.equal(await readFile(path.join(root, 'requests'), 'utf8'), 'called\ncalled\n');
+  });

@@ -1,5 +1,7 @@
 import React from 'react';
 import { Box, Clapperboard, FileText, Film, Image as ImageIcon, Music, Plus, Scissors, Sparkles, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -101,14 +103,14 @@ export const AddNodeDrawer: React.FC = () => {
     <aside className="otv-drawer" aria-label={isZh ? '添加节点' : 'Add Node'}>
       <div className="otv-drawer-header">
         <h3 className="otv-drawer-title">{isZh ? '添加节点' : 'Add Node'}</h3>
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="md"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
+          icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
-        >
-          <X size={15} />
-        </button>
+        />
       </div>
 
       <div className="otv-drawer-body">
@@ -118,9 +120,10 @@ export const AddNodeDrawer: React.FC = () => {
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {LIBTV_NODE_MENU.map((item) => (
-            <button
+            <Button
               key={item.type}
               type="button"
+              variant="plain"
               className="otv-menu-node-item"
               onClick={() => handleAdd(item.type)}
             >
@@ -142,8 +145,8 @@ export const AddNodeDrawer: React.FC = () => {
                   </span>
                 </div>
               </div>
-              <Plus size={14} className="otv-subtle" style={{ flexShrink: 0 }} />
-            </button>
+              <Plus size={14} className="otv-subtle" style={{ flexShrink: 0 }} aria-hidden="true" />
+            </Button>
           ))}
         </div>
       </div>

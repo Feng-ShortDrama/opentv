@@ -1,10 +1,11 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { access, readFile, stat } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { findExecutable, pathCandidates } from '../executables.ts';
+import { REPO_ROOT } from '../paths.ts';
 import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import type { ChatMessage, ChatToolDefinition, AtlasTextResponse } from './atlascloud.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
@@ -51,6 +52,11 @@ export function clearOpenDesignCaches(): void {
   cachedModels = null;
 }
 
+export function getCachedAccountUserId(): string | null {
+  if (!cachedStatus?.status.signedIn) return null;
+  return cachedStatus.status.userId ?? null;
+}
+
 function sharedOpenDesignCredentialsDir(): string {
   const home = os.homedir();
   if (process.platform === 'darwin') {
@@ -65,38 +71,19 @@ function sharedOpenDesignCredentialsDir(): string {
   return path.join(xdg, 'OpenDesign', 'account', 'credentials');
 }
 
-async function isExecutable(candidate: string): Promise<boolean> {
-  try {
-    const info = await stat(candidate);
-    if (!info.isFile()) return false;
-    await access(candidate, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function resolveVelaBinary(): Promise<string | null> {
-  const suffix = process.platform === 'win32' ? '.cmd' : '';
-  const candidates: string[] = [];
-
-  if (process.env.OPENTV_VELA_BIN) candidates.push(process.env.OPENTV_VELA_BIN);
-  if (process.env.VELA_BIN) candidates.push(process.env.VELA_BIN);
-
-  candidates.push(path.resolve(process.cwd(), 'node_modules', '.bin', `vela${suffix}`));
-
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue;
-    candidates.push(path.join(dir, `vela${suffix}`));
-    if (process.platform === 'win32') candidates.push(path.join(dir, 'vela.exe'));
-  }
-
-  for (const candidate of candidates) {
-    if (await isExecutable(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
+  const windows = process.platform === 'win32';
+  const native = windows ? 'vela.exe' : 'vela';
+  const shim = windows ? 'vela.cmd' : 'vela';
+  const local = import.meta.url.endsWith('.mjs')
+    ? path.join(REPO_ROOT, 'connector', native)
+    : path.resolve(process.cwd(), 'node_modules', '.bin', shim);
+  return (await findExecutable([
+    process.env.OPENTV_VELA_BIN,
+    process.env.VELA_BIN,
+    local,
+    ...pathCandidates(windows ? [native, shim] : [native]),
+  ])) ?? null;
 }
 
 async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {

@@ -13,7 +13,7 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   return (
     <NodeFrame id={id} nodeType="text" data={nodeData} selected={selected}>
       <textarea
-        className="otv-textarea nodrag"
+        className="otv-textarea nodrag nowheel"
         rows={4}
         value={nodeData.prompt ?? ''}
         onChange={(e) => updateNode(id, { prompt: e.target.value })}
@@ -22,7 +22,7 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       />
       {nodeData.outputText && (
         <div
-          className="otv-muted"
+          className="otv-muted nodrag nowheel"
           style={{
             fontSize: 11.5,
             padding: '7px 9px',

@@ -1,0 +1,47 @@
+OpenTV
+Copyright 2026 OpenTV Contributors (OpenDesign)
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Upstream & Ecosystem Attributions
+================================================================================
+
+OpenTV includes brand badges, local-agent wall artwork, and architectural
+patterns adapted from OpenDesign / OpenGame (Apache-2.0):
+  - https://github.com/nexu-io/open-design
+  - https://github.com/nexu-io/opengame
+
+================================================================================
+Third-Party Dependencies Summary
+================================================================================
+
+OpenTV uses dependencies declared in package.json and desktop/package.json.
+Separately licensed programs retain their own terms.
+
+1. Direct Dependencies (Permissive Licenses):
+   - Apache-2.0: typescript, puppeteer-core
+   - MIT: @hono/node-server, @modelcontextprotocol/sdk, @vitejs/plugin-react,
+     @xyflow/react, concurrently, electron, electron-builder, electron-updater,
+     hono, react, react-dom, zod, zustand, vite
+   - ISC: lucide-react
+   - Dual-Licensed (used strictly under MIT): jszip ("MIT OR GPL-3.0-or-later")
+     is elected and used solely under the MIT license option.
+
+2. Transitive Dependencies:
+   - Permissive licenses including MIT, ISC, Apache-2.0, BSD-2-Clause,
+     BSD-3-Clause, 0BSD, CC-BY-4.0, and MIT/Zlib.
+
+3. Proprietary account connector (desktop packages):
+   - @powerformer/vela-cli 0.1.14 (UNLICENSED), provided by OpenDesign.
+     The desktop package includes its platform-specific native vela executable
+     for optional OpenDesign Cloud sign-in. The Apache-2.0 license for OpenTV
+     does not grant rights to this executable. Local BYOK needs no sign-in.
+
+4. Standalone media programs (desktop packages):
+   - FFmpeg and ffprobe 8.1.4 (LGPL-2.1-or-later), built with OpenH264
+     2.7.0 (BSD-2-Clause) and zlib 1.4 (Zlib). For license texts, sources
+     and build instructions see app-server/media in the app resources.
+   - Windows media tools include MinGW-w64 winpthreads (MIT and BSD-style
+     terms) and GCC runtimes (libgcc and libstdc++, GPL-3.0-or-later with
+     GCC Runtime Library Exception 3.1). See app-server/media/MEDIA.txt.

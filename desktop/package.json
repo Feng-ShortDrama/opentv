@@ -1,29 +1,38 @@
 {
   "name": "@opentv/desktop",
   "productName": "OpenTV",
+  "desktopName": "opentv.desktop",
   "private": true,
   "version": "0.1.0",
   "description": "OpenTV cross-platform Electron desktop shell for macOS, Windows, and Linux.",
   "type": "module",
   "main": "dist/main.mjs",
   "author": "OpenTV Contributors",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
+    "test:updates": "node --experimental-strip-types --test scripts/updates.test.mjs",
+    "test:tools": "node --experimental-strip-types --test scripts/tools.test.mjs scripts/build.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "electron .",
-    "pack:dir": "electron-builder --dir",
-    "pack:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
-    "pack:win": "electron-builder --win",
-    "pack:linux": "electron-builder --linux"
+    "dev": "npm run build && electron .",
+    "media": "bash scripts/media.sh",
+    "pack:dir": "npm run build && electron-builder --dir --publish never",
+    "pack:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never",
+    "pack:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "pack:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never",
+    "prebuild": "node scripts/check-vela.mjs",
+    "build": "npm --prefix .. run build && node scripts/build.mjs",
+    "smoke:linux": "node scripts/smoke-linux.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
-    "electron": "^35.2.0",
-    "electron-builder": "^26.0.12"
-  }
+    "electron": "43.9.2",
+    "electron-builder": "26.18.1",
+    "esbuild": "0.25.12"
+  },
+  "homepage": "https://github.com/nexu-io/opentv"
 }

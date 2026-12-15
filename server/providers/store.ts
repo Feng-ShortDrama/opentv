@@ -15,6 +15,7 @@ import type {
   ModelModality,
   ProviderConfig,
   ProviderKind,
+  UserSettingsConfig,
 } from '../../shared/types.ts';
 import {
   DEFAULT_ATLASCLOUD_BASE_URL,
@@ -69,6 +70,7 @@ export interface CustomAgentConfig {
 export interface OpenTvConfigFile {
   providers?: ProviderConfig[];
   customAgents?: CustomAgentConfig[];
+  settings?: UserSettingsConfig;
   [key: string]: unknown;
 }
 
@@ -216,6 +218,10 @@ function buildDefaultProviders(): ProviderConfig[] {
   const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
   const falKey = process.env.FAL_API_KEY?.trim() || '';
   const waveKey = process.env.WAVESPEED_API_KEY?.trim() || '';
+  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const openAiKey = process.env.OPENAI_API_KEY?.trim() || '';
+  const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  const deepSeekKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
   const compatUrl = process.env.OPENAI_COMPATIBLE_BASE_URL?.trim() || '';
   const compatKey = process.env.OPENAI_COMPATIBLE_API_KEY?.trim() || '';
 
@@ -224,9 +230,9 @@ function buildDefaultProviders(): ProviderConfig[] {
     {
       id: 'opendesign-account',
       kind: 'opendesign-account',
-      name: 'OpenDesign Cloud Account',
+      name: 'OpenDesign',
       enabled: true,
-      notes: 'Uses @powerformer/vela-cli login session when signed in.',
+      notes: 'Official account · Uses @powerformer/vela-cli OAuth session when signed in.',
       updatedAt: now,
     },
     {
@@ -240,32 +246,89 @@ function buildDefaultProviders(): ProviderConfig[] {
       defaultImageModel: DEFAULT_MODEL_BY_MODALITY.image,
       defaultVideoModel: DEFAULT_MODEL_BY_MODALITY.video,
       defaultAudioModel: DEFAULT_MODEL_BY_MODALITY.audio,
+      notes: '1/10th cost video & image models (MiniMax H3, HappyWan, Kling, Magi-2, Seedance, Nano Banana).',
+      updatedAt: now,
+    },
+    {
+      id: 'fal',
+      kind: 'fal',
+      name: 'fal.ai',
+      enabled: Boolean(falKey),
+      baseUrl: DEFAULT_FAL_QUEUE_URL,
+      ...(falKey ? { apiKey: falKey } : {}),
+      notes: 'Serverless image & video generation queue (FLUX, Kling, Wan, Veo).',
+      updatedAt: now,
+    },
+    {
+      id: 'wavespeed',
+      kind: 'wavespeed',
+      name: 'WaveSpeedAI',
+      enabled: Boolean(waveKey),
+      baseUrl: DEFAULT_WAVESPEED_BASE_URL,
+      ...(waveKey ? { apiKey: waveKey } : {}),
+      notes: 'Ultra-fast Wan, Flux, and Seedance video/image inference.',
+      updatedAt: now,
+    },
+    {
+      id: 'openrouter',
+      kind: 'openai-compatible',
+      name: 'OpenRouter',
+      enabled: Boolean(openRouterKey),
+      baseUrl: 'https://openrouter.ai/api/v1',
+      ...(openRouterKey ? { apiKey: openRouterKey } : {}),
+      notes: 'Unified OpenAI-compatible gateway for Claude, GPT, Gemini, and DeepSeek.',
+      updatedAt: now,
+    },
+    {
+      id: 'new-api',
+      kind: 'openai-compatible',
+      name: 'New API',
+      enabled: false,
+      baseUrl: 'https://api.openai.com/v1',
+      notes: 'Self-hosted New API / One API relay endpoint.',
+      updatedAt: now,
+    },
+    {
+      id: 'openai',
+      kind: 'openai-compatible',
+      name: 'OpenAI',
+      enabled: Boolean(openAiKey),
+      baseUrl: 'https://api.openai.com/v1',
+      ...(openAiKey ? { apiKey: openAiKey } : {}),
+      notes: 'GPT-5, GPT-4.1, gpt-image-1, and TTS models.',
+      updatedAt: now,
+    },
+    {
+      id: 'gemini',
+      kind: 'openai-compatible',
+      name: 'Gemini',
+      enabled: Boolean(geminiKey),
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      ...(geminiKey ? { apiKey: geminiKey } : {}),
+      notes: 'Google Gemini multimodal language models via OpenAI-compatible endpoint.',
+      updatedAt: now,
+    },
+    {
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      name: 'DeepSeek',
+      enabled: Boolean(deepSeekKey),
+      baseUrl: 'https://api.deepseek.com/v1',
+      ...(deepSeekKey ? { apiKey: deepSeekKey } : {}),
+      notes: 'DeepSeek Chat & Reasoner for low-cost scriptwriting and storyboarding.',
+      updatedAt: now,
+    },
+    {
+      id: 'comfyui',
+      kind: 'openai-compatible',
+      name: 'ComfyUI',
+      enabled: false,
+      baseUrl: 'http://127.0.0.1:8188',
+      notes: 'Local ComfyUI workflow server for custom checkpoints and LoRAs.',
       updatedAt: now,
     },
   ];
 
-  if (falKey) {
-    list.push({
-      id: 'fal',
-      kind: 'fal',
-      name: 'fal.ai',
-      enabled: true,
-      baseUrl: DEFAULT_FAL_QUEUE_URL,
-      apiKey: falKey,
-      updatedAt: now,
-    });
-  }
-  if (waveKey) {
-    list.push({
-      id: 'wavespeed',
-      kind: 'wavespeed',
-      name: 'WaveSpeedAI',
-      enabled: true,
-      baseUrl: DEFAULT_WAVESPEED_BASE_URL,
-      apiKey: waveKey,
-      updatedAt: now,
-    });
-  }
   if (compatUrl) {
     list.push({
       id: 'openai-compatible',
@@ -408,6 +471,61 @@ export class ProviderService {
       return { ...cfg, customAgents: filtered };
     });
     return removed;
+  }
+
+  async getUserSettings(): Promise<UserSettingsConfig> {
+    const cfg = await this.readConfigFile();
+    const s = cfg.settings ?? {};
+    return {
+      defaultAgent: s.defaultAgent ?? { agentId: 'builtin' },
+      defaultModels: {
+        text: s.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
+        image: s.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
+        video: s.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
+        audio: s.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
+      },
+      followUpBehavior: s.followUpBehavior ?? 'steer',
+      autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
+      telemetryEnabled: s.telemetryEnabled ?? true,
+      defaultAspectRatio: s.defaultAspectRatio ?? '9:16',
+      defaultResolution: s.defaultResolution ?? '720p',
+      customAgentModels: s.customAgentModels ?? {},
+    };
+  }
+
+  async updateUserSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
+    let nextSettings: UserSettingsConfig = await this.getUserSettings();
+    await this.writeConfigFile((cfg) => {
+      const prev = cfg.settings ?? {};
+      const merged: UserSettingsConfig = {
+        defaultAgent:
+          patch.defaultAgent !== undefined
+            ? patch.defaultAgent
+            : (prev.defaultAgent ?? { agentId: 'builtin' }),
+        defaultModels: {
+          text: patch.defaultModels?.text ?? prev.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
+          image: patch.defaultModels?.image ?? prev.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
+          video: patch.defaultModels?.video ?? prev.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
+          audio: patch.defaultModels?.audio ?? prev.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
+        },
+        followUpBehavior: patch.followUpBehavior ?? prev.followUpBehavior ?? 'steer',
+        autoGenerateMultimodal:
+          patch.autoGenerateMultimodal !== undefined
+            ? patch.autoGenerateMultimodal
+            : (prev.autoGenerateMultimodal ?? true),
+        telemetryEnabled:
+          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : (prev.telemetryEnabled ?? true),
+        defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '9:16',
+        defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
+        customAgentModels:
+          patch.customAgentModels !== undefined
+            ? { ...(prev.customAgentModels ?? {}), ...patch.customAgentModels }
+            : (prev.customAgentModels ?? {}),
+      };
+      nextSettings = merged;
+      return { ...cfg, settings: merged };
+    });
+    return nextSettings;
   }
 
   async upsertProvider(

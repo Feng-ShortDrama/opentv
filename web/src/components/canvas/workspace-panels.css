@@ -10,9 +10,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 6px;
-  background: var(--otv-surface-1);
-  border-right: 1px solid var(--otv-border-subtle);
+  padding: 6px 4px 8px;
+  background: var(--otv-shell-bg);
   z-index: 20;
 }
 
@@ -31,7 +30,7 @@
   justify-content: center;
   gap: 3px;
   width: 48px;
-  min-height: 46px;
+  min-height: 44px;
   padding: 6px 2px;
   border-radius: var(--otv-radius-sm);
   color: var(--otv-text-2);
@@ -40,6 +39,7 @@
   font-weight: 500;
   line-height: 1.15;
   text-align: center;
+  cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -49,14 +49,14 @@
 }
 
 .otv-rail-btn.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
 }
 
 .otv-rail-icon-only {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
 }
 
 .otv-drawer {
@@ -65,7 +65,8 @@
   display: flex;
   flex-direction: column;
   background: var(--otv-surface-1);
-  border-right: 1px solid var(--otv-border-subtle);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--otv-radius-lg);
   min-height: 0;
   overflow: hidden;
   z-index: 18;
@@ -117,6 +118,7 @@
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -158,6 +160,7 @@
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   flex-shrink: 0;
 }
 
@@ -199,7 +202,7 @@
   flex-shrink: 0;
 }
 
-.otv-list-row-actions button {
+.otv-list-row-actions button:not([data-odui-component]) {
   background: transparent;
 }
 
@@ -243,6 +246,7 @@
   background: var(--otv-surface-2);
   text-align: left;
   width: 100%;
+  cursor: pointer;
   transition: background 120ms ease;
   flex-shrink: 0;
 }
@@ -305,6 +309,16 @@
   width: 100%;
   height: 100%;
   position: relative;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.otv-flow-wrap.otv-space-panning .react-flow__pane {
+  cursor: grab;
+}
+
+.otv-flow-wrap.otv-space-panning .react-flow__pane:active {
+  cursor: grabbing;
 }
 
 .otv-flow-wrap .react-flow__renderer,
@@ -313,14 +327,84 @@
 }
 
 .otv-flow-wrap .react-flow__edge-path {
-  stroke: var(--otv-text-3);
-  stroke-width: 2;
+  stroke: var(--otv-edge-stroke);
+  stroke-width: 1.5;
 }
 
 .otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path,
 .otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path {
   stroke: var(--otv-accent);
-  stroke-width: 2.25;
+  stroke-width: 2;
+}
+
+/* Mac-style Overlay Canvas Scrollbars */
+.otv-canvas-sb-track-x {
+  position: absolute;
+  left: 14px;
+  right: 20px;
+  bottom: 4px;
+  height: 10px;
+  z-index: 23;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  pointer-events: auto;
+}
+
+.otv-canvas-sb-track-y {
+  position: absolute;
+  top: 12px;
+  bottom: 18px;
+  right: 4px;
+  width: 10px;
+  z-index: 23;
+  display: flex;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  pointer-events: auto;
+}
+
+.otv-canvas-sb-track-x.visible,
+.otv-canvas-sb-track-y.visible,
+.otv-canvas-sb-track-x:hover,
+.otv-canvas-sb-track-y:hover {
+  opacity: 1;
+}
+
+.otv-canvas-sb-thumb {
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-scrollbar-thumb);
+  transition: background 120ms ease, height 120ms ease, width 120ms ease;
+  cursor: grab;
+}
+
+.otv-canvas-sb-thumb-x {
+  height: 6px;
+}
+
+.otv-canvas-sb-track-x:hover .otv-canvas-sb-thumb-x,
+.otv-canvas-sb-thumb-x.dragging {
+  height: 8px;
+}
+
+.otv-canvas-sb-thumb-y {
+  width: 6px;
+}
+
+.otv-canvas-sb-track-y:hover .otv-canvas-sb-thumb-y,
+.otv-canvas-sb-thumb-y.dragging {
+  width: 8px;
+}
+
+.otv-canvas-sb-thumb:hover {
+  background: var(--otv-scrollbar-thumb-hover);
+}
+
+.otv-canvas-sb-thumb.dragging {
+  background: var(--otv-scrollbar-thumb-active);
+  cursor: grabbing;
 }
 
 .otv-empty-canvas-overlay {
@@ -381,6 +465,7 @@
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
   text-align: left;
+  cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease;
 }
 
@@ -407,7 +492,7 @@
 }
 
 .otv-node.selected {
-  border-color: var(--otv-accent);
+  border-color: var(--otv-node-selected);
   box-shadow: var(--otv-shadow-md);
 }
 
@@ -424,8 +509,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px;
-  border-bottom: 1px solid var(--otv-border-subtle);
+  padding: 8px 10px 4px;
   min-width: 0;
 }
 
@@ -441,11 +525,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: var(--otv-radius-xs);
   background: var(--otv-surface-2);
-  color: var(--otv-accent-text);
+  color: var(--otv-text-2);
   flex-shrink: 0;
 }
 
@@ -472,7 +556,7 @@
   opacity: 1;
 }
 
-.otv-node-icon-btn {
+.otv-node-icon-btn:not([data-odui-component]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -483,7 +567,7 @@
   background: transparent;
 }
 
-.otv-node-icon-btn:hover {
+.otv-node-icon-btn:not([data-odui-component]):hover {
   background: var(--otv-hover);
   color: var(--otv-text-1);
 }
@@ -538,8 +622,8 @@
 }
 
 .otv-handle.react-flow__handle {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--otv-radius-pill);
   background: var(--otv-surface-2);
   border: 1px solid var(--otv-border);
@@ -547,24 +631,24 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .otv-handle.react-flow__handle:hover {
-  background: var(--otv-accent);
-  border-color: var(--otv-accent);
-  color: var(--otv-text-on-accent);
+  background: var(--otv-cta-bg);
+  border-color: var(--otv-cta-bg);
+  color: var(--otv-cta-text);
 }
 
 .otv-handle-left.react-flow__handle {
-  left: -10px;
+  left: -8px;
 }
 
 .otv-handle-right.react-flow__handle {
-  right: -10px;
+  right: -8px;
 }
 
 .otv-shot-mini {
@@ -645,17 +729,37 @@
 /* ==================== Bottom-Left Canvas Toolbar ==================== */
 .otv-canvas-bottom-bar {
   position: absolute;
-  left: 16px;
-  bottom: 16px;
+  left: 14px;
+  bottom: 18px;
+  max-width: calc(100% - 28px);
   z-index: 24;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 4px 6px;
   border-radius: var(--otv-radius-md);
   background: var(--otv-elevated);
-  border: 1px solid var(--otv-border);
-  box-shadow: var(--otv-shadow-md);
+  border: 1px solid var(--otv-border-subtle);
+  box-shadow: var(--otv-shadow-sm);
+}
+
+@media (max-width: 1120px) {
+  .otv-agent-sidebar {
+    width: 296px;
+  }
+  .otv-canvas-bottom-bar {
+    padding: 3px 5px;
+    gap: 2px;
+  }
+  .otv-canvas-bottom-bar .otv-btn:not([data-odui-component]) {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+  .otv-canvas-bottom-bar .otv-icon-btn:not([data-odui-component]) {
+    width: 28px;
+    height: 28px;
+  }
 }
 
 /* ==================== Storyboard View ==================== */
@@ -837,15 +941,18 @@
   display: flex;
   flex-direction: column;
   background: var(--otv-surface-1);
-  border-left: 1px solid var(--otv-border-subtle);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--otv-radius-lg);
+  box-shadow: var(--otv-shadow-sm);
+  overflow: hidden;
   min-height: 0;
   z-index: 22;
 }
 
 .otv-agent-floating {
   position: fixed;
-  width: 400px;
-  height: 600px;
+  width: 392px;
+  height: 590px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
   display: flex;
@@ -860,8 +967,8 @@
 
 .otv-agent-reopen-pill {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 22px;
+  bottom: 22px;
   z-index: 30;
   box-shadow: var(--otv-shadow-md);
 }
@@ -869,11 +976,12 @@
 .otv-agent-header {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--otv-border-subtle);
   background: var(--otv-surface-1);
   flex-shrink: 0;
+  position: relative;
 }
 
 .otv-agent-header-row {
@@ -900,17 +1008,18 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 12px;
   padding: 16px 8px;
   text-align: center;
 }
 
 .otv-agent-hero-icon {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--otv-radius-md);
-  background: var(--otv-grad-agent);
-  color: var(--otv-text-on-accent);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border);
+  color: var(--otv-cyan);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -918,12 +1027,13 @@
 
 .otv-agent-prompt-card {
   width: 100%;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-surface-2);
+  background: transparent;
   color: var(--otv-text-1);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -932,7 +1042,7 @@
 }
 
 .otv-agent-prompt-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-surface-2);
 }
 
 .otv-msg-user {
@@ -940,7 +1050,7 @@
   max-width: 88%;
   padding: 9px 12px;
   border-radius: var(--otv-radius-md);
-  background: var(--otv-accent-soft);
+  background: var(--otv-surface-2);
   color: var(--otv-text-1);
   font-size: 12.5px;
   line-height: 1.5;
@@ -983,13 +1093,40 @@
 
 .otv-agent-composer {
   padding: 10px 12px 12px;
-  border-top: 1px solid var(--otv-border-subtle);
   background: var(--otv-surface-1);
   display: flex;
   flex-direction: column;
   gap: 8px;
   position: relative;
   flex-shrink: 0;
+}
+
+.otv-agent-composer-box {
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border-subtle);
+  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 120ms ease;
+}
+
+.otv-agent-composer-box:focus-within {
+  border-color: var(--otv-focus);
+}
+
+.otv-agent-composer-box textarea {
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  color: var(--otv-text-1);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: none;
+  min-height: 44px;
 }
 
 .otv-agent-chips-row {
@@ -1020,6 +1157,7 @@
   text-align: left;
   font-size: 12px;
   color: var(--otv-text-1);
+  cursor: pointer;
 }
 
 .otv-mention-item:hover,

@@ -1,0 +1,122 @@
+name: Desktop candidates
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign and notarize the macOS apps with Developer ID
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+          - runner: windows-2025
+            arch: x64
+          - runner: ubuntu-24.04
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked dependencies and check the desktop
+        shell: bash
+        run: |
+          npm ci --include=optional
+          npm --prefix desktop ci
+          npm --prefix desktop run typecheck
+          npm --prefix desktop run test:updates
+      - name: Prepare MinGW
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          install: >-
+            make diffutils tar gzip xz curl perl
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+      - name: Build Windows media tools
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -e
+          sed -i 's/\r$//' desktop/scripts/media.sh
+          bash desktop/scripts/media.sh
+      - name: Build Unix media tools
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]] && ! command -v pkg-config; then
+            brew install pkgconf
+          fi
+          npm --prefix desktop run media
+      - name: Build application
+        run: npm --prefix desktop run build
+      - name: Package AppImage
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          ./node_modules/.bin/electron-builder --linux AppImage --x64 --publish never
+          npm run smoke:linux -- --no-sandbox
+      - name: Package NSIS
+        shell: pwsh
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: .\node_modules\.bin\electron-builder.cmd --win nsis --x64 --publish never
+      - name: Package unsigned macOS app
+        if: runner.os == 'macOS' && !inputs.sign
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.mac.identity=null -c.mac.notarize=false --publish never
+      - name: Sign and notarize macOS app
+        if: runner.os == 'macOS' && inputs.sign
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=true --publish never
+      - name: Verify signed app and stapled ticket
+        if: runner.os == 'macOS' && inputs.sign
+        working-directory: desktop
+        run: |
+          apps=(release/mac*/OpenTV.app)
+          app="${apps[0]}"
+          codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
+          xcrun stapler validate "$app"
+          for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
+            codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
+          done
+      - name: Upload candidates and update metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenTV-${{ matrix.runner }}-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*-setup.exe
+            desktop/release/*.blockmap
+            desktop/release/latest*.yml

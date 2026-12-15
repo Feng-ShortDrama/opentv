@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Loader2, Plus, Users } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, ScriptShot } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
@@ -49,7 +50,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   return (
     <NodeFrame id={id} nodeType="script" data={nodeData} selected={selected} wide>
       {shots.length > 0 ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 210, overflowY: 'auto' }}>
+        <div className="nodrag nowheel" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 210, overflowY: 'auto' }}>
           {shots.map((shot) => (
             <div key={shot.id} className="otv-shot-mini">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -82,7 +83,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       ) : (
         <textarea
-          className="otv-textarea nodrag"
+          className="otv-textarea nodrag nowheel"
           rows={3}
           value={nodeData.prompt ?? ''}
           onChange={(e) => updateNode(id, { prompt: e.target.value })}
@@ -107,20 +108,22 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       )}
 
       <div style={{ display: 'flex', gap: 6 }}>
-        <button type="button" className="otv-btn nodrag" onClick={addShot} style={{ flex: '1 1 0' }}>
-          <Plus size={13} />
+        <Button type="button" variant="secondary" size="md" className="nodrag" onClick={addShot} style={{ flex: '1 1 0' }}>
+          <Plus size={13} aria-hidden="true" />
           <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="otv-btn nodrag"
-          disabled={extracting}
+          variant="secondary"
+          size="md"
+          className="nodrag"
+          loading={extracting}
           onClick={() => void handleExtract()}
           style={{ flex: '1 1 0' }}
         >
-          {extracting ? <Loader2 size={13} className="otv-spin" /> : <Users size={13} />}
+          {!extracting && <Users size={13} aria-hidden="true" />}
           <span>{isZh ? '提取角色与场景' : 'Extract Entities'}</span>
-        </button>
+        </Button>
       </div>
     </NodeFrame>
   );

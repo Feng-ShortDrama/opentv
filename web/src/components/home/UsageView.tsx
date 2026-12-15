@@ -1,14 +1,17 @@
 import { useEffect } from 'react';
 import { BarChart3, Coins, Layers, RefreshCw, Sparkles, TrendingDown } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 export function UsageView() {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
   const projects = useAppStore((s) => s.projects);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
-  const openProject = useAppStore((s) => s.openProject);
 
   useEffect(() => {
     void refreshUsageAnalytics();
@@ -42,10 +45,15 @@ export function UsageView() {
             {t.usage.subtitle}
           </div>
         </div>
-        <button type="button" className="otv-btn" onClick={() => void refreshUsageAnalytics()}>
-          <RefreshCw size={14} />
+        <Button
+          type="button"
+          variant="secondary"
+          size="lg"
+          icon={<RefreshCw size={14} aria-hidden="true" />}
+          onClick={() => void refreshUsageAnalytics()}
+        >
           <span>{t.app.refresh}</span>
-        </button>
+        </Button>
       </div>
 
       {/* KPI Summary Cards */}
@@ -78,17 +86,17 @@ export function UsageView() {
 
         <div
           className="otv-card otv-card-pad"
-          style={{ gap: 6, background: 'var(--otv-grad-banner)' }}
+          style={{ gap: 6, background: 'var(--otv-accent-soft)', borderColor: 'transparent' }}
         >
-          <div className="otv-muted" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <TrendingDown size={13} style={{ color: 'var(--otv-cyan)' }} />
+          <div className="otv-accent-text" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+            <TrendingDown size={13} />
             <span>{t.usage.totalSavings}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-            <span style={{ fontSize: 22, fontWeight: 700 }}>
+            <span style={{ fontSize: 22, fontWeight: 700, color: 'var(--otv-text-1)' }}>
               ${summary.totalSavingsUsd.toFixed(4)}
             </span>
-            <span className="otv-badge otv-badge-cyan">
+            <span className="otv-badge otv-badge-success">
               <Sparkles size={11} />
               {summary.savingsPercent.toFixed(1)}%
             </span>
@@ -144,7 +152,16 @@ export function UsageView() {
                     background: 'var(--otv-surface-2)',
                     cursor: 'pointer',
                   }}
-                  onClick={() => void openProject(row.projectId)}
+                  onClick={() => {
+                    const proj = projects.find((p) => p.id === row.projectId);
+                    void navigate(
+                      buildWorkspacePath(
+                        row.projectId,
+                        'canvas',
+                        proj?.activeCanvasId ?? proj?.canvases?.[0]?.id,
+                      ),
+                    );
+                  }}
                 >
                   <div style={{ minWidth: 0 }}>
                     <div

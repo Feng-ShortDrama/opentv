@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
 import type {
   AspectRatio,
   AssetCategory,
+  AssetItem,
   AssetKind,
+  AssetRef,
+  AssetRole,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
   CanvasNodeData,
+  ModelDescriptor,
   ModelModality,
   NodeType,
   ProjectMetadata,
@@ -28,7 +33,13 @@ import {
 } from '../media/sculta.ts';
 import { exportProjectZip } from '../projects/archive.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
-import { ProjectStore, sanitizeFilename, sanitizeId } from '../projects/store.ts';
+import {
+  CANVAS_REVISION_PATTERN,
+  CanvasRevisionConflictError,
+  ProjectStore,
+  sanitizeFilename,
+  sanitizeId,
+} from '../projects/store.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
@@ -37,10 +48,13 @@ import {
   ProviderService,
 } from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { redactSecrets } from './doctor.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
+import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
+export const OPENTV_MCP_INSTRUCTIONS =
+  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows (28 tools, 4 resources). Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;
@@ -53,12 +67,17 @@ export interface McpDeps {
   executor: WorkflowExecutor;
   templateStore?: TemplateStore;
   state?: McpSessionState;
+  tracker?: OpenTvTracker;
+  transport?: 'http' | 'stdio';
+  trackingContext?: RequestTrackingContext;
 }
 
 export function createDefaultMcpDeps(options: {
   projectsRoot?: string;
   configPath?: string;
   templatesPath?: string;
+  tracker?: OpenTvTracker;
+  transport?: 'http' | 'stdio';
 } = {}): McpDeps {
   const projectStore = new ProjectStore(options.projectsRoot);
   const providers = options.configPath
@@ -75,6 +94,8 @@ export function createDefaultMcpDeps(options: {
     executor,
     templateStore,
     state: {},
+    ...(options.tracker ? { tracker: options.tracker } : {}),
+    ...(options.transport ? { transport: options.transport } : {}),
   };
 }
 
@@ -117,6 +138,12 @@ const NODE_TYPE_ENUM = z.enum([
 
 const ASPECT_RATIO_ENUM = z.enum(['auto', '9:16', '16:9', '1:1', '4:3', '3:4']);
 const RESOLUTION_ENUM = z.enum(['480p', '720p', '1080p', '2k', '4k']);
+
+const EXPECTED_REVISION_SCHEMA = z
+  .string()
+  .regex(CANVAS_REVISION_PATTERN, 'expectedRevision must be a 64-character lowercase SHA-256 hex digest from opentv_get_canvas')
+  .optional()
+  .describe('Optional 64-char SHA-256 canvasRevision from opentv_get_canvas for optimistic concurrency control.');
 
 const STYLE_PRESETS_SCHEMA = z
   .object({
@@ -257,7 +284,649 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
   },
 ];
 
+const MAX_IMPORT_ASSET_BYTES = 500 * 1024 * 1024;
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp']);
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']);
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac']);
+const SCRIPT_EXTENSIONS = new Set(['.txt', '.md', '.json', '.srt', '.vtt']);
+const ALLOWED_MEDIA_EXTENSIONS = new Set([
+  ...IMAGE_EXTENSIONS,
+  ...VIDEO_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
+]);
+const ALLOWED_IMPORT_EXTENSIONS = new Set([
+  ...ALLOWED_MEDIA_EXTENSIONS,
+  ...SCRIPT_EXTENSIONS,
+]);
+
+function isPathInsideDir(targetPath: string, dirPath: string): boolean {
+  const normalizedTarget = path.resolve(targetPath);
+  const normalizedDir = path.resolve(dirPath);
+  if (process.platform === 'win32') {
+    const t = normalizedTarget.toLowerCase();
+    const d = normalizedDir.toLowerCase();
+    return t === d || t.startsWith(d + path.sep);
+  }
+  return normalizedTarget === normalizedDir || normalizedTarget.startsWith(normalizedDir + path.sep);
+}
+
+async function resolveExistingRealDirs(candidates: Array<string | undefined>): Promise<string[]> {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    if (!raw || !raw.trim()) continue;
+    const resolved = path.resolve(raw.trim());
+    if (!existsSync(resolved)) continue;
+    try {
+      const real = await realpath(resolved);
+      const key = process.platform === 'win32' ? real.toLowerCase() : real;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(real);
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  }
+  return out;
+}
+
+export async function validateExternalMediaPath(
+  rawPath: string,
+  options: {
+    allowedExtensions: Set<string>;
+    maxBytes?: number;
+    projectRootDir?: string;
+    projectsRoot?: string;
+  },
+): Promise<{ realPath: string; sizeBytes: number; ext: string }> {
+  if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) {
+    throw new Error('Invalid file path');
+  }
+  if (!path.isAbsolute(rawPath)) {
+    throw new Error(`External file path must be absolute: ${rawPath}`);
+  }
+
+  const absPath = path.resolve(rawPath);
+  let linkInfo;
+  try {
+    linkInfo = await lstat(absPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new Error(`File not found: ${absPath}`);
+    }
+    throw error;
+  }
+  if (linkInfo.isSymbolicLink()) {
+    throw new Error(`Symbolic links are not allowed for external file access: ${absPath}`);
+  }
+  if (!linkInfo.isFile()) {
+    throw new Error(`Path is not a regular file: ${absPath}`);
+  }
+
+  const realFile = await realpath(absPath);
+  const homeDir = os.homedir();
+  const deniedDirs = await resolveExistingRealDirs([
+    resolveOpenTvHome(),
+    path.join(homeDir, '.ssh'),
+    path.join(homeDir, '.aws'),
+    path.join(homeDir, '.gnupg'),
+    path.join(homeDir, '.config'),
+    path.join(homeDir, '.claude'),
+    path.join(homeDir, '.codex'),
+    path.join(homeDir, '.gemini'),
+    '/etc',
+    '/private/etc',
+    '/proc',
+    '/dev',
+    '/sys',
+  ]);
+  for (const denied of deniedDirs) {
+    if (isPathInsideDir(realFile, denied)) {
+      throw new Error(`Access denied for protected directory: ${absPath}`);
+    }
+  }
+
+  const envExtraDirs = (process.env.OPENTV_IMPORT_ALLOWED_DIRS ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const allowedRoots = await resolveExistingRealDirs([
+    options.projectRootDir,
+    options.projectsRoot,
+    os.tmpdir(),
+    '/tmp',
+    path.join(homeDir, 'Desktop'),
+    path.join(homeDir, 'Downloads'),
+    path.join(homeDir, 'Documents'),
+    path.join(homeDir, 'Movies'),
+    path.join(homeDir, 'Pictures'),
+    ...envExtraDirs,
+  ]);
+
+  const matchedRoot = allowedRoots.find((root) => isPathInsideDir(realFile, root));
+  if (!matchedRoot) {
+    throw new Error(
+      `External file path is outside allowed media roots (project folder, tmp, Desktop/Downloads/Documents/Movies/Pictures, or OPENTV_IMPORT_ALLOWED_DIRS): ${absPath}`,
+    );
+  }
+
+  const relFromRoot = path.relative(matchedRoot, realFile);
+  const relSegments = relFromRoot.split(path.sep).filter(Boolean);
+  if (relSegments.some((segment) => segment.startsWith('.'))) {
+    throw new Error(`Hidden dotfiles and dot-directories are not allowed: ${absPath}`);
+  }
+
+  const ext = path.extname(realFile).toLowerCase();
+  if (!ext || !options.allowedExtensions.has(ext)) {
+    throw new Error(
+      `Unsupported file extension "${ext || '(none)'}" for ${path.basename(realFile)}`,
+    );
+  }
+
+  if (options.maxBytes !== undefined && linkInfo.size > options.maxBytes) {
+    throw new Error(
+      `File exceeds max import size (${Math.round(options.maxBytes / (1024 * 1024))} MB): ${absPath}`,
+    );
+  }
+
+  return { realPath: realFile, sizeBytes: linkInfo.size, ext };
+}
+
+const ASSET_CATEGORY_ENUM = z.enum([
+  'character',
+  'scene',
+  'item',
+  'image',
+  'video',
+  'final',
+  'audio',
+  'script',
+  'other',
+]);
+
+const ASSET_ROLE_ENUM = z.enum([
+  'first_frame',
+  'end_frame',
+  'reference',
+  'character',
+  'scene',
+  'clip',
+  'final',
+  'voiceover',
+  'bgm',
+  'sfx',
+  'output',
+]);
+
+export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
+
+function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
+  return {
+    model: model.id,
+    modality: model.modality,
+    providerId: model.providerId,
+    supportedModes: model.supportedModes ?? [],
+    supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
+    supportsReferenceImages: Boolean(model.supportsReferenceImages),
+    supportsAudioOutput: Boolean(model.supportsAudioOutput),
+    defaultParams: model.defaultParams ?? {},
+    paramSpecs: model.paramSpecs ?? [],
+  };
+}
+
+function assetItemToRef(item: AssetItem, overrideRole?: AssetRole): AssetRef {
+  return {
+    id: item.id,
+    relativePath: item.relativePath,
+    url: item.url,
+    kind: item.kind,
+    category: item.category,
+    role: overrideRole ?? item.role,
+    mimeType: item.mimeType,
+    name: item.name,
+    width: item.width,
+    height: item.height,
+    durationSec: item.durationSec,
+    sizeBytes: item.sizeBytes,
+    createdAt: item.createdAt,
+  };
+}
+
+function nodeTypeForAssetKind(kind: AssetKind): NodeType {
+  if (kind === 'image') return 'image';
+  if (kind === 'video') return 'video';
+  if (kind === 'audio') return 'audio';
+  return 'text';
+}
+
+export async function inspectLocalMediaFile(
+  absPath: string,
+  relativePath?: string,
+): Promise<Record<string, unknown>> {
+  const ext = path.extname(absPath).toLowerCase();
+  const isImage = IMAGE_EXTENSIONS.has(ext);
+  let info;
+  try {
+    const linkInfo = await lstat(absPath);
+    if (linkInfo.isSymbolicLink()) {
+      return {
+        ok: false,
+        filePath: absPath,
+        ...(relativePath ? { relativePath } : {}),
+        sizeBytes: 0,
+        probe: null,
+        probeError: 'Symbolic links are not permitted for media inspection',
+        checks: {
+          exists: true,
+          nonEmpty: false,
+          playable: false,
+          isImage,
+          hasVideo: false,
+          hasAudio: false,
+          durationSec: 0,
+          width: 0,
+          height: 0,
+          fps: 0,
+        },
+      };
+    }
+    info = linkInfo;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return {
+        ok: false,
+        filePath: absPath,
+        ...(relativePath ? { relativePath } : {}),
+        sizeBytes: 0,
+        probe: null,
+        probeError: `File not found: ${relativePath ?? absPath}`,
+        checks: {
+          exists: false,
+          nonEmpty: false,
+          playable: false,
+          isImage,
+          hasVideo: false,
+          hasAudio: false,
+          durationSec: 0,
+          width: 0,
+          height: 0,
+          fps: 0,
+        },
+      };
+    }
+    throw error;
+  }
+
+  if (!info.isFile()) {
+    return {
+      ok: false,
+      filePath: absPath,
+      ...(relativePath ? { relativePath } : {}),
+      sizeBytes: 0,
+      probe: null,
+      probeError: `Target path is not a regular file: ${relativePath ?? absPath}`,
+      checks: {
+        exists: true,
+        nonEmpty: false,
+        playable: false,
+        isImage,
+        hasVideo: false,
+        hasAudio: false,
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        fps: 0,
+      },
+    };
+  }
+
+  let probe: Awaited<ReturnType<typeof ffmpegMedia.probeMedia>> | null = null;
+  let probeError: string | null = null;
+  try {
+    probe = await ffmpegMedia.probeMedia(absPath);
+  } catch (error) {
+    probeError = error instanceof Error ? error.message : String(error);
+  }
+  const hasVideo = Boolean(probe?.hasVideo);
+  const hasAudio = Boolean(probe?.hasAudio);
+  const hasDimensions = (probe?.width ?? 0) > 0 && (probe?.height ?? 0) > 0;
+  const playable =
+    info.size > 0 &&
+    probeError === null &&
+    (isImage
+      ? hasDimensions
+      : (hasVideo && hasDimensions) ||
+        (hasAudio && ((probe?.durationSec ?? 0) > 0 || Boolean(probe?.audioCodec))));
+  return {
+    ok: playable,
+    filePath: absPath,
+    ...(relativePath ? { relativePath } : {}),
+    sizeBytes: info.size,
+    probe,
+    ...(probeError ? { probeError } : {}),
+    checks: {
+      exists: true,
+      nonEmpty: info.size > 0,
+      playable,
+      isImage,
+      hasVideo,
+      hasAudio,
+      durationSec: probe?.durationSec ?? 0,
+      width: probe?.width ?? 0,
+      height: probe?.height ?? 0,
+      fps: probe?.fps ?? 0,
+      videoCodec: probe?.videoCodec,
+      audioCodec: probe?.audioCodec,
+    },
+  };
+}
+
+export interface ImportProjectAssetInput {
+  projectStore: ProjectStore;
+  projectId: string;
+  sourcePath?: string;
+  assetRelativePath?: string;
+  filename?: string;
+  category?: AssetCategory;
+  role?: AssetRole;
+  canvasId?: string;
+  attachToNodeId?: string;
+  attachTarget?: 'input' | 'output';
+  createNode?: boolean;
+  nodeLabel?: string;
+  position?: { x: number; y: number };
+  expectedRevision?: string;
+}
+
+export interface ImportProjectAssetResult {
+  ok: true;
+  projectId: string;
+  asset: AssetItem;
+  canvas?: CanvasDocument;
+  node?: CanvasNode;
+}
+
+export async function importProjectAssetAndAttach(
+  input: ImportProjectAssetInput,
+): Promise<ImportProjectAssetResult> {
+  const { projectStore, projectId } = input;
+  const sourcePath = input.sourcePath?.trim() || '';
+  const assetRelativePath = input.assetRelativePath?.trim() || '';
+  const attachToNodeId = input.attachToNodeId?.trim() || '';
+  const createNode = input.createNode === true;
+
+  if (!sourcePath && !assetRelativePath) {
+    throw new Error(
+      'Provide either sourcePath (local file to import) or assetRelativePath (existing project asset).',
+    );
+  }
+  if (sourcePath && assetRelativePath) {
+    throw new Error('Provide only one of sourcePath or assetRelativePath, not both.');
+  }
+  if (attachToNodeId && createNode) {
+    throw new Error('Specify either attachToNodeId or createNode=true, not both.');
+  }
+
+  const project = await projectStore.getProject(projectId);
+
+  // Pre-validate canvas target and optimistic revision before copying any file to disk.
+  if (attachToNodeId || createNode) {
+    const preCanvas = await projectStore.getCanvas(projectId, input.canvasId);
+    if (input.expectedRevision && preCanvas.revision !== input.expectedRevision) {
+      throw new CanvasRevisionConflictError(input.expectedRevision, preCanvas.revision ?? '');
+    }
+    if (attachToNodeId && !preCanvas.nodes.some((n) => n.id === attachToNodeId)) {
+      throw new Error(`Node not found: ${attachToNodeId}`);
+    }
+  }
+
+  let asset: AssetItem;
+  let createdNewAsset = false;
+
+  if (sourcePath) {
+    const validated = await validateExternalMediaPath(sourcePath, {
+      allowedExtensions: ALLOWED_IMPORT_EXTENSIONS,
+      maxBytes: MAX_IMPORT_ASSET_BYTES,
+      projectRootDir: project.rootDir,
+      projectsRoot: projectStore.projectsRoot,
+    });
+    const targetFilename = input.filename?.trim()
+      ? sanitizeFilename(input.filename.trim())
+      : path.basename(validated.realPath);
+    const targetExt = path.extname(targetFilename).toLowerCase();
+    if (!targetExt || !ALLOWED_IMPORT_EXTENSIONS.has(targetExt)) {
+      throw new Error(
+        `Unsupported target filename extension "${targetExt || '(none)'}" for ${targetFilename}`,
+      );
+    }
+
+    let width: number | undefined;
+    let height: number | undefined;
+    let durationSec: number | undefined;
+    try {
+      const probed = await ffmpegMedia.probeMedia(validated.realPath);
+      if (probed.width > 0) width = probed.width;
+      if (probed.height > 0) height = probed.height;
+      if (probed.durationSec > 0) durationSec = probed.durationSec;
+    } catch {
+      // Best-effort probe; non-media script files or missing ffprobe still import cleanly.
+    }
+
+    asset = await projectStore.importAssetFile(projectId, validated.realPath, {
+      filename: targetFilename,
+      category: input.category,
+      role: input.role,
+      canvasId: input.canvasId,
+      nodeId: attachToNodeId || undefined,
+      width,
+      height,
+      durationSec,
+      source: 'uploaded',
+    });
+    createdNewAsset = true;
+  } else {
+    const absExisting = await projectStore.resolveAssetAbsolutePath(projectId, assetRelativePath);
+    const info = await stat(absExisting);
+    if (!info.isFile()) {
+      throw new Error(`Asset path must point to a regular file: ${assetRelativePath}`);
+    }
+    const normalizedRel = path.relative(project.rootDir, absExisting).split(path.sep).join('/');
+    const existingList = await projectStore.listProjectAssets(projectId);
+    const found = existingList.find((a) => a.relativePath === normalizedRel);
+    asset =
+      found ??
+      (await projectStore.registerExistingAsset(projectId, normalizedRel, {
+        category: input.category,
+        role: input.role,
+        source: 'local',
+      }));
+  }
+
+  const ref = assetItemToRef(asset, input.role);
+  let touchedCanvas: CanvasDocument | undefined;
+  let touchedNode: CanvasNode | undefined;
+
+  if (attachToNodeId || createNode) {
+    try {
+      const mutated = await projectStore.mutateCanvas<CanvasNode>(
+        projectId,
+        input.canvasId,
+        (current) => {
+          if (attachToNodeId) {
+            const idx = current.nodes.findIndex((n) => n.id === attachToNodeId);
+            if (idx < 0) {
+              throw new Error(`Node not found: ${attachToNodeId}`);
+            }
+            const existing = current.nodes[idx]!;
+            const bucket = input.attachTarget === 'output' ? 'outputAssets' : 'inputAssets';
+            const prevList = existing.data[bucket] ?? [];
+            const nextList = [
+              ...prevList.filter((item) => item.relativePath !== ref.relativePath),
+              ref,
+            ];
+            const nextNode: CanvasNode = {
+              ...existing,
+              data: {
+                ...existing.data,
+                [bucket]: nextList,
+                ...(bucket === 'outputAssets' ? { status: 'completed' as const } : {}),
+              },
+            };
+            const nextNodes = [...current.nodes];
+            nextNodes[idx] = nextNode;
+            return { patch: { nodes: nextNodes }, meta: nextNode };
+          }
+
+          const newNodeType = nodeTypeForAssetKind(asset.kind);
+          const newNode: CanvasNode = {
+            id: `node-${randomUUID().slice(0, 8)}`,
+            type: newNodeType,
+            position: input.position ?? { x: 120 + current.nodes.length * 40, y: 120 },
+            data: {
+              label: input.nodeLabel ?? asset.name,
+              nodeType: newNodeType,
+              status: 'completed',
+              outputAssets: [ref],
+            },
+          };
+          return { patch: { nodes: [...current.nodes, newNode] }, meta: newNode };
+        },
+        input.expectedRevision ? { expectedRevision: input.expectedRevision } : undefined,
+      );
+      touchedCanvas = mutated.canvas;
+      touchedNode = mutated.meta;
+    } catch (error) {
+      if (createdNewAsset) {
+        await projectStore.deleteAsset(projectId, asset.relativePath).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    emitEvent({
+      type: 'node:updated',
+      projectId: touchedCanvas.projectId,
+      canvasId: touchedCanvas.id,
+      nodeId: touchedNode.id,
+      payload: { node: touchedNode },
+    });
+    emitEvent({
+      type: 'canvas:updated',
+      projectId: touchedCanvas.projectId,
+      canvasId: touchedCanvas.id,
+      payload: { canvas: touchedCanvas },
+    });
+  }
+
+  emitEvent({
+    type: 'assets:updated',
+    projectId,
+    canvasId: touchedCanvas?.id ?? input.canvasId,
+    payload: { asset },
+  });
+
+  return {
+    ok: true,
+    projectId,
+    asset,
+    ...(touchedCanvas ? { canvas: touchedCanvas, node: touchedNode } : {}),
+  };
+}
+
 export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: 'opentv_doctor',
+    title: 'Headless Environment & Runtime Doctor',
+    description:
+      'Inspect OpenTV local workspace readiness, live Studio runtime state, FFmpeg/FFprobe availability, configured providers (redacted), and MCP capabilities.',
+    readOnlyHint: true,
+    inputShape: {
+      includeModelsSummary: z.boolean().optional(),
+    },
+    handler: async (args, deps) => {
+      const [projects, media, providerList, account, runtime] = await Promise.all([
+        deps.projectStore.listProjects(),
+        ffmpegMedia.getMediaToolStatus(),
+        deps.providers.listProviders(),
+        deps.providers.getAccountStatus().catch(() => null),
+        readRuntimeState().catch(() => null),
+      ]);
+      const sanitizedProviders = providerList.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        name: p.name,
+        enabled: p.enabled,
+        hasApiKey: Boolean(p.hasApiKey || p.apiKey),
+      }));
+      const enabledReadyProviders = sanitizedProviders.filter(
+        (p) => p.enabled && (p.hasApiKey || (p.kind === 'opendesign-account' && account?.signedIn)),
+      );
+      let modelsSummary: Record<string, number> | undefined;
+      if (args.includeModelsSummary) {
+        const models = await deps.providers.listModels({});
+        modelsSummary = {
+          total: models.length,
+          text: models.filter((m) => m.modality === 'text').length,
+          image: models.filter((m) => m.modality === 'image').length,
+          video: models.filter((m) => m.modality === 'video').length,
+          audio: models.filter((m) => m.modality === 'audio').length,
+        };
+      }
+      const activeProjectId = deps.state?.currentProjectId ?? projects[0]?.id ?? null;
+      const activeProject = activeProjectId
+        ? projects.find((p) => p.id === activeProjectId)
+        : projects[0];
+      const activeCanvasId =
+        deps.state?.currentProjectId &&
+        deps.state.currentProjectId === activeProjectId &&
+        deps.state.currentCanvasId
+          ? deps.state.currentCanvasId
+          : activeProject?.activeCanvasId ?? null;
+      return {
+        ok: true,
+        server: {
+          name: 'opentv',
+          version: '0.1.0',
+          nodeVersion: process.version,
+          platform: process.platform,
+        },
+        workspace: {
+          projectsRoot: deps.projectStore.projectsRoot,
+          projectCount: projects.length,
+          activeProjectId,
+          activeCanvasId,
+        },
+        runtime: runtime
+          ? {
+              origin: runtime.origin,
+              port: runtime.port,
+              mcpUrl: runtime.mcpUrl,
+              managedBy: runtime.managedBy,
+              startedAt: runtime.startedAt,
+            }
+          : null,
+        media,
+        providers: sanitizedProviders,
+        readyProviderCount: enabledReadyProviders.length,
+        account: account
+          ? {
+              signedIn: account.signedIn,
+              mode: account.mode,
+              plan: account.plan ?? null,
+              connectorInstalled: account.connectorInstalled,
+            }
+          : null,
+        mcp: {
+          toolCount: OPENTV_MCP_TOOLS.length,
+          resourceCount: OPENTV_MCP_RESOURCES.length,
+          recommendedTimeoutSec: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
+        },
+        ...(modelsSummary ? { modelsSummary } : {}),
+      };
+    },
+  },
   {
     name: 'opentv_list_projects',
     title: 'List Projects',
@@ -419,7 +1088,42 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         args.canvasId,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
-      return { canvas };
+      return { canvas, canvasRevision: canvas.revision };
+    },
+  },
+  {
+    name: 'opentv_get_node',
+    title: 'Get Canvas Node',
+    description:
+      'Read one node in full detail (prompt, params, input/output assets, takeHistory, activeTakeIndex, errorMessage, and connected edges) without fetching the entire canvas.',
+    readOnlyHint: true,
+    inputShape: {
+      projectId: z.string().min(1),
+      canvasId: z.string().optional(),
+      nodeId: z.string().min(1),
+    },
+    handler: async (args, deps) => {
+      const canvas = await deps.projectStore.getCanvas(
+        String(args.projectId),
+        args.canvasId,
+      );
+      const nodeId = String(args.nodeId);
+      const node = canvas.nodes.find((n) => n.id === nodeId);
+      if (!node) {
+        throw new Error(`Node not found: ${nodeId}`);
+      }
+      rememberCurrent(deps, canvas.projectId, canvas.id);
+      const incomingEdges = canvas.edges.filter((e) => e.target === nodeId);
+      const outgoingEdges = canvas.edges.filter((e) => e.source === nodeId);
+      return {
+        node,
+        incomingEdges,
+        outgoingEdges,
+        takeCount: node.data.takeHistory?.length ?? 0,
+        activeTakeIndex: node.data.activeTakeIndex,
+        canvasId: canvas.id,
+        canvasRevision: canvas.revision,
+      };
     },
   },
   {
@@ -429,6 +1133,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       id: z.string().optional(),
       type: NODE_TYPE_ENUM,
       position: z.object({ x: z.number(), y: z.number() }).optional(),
@@ -487,6 +1192,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           position: args.position,
           data: dataPatch,
         },
+        args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -498,6 +1204,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         node,
         canvasId: canvas.id,
+        canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
       };
     },
@@ -509,6 +1216,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       nodeId: z.string().min(1),
       position: z.object({ x: z.number(), y: z.number() }).optional(),
       label: z.string().optional(),
@@ -525,36 +1233,94 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       voiceId: z.string().optional(),
       speakerVoice: z.string().optional(),
       audioTrackKind: z.enum(['voiceover', 'bgm', 'sfx']).optional(),
+      activeTakeIndex: z.number().int().min(0).optional(),
       presets: STYLE_PRESETS_SCHEMA,
       data: z.record(z.unknown()).optional(),
     },
     handler: async (args, deps) => {
-      const dataPatch: Partial<CanvasNodeData> = {
-        ...(args.data ?? {}),
-        ...(args.label !== undefined ? { label: args.label } : {}),
-        ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
-        ...(args.negativePrompt !== undefined ? { negativePrompt: args.negativePrompt } : {}),
-        ...(args.dialogueText !== undefined ? { dialogueText: args.dialogueText } : {}),
-        ...(args.model !== undefined ? { model: args.model } : {}),
-        ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
-        ...(args.mode !== undefined ? { mode: args.mode } : {}),
-        ...(args.aspectRatio !== undefined ? { aspectRatio: args.aspectRatio } : {}),
-        ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
-        ...(args.durationSec !== undefined ? { durationSec: args.durationSec } : {}),
-        ...(args.generateAudio !== undefined ? { generateAudio: args.generateAudio } : {}),
-        ...(args.voiceId !== undefined ? { voiceId: args.voiceId } : {}),
-        ...(args.speakerVoice !== undefined ? { speakerVoice: args.speakerVoice } : {}),
-        ...(args.audioTrackKind !== undefined ? { audioTrackKind: args.audioTrackKind } : {}),
-        ...(args.presets !== undefined ? { presets: args.presets } : {}),
-      };
-      const { canvas, node } = await deps.projectStore.updateNode(
-        String(args.projectId),
+      const projectId = String(args.projectId);
+      const nodeId = String(args.nodeId);
+      const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
+      const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
+        projectId,
         args.canvasId,
-        String(args.nodeId),
-        {
-          position: args.position,
-          data: dataPatch,
+        (current) => {
+          const idx = current.nodes.findIndex((n) => n.id === nodeId);
+          if (idx < 0) {
+            throw new Error(`Node not found: ${nodeId}`);
+          }
+          const existing = current.nodes[idx]!;
+          const rawData =
+            args.data && typeof args.data === 'object'
+              ? (args.data as Record<string, unknown>)
+              : undefined;
+          const requestedTake =
+            args.activeTakeIndex !== undefined ? args.activeTakeIndex : rawData?.activeTakeIndex;
+          const takePatch: Partial<CanvasNodeData> = {};
+          if (requestedTake !== undefined) {
+            const effectiveTakes = Array.isArray(rawData?.takeHistory)
+              ? (rawData.takeHistory as NonNullable<CanvasNodeData['takeHistory']>)
+              : existing.data.takeHistory ?? [];
+            if (
+              typeof requestedTake !== 'number' ||
+              !Number.isInteger(requestedTake) ||
+              requestedTake < 0 ||
+              requestedTake >= effectiveTakes.length
+            ) {
+              throw new Error(
+                `Invalid activeTakeIndex ${String(requestedTake)}; node "${nodeId}" has ${effectiveTakes.length} take(s).`,
+              );
+            }
+            const chosen = effectiveTakes[requestedTake]!;
+            takePatch.activeTakeIndex = requestedTake;
+            if (chosen.outputAssets) {
+              takePatch.outputAssets = chosen.outputAssets;
+            }
+            if (chosen.textContent !== undefined) {
+              takePatch.outputText = chosen.textContent;
+            }
+            if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
+              takePatch.model = chosen.modelId;
+            }
+            if (chosen.costUsd !== undefined) {
+              takePatch.lastCostUsd = chosen.costUsd;
+            }
+            if (chosen.durationMs !== undefined) {
+              takePatch.lastDurationMs = chosen.durationMs;
+            }
+          }
+          const dataPatch: Partial<CanvasNodeData> = {
+            ...(args.data ?? {}),
+            ...(args.label !== undefined ? { label: args.label } : {}),
+            ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+            ...(args.negativePrompt !== undefined ? { negativePrompt: args.negativePrompt } : {}),
+            ...(args.dialogueText !== undefined ? { dialogueText: args.dialogueText } : {}),
+            ...(args.model !== undefined ? { model: args.model } : {}),
+            ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
+            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(args.aspectRatio !== undefined ? { aspectRatio: args.aspectRatio } : {}),
+            ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
+            ...(args.durationSec !== undefined ? { durationSec: args.durationSec } : {}),
+            ...(args.generateAudio !== undefined ? { generateAudio: args.generateAudio } : {}),
+            ...(args.voiceId !== undefined ? { voiceId: args.voiceId } : {}),
+            ...(args.speakerVoice !== undefined ? { speakerVoice: args.speakerVoice } : {}),
+            ...(args.audioTrackKind !== undefined ? { audioTrackKind: args.audioTrackKind } : {}),
+            ...(args.presets !== undefined ? { presets: args.presets } : {}),
+            ...takePatch,
+          };
+          const nextNode: CanvasNode = {
+            ...existing,
+            position: args.position ?? existing.position,
+            data: {
+              ...existing.data,
+              ...dataPatch,
+            },
+          };
+          const nextNodes = [...current.nodes];
+          nextNodes[idx] = nextNode;
+          return { patch: { nodes: nextNodes }, meta: nextNode };
         },
+        expectedRevision ? { expectedRevision } : undefined,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -573,6 +1339,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         node,
         canvasId: canvas.id,
+        canvasRevision: canvas.revision,
       };
     },
   },
@@ -584,6 +1351,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       nodeId: z.string().min(1),
     },
     handler: async (args, deps) => {
@@ -591,6 +1359,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.projectId),
         args.canvasId,
         String(args.nodeId),
+        args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -603,6 +1372,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ok: true,
         deletedNodeId: String(args.nodeId),
         canvasId: canvas.id,
+        canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
         edgeCount: canvas.edges.length,
       };
@@ -615,6 +1385,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       source: z.string().min(1),
       target: z.string().min(1),
       sourceHandle: z.string().nullable().optional(),
@@ -632,6 +1403,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           targetHandle: args.targetHandle,
           label: args.label,
         },
+        args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -643,6 +1415,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         edge,
         canvasId: canvas.id,
+        canvasRevision: canvas.revision,
         edgeCount: canvas.edges.length,
       };
     },
@@ -655,6 +1428,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       edgeId: z.string().optional(),
       source: z.string().optional(),
       target: z.string().optional(),
@@ -671,6 +1445,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           source: args.source,
           target: args.target,
         },
+        args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
       );
       rememberCurrent(deps, canvas.projectId, canvas.id);
       emitEvent({
@@ -682,6 +1457,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         ok: true,
         canvasId: canvas.id,
+        canvasRevision: canvas.revision,
         edgeCount: canvas.edges.length,
       };
     },
@@ -693,10 +1469,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       replaceExisting: z.boolean().optional(),
       nodes: z.array(
         z.object({
           id: z.string().optional(),
+          key: z.string().optional(),
+          refId: z.string().optional(),
           type: NODE_TYPE_ENUM,
           position: z.object({ x: z.number(), y: z.number() }).optional(),
           label: z.string().optional(),
@@ -726,8 +1505,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .array(
           z.object({
             id: z.string().optional(),
-            source: z.string().min(1),
-            target: z.string().min(1),
+            source: z.string().min(1).optional(),
+            target: z.string().min(1).optional(),
+            sourceKey: z.string().min(1).optional(),
+            targetKey: z.string().min(1).optional(),
             sourceHandle: z.string().nullable().optional(),
             targetHandle: z.string().nullable().optional(),
             label: z.string().optional(),
@@ -737,98 +1518,118 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
-      const canvas = await deps.projectStore.getCanvas(projectId, args.canvasId);
-      const baseNodes: CanvasNode[] = args.replaceExisting ? [] : [...canvas.nodes];
-      const baseEdges: CanvasEdge[] = args.replaceExisting ? [] : [...canvas.edges];
-
-      const existingIds = new Set(baseNodes.map((n) => n.id));
-      const addedNodes: CanvasNode[] = [];
-
-      for (const rawNode of args.nodes as Array<Record<string, any>>) {
-        const nodeType = rawNode.type as NodeType;
-        const requestedId = rawNode.id ? sanitizeId(String(rawNode.id)) : `node-${randomUUID().slice(0, 8)}`;
-        const nodeId = existingIds.has(requestedId)
-          ? `${requestedId}-${randomUUID().slice(0, 4)}`
-          : requestedId;
-        existingIds.add(nodeId);
-
-        const idx = baseNodes.length;
-        const position = rawNode.position ?? {
-          x: 100 + (idx % 4) * 340,
-          y: 100 + Math.floor(idx / 4) * 260,
-        };
-        const node: CanvasNode = {
-          id: nodeId,
-          type: nodeType,
-          position,
-          data: {
-            label: rawNode.label ?? defaultLabelForType(nodeType),
-            nodeType,
-            status: 'idle',
-            ...(rawNode.data ?? {}),
-            ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
-            ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
-            ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
-            ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
-            ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
-            ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
-            ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
-            ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
-            ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
-            ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
-            ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
-            ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
-            ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
-            ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
-            ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
-            ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
-            ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
-            ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
-            ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
-          },
-        };
-        baseNodes.push(node);
-        addedNodes.push(node);
-      }
-
-      const addedEdges: CanvasEdge[] = [];
-      for (const rawEdge of (args.edges ?? []) as Array<Record<string, any>>) {
-        const source = String(rawEdge.source);
-        const target = String(rawEdge.target);
-        if (!existingIds.has(source)) {
-          throw new Error(`Source node not found: ${source}`);
-        }
-        if (!existingIds.has(target)) {
-          throw new Error(`Target node not found: ${target}`);
-        }
-        if (source === target) {
-          throw new Error(`Cannot connect node ${source} to itself`);
-        }
-        const duplicate = baseEdges.some(
-          (e) =>
-            e.source === source &&
-            e.target === target &&
-            (e.sourceHandle ?? null) === (rawEdge.sourceHandle ?? null) &&
-            (e.targetHandle ?? null) === (rawEdge.targetHandle ?? null),
-        );
-        if (duplicate) continue;
-
-        const edge: CanvasEdge = {
-          id: rawEdge.id ?? `edge-${source}-${target}-${randomUUID().slice(0, 4)}`,
-          source,
-          target,
-          ...(rawEdge.sourceHandle !== undefined ? { sourceHandle: rawEdge.sourceHandle } : {}),
-          ...(rawEdge.targetHandle !== undefined ? { targetHandle: rawEdge.targetHandle } : {}),
-          ...(rawEdge.label !== undefined ? { label: rawEdge.label } : {}),
-        };
-        baseEdges.push(edge);
-        addedEdges.push(edge);
-      }
-
-      const updated: CanvasDocument = await deps.projectStore.updateCanvas(
+      const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
-        canvas.id,
-        { nodes: baseNodes, edges: baseEdges },
+        args.canvasId,
+        (canvas) => {
+          const baseNodes: CanvasNode[] = args.replaceExisting ? [] : [...canvas.nodes];
+          const baseEdges: CanvasEdge[] = args.replaceExisting ? [] : [...canvas.edges];
+
+          const existingIds = new Set(baseNodes.map((n) => n.id));
+          const aliasToNodeId = new Map<string, string>();
+          const addedNodes: CanvasNode[] = [];
+
+          for (const rawNode of args.nodes as Array<Record<string, any>>) {
+            const nodeType = rawNode.type as NodeType;
+            const rawAlias = rawNode.id ?? rawNode.key ?? rawNode.refId;
+            const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
+            const nodeId = existingIds.has(requestedId)
+              ? `${requestedId}-${randomUUID().slice(0, 4)}`
+              : requestedId;
+            existingIds.add(nodeId);
+            for (const alias of [rawNode.id, rawNode.key, rawNode.refId]) {
+              if (typeof alias === 'string' && alias.trim()) {
+                aliasToNodeId.set(alias, nodeId);
+              }
+            }
+
+            const idx = baseNodes.length;
+            const position = rawNode.position ?? {
+              x: 100 + (idx % 4) * 340,
+              y: 100 + Math.floor(idx / 4) * 260,
+            };
+            const node: CanvasNode = {
+              id: nodeId,
+              type: nodeType,
+              position,
+              data: {
+                label: rawNode.label ?? defaultLabelForType(nodeType),
+                nodeType,
+                status: 'idle',
+                ...(rawNode.data ?? {}),
+                ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
+                ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
+                ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),
+                ...(rawNode.model !== undefined ? { model: rawNode.model } : {}),
+                ...(rawNode.providerId !== undefined ? { providerId: rawNode.providerId } : {}),
+                ...(rawNode.mode !== undefined ? { mode: rawNode.mode } : {}),
+                ...(rawNode.aspectRatio !== undefined ? { aspectRatio: rawNode.aspectRatio } : {}),
+                ...(rawNode.resolution !== undefined ? { resolution: rawNode.resolution } : {}),
+                ...(rawNode.durationSec !== undefined ? { durationSec: rawNode.durationSec } : {}),
+                ...(rawNode.generateAudio !== undefined ? { generateAudio: rawNode.generateAudio } : {}),
+                ...(rawNode.voiceId !== undefined ? { voiceId: rawNode.voiceId } : {}),
+                ...(rawNode.speakerVoice !== undefined ? { speakerVoice: rawNode.speakerVoice } : {}),
+                ...(rawNode.audioTrackKind !== undefined ? { audioTrackKind: rawNode.audioTrackKind } : {}),
+                ...(rawNode.seed !== undefined ? { seed: rawNode.seed } : {}),
+                ...(rawNode.fps !== undefined ? { fps: rawNode.fps } : {}),
+                ...(rawNode.width !== undefined ? { width: rawNode.width } : {}),
+                ...(rawNode.height !== undefined ? { height: rawNode.height } : {}),
+                ...(rawNode.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: rawNode.autoCreateWorkflow } : {}),
+                ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
+              },
+            };
+            baseNodes.push(node);
+            addedNodes.push(node);
+          }
+
+          const addedEdges: CanvasEdge[] = [];
+          for (const rawEdge of (args.edges ?? []) as Array<Record<string, any>>) {
+            const rawSource = rawEdge.source ?? rawEdge.sourceKey;
+            const rawTarget = rawEdge.target ?? rawEdge.targetKey;
+            if (typeof rawSource !== 'string' || !rawSource.trim()) {
+              throw new Error('Edge is missing required source (or sourceKey)');
+            }
+            if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+              throw new Error('Edge is missing required target (or targetKey)');
+            }
+            const source = aliasToNodeId.get(rawSource) ?? String(rawSource);
+            const target = aliasToNodeId.get(rawTarget) ?? String(rawTarget);
+            if (!existingIds.has(source)) {
+              throw new Error(`Source node not found: ${source}`);
+            }
+            if (!existingIds.has(target)) {
+              throw new Error(`Target node not found: ${target}`);
+            }
+            if (source === target) {
+              throw new Error(`Cannot connect node ${source} to itself`);
+            }
+            const duplicate = baseEdges.some(
+              (e) =>
+                e.source === source &&
+                e.target === target &&
+                (e.sourceHandle ?? null) === (rawEdge.sourceHandle ?? null) &&
+                (e.targetHandle ?? null) === (rawEdge.targetHandle ?? null),
+            );
+            if (duplicate) continue;
+
+            const edge: CanvasEdge = {
+              id: rawEdge.id ?? `edge-${source}-${target}-${randomUUID().slice(0, 4)}`,
+              source,
+              target,
+              ...(rawEdge.sourceHandle !== undefined ? { sourceHandle: rawEdge.sourceHandle } : {}),
+              ...(rawEdge.targetHandle !== undefined ? { targetHandle: rawEdge.targetHandle } : {}),
+              ...(rawEdge.label !== undefined ? { label: rawEdge.label } : {}),
+            };
+            baseEdges.push(edge);
+            addedEdges.push(edge);
+          }
+
+          return {
+            patch: { nodes: baseNodes, edges: baseEdges },
+            meta: { addedNodes, addedEdges, aliasToNodeId },
+          };
+        },
+        args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
       );
       rememberCurrent(deps, updated.projectId, updated.id);
       emitEvent({
@@ -839,10 +1640,12 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       });
       return {
         canvas: updated,
-        addedNodeCount: addedNodes.length,
-        addedEdgeCount: addedEdges.length,
-        addedNodes,
-        addedEdges,
+        canvasRevision: updated.revision,
+        addedNodeCount: meta.addedNodes.length,
+        addedEdgeCount: meta.addedEdges.length,
+        addedNodes: meta.addedNodes,
+        addedEdges: meta.addedEdges,
+        idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };
     },
   },
@@ -916,13 +1719,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_list_models',
     title: 'List Available AI Models',
-    description: 'List curated & live models across AtlasCloud, OpenDesign, and configured BYOK providers with pricing and costTier.',
+    description:
+      'List curated & live models across AtlasCloud, OpenDesign, and configured BYOK providers with pricing, costTier, and inputContract parameter constraints.',
     readOnlyHint: true,
     inputShape: {
       modality: z.enum(['text', 'image', 'video', 'audio']).optional(),
       providerId: z.string().optional(),
       query: z.string().optional(),
       costTier: z.enum(['budget-10x', 'standard', 'flagship']).optional(),
+      supportsFirstLastFrame: z.boolean().optional(),
+      supportsReferenceImages: z.boolean().optional(),
+      supportsAudioOutput: z.boolean().optional(),
       refresh: z.boolean().optional(),
       limit: z.number().int().positive().max(500).optional(),
     },
@@ -936,10 +1743,28 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (args.costTier) {
         models = models.filter((m) => m.costTier === args.costTier);
       }
+      if (args.supportsFirstLastFrame !== undefined) {
+        models = models.filter(
+          (m) => Boolean(m.supportsFirstLastFrame) === Boolean(args.supportsFirstLastFrame),
+        );
+      }
+      if (args.supportsReferenceImages !== undefined) {
+        models = models.filter(
+          (m) => Boolean(m.supportsReferenceImages) === Boolean(args.supportsReferenceImages),
+        );
+      }
+      if (args.supportsAudioOutput !== undefined) {
+        models = models.filter(
+          (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
+        );
+      }
       const totalCount = models.length;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {
-        models: models.slice(0, limit),
+        models: models.slice(0, limit).map((m) => ({
+          ...m,
+          inputContract: toModelInputContract(m),
+        })),
         totalCount,
       };
     },
@@ -952,19 +1777,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     inputShape: {
       projectId: z.string().min(1),
       kind: z.enum(['image', 'video', 'audio', 'script', 'other']).optional(),
-      category: z
-        .enum([
-          'character',
-          'scene',
-          'item',
-          'image',
-          'video',
-          'final',
-          'audio',
-          'script',
-          'other',
-        ])
-        .optional(),
+      category: ASSET_CATEGORY_ENUM.optional(),
     },
     handler: async (args, deps) => {
       const assets = await deps.projectStore.listProjectAssets(
@@ -979,6 +1792,123 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         assets,
         totalCount: assets.length,
       };
+    },
+  },
+  {
+    name: 'opentv_import_asset',
+    title: 'Import Local Asset to Project & Canvas',
+    description:
+      'Import a local image, video, audio, or script file into project assets/ in one step (or reference an existing project assetRelativePath), and optionally attach it to a canvas node or create a new media node.',
+    inputShape: {
+      projectId: z.string().min(1),
+      sourcePath: z.string().min(1).optional(),
+      assetRelativePath: z.string().min(1).optional(),
+      filename: z.string().min(1).optional(),
+      category: ASSET_CATEGORY_ENUM.optional(),
+      role: ASSET_ROLE_ENUM.optional(),
+      canvasId: z.string().optional(),
+      attachToNodeId: z.string().min(1).optional(),
+      attachTarget: z.enum(['input', 'output']).optional(),
+      createNode: z.boolean().optional(),
+      nodeLabel: z.string().optional(),
+      position: z.object({ x: z.number(), y: z.number() }).optional(),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
+    },
+    handler: async (args, deps) => {
+      const result = await importProjectAssetAndAttach({
+        projectStore: deps.projectStore,
+        projectId: String(args.projectId),
+        sourcePath: args.sourcePath ? String(args.sourcePath) : undefined,
+        assetRelativePath: args.assetRelativePath ? String(args.assetRelativePath) : undefined,
+        filename: args.filename ? String(args.filename) : undefined,
+        category: args.category as AssetCategory | undefined,
+        role: args.role as AssetRole | undefined,
+        canvasId: args.canvasId,
+        attachToNodeId: args.attachToNodeId ? String(args.attachToNodeId) : undefined,
+        attachTarget: args.attachTarget as 'input' | 'output' | undefined,
+        createNode: args.createNode === true,
+        nodeLabel: args.nodeLabel,
+        position: args.position,
+        expectedRevision: args.expectedRevision ? String(args.expectedRevision) : undefined,
+      });
+
+      rememberCurrent(deps, result.projectId, result.canvas?.id ?? args.canvasId);
+
+      return {
+        ok: true,
+        projectId: result.projectId,
+        asset: result.asset,
+        ...(result.canvas
+          ? {
+              canvasId: result.canvas.id,
+              canvasRevision: result.canvas.revision,
+              node: result.node,
+            }
+          : {}),
+      };
+    },
+  },
+  {
+    name: 'opentv_inspect_media',
+    title: 'Inspect Media with FFprobe',
+    description:
+      'Validate local video, audio, or image assets (by project relativePath, canvas nodeId outputs, or direct filePath) with FFprobe to verify playability, duration, resolution, FPS, and codecs.',
+    readOnlyHint: true,
+    inputShape: {
+      projectId: z.string().min(1).optional(),
+      canvasId: z.string().optional(),
+      nodeId: z.string().min(1).optional(),
+      relativePath: z.string().min(1).optional(),
+      filePath: z.string().min(1).optional(),
+    },
+    handler: async (args, deps) => {
+      if (args.projectId && args.nodeId && !args.relativePath && !args.filePath) {
+        const projectId = String(args.projectId);
+        const canvas = await deps.projectStore.getCanvas(projectId, args.canvasId);
+        const nodeId = String(args.nodeId);
+        const node = canvas.nodes.find((n) => n.id === nodeId);
+        if (!node) {
+          throw new Error(`Node not found: ${nodeId}`);
+        }
+        const outputs = node.data.outputAssets ?? [];
+        const inspected = await Promise.all(
+          outputs.map(async (out) => {
+            const abs = await deps.projectStore.resolveAssetAbsolutePath(projectId, out.relativePath);
+            return inspectLocalMediaFile(abs, out.relativePath);
+          }),
+        );
+        return {
+          ok: inspected.length > 0 && inspected.every((item) => item.ok === true),
+          projectId,
+          canvasId: canvas.id,
+          nodeId,
+          assetCount: inspected.length,
+          allPlayable: inspected.length > 0 && inspected.every((item) => item.ok === true),
+          assets: inspected,
+        };
+      }
+
+      if (args.projectId && args.relativePath) {
+        const projectId = String(args.projectId);
+        const rel = String(args.relativePath);
+        const abs = await deps.projectStore.resolveAssetAbsolutePath(projectId, rel);
+        return {
+          projectId,
+          ...(await inspectLocalMediaFile(abs, rel)),
+        };
+      }
+
+      if (args.filePath) {
+        const validated = await validateExternalMediaPath(String(args.filePath), {
+          allowedExtensions: ALLOWED_MEDIA_EXTENSIONS,
+          projectsRoot: deps.projectStore.projectsRoot,
+        });
+        return inspectLocalMediaFile(validated.realPath);
+      }
+
+      throw new Error(
+        'Provide either (projectId + relativePath), (projectId + nodeId), or filePath to inspect media.',
+      );
     },
   },
   {
@@ -1212,6 +2142,49 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { project: res.project },
       });
       return res;
+    },
+  },
+  {
+    name: 'opentv_get_job',
+    title: 'Get Workflow Job Status',
+    description:
+      'Read the live status, progress, cost, error, and output metadata of a WorkflowJob by jobId.',
+    readOnlyHint: true,
+    inputShape: {
+      jobId: z.string().min(1),
+    },
+    handler: async (args, deps) => {
+      const jobId = String(args.jobId);
+      const job = deps.executor.getJob(jobId) ?? null;
+      return {
+        found: Boolean(job),
+        jobId,
+        job,
+      };
+    },
+  },
+  {
+    name: 'opentv_list_jobs',
+    title: 'List Workflow Jobs',
+    description:
+      'List recent and active WorkflowJobs across the workspace or for a specific projectId, optionally filtered by status.',
+    readOnlyHint: true,
+    inputShape: {
+      projectId: z.string().optional(),
+      status: z.enum(['queued', 'running', 'completed', 'error', 'cancelled']).optional(),
+      limit: z.number().int().positive().max(200).optional(),
+    },
+    handler: async (args, deps) => {
+      let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      if (args.status) {
+        jobs = jobs.filter((j) => j.status === args.status);
+      }
+      const totalCount = jobs.length;
+      const limit = typeof args.limit === 'number' ? args.limit : 50;
+      return {
+        jobs: jobs.slice(0, limit),
+        totalCount,
+      };
     },
   },
   {
@@ -1467,6 +2440,77 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
+  opentv_doctor: 'project',
+  opentv_list_projects: 'project',
+  opentv_create_project: 'project',
+  opentv_open_project: 'project',
+  opentv_list_canvases: 'project',
+  opentv_create_canvas: 'project',
+  opentv_get_canvas: 'canvas',
+  opentv_get_node: 'canvas',
+  opentv_add_node: 'canvas',
+  opentv_update_node: 'canvas',
+  opentv_delete_node: 'canvas',
+  opentv_connect_nodes: 'canvas',
+  opentv_disconnect_nodes: 'canvas',
+  opentv_batch_build_workflow: 'canvas',
+  opentv_list_assets: 'asset',
+  opentv_import_asset: 'asset',
+  opentv_extract_entities: 'asset',
+  opentv_inspect_media: 'asset',
+  opentv_run_node: 'execution',
+  opentv_run_workflow: 'execution',
+  opentv_get_job: 'execution',
+  opentv_list_jobs: 'execution',
+  opentv_cancel_job: 'execution',
+  opentv_list_models: 'execution',
+  opentv_stitch_video: 'export',
+  opentv_export_project: 'export',
+  opentv_list_templates: 'export',
+  opentv_instantiate_template: 'export',
+};
+
+export interface McpToolCatalogEntry {
+  name: string;
+  title: string;
+  description: string;
+  category: McpToolCategory;
+  readOnly: boolean;
+  destructive: boolean;
+  params: string[];
+}
+
+export interface McpResourceCatalogEntry {
+  uri: string;
+  name: string;
+  title: string;
+  description: string;
+  mimeType: string;
+}
+
+export function listMcpToolCatalog(): McpToolCatalogEntry[] {
+  return OPENTV_MCP_TOOLS.map((tool) => ({
+    name: tool.name,
+    title: tool.title,
+    description: tool.description,
+    category: TOOL_CATEGORY_BY_NAME[tool.name] ?? 'canvas',
+    readOnly: Boolean(tool.readOnlyHint),
+    destructive: Boolean(tool.destructiveHint),
+    params: Object.keys(tool.inputShape),
+  }));
+}
+
+export function listMcpResourceCatalog(): McpResourceCatalogEntry[] {
+  return OPENTV_MCP_RESOURCES.map((res) => ({
+    uri: res.uri,
+    name: res.name,
+    title: res.title,
+    description: res.description,
+    mimeType: res.mimeType,
+  }));
+}
+
 export const OPENTV_MCP_TOOL_MAP = new Map<string, McpToolDefinition>(
   OPENTV_MCP_TOOLS.map((tool) => [tool.name, tool]),
 );
@@ -1501,8 +2545,18 @@ export async function callOpenTvMcpTool(
   rawArgs: unknown,
   deps: McpDeps,
 ): Promise<McpToolResultPayload> {
+  const startedAt = Date.now();
+  const transport = deps.transport ?? 'stdio';
   const tool = OPENTV_MCP_TOOL_MAP.get(name);
   if (!tool) {
+    deps.tracker?.trackToolCallFinished({
+      toolName: name,
+      transport,
+      durationMs: Date.now() - startedAt,
+      outcome: 'failure',
+      error: 'Unknown MCP tool',
+      ctx: deps.trackingContext,
+    });
     return {
       isError: true,
       content: [{ type: 'text', text: `Unknown MCP tool: ${name}` }],
@@ -1514,12 +2568,42 @@ export async function callOpenTvMcpTool(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
     const result = await tool.handler(parsed, deps);
+    deps.tracker?.trackToolCallFinished({
+      toolName: name,
+      transport,
+      durationMs: Date.now() - startedAt,
+      outcome: 'success',
+      ctx: deps.trackingContext,
+    });
     return {
       content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       structuredContent: result,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redactSecrets(rawMessage);
+    deps.tracker?.trackToolCallFinished({
+      toolName: name,
+      transport,
+      durationMs: Date.now() - startedAt,
+      outcome: 'failure',
+      error,
+      ctx: deps.trackingContext,
+    });
+    if (error instanceof CanvasRevisionConflictError) {
+      const payload = {
+        error: message,
+        code: error.code,
+        expectedRevision: error.expectedRevision,
+        currentRevision: error.currentRevision,
+        hint: 'Re-read the canvas with opentv_get_canvas to obtain the latest canvasRevision before retrying.',
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      };
+    }
     return {
       isError: true,
       content: [{ type: 'text', text: message }],
@@ -1539,8 +2623,7 @@ export function createOpenTvMcpServer(deps: McpDeps): McpServer {
         tools: {},
         resources: {},
       },
-      instructions:
-        'OpenTV MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Read opentv://skills/director first when orchestrating multi-shot pipelines.',
+      instructions: OPENTV_MCP_INSTRUCTIONS,
     },
   );
 

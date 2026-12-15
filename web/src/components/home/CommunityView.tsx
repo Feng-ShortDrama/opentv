@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Award, BookOpen, Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 interface ShowcaseTemplate {
@@ -189,6 +193,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
 
 export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challenge' }) {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const templates = useAppStore((s) => s.templates);
   const refreshTemplates = useAppStore((s) => s.refreshTemplates);
@@ -210,7 +215,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
     setOpeningId(tpl.id);
     try {
-      await createProject({
+      const created = await createProject({
         name: locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn,
         kind: tpl.kind,
         aspectRatio: tpl.aspectRatio,
@@ -219,6 +224,9 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       const graph = tpl.buildGraph(tpl.aspectRatio);
       setNodes(graph.nodes, false);
       setEdges(graph.edges, true);
+      const cid =
+        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? '模板工作流已在画布中创建，可直接运行生成' : 'Template workflow ready in canvas',
         'success',
@@ -231,7 +239,10 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const handleRemixServerTemplate = async (tpl: WorkflowTemplate) => {
     setOpeningId(tpl.id);
     try {
-      await createProjectFromTemplate(tpl.id, tpl.name);
+      const created = await createProjectFromTemplate(tpl.id, tpl.name);
+      const cid =
+        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? `已复用模板「${tpl.name}」并创建本地项目` : `Created project from template "${tpl.name}"`,
         'success',
@@ -271,15 +282,16 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
               <div className="otv-muted" style={{ fontSize: 12 }}>
                 {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
               </div>
-              <button
+              <Button
                 type="button"
-                className="otv-btn otv-btn-primary"
-                disabled={openingId === tpl.id}
+                variant="primary"
+                size="lg"
+                loading={openingId === tpl.id}
+                icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                 onClick={() => void handleOpenTemplate(tpl)}
               >
-                <Play size={13} />
                 <span>{t.community.oneClickUse}</span>
-              </button>
+              </Button>
             </div>
           ))}
         </div>
@@ -334,10 +346,15 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
           <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.community.featuredTitle}</h1>
           <div className="otv-muted" style={{ fontSize: 12, marginTop: 4 }}>{t.community.featuredSubtitle}</div>
         </div>
-        <button type="button" className="otv-btn" onClick={() => void refreshTemplates()}>
-          <RefreshCw size={14} />
+        <Button
+          type="button"
+          variant="secondary"
+          size="lg"
+          icon={<RefreshCw size={14} aria-hidden="true" />}
+          onClick={() => void refreshTemplates()}
+        >
           <span>{t.app.refresh}</span>
-        </button>
+        </Button>
       </div>
 
       {templates.length > 0 ? (
@@ -375,25 +392,27 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
               </div>
 
               <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <button
+                <Button
                   type="button"
-                  className="otv-btn otv-btn-primary"
-                  disabled={openingId === tpl.id}
+                  variant="primary"
+                  size="lg"
+                  loading={openingId === tpl.id}
+                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                   onClick={() => void handleRemixServerTemplate(tpl)}
                   data-testid={`remix-template-${tpl.id}`}
                 >
-                  <Play size={13} />
                   <span>{locale === 'zh-CN' ? '一键复用 / Remix' : 'Remix in Canvas'}</span>
-                </button>
+                </Button>
                 {!tpl.builtin && (
-                  <button
+                  <IconButton
                     type="button"
-                    className="otv-icon-btn"
+                    variant="ghost"
+                    size="md"
                     onClick={() => void deleteTemplate(tpl.id)}
                     title={t.app.delete}
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                    aria-label={t.app.delete}
+                    icon={<Trash2 size={14} aria-hidden="true" />}
+                  />
                 )}
               </div>
             </div>
@@ -425,16 +444,17 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
               </div>
 
               <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <button
+                <Button
                   type="button"
-                  className="otv-btn otv-btn-primary"
-                  disabled={openingId === tpl.id}
+                  variant="primary"
+                  size="lg"
+                  loading={openingId === tpl.id}
+                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                   onClick={() => void handleOpenTemplate(tpl)}
                   data-testid={`open-template-${tpl.id}`}
                 >
-                  <Play size={13} />
                   <span>{t.community.oneClickUse}</span>
-                </button>
+                </Button>
               </div>
             </div>
           ))}

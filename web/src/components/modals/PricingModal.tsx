@@ -1,4 +1,6 @@
 import { Check, Gem, Sparkles, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
@@ -20,9 +22,14 @@ export function PricingModal() {
             <Gem size={17} style={{ color: 'var(--otv-gold)' }} />
             <h2 className="otv-modal-title">{t.modals.pricingTitle}</h2>
           </div>
-          <button type="button" className="otv-icon-btn" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={t.app.close}
+            icon={<X size={16} aria-hidden="true" />}
+            onClick={closeModal}
+          />
         </div>
 
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -61,13 +68,14 @@ export function PricingModal() {
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 18 个 MCP 工具 + Codex / Antigravity / Claude</div>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> AtlasCloud 600+ 实时多模态模型</div>
               </div>
-              <button
+              <Button
                 type="button"
-                className="otv-btn otv-btn-primary"
+                variant="primary"
+                size="lg"
                 onClick={() => openModal('settings', 'models')}
               >
                 {locale === 'zh-CN' ? '配置我的模型密钥' : 'Configure API Keys'}
-              </button>
+              </Button>
             </div>
 
             <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
@@ -85,13 +93,14 @@ export function PricingModal() {
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 与本地 BYOK 模型混合工作流编排</div>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 随时切回本地密钥模式</div>
               </div>
-              <button
+              <Button
                 type="button"
-                className="otv-btn"
+                variant="secondary"
+                size="lg"
                 onClick={() => openModal('settings', 'models')}
               >
                 {locale === 'zh-CN' ? '前往登录 OpenDesign' : 'Open Account Settings'}
-              </button>
+              </Button>
             </div>
           </div>
 

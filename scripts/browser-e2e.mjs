@@ -140,6 +140,19 @@ async function main() {
       'OpenTV Home Dashboard (1440x900 dark theme) with Agent Creation Composer and both completed drama projects',
     );
 
+    // 1b. Light Theme Home Dashboard Screenshot
+    await page.click('[data-testid="theme-toggle-btn"]');
+    await sleep(350);
+    await assertNoHorizontalOverflow(page, 'Home Light 1440px');
+    await capture(
+      page,
+      'e2e-01b-home-light.png',
+      null,
+      'OpenTV Home Dashboard (1440x900 light theme) matching LibTV light layout',
+    );
+    await page.click('[data-testid="theme-toggle-btn"]');
+    await sleep(250);
+
     // 2. Verify Home subviews: Projects, Assets, Plugins, Usage Analytics, Featured Templates Remix
     for (const [navId, expectedTestId] of [
       ['nav-projects', '[data-testid="projects-view"]'],
@@ -184,14 +197,25 @@ async function main() {
     );
     assert.ok(canvasTabCount >= 2, `Expected >=2 canvas tabs, got ${canvasTabCount}`);
 
+    const addProjMeta = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="tab-add-project-btn"]');
+      const tabs = Array.from(document.querySelectorAll('.otv-row1-tabs [role="tab"]'));
+      const lastTab = tabs[tabs.length - 1];
+      const btnRect = btn?.getBoundingClientRect();
+      const tabRect = lastTab?.getBoundingClientRect();
+      return {
+        title: btn?.getAttribute('title'),
+        gapFromLastTab: btnRect && tabRect ? Math.round(btnRect.left - tabRect.right) : 0,
+      };
+    });
+    assert.equal(addProjMeta.title, '新建项目', `Expected Row-1 + tooltip "新建项目", got "${addProjMeta.title}"`);
+    assert.ok(addProjMeta.gapFromLastTab <= 24, `Expected Row-1 + button adjacent to last tab, got gap ${addProjMeta.gapFromLastTab}px`);
+
     await page.click('[data-testid="tab-add-project-btn"]');
-    await sleep(250);
-    await page.click('[data-testid="project-tab-bar"] .otv-popover .otv-nav-item');
-    await sleep(400);
-    const projTabCount = await page.evaluate(
-      () => document.querySelectorAll('.otv-row1-tabs [role="tab"]').length,
+    await page.waitForFunction(
+      () => document.querySelectorAll('.otv-row1-tabs [role="tab"]').length >= 2,
+      { timeout: 10_000 },
     );
-    assert.ok(projTabCount >= 2, `Expected >=2 project tabs, got ${projTabCount}`);
 
     for (const drawerLabel of ['节点列表', '素材广场', '资产库', '添加节点', '全部功能']) {
       const clicked = await clickByText(page, '.otv-rail-btn', drawerLabel);
@@ -439,14 +463,14 @@ async function main() {
     await page.waitForSelector('.react-flow', { timeout: 10_000 });
     await sleep(300);
 
-    // 8. Test Settings Modal (OpenDesign Login + AtlasCloud + Local Agents)
+    // 8. Test Settings Center (OpenDesign Login + AtlasCloud + Local Agents)
     await page.click('[data-testid="header-settings-btn"]');
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-models"]');
-    await page.waitForSelector('[data-testid="model-manager-panel"]', { timeout: 10_000 });
+    await page.waitForSelector('[data-testid="settings-providers-panel"]', { timeout: 10_000 });
     await waitForSelectorText(
       page,
-      '[data-testid="model-manager-panel"]',
+      '[data-testid="settings-providers-panel"]',
       'huan1043269994@gmail.com',
       10_000,
     );
@@ -455,12 +479,12 @@ async function main() {
       page,
       'e2e-07-settings-models.png',
       'settings-models.png',
-      'Settings Model Manager showing OpenDesign signed-in account and AtlasCloud BYOK providers',
+      'Settings Model Providers showing OpenDesign signed-in account and AtlasCloud BYOK providers',
     );
 
     await page.click('[data-testid="settings-nav-agents"]');
-    await page.waitForSelector('[data-testid="agent-manager-panel"]', { timeout: 10_000 });
-    await waitForSelectorText(page, '[data-testid="agent-manager-panel"]', 'Codex', 10_000);
+    await page.waitForSelector('[data-testid="settings-agents-panel"]', { timeout: 10_000 });
+    await waitForSelectorText(page, '[data-testid="settings-agents-panel"]', 'Codex', 10_000);
     await sleep(300);
     await capture(
       page,
@@ -469,7 +493,8 @@ async function main() {
       'Settings Local Agent Discovery showing Codex, Antigravity (agy), and Claude Code',
     );
 
-    await page.click('[data-testid="settings-modal"] button[aria-label]');
+    await page.click('[data-testid="settings-go-back"]');
+    await page.waitForSelector('.react-flow', { timeout: 10_000 });
     await sleep(250);
 
     // 9. Test Light Theme on Fit-View Canvas
@@ -494,6 +519,137 @@ async function main() {
 
     await page.click('[data-testid="theme-toggle-btn"]');
     await sleep(250);
+
+    // 9b. Mac & Windows Canvas Gesture + Overlay Scrollbar E2E Verification
+    const readViewportTransform = async () =>
+      page.evaluate(() => {
+        const vp = document.querySelector('.react-flow__viewport');
+        if (!vp) return null;
+        const m = new DOMMatrixReadOnly(getComputedStyle(vp).transform);
+        return { x: m.e, y: m.f, zoom: m.a };
+      });
+
+    const paneBox = await page.evaluate(() => {
+      const pane = document.querySelector('.react-flow__pane');
+      if (!pane) return null;
+      const r = pane.getBoundingClientRect();
+      return { cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) };
+    });
+    assert.ok(paneBox, 'Expected .react-flow__pane bounding box');
+
+    // Trackpad 2-finger pan (fractional/XY deltas in auto mode)
+    const vpBeforePan = await readViewportTransform();
+    assert.ok(vpBeforePan, 'Expected .react-flow__viewport transform before trackpad pan');
+    await page.evaluate(
+      ({ cx, cy }) => {
+        const pane = document.querySelector('.react-flow__pane');
+        pane?.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaMode: 0,
+            deltaX: 22,
+            deltaY: 28,
+            clientX: cx,
+            clientY: cy,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+      paneBox,
+    );
+    await sleep(120);
+    const vpAfterPan = await readViewportTransform();
+    assert.ok(vpAfterPan && vpAfterPan.x < vpBeforePan.x - 10, `Expected trackpad scroll to pan X left (before=${vpBeforePan.x}, after=${vpAfterPan?.x})`);
+    assert.ok(vpAfterPan && vpAfterPan.y < vpBeforePan.y - 10, `Expected trackpad scroll to pan Y up (before=${vpBeforePan.y}, after=${vpAfterPan?.y})`);
+    assert.ok(vpAfterPan && Math.abs(vpAfterPan.zoom - vpBeforePan.zoom) < 0.002, 'Expected trackpad pan to preserve zoom level');
+
+    // Trackpad pinch / Ctrl+Wheel zoom
+    await page.evaluate(
+      ({ cx, cy }) => {
+        const pane = document.querySelector('.react-flow__pane');
+        pane?.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaMode: 0,
+            deltaY: -35,
+            ctrlKey: true,
+            clientX: cx,
+            clientY: cy,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+      paneBox,
+    );
+    await sleep(120);
+    const vpAfterPinch = await readViewportTransform();
+    assert.ok(vpAfterPinch && vpAfterPinch.zoom > vpAfterPan.zoom + 0.02, `Expected pinch/Ctrl+wheel to zoom in (before=${vpAfterPan.zoom}, after=${vpAfterPinch?.zoom})`);
+
+    // Configure Windows Mouse mode + Always-visible Overlay Scrollbars in Settings
+    await page.click('[data-testid="header-settings-btn"]');
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
+    await page.click('[data-testid="settings-nav-general"]');
+    await page.waitForSelector('[data-testid="canvas-input-mode-select"]', { timeout: 5_000 });
+    await page.select('[data-testid="canvas-input-mode-select"]', 'mouse');
+    await page.select('[data-testid="canvas-scrollbar-mode-select"]', 'always');
+    await page.click('[data-testid="settings-go-back"]');
+    await page.waitForSelector('.react-flow__pane', { timeout: 10_000 });
+    await sleep(250);
+
+    // Mouse wheel zoom in explicit Mouse mode
+    const vpBeforeMouseZoom = await readViewportTransform();
+    await page.evaluate(
+      ({ cx, cy }) => {
+        const pane = document.querySelector('.react-flow__pane');
+        pane?.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaMode: 0,
+            deltaX: 0,
+            deltaY: -120,
+            clientX: cx,
+            clientY: cy,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+      paneBox,
+    );
+    await sleep(120);
+    const vpAfterMouseZoom = await readViewportTransform();
+    assert.ok(vpBeforeMouseZoom && vpAfterMouseZoom && vpAfterMouseZoom.zoom > vpBeforeMouseZoom.zoom + 0.02, 'Expected mouse wheel to zoom in Mouse mode');
+
+    // Verify Overlay Scrollbars visible and drag horizontal thumb
+    await page.waitForSelector('[data-testid="canvas-scrollbar-x"].visible', { timeout: 5_000 });
+    await page.waitForSelector('[data-testid="canvas-scrollbar-y"].visible', { timeout: 5_000 });
+    const thumbBox = await page.evaluate(() => {
+      const thumb = document.querySelector('[data-testid="canvas-scrollbar-thumb-x"]');
+      if (!thumb) return null;
+      const r = thumb.getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    });
+    assert.ok(thumbBox, 'Expected horizontal canvas scrollbar thumb');
+    const vpBeforeThumbDrag = await readViewportTransform();
+    await page.mouse.move(thumbBox.cx, thumbBox.cy);
+    await page.mouse.down();
+    await page.mouse.move(thumbBox.cx + 40, thumbBox.cy, { steps: 4 });
+    await page.mouse.up();
+    await sleep(150);
+    const vpAfterThumbDrag = await readViewportTransform();
+    assert.ok(vpBeforeThumbDrag && vpAfterThumbDrag && vpAfterThumbDrag.x !== vpBeforeThumbDrag.x, 'Expected dragging horizontal canvas scrollbar thumb to pan viewport');
+
+    // Reset input mode + scrollbar mode to Auto defaults
+    await page.click('[data-testid="canvas-input-mode-btn"]');
+    await page.waitForSelector('[data-testid="canvas-input-mode-option-auto"]', { timeout: 5_000 });
+    await page.click('[data-testid="canvas-input-mode-option-auto"]');
+    await page.click('[data-testid="header-settings-btn"]');
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
+    await page.click('[data-testid="settings-nav-general"]');
+    await page.waitForSelector('[data-testid="canvas-scrollbar-mode-select"]', { timeout: 5_000 });
+    await page.select('[data-testid="canvas-scrollbar-mode-select"]', 'auto');
+    await page.click('[data-testid="settings-go-back"]');
+    await page.waitForSelector('.react-flow__pane', { timeout: 10_000 });
+    await sleep(200);
 
     // 10. Test Narrow Viewport (900x720)
     await page.setViewport({ width: 900, height: 720, deviceScaleFactor: 2 });

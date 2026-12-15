@@ -1,33 +1,38 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
   Coins,
-  Film,
   FolderKanban,
   Gem,
+  HelpCircle,
   Home,
   Images,
   LogIn,
   LogOut,
   Moon,
   Plug,
+  Puzzle,
   Settings,
   Sparkles,
   Sun,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
-import { AssetsView } from './AssetsView';
-import { CommunityView } from './CommunityView';
-import { HomeView } from './HomeView';
-import { PluginsView } from './PluginsView';
-import { ProjectsView } from './ProjectsView';
-import { UsageView } from './UsageView';
+import { useDismissable } from '../../utils/useDismissable';
+import { isHostChromeMode } from '../../utils/hostChrome';
+import { LazyBoundary } from '../common/RouteBoundary';
 
-export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
+export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
+  const hostChrome = hostChromeProp ?? isHostChromeMode();
   const t = useI18n();
-  const homeTab = useAppStore((s) => s.homeTab);
-  const setHomeTab = useAppStore((s) => s.setHomeTab);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -36,12 +41,22 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
   const openModal = useAppStore((s) => s.openModal);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const closeUserMenu = useCallback(() => setShowUserMenu(false), []);
+  useDismissable(showUserMenu, closeUserMenu, userMenuRef);
+
+  const matchedTab = pathToHomeTab(location.pathname);
+
+  useEffect(() => {
+    syncHomeRoute(matchedTab ?? 'home');
+  }, [matchedTab, syncHomeRoute]);
 
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof Home }> = [
     { id: 'home', label: t.app.home, icon: Home },
     { id: 'projects', label: t.app.projects, icon: FolderKanban },
     { id: 'assets', label: t.app.assets, icon: Images },
-    { id: 'plugins', label: t.app.plugins, icon: Plug },
+    { id: 'mcp', label: t.app.mcp, icon: Plug },
+    { id: 'plugins', label: t.app.plugins, icon: Puzzle },
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof BookOpen }> = [
@@ -59,30 +74,19 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
       {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-nav-group">
-          <div style={{ padding: '6px 10px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="otv-brand-icon">
-              <Film size={15} />
-            </span>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.1 }}>OpenTV</div>
-              <div className="otv-subtle" style={{ fontSize: 10 }}>Local AI Studio</div>
-            </div>
-          </div>
-
           {mainNav.map((item) => {
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                type="button"
-                className={`otv-nav-item ${homeTab === item.id ? 'active' : ''}`}
-                aria-current={homeTab === item.id ? 'page' : undefined}
-                onClick={() => setHomeTab(item.id)}
+                to={homeTabToPath(item.id)}
+                end={item.id === 'home'}
+                className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
               >
-                <Icon size={16} />
+                <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
-              </button>
+              </NavLink>
             );
           })}
 
@@ -90,46 +94,44 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
           {communityNav.map((item) => {
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                type="button"
-                className={`otv-nav-item ${homeTab === item.id ? 'active' : ''}`}
-                aria-current={homeTab === item.id ? 'page' : undefined}
-                onClick={() => setHomeTab(item.id)}
+                to={homeTabToPath(item.id)}
+                className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
               >
-                <Icon size={16} />
+                <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
-              </button>
+              </NavLink>
             );
           })}
         </div>
 
-        <div className="otv-nav-group" style={{ position: 'relative' }}>
-          <button
-            type="button"
-            className={`otv-nav-item ${homeTab === 'usage' ? 'active' : ''}`}
-            aria-current={homeTab === 'usage' ? 'page' : undefined}
-            onClick={() => setHomeTab('usage')}
+        <div ref={userMenuRef} className="otv-nav-group" style={{ position: 'relative' }}>
+          <NavLink
+            to={homeTabToPath('usage')}
+            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
             data-testid="nav-usage"
           >
-            <Coins size={16} />
+            <Coins size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} />
             <span>{t.app.creditsCost}</span>
-          </button>
+          </NavLink>
 
-          <button
+          <Button
             type="button"
+            variant="plain"
             className="otv-nav-item"
             onClick={() => openModal('pricing')}
           >
-            <Gem size={16} />
+            <Gem size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} aria-hidden="true" />
             <span>{t.app.memberCenter}</span>
-          </button>
+          </Button>
 
           <div className="otv-divider" style={{ margin: '6px 0' }} />
 
-          <button
+          <Button
             type="button"
+            variant="plain"
             className="otv-nav-item"
             style={{ height: 42 }}
             onClick={() => setShowUserMenu((v) => !v)}
@@ -146,7 +148,7 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
                 {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
               </div>
             </div>
-          </button>
+          </Button>
 
           {showUserMenu && (
             <div
@@ -161,51 +163,55 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
                 gap: 4,
               }}
             >
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-nav-item"
                 onClick={() => {
                   toggleTheme();
                 }}
               >
-                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+                {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
                 <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-nav-item"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('settings', 'models');
                 }}
               >
-                <Settings size={14} />
+                <Settings size={14} aria-hidden="true" />
                 <span>{t.app.settings}</span>
-              </button>
+              </Button>
               {accountStatus?.signedIn ? (
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
                     void logoutOpenDesign();
                   }}
                 >
-                  <LogOut size={14} />
+                  <LogOut size={14} aria-hidden="true" />
                   <span>{t.app.signOut}</span>
-                </button>
+                </Button>
               ) : (
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
                     void loginOpenDesign();
                   }}
                 >
-                  <LogIn size={14} />
+                  <LogIn size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
-                </button>
+                </Button>
               )}
             </div>
           )}
@@ -215,35 +221,44 @@ export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
 
       <main className="otv-home-main" style={hostChrome ? { padding: '18px 20px' } : undefined}>
         <div className="otv-home-container">
-          {hostChrome && (homeTab === 'academy' || homeTab === 'featured' || homeTab === 'challenge') && (
+          {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
               {communityNav.map((item) => {
                 const Icon = item.icon;
                 return (
-                  <button
+                  <Button
                     key={item.id}
                     type="button"
-                    className={`otv-btn ${homeTab === item.id ? 'otv-btn-primary' : ''}`}
-                    style={{ height: 30, fontSize: 12, padding: '0 12px' }}
-                    onClick={() => setHomeTab(item.id)}
+                    variant={matchedTab === item.id ? 'primary' : 'secondary'}
+                    size="md"
+                    onClick={() => void navigate(homeTabToPath(item.id))}
                   >
-                    <Icon size={13} />
+                    <Icon size={13} aria-hidden="true" />
                     <span>{item.label}</span>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
           )}
-          {homeTab === 'home' && <HomeView />}
-          {homeTab === 'projects' && <ProjectsView />}
-          {homeTab === 'assets' && <AssetsView />}
-          {homeTab === 'plugins' && <PluginsView />}
-          {homeTab === 'usage' && <UsageView />}
-          {(homeTab === 'academy' || homeTab === 'featured' || homeTab === 'challenge') && (
-            <CommunityView mode={homeTab} />
-          )}
+          <LazyBoundary
+            variant="page"
+            resetKey={location.pathname}
+            onGoHome={() => void navigate('/')}
+          >
+            <Outlet />
+          </LazyBoundary>
         </div>
       </main>
+
+      <IconButton
+        type="button"
+        variant="plain"
+        className="otv-home-help-fab"
+        title={t.app.help}
+        aria-label={t.app.help}
+        icon={<HelpCircle size={16} strokeWidth={1.7} aria-hidden="true" />}
+        onClick={() => openModal('help')}
+      />
     </div>
   );
 }

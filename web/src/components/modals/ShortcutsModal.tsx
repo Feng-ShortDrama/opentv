@@ -1,18 +1,41 @@
 import { Keyboard, X } from 'lucide-react';
+import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { detectClientPlatform, getModKeyLabel } from '../../utils/canvasInput';
 
 export function ShortcutsModal() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const closeModal = useAppStore((s) => s.closeModal);
 
+  const platform = detectClientPlatform();
+  const mod = getModKeyLabel(platform);
+  const isZh = locale === 'zh-CN';
+
   const items = [
-    { key: 'Double Click', desc: locale === 'zh-CN' ? '在画布空白处快速创建节点' : 'Create node on canvas' },
-    { key: 'Space + Drag', desc: locale === 'zh-CN' ? '平移无限画布' : 'Pan infinite canvas' },
-    { key: 'Cmd / Ctrl + Scroll', desc: locale === 'zh-CN' ? '缩放画布' : 'Zoom canvas' },
-    { key: 'Delete / Backspace', desc: locale === 'zh-CN' ? '删除选中节点或连线' : 'Delete selected node or edge' },
-    { key: 'Cmd / Ctrl + Enter', desc: locale === 'zh-CN' ? '发送 Agent 指令' : 'Send Agent prompt' },
-    { key: '@', desc: locale === 'zh-CN' ? '在 Agent 输入框唤起 @模型 / @节点 / @资产 补全' : 'Open @model / @node / @asset autocomplete' },
+    {
+      key: isZh ? '双指滑动 (触控板)' : '2-Finger Scroll',
+      desc: isZh ? '触控板自由上下左右平移画布' : 'Pan canvas freely on Mac / Win trackpad',
+    },
+    {
+      key: `${isZh ? '双指捏合' : 'Pinch'} / ${mod} + Scroll`,
+      desc: isZh ? '以光标为中心平滑缩放画布' : 'Zoom canvas around cursor',
+    },
+    {
+      key: 'Shift + Scroll',
+      desc: isZh ? '鼠标滚轮水平平移画布' : 'Horizontal canvas pan with mouse wheel',
+    },
+    {
+      key: 'Space + Drag / Mid-Click',
+      desc: isZh ? '任意工具下临时抓手平移画布' : 'Temporary hand pan in any tool mode',
+    },
+    { key: 'V / H', desc: isZh ? '切换选择指针 / 抓手平移工具' : 'Switch Select / Hand tool' },
+    { key: `${mod} + 0 / 1 / +/-`, desc: isZh ? '适应画面 / 100% / 放大缩小' : 'Fit view / 100% / Zoom in & out' },
+    { key: `${mod} + Z / Shift+Z`, desc: isZh ? '撤销 / 重做画布修改' : 'Undo / Redo canvas changes' },
+    { key: 'Double Click', desc: isZh ? '在画布空白处快速创建节点' : 'Create node on canvas' },
+    { key: 'Delete / Backspace', desc: isZh ? '删除选中节点或连线' : 'Delete selected node or edge' },
+    { key: `${mod} + Enter`, desc: isZh ? '发送 Agent 指令' : 'Send Agent prompt' },
+    { key: '@', desc: isZh ? '在 Agent 输入框唤起 @模型 / @节点 / @资产 补全' : 'Open @model / @node / @asset autocomplete' },
   ];
 
   return (
@@ -23,9 +46,14 @@ export function ShortcutsModal() {
             <Keyboard size={16} />
             <h2 className="otv-modal-title">{t.modals.shortcutsTitle}</h2>
           </div>
-          <button type="button" className="otv-icon-btn" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={isZh ? '关闭' : 'Close'}
+            icon={<X size={16} aria-hidden="true" />}
+            onClick={closeModal}
+          />
         </div>
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {items.map((item) => (

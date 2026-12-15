@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { Film, PlaySquare, Sparkles } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -36,30 +37,32 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 : 'Connect keyframe or enter prompt'}
           </div>
           <div className="otv-node-quick-btns nodrag">
-            <button
+            <Button
               type="button"
-              className="otv-pill"
-              style={{ height: 26, fontSize: 11 }}
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              icon={<PlaySquare size={11} aria-hidden="true" />}
               onClick={() => {
                 updateNode(id, { mode: 'first-last-frame' });
                 selectNode(id);
               }}
             >
-              <PlaySquare size={11} />
               <span>{isZh ? '首尾帧生成视频' : 'First+Last'}</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="otv-pill"
-              style={{ height: 26, fontSize: 11 }}
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              icon={<Sparkles size={11} aria-hidden="true" />}
               onClick={() => {
                 updateNode(id, { mode: 'image-to-video' });
                 selectNode(id);
               }}
             >
-              <Sparkles size={11} />
               <span>{isZh ? '首帧生成视频' : 'First Frame'}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}

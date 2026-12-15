@@ -55,13 +55,24 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     };
   };
 
-  connect();
-
-  return () => {
+  const cleanup = () => {
     closed = true;
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
     source?.close();
+    source = null;
+  };
+
+  window.addEventListener('beforeunload', cleanup);
+  window.addEventListener('pagehide', cleanup);
+
+  connect();
+
+  return () => {
+    window.removeEventListener('beforeunload', cleanup);
+    window.removeEventListener('pagehide', cleanup);
+    cleanup();
   };
 }

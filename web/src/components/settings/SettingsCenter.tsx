@@ -1,0 +1,1254 @@
+import { useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Boxes,
+  Check,
+  Copy,
+  Cpu,
+  CreditCard,
+  Download,
+  HelpCircle,
+  Info,
+  Layers,
+  LogIn,
+  LogOut,
+  Monitor,
+  Palette,
+  Plug,
+  RefreshCw,
+  Search,
+  Shield,
+  SlidersHorizontal,
+  User,
+} from 'lucide-react';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import type { AspectRatio, ModelModality } from '@shared/types';
+import { api } from '../../api/client';
+import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import {
+  getTrackingRuntimeStatus,
+  subscribeTrackingStatus,
+} from '../../tracking/tracert';
+import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
+import { UsageView } from '../home/UsageView';
+import { LocalAgentsSection } from './LocalAgentsSection';
+import { ModelProvidersSection } from './ModelProvidersSection';
+import './settings-center.css';
+
+interface NavItemDef {
+  id: SettingsSection;
+  labelZh: string;
+  labelEn: string;
+  keywords: string;
+  testId?: string;
+  icon: typeof User;
+}
+
+interface NavGroupDef {
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  items: NavItemDef[];
+}
+
+const NAV_GROUPS: NavGroupDef[] = [
+  {
+    id: 'personal',
+    titleZh: '个人',
+    titleEn: 'Personal',
+    items: [
+      { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: User },
+      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: CreditCard },
+    ],
+  },
+  {
+    id: 'models-connections',
+    titleZh: '模型与连接',
+    titleEn: 'Models & connections',
+    items: [
+      {
+        id: 'providers',
+        labelZh: '模型供应商',
+        labelEn: 'Model providers',
+        keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
+        testId: 'settings-nav-models',
+        icon: Boxes,
+      },
+      {
+        id: 'defaults',
+        labelZh: '默认 Agent 与模型',
+        labelEn: 'Default Agent & models',
+        keywords: 'default agent model text image video audio 默认',
+        testId: 'settings-nav-defaults',
+        icon: Layers,
+      },
+      {
+        id: 'local',
+        labelZh: '本地 Agent',
+        labelEn: 'Local Agents',
+        keywords: 'local agents codex claude antigravity opencode cursor gemini 本地',
+        testId: 'settings-nav-agents',
+        icon: Monitor,
+      },
+      {
+        id: 'mcp',
+        labelZh: 'MCP · 连接 Agent',
+        labelEn: 'MCP · Connect Agent',
+        keywords: 'mcp server stdio http tools connect 插件 连接',
+        testId: 'settings-nav-mcp',
+        icon: Plug,
+      },
+    ],
+  },
+  {
+    id: 'preferences',
+    titleZh: '偏好设置',
+    titleEn: 'Preferences',
+    items: [
+      { id: 'general', labelZh: '通用', labelEn: 'General', keywords: 'language locale canvas shortcuts followups 通用 语言 画布 快捷键', icon: SlidersHorizontal },
+      { id: 'appearance', labelZh: '外观', labelEn: 'Appearance', keywords: 'theme dark light system appearance 外观 主题 深色 浅色', icon: Palette },
+      { id: 'privacy', labelZh: '隐私与数据', labelEn: 'Privacy & data', keywords: 'privacy telemetry diagnostics zip ffmpeg local folder 隐私 数据 诊断', icon: Shield },
+    ],
+  },
+  {
+    id: 'resources',
+    titleZh: '资源',
+    titleEn: 'Resources',
+    items: [
+      { id: 'help', labelZh: '帮助', labelEn: 'Help', keywords: 'help docs feedback support discord 帮助 反馈', icon: HelpCircle },
+      { id: 'about', labelZh: '关于 OpenTV', labelEn: 'About OpenTV', keywords: 'about version open source license 关于 版本', icon: Info },
+    ],
+  },
+];
+
+export function SettingsCenter() {
+  const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
+  const theme = useAppStore((s) => s.theme);
+  const section = useAppStore((s) => s.settingsSection);
+  const setSettingsSection = useAppStore((s) => s.setSettingsSection);
+  const closeSettings = useAppStore((s) => s.closeSettings);
+
+  const setTheme = useAppStore((s) => s.setTheme);
+  const setLocale = useAppStore((s) => s.setLocale);
+  const health = useAppStore((s) => s.health);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const localAgents = useAppStore((s) => s.localAgents);
+  const models = useAppStore((s) => s.models);
+  const mcpConfig = useAppStore((s) => s.mcpConfig);
+  const userSettings = useAppStore((s) => s.userSettings);
+
+  const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
+  const defaultResolution = useAppStore((s) => s.defaultResolution);
+  const canvasInputMode = useAppStore((s) => s.canvasInputMode);
+  const canvasScrollbarMode = useAppStore((s) => s.canvasScrollbarMode);
+
+  const setCanvasInputMode = useAppStore((s) => s.setCanvasInputMode);
+  const setCanvasScrollbarMode = useAppStore((s) => s.setCanvasScrollbarMode);
+  const refreshAccount = useAppStore((s) => s.refreshAccount);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
+  const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
+  const updateUserSettings = useAppStore((s) => s.updateUserSettings);
+  const setDefaultModel = useAppStore((s) => s.setDefaultModel);
+  const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
+  const openModal = useAppStore((s) => s.openModal);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [navSearch, setNavSearch] = useState('');
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
+  const trackingStatus = useSyncExternalStore(
+    subscribeTrackingStatus,
+    getTrackingRuntimeStatus,
+    getTrackingRuntimeStatus,
+  );
+
+  const filteredGroups = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return NAV_GROUPS;
+    return NAV_GROUPS.map((g) => ({
+      ...g,
+      items: g.items.filter(
+        (item) =>
+          item.labelEn.toLowerCase().includes(q) ||
+          item.labelZh.toLowerCase().includes(q) ||
+          item.keywords.toLowerCase().includes(q),
+      ),
+    })).filter((g) => g.items.length > 0);
+  }, [navSearch]);
+
+  const copyText = (text: string, id: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+  };
+
+  const modelsByModality = useMemo(() => {
+    const map: Record<ModelModality, typeof models> = {
+      text: [],
+      image: [],
+      video: [],
+      audio: [],
+    };
+    for (const m of models) {
+      if (m.modality in map) {
+        map[m.modality].push(m);
+      }
+    }
+    return map;
+  }, [models]);
+
+  const handleAccountLogin = async () => {
+    setAccountBusy(true);
+    try {
+      await loginOpenDesign();
+      pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const renderMainContent = () => {
+    if (section === 'providers') {
+      return <ModelProvidersSection />;
+    }
+    if (section === 'local') {
+      return <LocalAgentsSection />;
+    }
+
+    if (section === 'account') {
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">{isZh ? '账号' : 'Account'}</h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '登录 OpenDesign 账号后，可一键使用所有内置 Agent 与多模态模型；不登录也可完全使用本地 BYOK 供应商。'
+                  : 'Sign in with OpenDesign to unlock cloud Agents and multimodal models automatically, or stay local with your own API keys.'}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-detail-title-row">
+                    <span className="otv-sc-row-label">
+                      {accountStatus?.signedIn
+                        ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
+                        : isZh
+                          ? '未登录 OpenDesign'
+                          : 'Not signed in'}
+                    </span>
+                    <span
+                      className={
+                        accountStatus?.signedIn
+                          ? 'otv-sc-pill otv-sc-pill--success'
+                          : 'otv-sc-pill'
+                      }
+                    >
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '已连接'
+                          : 'Connected'
+                        : isZh
+                          ? '本地 BYOK 模式'
+                          : 'Local BYOK'}
+                    </span>
+                    {accountStatus?.plan && <span className="otv-sc-pill">{accountStatus.plan}</span>}
+                  </div>
+                  <div className="otv-sc-row-desc">
+                    {accountStatus?.signedIn
+                      ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}`
+                      : isZh
+                        ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
+                        : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
+                  </div>
+                </div>
+
+                <div className="otv-sc-row-actions">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="lg"
+                    loading={accountBusy}
+                    icon={accountBusy ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                    onClick={async () => {
+                      setAccountBusy(true);
+                      await refreshAccount(true);
+                      setAccountBusy(false);
+                    }}
+                  >
+                    <span>{isZh ? '刷新' : 'Refresh'}</span>
+                  </Button>
+                  {accountStatus?.signedIn ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      disabled={accountBusy}
+                      icon={<LogOut size={13} aria-hidden="true" />}
+                      onClick={() => void logoutOpenDesign()}
+                    >
+                      <span>{isZh ? '退出登录' : 'Sign out'}</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      loading={accountBusy}
+                      data-testid="opendesign-login"
+                      icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
+                      onClick={() => void handleAccountLogin()}
+                    >
+                      <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '模型供应商' : 'Model providers'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '查看官方账号模型或配置 AtlasCloud / fal.ai / OpenRouter 等自定义供应商'
+                      : 'Manage OpenDesign cloud models alongside your own AtlasCloud, fal.ai, and OpenRouter keys.'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => setSettingsSection('providers')}
+                >
+                  <span>{isZh ? '前往配置' : 'Open providers'}</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'usage') {
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner otv-sc-page-inner--wide">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">
+                {isZh ? '订阅与用量' : 'Subscription & usage'}
+              </h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '对比 1/10 成本模型（MiniMax H3 / HappyWan / Kling / Magi-2）与 Seedance 2.5 的实时费用。'
+                  : 'Track real-time multimodal spend and compare 1/10th-cost models against Seedance 2.5.'}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">
+                    {accountStatus?.plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
+                  </div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
+                      : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  onClick={() => openModal('pricing')}
+                >
+                  <span>{isZh ? '查看会员方案' : 'View plans'}</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-pad">
+                <UsageView />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'defaults') {
+      const modalityRows: Array<{ id: ModelModality; titleZh: string; titleEn: string; descZh: string; descEn: string }> = [
+        {
+          id: 'text',
+          titleZh: '文本与剧本模型',
+          titleEn: 'Text & script model',
+          descZh: '用于分镜策划、角色提取与内置导演 Agent 对话',
+          descEn: 'Used for scriptwriting, shotlists, entity extraction, and the built-in Director Agent.',
+        },
+        {
+          id: 'image',
+          titleZh: '图片生成模型',
+          titleEn: 'Image generation model',
+          descZh: '用于角色三视图、场景参考与关键帧出图',
+          descEn: 'Used for character sheets, scene references, and storyboard keyframes.',
+        },
+        {
+          id: 'video',
+          titleZh: '视频生成模型',
+          titleEn: 'Video generation model',
+          descZh: '用于图生视频、首尾帧镜头与短剧片段生成',
+          descEn: 'Used for image-to-video shots, first/last frame transitions, and drama clips.',
+        },
+        {
+          id: 'audio',
+          titleZh: '配音与音乐模型',
+          titleEn: 'Audio & voice model',
+          descZh: '用于旁白配音、角色对话与背景配乐',
+          descEn: 'Used for voiceovers, character dialogue, and background music.',
+        },
+      ];
+
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">
+                {isZh ? '默认 Agent 与模型' : 'Default Agent & models'}
+              </h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '为各项能力选择默认供应商与模型。账号模型与本地 BYOK 密钥可以协同工作。'
+                  : 'Choose a default Agent and model for each capability. Account models and BYOK keys work together.'}
+              </p>
+            </div>
+
+            {/* Default Agent Card */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head">
+                <div>
+                  <h2 className="otv-sc-card-title">{isZh ? '默认 Agent' : 'Default Agent'}</h2>
+                  <p className="otv-sc-card-sub">
+                    {isZh
+                      ? '新建项目与自然语言生成短剧时优先使用的导演 Agent'
+                      : 'Preferred Agent when creating new projects or running natural-language drama builds.'}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => setSettingsSection('local')}
+                >
+                  <span>{isZh ? '管理 Agent' : 'Manage Agents'}</span>
+                </Button>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '当前默认 Agent' : 'Active default Agent'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '支持内置导演 Agent 以及本机已安装的 Antigravity / Codex / Claude Code 等'
+                      : 'Choose the built-in Director or any installed local CLI Agent.'}
+                  </div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={userSettings.defaultAgent?.agentId ?? 'builtin'}
+                  onChange={async (e) => {
+                    await setDefaultAgent(e.target.value);
+                    pushToast(isZh ? '已更新默认 Agent' : 'Default Agent updated', 'success');
+                  }}
+                >
+                  <option value="builtin">
+                    {isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director'}
+                  </option>
+                  {localAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label} {a.installed ? (isZh ? '（已安装）' : '(Installed)') : (isZh ? '（未安装）' : '(Not installed)')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Default Models Card */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head">
+                <div>
+                  <h2 className="otv-sc-card-title">{isZh ? '默认多模态模型' : 'Default multimodal models'}</h2>
+                  <p className="otv-sc-card-sub">
+                    {isZh
+                      ? '新建节点时自动预选的默认模型，也可在单个节点上随时覆盖'
+                      : 'Pre-selected on newly created nodes. You can still override per node at any time.'}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => setSettingsSection('providers')}
+                >
+                  <span>{isZh ? '浏览全部模型' : 'Browse providers'}</span>
+                </Button>
+              </div>
+
+              {modalityRows.map((row) => {
+                const list = modelsByModality[row.id];
+                const currentVal = userSettings.defaultModels?.[row.id] ?? list[0]?.id ?? '';
+                return (
+                  <div key={row.id} className="otv-sc-row">
+                    <div className="otv-sc-row-info">
+                      <div className="otv-sc-row-label">{isZh ? row.titleZh : row.titleEn}</div>
+                      <div className="otv-sc-row-desc">{isZh ? row.descZh : row.descEn}</div>
+                    </div>
+                    <select
+                      className="otv-sc-select"
+                      style={{ maxWidth: 260 }}
+                      value={currentVal}
+                      onChange={async (e) => {
+                        await setDefaultModel(row.id, e.target.value);
+                        pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                      }}
+                    >
+                      {list.length === 0 ? (
+                        <option value={currentVal}>{currentVal || '—'}</option>
+                      ) : (
+                        list.map((m) => (
+                          <option key={`${m.providerId}:${m.id}`} value={m.id}>
+                            {m.name} ({m.providerId})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'mcp') {
+      const clients = mcpConfig?.clients ?? [];
+      const selectedClient = clients.find((c) => c.id === activeMcpClient) ?? clients[0];
+      const mcpToolCount = mcpConfig?.tools?.length ?? 28;
+
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">
+                {isZh ? 'MCP · 连接 Agent' : 'MCP · Connect Agent'}
+              </h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? `将 OpenTV 的 ${mcpToolCount} 个 Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount} Headless MCP tools.`}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">Streamable HTTP Endpoint</div>
+                  <div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
+                    {mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  icon={copiedId === 'endpoint' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
+                >
+                  <span>{isZh ? '复制' : 'Copy'}</span>
+                </Button>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">Stdio Command</div>
+                  <div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
+                    {mcpConfig?.stdioCommand ?? 'npm run mcp'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  icon={copiedId === 'stdio' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
+                >
+                  <span>{isZh ? '复制' : 'Copy'}</span>
+                </Button>
+              </div>
+            </div>
+
+            {clients.length > 0 && (
+              <div className="otv-sc-card">
+                <div className="otv-sc-card-head">
+                  <div>
+                    <h2 className="otv-sc-card-title">{isZh ? '客户端配置片段' : 'Client configuration'}</h2>
+                    <p className="otv-sc-card-sub">
+                      {selectedClient?.pathHint || (isZh ? '粘贴到对应 Agent 的 MCP 配置文件中' : 'Paste into your Agent MCP config file.')}
+                    </p>
+                  </div>
+                  {selectedClient && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      icon={copiedId === selectedClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                      onClick={() => copyText(selectedClient.configText, selectedClient.id)}
+                    >
+                      <span>{isZh ? '复制配置' : 'Copy snippet'}</span>
+                    </Button>
+                  )}
+                </div>
+                <div className="otv-sc-card-pad">
+                  <div className="otv-sc-seg" style={{ alignSelf: 'flex-start' }}>
+                    {clients.map((c) => (
+                      <Button
+                        key={c.id}
+                        type="button"
+                        variant="plain"
+                        className="otv-sc-seg-btn"
+                        data-active={selectedClient?.id === c.id ? 'true' : 'false'}
+                        onClick={() => setActiveMcpClient(c.id)}
+                      >
+                        {c.name}
+                      </Button>
+                    ))}
+                  </div>
+                  {selectedClient && <pre className="otv-sc-code">{selectedClient.configText}</pre>}
+                </div>
+              </div>
+            )}
+
+            {mcpConfig?.tools && mcpConfig.tools.length > 0 && (
+              <div className="otv-sc-card">
+                <details>
+                  <summary
+                    className="otv-sc-row"
+                    style={{ cursor: 'pointer', listStyle: 'none' }}
+                  >
+                    <div className="otv-sc-row-info">
+                      <div className="otv-sc-row-label">
+                        {isZh ? `可用 MCP 工具（${mcpConfig.tools.length}）` : `Available MCP tools (${mcpConfig.tools.length})`}
+                      </div>
+                      <div className="otv-sc-row-desc">
+                        {isZh ? '展开查看画布读写、节点连线、多模态生成与 FFmpeg 合成工具清单' : 'Expand to inspect all canvas, workflow, multimodal, and FFmpeg tools.'}
+                      </div>
+                    </div>
+                    <span className="otv-sc-pill">{mcpConfig.tools.length}</span>
+                  </summary>
+                  <div
+                    className="otv-sc-card-pad"
+                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}
+                  >
+                    {mcpConfig.tools.map((t) => (
+                      <span key={t.name} className="otv-sc-pill" style={{ fontFamily: 'var(--otv-font-mono)' }}>
+                        {t.name}
+                      </span>
+                    ))}
+                  </div>
+                </details>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'general') {
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">{isZh ? '通用' : 'General'}</h1>
+            </div>
+
+            {/* Language & Connect Agent */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '界面语言' : 'Language'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '工作区与设置界面的显示语言' : 'Display language for the workspace.'}
+                  </div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={locale}
+                  onChange={(e) => setLocale(e.target.value as 'zh-CN' | 'en-US')}
+                >
+                  <option value="zh-CN">简体中文</option>
+                  <option value="en-US">English</option>
+                </select>
+              </div>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '连接 Agent' : 'Connect Agent'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '将你常用的本地编码或导演 Agent 连接到当前工作区'
+                      : 'Connect your preferred local Agent to this workspace.'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => setSettingsSection('local')}
+                >
+                  <span>{isZh ? '配置连接' : 'Set up connection'}</span>
+                </Button>
+              </div>
+            </div>
+
+            {/* Follow-ups */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head otv-sc-card-head--borderless">
+                <h2 className="otv-sc-card-title">{isZh ? '追问行为' : 'Follow-ups'}</h2>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '运行中发送新指令时' : 'Follow-up behavior'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? 'Agent 正在执行时，选择排队等待或即时转向当前任务。'
+                      : 'Queue follow-ups while the Agent runs or steer the current run immediately.'}
+                  </div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={userSettings.followUpBehavior ?? 'steer'}
+                  onChange={(e) =>
+                    void updateUserSettings({ followUpBehavior: e.target.value as 'steer' | 'queue' })
+                  }
+                >
+                  <option value="steer">{isZh ? '即时转向 (Steer)' : 'Steer'}</option>
+                  <option value="queue">{isZh ? '排队执行 (Queue)' : 'Queue'}</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Auto-generate multimodal assets */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">
+                    {isZh ? '自动生成多模态素材' : 'Auto-generate multimodal assets'}
+                  </div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '在 Agent 编排任务中自动调用图片、视频与音频模型。关闭后每次生成前会先请求确认。'
+                      : 'Automatically generate AI images, video, and audio in tasks. Turn off to confirm before each generation.'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="plain"
+                  role="switch"
+                  aria-checked={userSettings.autoGenerateMultimodal ?? true}
+                  aria-label={isZh ? '自动生成多模态素材' : 'Auto-generate multimodal assets'}
+                  className="otv-sc-switch"
+                  onClick={() =>
+                    void updateUserSettings({
+                      autoGenerateMultimodal: !(userSettings.autoGenerateMultimodal ?? true),
+                    })
+                  }
+                >
+                  <span className="otv-sc-switch-thumb" />
+                </Button>
+              </div>
+            </div>
+
+            {/* Canvas defaults */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head otv-sc-card-head--borderless">
+                <h2 className="otv-sc-card-title">{isZh ? '画布默认参数' : 'Canvas defaults'}</h2>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '默认画幅比例' : 'Default aspect ratio'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '新建短剧与漫剧项目时默认采用的画面比例' : 'Aspect ratio applied to new drama and comic projects.'}
+                  </div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={defaultAspectRatio}
+                  onChange={(e) =>
+                    void updateUserSettings({ defaultAspectRatio: e.target.value as AspectRatio })
+                  }
+                >
+                  <option value="9:16">9:16 ({isZh ? '竖屏短剧' : 'Vertical Drama'})</option>
+                  <option value="16:9">16:9 ({isZh ? '横屏电影' : 'Widescreen'})</option>
+                  <option value="1:1">1:1 ({isZh ? '方形' : 'Square'})</option>
+                  <option value="4:3">4:3</option>
+                  <option value="3:4">3:4</option>
+                </select>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '默认分辨率' : 'Default resolution'}</div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={defaultResolution}
+                  onChange={(e) =>
+                    void updateUserSettings({ defaultResolution: e.target.value as '720p' | '1080p' })
+                  }
+                >
+                  <option value="720p">720p ({isZh ? '极速预览' : 'Fast'})</option>
+                  <option value="1080p">1080p ({isZh ? '高清成片' : 'Full HD'})</option>
+                </select>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '画布交互设备' : 'Canvas input device'}</div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={canvasInputMode}
+                  onChange={(e) => setCanvasInputMode(e.target.value as CanvasInputMode)}
+                  data-testid="canvas-input-mode-select"
+                >
+                  <option value="auto">{isZh ? '自动识别' : 'Auto'}</option>
+                  <option value="trackpad">{isZh ? '触控板优先' : 'Trackpad'}</option>
+                  <option value="mouse">{isZh ? '鼠标滚轮缩放' : 'Mouse'}</option>
+                </select>
+              </div>
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '画布滚动条' : 'Canvas scrollbars'}</div>
+                </div>
+                <select
+                  className="otv-sc-select"
+                  value={canvasScrollbarMode}
+                  onChange={(e) => setCanvasScrollbarMode(e.target.value as CanvasScrollbarMode)}
+                  data-testid="canvas-scrollbar-mode-select"
+                >
+                  <option value="auto">{isZh ? '平移时显示' : 'Show while panning'}</option>
+                  <option value="always">{isZh ? '始终显示' : 'Always show'}</option>
+                  <option value="hidden">{isZh ? '隐藏' : 'Hidden'}</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Keyboard shortcuts */}
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head otv-sc-card-head--borderless">
+                <h2 className="otv-sc-card-title">{isZh ? '快捷键' : 'Keyboard shortcuts'}</h2>
+              </div>
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{isZh ? '打开设置' : 'Open settings'}</span>
+                <span className="otv-sc-kbd">⌘ / Ctrl + ,</span>
+              </div>
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{isZh ? '撤销 / 重做画布操作' : 'Undo / Redo canvas'}</span>
+                <span className="otv-sc-kbd">⌘ / Ctrl + Z</span>
+              </div>
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{isZh ? '关闭弹窗或返回工作区' : 'Close dialog or go back'}</span>
+                <span className="otv-sc-kbd">Esc</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'appearance') {
+      const themeOptions: Array<{ id: ThemeMode; labelZh: string; labelEn: string }> = [
+        { id: 'light', labelZh: '浅色', labelEn: 'Light' },
+        { id: 'dark', labelZh: '深色', labelEn: 'Dark' },
+        { id: 'system', labelZh: '跟随系统', labelEn: 'System' },
+      ];
+
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">{isZh ? '外观' : 'Appearance'}</h1>
+              <p className="otv-sc-page-desc">
+                {isZh ? '自定义 OpenTV 工作区的显示主题。' : 'Customize how OpenTV looks on this device.'}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head otv-sc-card-head--borderless">
+                <div>
+                  <h2 className="otv-sc-card-title">{isZh ? '主题' : 'Theme'}</h2>
+                  <p className="otv-sc-card-sub">
+                    {isZh
+                      ? '选择界面配色风格，或自动跟随系统外观切换。'
+                      : 'Choose how the workspace looks, or follow your system preference.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="otv-sc-theme-grid">
+                {themeOptions.map((opt) => {
+                  const active = theme === opt.id;
+                  return (
+                    <Button
+                      key={opt.id}
+                      type="button"
+                      variant="plain"
+                      className="otv-sc-theme-card"
+                      data-active={active ? 'true' : 'false'}
+                      data-testid={`settings-theme-${opt.id}`}
+                      onClick={() => setTheme(opt.id)}
+                    >
+                      <div className="otv-sc-theme-preview">
+                        {opt.id === 'system' ? (
+                          <>
+                            <div className="otv-sc-theme-preview-half otv-sc-theme-preview--light">
+                              <div className="otv-sc-theme-bar" />
+                              <div className="otv-sc-theme-block" />
+                            </div>
+                            <div className="otv-sc-theme-preview-half otv-sc-theme-preview--dark">
+                              <div className="otv-sc-theme-bar" />
+                              <div className="otv-sc-theme-block" />
+                            </div>
+                          </>
+                        ) : (
+                          <div
+                            className={`otv-sc-theme-preview-half ${
+                              opt.id === 'light'
+                                ? 'otv-sc-theme-preview--light'
+                                : 'otv-sc-theme-preview--dark'
+                            }`}
+                          >
+                            <div className="otv-sc-theme-bar" />
+                            <div className="otv-sc-theme-block" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="otv-sc-theme-card-foot">
+                        <span>{isZh ? opt.labelZh : opt.labelEn}</span>
+                        {active && <Check size={14} aria-hidden="true" />}
+                      </div>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-card-head otv-sc-card-head--borderless">
+                <div>
+                  <h2 className="otv-sc-card-title">{isZh ? '无障碍与动效' : 'Accessibility'}</h2>
+                  <p className="otv-sc-card-sub">
+                    {isZh
+                      ? 'OpenTV 自动遵循系统「减弱动态效果」与高对比度焦点设置。'
+                      : 'OpenTV automatically respects your operating system reduced-motion and focus preferences.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'privacy') {
+      const telemetryLocked = trackingStatus.locked || trackingStatus.dntBlocked;
+      const telemetryChecked = !telemetryLocked && Boolean(userSettings.telemetryEnabled);
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">{isZh ? '隐私与数据' : 'Privacy & data'}</h1>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '所有项目文件夹、画布 JSON 与生成素材默认保存在你的本地磁盘，密钥绝不会上传。'
+                  : 'All project folders, canvas JSON files, and generated media stay on your local disk.'}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '帮助改进 OpenTV' : 'Help us improve'}</div>
+                  <div className="otv-sc-row-desc">
+                    {trackingStatus.locked
+                      ? isZh
+                        ? '已通过环境变量（OPENTV_TELEMETRY=0 或 DO_NOT_TRACK=1）强制关闭匿名统计。'
+                        : 'Anonymous usage telemetry is disabled by environment policy (OPENTV_TELEMETRY=0 or DO_NOT_TRACK=1).'
+                      : trackingStatus.dntBlocked
+                        ? isZh
+                          ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
+                          : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
+                        : isZh
+                          ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
+                          : 'Share anonymous feature usage to help improve OpenTV. Your projects, prompts, keys, and media are never sent.'}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="plain"
+                  role="switch"
+                  aria-checked={telemetryChecked}
+                  aria-label={isZh ? '帮助改进 OpenTV' : 'Help us improve'}
+                  disabled={telemetryLocked}
+                  data-testid="telemetry-toggle"
+                  className="otv-sc-switch"
+                  onClick={() => {
+                    if (telemetryLocked) return;
+                    void updateUserSettings({ telemetryEnabled: !userSettings.telemetryEnabled });
+                  }}
+                >
+                  <span className="otv-sc-switch-thumb" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="otv-sc-card">
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '导出诊断包' : 'Diagnostic bundle'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '下载脱敏后的系统状态、已配置供应商（不含密钥）与本地 Agent 报告，便于反馈问题。'
+                      : 'Download a redacted ZIP containing health, Agent discovery, and job logs for bug reports. API keys are stripped.'}
+                  </div>
+                </div>
+                <a
+                  href={api.getDiagnosticsExportUrl()}
+                  download="opentv-diagnostics.zip"
+                  data-odui-component="button"
+                  className={buttonClasses('secondary', buttonSizes.lg)}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
+                </a>
+              </div>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '本地项目目录' : 'Local projects directory'}</div>
+                  <div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
+                    {health?.projectsDir || '~/.opentv/projects'}
+                  </div>
+                </div>
+              </div>
+              {health && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
+                    {!health.ffmpegAvailable && (
+                      <div className="otv-sc-row-desc">
+                        {isZh
+                          ? '请安装 FFmpeg 并重启应用。仍可创建和编辑项目。'
+                          : 'Install FFmpeg and restart the app. You can still create and edit projects.'}
+                      </div>
+                    )}
+                  </div>
+                  <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
+                    <Cpu size={11} />
+                    <span>{health.ffmpegAvailable
+                      ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
+                      : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (section === 'help') {
+      return (
+        <div className="otv-sc-page">
+          <div className="otv-sc-page-inner">
+            <div className="otv-sc-page-header">
+              <h1 className="otv-sc-page-title">{isZh ? '帮助' : 'Help'}</h1>
+              <p className="otv-sc-page-desc">
+                {isZh ? '文档、问题排查与社区支持入口。' : 'Documentation, troubleshooting, and community support.'}
+              </p>
+            </div>
+
+            <div className="otv-sc-card">
+              <a
+                href="https://github.com/nexu-io/opentv#readme"
+                target="_blank"
+                rel="noreferrer"
+                className="otv-sc-row"
+                style={{ textDecoration: 'none', color: 'inherit' }}
+              >
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? 'OpenTV 使用指南与案例' : 'OpenTV Guide & Examples'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
+                  </div>
+                </div>
+                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+              </a>
+
+              <a
+                href="https://github.com/nexu-io/opentv/issues"
+                target="_blank"
+                rel="noreferrer"
+                className="otv-sc-row"
+                style={{ textDecoration: 'none', color: 'inherit' }}
+              >
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '提交 Issue / 反馈建议' : 'Report an issue'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
+                  </div>
+                </div>
+                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+              </a>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '提交问题时可附上脱敏后的诊断压缩包' : 'Attach a redacted diagnostics archive when reporting an issue.'}
+                  </div>
+                </div>
+                <a
+                  href={api.getDiagnosticsExportUrl()}
+                  download="opentv-diagnostics.zip"
+                  data-odui-component="button"
+                  className={buttonClasses('secondary', buttonSizes.lg)}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // About OpenTV
+    return (
+      <div className="otv-sc-page">
+        <div className="otv-sc-page-inner">
+          <div className="otv-sc-page-header">
+            <h1 className="otv-sc-page-title">{isZh ? '关于 OpenTV' : 'About OpenTV'}</h1>
+          </div>
+
+          <div className="otv-sc-card">
+            <div className="otv-sc-about-hero">
+              <div className="otv-sc-about-logo" aria-label="OpenTV">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="-16 -16 323 323"
+                  width={34}
+                  height={34}
+                  style={{ display: 'block' }}
+                >
+                  <path
+                    fillRule="evenodd"
+                    clipRule="evenodd"
+                    d="M145.5 0C225.857 0 291 65.1426 291 145.5C291 225.857 225.857 291 145.5 291H19.3581C8.64385 291 0.000681982 282.358 0.000616442 271.644C0.000417939 239.193 1.50624e-09 174.523 0 145.5C0 65.1426 65.1426 5.2069e-06 145.5 0ZM145.501 29.1004C81.2147 29.1004 29.1004 81.2147 29.1004 145.501C29.1005 209.786 81.2147 261.9 145.501 261.9C209.786 261.9 261.9 209.786 261.9 145.501C261.9 81.2147 209.786 29.1004 145.501 29.1004Z"
+                    fill="currentColor"
+                  />
+                  <path
+                    d="M116.4 92L199.6 139.5Q210 145.5 199.6 151.5L116.4 199Q106 205 106 193V98Q106 86 116.4 92Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </div>
+              <h2 className="otv-sc-page-title" style={{ marginTop: 4 }}>OpenTV Studio</h2>
+              <p className="otv-sc-page-desc">
+                {isZh
+                  ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
+                  : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
+              </p>
+              <span className="otv-sc-pill">v{health?.version ?? '0.1.0'}</span>
+            </div>
+          </div>
+
+          <div className="otv-sc-card">
+            <div className="otv-sc-row">
+              <span className="otv-sc-row-label">{isZh ? '运行时环境' : 'Runtime'}</span>
+              <span className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
+                Local Node + ReactFlow + FFmpeg + MCP
+              </span>
+            </div>
+            <div className="otv-sc-row">
+              <span className="otv-sc-row-label">{isZh ? '开源协议' : 'License'}</span>
+              <span className="otv-sc-row-desc">Apache License 2.0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="otv-sc" data-testid="settings-modal">
+      {/* Left Settings Navigation Rail */}
+      <aside className="otv-sc-nav" aria-label={isZh ? '设置导航' : 'Settings navigation'}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="lg"
+          style={{ alignSelf: 'flex-start' }}
+          icon={<ArrowLeft size={14} aria-hidden="true" />}
+          data-testid="settings-go-back"
+          aria-label={isZh ? '返回' : 'Go back'}
+          onClick={closeSettings}
+        >
+          <span>{isZh ? '返回' : 'Go back'}</span>
+        </Button>
+
+        <div className="otv-sc-search-wrap">
+          <Search size={13} />
+          <input
+            className="otv-sc-search-input"
+            value={navSearch}
+            onChange={(e) => setNavSearch(e.target.value)}
+            placeholder={isZh ? '搜索设置...' : 'Search settings...'}
+          />
+        </div>
+
+        {filteredGroups.map((group) => (
+          <div key={group.id} className="otv-sc-nav-group">
+            <div className="otv-sc-nav-group-label">{isZh ? group.titleZh : group.titleEn}</div>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant="plain"
+                  className="otv-sc-nav-item"
+                  data-active={section === item.id ? 'true' : 'false'}
+                  data-testid={item.testId ?? `settings-nav-${item.id}`}
+                  onClick={() => setSettingsSection(item.id)}
+                >
+                  <Icon size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+                  <span>{isZh ? item.labelZh : item.labelEn}</span>
+                </Button>
+              );
+            })}
+          </div>
+        ))}
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="otv-sc-main">{renderMainContent()}</main>
+    </div>
+  );
+}

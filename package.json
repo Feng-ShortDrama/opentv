@@ -1,7 +1,7 @@
 {
   "name": "opentv",
   "version": "0.1.0",
-  "description": "Open-source LibTV & Higgsfield alternative — the industrial AI Film, Short Drama & Motion Comic production pipeline for 20+ AI agents",
+  "description": "Open-source alternative to Higgsfield & LibTV — cut AI film, short drama & motion comic production cost 10x to ship 1M-view viral hits and $100K dramas",
   "license": "Apache-2.0",
   "keywords": [
     "ai-film",
@@ -38,7 +38,11 @@
     "dev:web": "vite --config web/vite.config.ts",
     "start": "node --experimental-strip-types server/index.ts",
     "mcp": "node --experimental-strip-types mcp/index.ts",
+    "setup": "node --experimental-strip-types scripts/setup-mcp.ts",
+    "mcp:setup": "node --experimental-strip-types scripts/setup-mcp.ts",
+    "mcp:check": "node --experimental-strip-types scripts/check-mcp.ts",
     "build": "vite build --config web/vite.config.ts",
+    "build:brand": "node scripts/build-brand-assets.mjs",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
@@ -48,15 +52,19 @@
     "verify:release": "node --experimental-strip-types scripts/verify-all.ts"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
     "@hono/node-server": "^2.1.12",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@powerformer/tracert": "^0.10.1",
     "@powerformer/vela-cli": "0.1.14",
     "@xyflow/react": "^12.10.2",
     "hono": "^5.0.3",
     "jszip": "^3.10.2",
     "lucide-react": "^1.91.0",
+    "open-design-ui": "^0.1.1",
     "react": "^19.2.9",
     "react-dom": "^19.2.9",
+    "react-router": "^7.18.7",
     "three": "^0.187.0",
     "zod": "^3.25.76",
     "zustand": "^5.0.11"

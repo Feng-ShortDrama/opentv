@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { findExecutable, pathCandidates } from '../executables.ts';
+import { REPO_ROOT } from '../paths.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -131,33 +133,6 @@ export function buildSrtFromShots(
 
 let cachedBinaryPaths: { ffmpeg?: string; ffprobe?: string } | null = null;
 
-async function resolveBinary(
-  envVar: string | undefined,
-  candidates: string[],
-  commandName: string,
-): Promise<string | undefined> {
-  if (envVar && existsSync(envVar)) {
-    return envVar;
-  }
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  try {
-    const { stdout } = await execFileAsync('which', [commandName], {
-      timeout: 3000,
-    });
-    const found = stdout.trim().split('\n')[0]?.trim();
-    if (found && existsSync(found)) {
-      return found;
-    }
-  } catch {
-    // Not found in PATH
-  }
-  return undefined;
-}
-
 export async function resolveMediaBinaries(): Promise<{
   ffmpeg?: string;
   ffprobe?: string;
@@ -165,19 +140,18 @@ export async function resolveMediaBinaries(): Promise<{
   if (cachedBinaryPaths) {
     return cachedBinaryPaths;
   }
-  const ffmpeg = await resolveBinary(
-    process.env.FFMPEG_PATH,
-    ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'],
-    'ffmpeg',
-  );
-  const ffprobeSibling = ffmpeg
-    ? path.join(path.dirname(ffmpeg), 'ffprobe')
-    : undefined;
-  const ffprobe = await resolveBinary(
-    process.env.FFPROBE_PATH ?? (ffprobeSibling && existsSync(ffprobeSibling) ? ffprobeSibling : undefined),
-    ['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe', '/usr/bin/ffprobe'],
-    'ffprobe',
-  );
+  const windows = process.platform === 'win32';
+  const ext = windows ? '.exe' : '';
+  const standardDirs = windows ? [] : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
+  const candidates = (name: string, sibling?: string) => [
+    ...(import.meta.url.endsWith('.mjs') ? [path.join(REPO_ROOT, 'media', name + ext)] : []),
+    sibling,
+    ...standardDirs.map(dir => path.join(dir, name)),
+    ...pathCandidates([name + ext]),
+  ];
+  const ffmpeg = await findExecutable([process.env.FFMPEG_PATH, ...candidates('ffmpeg')]);
+  const sibling = ffmpeg && path.join(path.dirname(ffmpeg), 'ffprobe' + ext);
+  const ffprobe = await findExecutable([process.env.FFPROBE_PATH, ...candidates('ffprobe', sibling)]);
   cachedBinaryPaths = { ffmpeg, ffprobe };
   return cachedBinaryPaths;
 }
@@ -271,17 +245,46 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
   };
 }
 
-async function runFfmpeg(ffmpegBin: string, args: string[]): Promise<void> {
+async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000): Promise<string> {
   try {
-    await execFileAsync(ffmpegBin, args, {
-      timeout: 300_000,
+    const { stdout } = await execFileAsync(ffmpegBin, args, {
+      timeout,
       maxBuffer: 16 * 1024 * 1024,
     });
+    return stdout;
   } catch (error) {
     const err = error as Error & { stderr?: string };
     const stderrTail = err.stderr ? err.stderr.slice(-1200) : err.message;
     throw new Error(`FFmpeg failed: ${stderrTail}`);
   }
+}
+
+const encoders = new Map<string, Promise<string>>();
+
+async function probeEncoder(ffmpeg: string): Promise<string> {
+  const stdout = await runFfmpeg(ffmpeg, ['-hide_banner', '-encoders'], 15_000);
+  if (/\blibx264\b/.test(stdout)) return 'libx264';
+  if (/\blibopenh264\b/.test(stdout)) return 'libopenh264';
+  throw new Error('FFmpeg needs libopenh264 or libx264 to export H.264 video');
+}
+
+export async function videoEncoderArgs(ffmpeg: string, width: number, height: number, fps: number): Promise<string[]> {
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || !Number.isFinite(fps) || fps <= 0) {
+    throw new Error('Expected positive integer width and height and a positive finite frame rate');
+  }
+  // Share concurrent probes, but allow a retry after a timeout or transient failure.
+  let probe = encoders.get(ffmpeg);
+  if (!probe) {
+    probe = probeEncoder(ffmpeg).catch(error => {
+      encoders.delete(ffmpeg);
+      throw error;
+    });
+    encoders.set(ffmpeg, probe);
+  }
+  const encoder = await probe;
+  if (encoder === 'libx264') return ['-c:v', encoder, '-preset', 'fast', '-crf', '20'];
+  const bitrate = Math.min(50_000_000, Math.max(500_000, Math.round(width * height * fps * 0.15)));
+  return ['-c:v', encoder, '-b:v', String(bitrate)];
 }
 
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
@@ -298,6 +301,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const height = options.height ?? 1920;
   const fps = options.fps ?? 24;
   const keepClipAudio = options.keepClipAudio ?? true;
+  const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
   const tempDir = await mkdtemp(path.join(os.tmpdir(), `opentv-stitch-${randomUUID()}-`));
@@ -331,12 +335,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           'anullsrc=channel_layout=stereo:sample_rate=44100',
           '-vf',
           vf,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'fast',
-          '-crf',
-          '20',
+          ...videoArgs,
           '-pix_fmt',
           'yuv420p',
           '-c:a',
@@ -401,12 +400,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
 
       args.push(
-        '-c:v',
-        'libx264',
-        '-preset',
-        'fast',
-        '-crf',
-        '20',
+        ...videoArgs,
         '-pix_fmt',
         'yuv420p',
         '-c:a',

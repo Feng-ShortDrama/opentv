@@ -9,8 +9,9 @@ import { getOpenTvConfigPath, getProviderService, type CustomAgentConfig } from 
 
 const execFileAsync = promisify(execFile);
 
-const DISCOVERY_CACHE_TTL_MS = 60_000;
+const DISCOVERY_CACHE_TTL_MS = 10 * 60_000;
 const PROBE_TIMEOUT_MS = 5_000;
+const FAST_PROBE_TIMEOUT_MS = 1_500;
 
 interface BuiltinAgentDef {
   id: string;
@@ -20,16 +21,37 @@ interface BuiltinAgentDef {
   supportsMcp: boolean;
   defaultModels: string[];
   description: string;
+  website: string;
+  loginHint: string;
 }
 
 const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
   {
+    id: 'agy',
+    label: 'Antigravity',
+    bin: 'agy',
+    binAliases: ['antigravity'],
+    supportsMcp: true,
+    defaultModels: [
+      'gemini-4-neon-high',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen-high',
+      'claude-sonnet-5-5-medium',
+      'claude-opus-5-5-high',
+    ],
+    description: 'Antigravity CLI (`agy --output-format stream-json --mode auto`) with MCP.',
+    website: 'https://antigravity.google/cli',
+    loginHint: 'Sign in on first launch',
+  },
+  {
     id: 'codex',
-    label: 'Codex CLI',
+    label: 'Codex',
     bin: 'codex',
     supportsMcp: true,
     defaultModels: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra'],
     description: 'OpenAI Codex CLI (`codex exec --json`) with workspace access & MCP.',
+    website: 'https://github.com/openai/codex',
+    loginHint: 'Run `codex login` in your terminal',
   },
   {
     id: 'dsh',
@@ -38,15 +60,8 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     supportsMcp: true,
     defaultModels: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat'],
     description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
-  },
-  {
-    id: 'agy',
-    label: 'Antigravity (agy)',
-    bin: 'agy',
-    binAliases: ['antigravity'],
-    supportsMcp: true,
-    defaultModels: ['gemini-4-neon-high', 'claude-sonnet-5-5-medium', 'claude-opus-5-5-high'],
-    description: 'Antigravity CLI (`agy --output-format stream-json --mode auto`) with MCP.',
+    website: 'https://github.com/deepseek-ai/dsh',
+    loginHint: 'Configure API key in DSH Settings or `~/.dsh/.credentials.yaml`',
   },
   {
     id: 'claude',
@@ -55,6 +70,18 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     supportsMcp: true,
     defaultModels: ['sonnet', 'opus', 'haiku'],
     description: 'Anthropic Claude Code CLI (`claude -p --output-format stream-json`).',
+    website: 'https://code.claude.com/docs/en/setup',
+    loginHint: 'Run `claude auth login` in your terminal',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi Code',
+    bin: 'kimi',
+    supportsMcp: true,
+    defaultModels: ['kimi-k2', 'kimi-k2-thinking'],
+    description: 'Moonshot Kimi Code CLI agent.',
+    website: 'https://github.com/MoonshotAI/kimi-code',
+    loginHint: 'Run `/login` inside Kimi Code',
   },
   {
     id: 'opencode',
@@ -63,6 +90,8 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     supportsMcp: true,
     defaultModels: ['anthropic/claude-sonnet-4-5', 'openai/gpt-5'],
     description: 'OpenCode CLI agent.',
+    website: 'https://opencode.ai/docs/',
+    loginHint: 'Run `opencode auth login` in your terminal',
   },
   {
     id: 'gemini',
@@ -71,6 +100,8 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     supportsMcp: true,
     defaultModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     description: 'Google Gemini CLI agent.',
+    website: 'https://github.com/google-gemini/gemini-cli',
+    loginHint: 'Sign in on first launch',
   },
   {
     id: 'cursor-agent',
@@ -80,13 +111,134 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     supportsMcp: true,
     defaultModels: ['auto', 'claude-sonnet-4-5', 'gpt-5'],
     description: 'Cursor headless CLI agent.',
+    website: 'https://cursor.com/docs/cli/overview',
+    loginHint: 'Run `cursor-agent login` in your terminal',
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot CLI',
+    bin: 'copilot',
+    supportsMcp: true,
+    defaultModels: ['claude-sonnet-4.5', 'gpt-5'],
+    description: 'GitHub Copilot CLI agent.',
+    website: 'https://github.com/github/copilot-cli',
+    loginHint: 'Run `/login` inside Copilot CLI',
+  },
+  {
+    id: 'deepseek-harness',
+    label: 'DeepSeek Harness',
+    bin: 'dsh',
+    supportsMcp: true,
+    defaultModels: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
+    description: 'DeepSeek Harness CLI agent.',
+    website: 'https://github.com/deepseek-ai/deepseek-harness',
+    loginHint: 'Configure using the official DeepSeek Harness guide',
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen Code',
+    bin: 'qwen',
+    supportsMcp: true,
+    defaultModels: ['qwen3-coder-plus'],
+    description: 'Alibaba Qwen Code CLI agent.',
+    website: 'https://github.com/QwenLM/qwen-code',
+    loginHint: 'Sign in on first launch',
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    bin: 'pi',
+    supportsMcp: false,
+    defaultModels: ['default'],
+    description: 'Pi coding agent.',
+    website: 'https://github.com/badlogic/pi-mono',
+    loginHint: 'Run `/login` inside Pi',
+  },
+  {
+    id: 'hermes',
+    label: 'Hermes Agent',
+    bin: 'hermes',
+    supportsMcp: true,
+    defaultModels: ['default'],
+    description: 'Nous Research Hermes Agent.',
+    website: 'https://hermes-agent.nousresearch.com/docs/',
+    loginHint: 'Run `hermes setup` in your terminal',
+  },
+  {
+    id: 'kiro',
+    label: 'Kiro CLI',
+    bin: 'kiro-cli',
+    supportsMcp: true,
+    defaultModels: ['default'],
+    description: 'AWS Kiro CLI agent.',
+    website: 'https://kiro.dev/docs/cli/',
+    loginHint: 'Run `kiro-cli login` in your terminal',
+  },
+  {
+    id: 'kilo',
+    label: 'Kilo Code',
+    bin: 'kilo',
+    supportsMcp: true,
+    defaultModels: ['default'],
+    description: 'Kilo Code CLI agent.',
+    website: 'https://kilo.ai/docs/cli',
+    loginHint: 'Sign in on first launch',
+  },
+  {
+    id: 'vibe',
+    label: 'Mistral Vibe',
+    bin: 'vibe',
+    supportsMcp: true,
+    defaultModels: ['devstral'],
+    description: 'Mistral Vibe CLI agent.',
+    website: 'https://github.com/mistralai/mistral-vibe',
+    loginHint: 'Configure using the official Mistral Vibe guide',
+  },
+  {
+    id: 'amp',
+    label: 'Amp',
+    bin: 'amp',
+    supportsMcp: true,
+    defaultModels: ['default'],
+    description: 'Sourcegraph Amp CLI agent.',
+    website: 'https://ampcode.com/manual#install',
+    loginHint: 'Sign in on first launch',
+  },
+  {
+    id: 'devin',
+    label: 'Devin',
+    bin: 'devin',
+    supportsMcp: true,
+    defaultModels: ['default'],
+    description: 'Cognition Devin CLI agent.',
+    website: 'https://cli.devin.ai/docs',
+    loginHint: 'Sign in on first launch',
+  },
+  {
+    id: 'grok-build',
+    label: 'Grok Build',
+    bin: 'grok',
+    supportsMcp: true,
+    defaultModels: ['grok-4'],
+    description: 'xAI Grok Build CLI agent.',
+    website: 'https://x.ai/cli',
+    loginHint: 'Run `grok login --oauth` in your terminal',
   },
 ];
 
-let cachedAgents: { fetchedAt: number; agents: LocalAgentInfo[]; binMap: Map<string, string> } | null = null;
+let cachedAgents: {
+  fetchedAt: number;
+  deepProbed: boolean;
+  agents: LocalAgentInfo[];
+  binMap: Map<string, string>;
+} | null = null;
+let inFlightFast: Promise<LocalAgentInfo[]> | null = null;
+let inFlightDeep: Promise<void> | null = null;
 
 export function clearAgentDiscoveryCache(): void {
   cachedAgents = null;
+  inFlightFast = null;
+  inFlightDeep = null;
 }
 
 function candidateSearchDirs(): string[] {
@@ -251,7 +403,10 @@ async function probeCodexModels(binPath: string, timeoutMs = 4_000): Promise<str
   });
 }
 
-async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
+async function probeBuiltinAgent(
+  def: BuiltinAgentDef,
+  probeModels = true,
+): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
   const binPath = await resolveCliBinary(def.bin, def.binAliases);
   if (!binPath) {
     return {
@@ -265,19 +420,39 @@ async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAge
         models: def.defaultModels,
         supportsMcp: def.supportsMcp,
         description: def.description,
+        ...(def.website ? { website: def.website } : {}),
+        ...(def.loginHint ? { loginHint: def.loginHint } : {}),
       },
     };
   }
 
-  const versionPromise = safeExec(binPath, ['--version']);
+  const probeTimeout = probeModels ? PROBE_TIMEOUT_MS : FAST_PROBE_TIMEOUT_MS;
+  const versionPromise = safeExec(binPath, ['--version'], probeTimeout);
   let auth: LocalAgentInfo['auth'] = 'unknown';
   let models: string[] = [...def.defaultModels];
+
+  const makeResult = (versionText: string) => ({
+    binPath,
+    info: {
+      id: def.id,
+      label: def.label,
+      bin: binPath,
+      installed: true,
+      version: parseVersion(versionText),
+      auth,
+      models,
+      supportsMcp: def.supportsMcp,
+      description: def.description,
+      ...(def.website ? { website: def.website } : {}),
+      ...(def.loginHint ? { loginHint: def.loginHint } : {}),
+    } satisfies LocalAgentInfo,
+  });
 
   if (def.id === 'codex') {
     const [verRes, authRes, discoveredModels] = await Promise.all([
       versionPromise,
-      safeExec(binPath, ['login', 'status']),
-      probeCodexModels(binPath),
+      safeExec(binPath, ['login', 'status'], probeTimeout),
+      probeModels ? probeCodexModels(binPath) : Promise.resolve<string[]>([]),
     ]);
     if (discoveredModels.length > 0) {
       models = discoveredModels;
@@ -287,54 +462,28 @@ async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAge
     } else if (/not logged in|please log in|unauthenticated/i.test(authRes.text)) {
       auth = 'missing';
     }
-    return {
-      binPath,
-      info: {
-        id: def.id,
-        label: def.label,
-        bin: binPath,
-        installed: true,
-        version: parseVersion(verRes.text),
-        auth,
-        models,
-        supportsMcp: def.supportsMcp,
-        description: def.description,
-      },
-    };
+    return makeResult(verRes.text);
   }
 
   if (def.id === 'agy') {
     const [verRes, modelsRes] = await Promise.all([
       versionPromise,
-      safeExec(binPath, ['models'], 6_000),
+      probeModels ? safeExec(binPath, ['models'], 6_000) : Promise.resolve({ ok: false, text: '' }),
     ]);
-    const parsed = parseAgyModelsOutput(modelsRes.text);
+    const parsed = probeModels ? parseAgyModelsOutput(modelsRes.text) : [];
     if (parsed.length > 0) {
       models = parsed;
       auth = 'ready';
-    } else if (/not logged in|sign in|unauthorized/i.test(modelsRes.text)) {
+    } else if (probeModels && /not logged in|sign in|unauthorized/i.test(modelsRes.text)) {
       auth = 'missing';
     }
-    return {
-      binPath,
-      info: {
-        id: def.id,
-        label: def.label,
-        bin: binPath,
-        installed: true,
-        version: parseVersion(verRes.text),
-        auth,
-        models,
-        supportsMcp: def.supportsMcp,
-        description: def.description,
-      },
-    };
+    return makeResult(verRes.text);
   }
 
   if (def.id === 'claude') {
     const [verRes, authRes] = await Promise.all([
       versionPromise,
-      safeExec(binPath, ['auth', 'status']),
+      safeExec(binPath, ['auth', 'status'], probeTimeout),
     ]);
     try {
       const jsonMatch = /\{[\s\S]*\}/.exec(authRes.text);
@@ -347,20 +496,7 @@ async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAge
       if (authRes.ok && /logged in|authenticated/i.test(authRes.text)) auth = 'ready';
       else if (/not logged in/i.test(authRes.text)) auth = 'missing';
     }
-    return {
-      binPath,
-      info: {
-        id: def.id,
-        label: def.label,
-        bin: binPath,
-        installed: true,
-        version: parseVersion(verRes.text),
-        auth,
-        models,
-        supportsMcp: def.supportsMcp,
-        description: def.description,
-      },
-    };
+    return makeResult(verRes.text);
   }
 
   if (def.id === 'dsh') {
@@ -390,44 +526,18 @@ async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAge
   if (def.id === 'opencode' || def.id === 'cursor-agent') {
     const [verRes, modelsRes] = await Promise.all([
       versionPromise,
-      safeExec(binPath, ['models']),
+      probeModels ? safeExec(binPath, ['models']) : Promise.resolve({ ok: false, text: '' }),
     ]);
-    const parsed = parseLineModels(modelsRes.text);
+    const parsed = probeModels ? parseLineModels(modelsRes.text) : [];
     if (parsed.length > 0) {
       models = parsed;
       auth = 'ready';
     }
-    return {
-      binPath,
-      info: {
-        id: def.id,
-        label: def.label,
-        bin: binPath,
-        installed: true,
-        version: parseVersion(verRes.text),
-        auth,
-        models,
-        supportsMcp: def.supportsMcp,
-        description: def.description,
-      },
-    };
+    return makeResult(verRes.text);
   }
 
   const verRes = await versionPromise;
-  return {
-    binPath,
-    info: {
-      id: def.id,
-      label: def.label,
-      bin: binPath,
-      installed: true,
-      version: parseVersion(verRes.text),
-      auth,
-      models,
-      supportsMcp: def.supportsMcp,
-      description: def.description,
-    },
-  };
+  return makeResult(verRes.text);
 }
 
 async function probeCustomAgent(custom: CustomAgentConfig): Promise<{ info: LocalAgentInfo; binPath: string | null }> {
@@ -456,29 +566,79 @@ async function probeCustomAgent(custom: CustomAgentConfig): Promise<{ info: Loca
   };
 }
 
-export async function discoverLocalAgents(options: { refresh?: boolean } = {}): Promise<LocalAgentInfo[]> {
-  if (!options.refresh && cachedAgents && Date.now() - cachedAgents.fetchedAt < DISCOVERY_CACHE_TTL_MS) {
-    return cachedAgents.agents;
-  }
-
-  const customDefs = await readCustomAgentsFromConfig();
+async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[]> {
+  const [customDefs, userSettings] = await Promise.all([
+    readCustomAgentsFromConfig(),
+    getProviderService().getUserSettings().catch(() => ({})),
+  ]);
   const [builtinResults, customResults] = await Promise.all([
-    Promise.all(BUILTIN_LOCAL_AGENTS.map(probeBuiltinAgent)),
+    Promise.all(BUILTIN_LOCAL_AGENTS.map((def) => probeBuiltinAgent(def, probeModels))),
     Promise.all(customDefs.filter((c) => c && c.id && c.bin).map(probeCustomAgent)),
   ]);
+
+  const customModelsByAgent =
+    userSettings && typeof userSettings === 'object' && 'customAgentModels' in userSettings && userSettings.customAgentModels
+      ? userSettings.customAgentModels
+      : {};
 
   const binMap = new Map<string, string>();
   const agents: LocalAgentInfo[] = [];
 
   for (const item of [...builtinResults, ...customResults]) {
-    agents.push(item.info);
+    const extraModels = Array.isArray(customModelsByAgent[item.info.id]) ? customModelsByAgent[item.info.id] : [];
+    const mergedModels = extraModels.length
+      ? [...new Set([...item.info.models, ...extraModels])]
+      : item.info.models;
+    agents.push({ ...item.info, models: mergedModels });
     if (item.binPath) {
       binMap.set(item.info.id, item.binPath);
     }
   }
 
-  cachedAgents = { fetchedAt: Date.now(), agents, binMap };
+  // Sort installed agents first (matching OpenGame's Local Agents list), preserving relative order.
+  agents.sort((a, b) => Number(b.installed) - Number(a.installed));
+
+  cachedAgents = { fetchedAt: Date.now(), deepProbed: probeModels, agents, binMap };
   return agents;
+}
+
+function enrichAgentModelsInBackground(): void {
+  if (inFlightDeep) return;
+  const run = buildAgentSnapshot(true)
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => {
+      if (inFlightDeep === run) {
+        inFlightDeep = null;
+      }
+    });
+  inFlightDeep = run;
+}
+
+export async function discoverLocalAgents(options: { refresh?: boolean } = {}): Promise<LocalAgentInfo[]> {
+  if (options.refresh === true) {
+    return buildAgentSnapshot(true);
+  }
+
+  if (cachedAgents) {
+    const isFresh = Date.now() - cachedAgents.fetchedAt < DISCOVERY_CACHE_TTL_MS;
+    if (!isFresh || !cachedAgents.deepProbed) {
+      enrichAgentModelsInBackground();
+    }
+    return cachedAgents.agents;
+  }
+
+  if (!inFlightFast) {
+    const fastRun = buildAgentSnapshot(false).finally(() => {
+      if (inFlightFast === fastRun) {
+        inFlightFast = null;
+      }
+      enrichAgentModelsInBackground();
+    });
+    inFlightFast = fastRun;
+  }
+
+  return inFlightFast;
 }
 
 export async function resolveDiscoveredAgentBinary(agentId: string): Promise<string | null> {
