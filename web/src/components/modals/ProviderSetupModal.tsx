@@ -15,7 +15,9 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { useAppStore } from '../../store/useAppStore';
+import { isOpenDesignAccountEnabled } from '../../utils/providerReadiness';
 
 export type ProviderSetupPendingAction =
   | {
@@ -24,10 +26,12 @@ export type ProviderSetupPendingAction =
       overrides?: Record<string, unknown>;
       nodeType?: NodeType;
       nodeTitle?: string;
+      forceSetup?: boolean;
     }
   | {
       kind: 'run-workflow';
       nodeIds?: string[];
+      forceSetup?: boolean;
     }
   | {
       kind: 'home-launch';
@@ -56,6 +60,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const accountStatus = useAppStore((s) => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
   const canLogin = useAppStore(s => s.canLogin);
+  const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -68,8 +73,18 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [wasSignedInOnOpen] = useState(() => isOpenDesignAccountEnabled(accountStatus, providers));
+  const [initialCheckedAt] = useState(() => accountStatus?.checkedAt);
+  const [signInInitiated, setSignInInitiated] = useState(false);
 
-  const isSignedIn = Boolean(accountStatus?.signedIn);
+  const forceSetup =
+    pendingAction && 'forceSetup' in pendingAction && Boolean(pendingAction.forceSetup);
+  const openDesignReady = isOpenDesignAccountEnabled(accountStatus, providers);
+  const reauthenticated =
+    openDesignReady &&
+    (!wasSignedInOnOpen ||
+      (signInInitiated && !signingIn && accountStatus?.checkedAt !== initialCheckedAt));
+  const isSignedIn = (!forceSetup || reauthenticated) && openDesignReady;
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
@@ -77,6 +92,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const handleOpenDesignSignIn = async () => {
     setWaitingOAuth(false);
+    setSignInInitiated(true);
     setSigningIn(true);
     try {
       await loginOpenDesign();

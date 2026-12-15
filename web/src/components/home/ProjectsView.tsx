@@ -16,7 +16,8 @@ import { ProjectDownload } from '../ProjectDownload';
 import { useProjectActions } from '../chrome/ProjectActions';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { useAppStore } from '../../store/useAppStore';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {

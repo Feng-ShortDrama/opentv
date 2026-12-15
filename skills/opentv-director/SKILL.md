@@ -62,7 +62,7 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 - `opentv_get_job` — Read live status, progress, cost, and error details of a `WorkflowJob` by `jobId`.
 - `opentv_list_jobs` — List active and recent `WorkflowJob`s across the workspace or for one `projectId`.
 - `opentv_cancel_job` — Abort an in-flight `WorkflowJob` (`jobId`) via `AbortController`.
-- `opentv_list_models` — Query available models across AtlasCloud & OpenDesign with pricing, `costTier`, capability filters, and `inputContract` parameter specs.
+- `opentv_list_models` — Query models across OpenDesign, AtlasCloud, and configured BYOK providers with real credential-checked `available` / `unavailableReason`, pricing, `costTier`, capability filters, and `inputContract` parameter specs. Always check `available: true` before selecting a model ID.
 - `opentv_list_assets` — List assets in a project (`kind`, `category`).
 - `opentv_inspect_media` — Validate local video/audio/image outputs (by `relativePath`, `nodeId`, or `filePath`) via FFprobe for playability, duration, resolution, FPS, and codecs.
 - `opentv_stitch_video` — Deterministic FFmpeg stitch of video clips + multi-track audio (`voiceover`, `bgm`, `sfx`) + optional SRT subtitles (`subtitlesSrt`) into `final.mp4`.
@@ -76,21 +76,25 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 
 ## 4. Standard Director Workflow
 
-1. **Bootstrap from Template or Scratch**: Call `opentv_list_templates` to check if a built-in workflow template fits (`opentv_instantiate_template`), or call `opentv_create_project` + `opentv_list_models` (defaulting to `budget-10x` models).
-2. **Extract Entities & Lock Consistency**: Call `opentv_extract_entities` on the story premise/script to register recurring `StoryEntity` records (`character`, `scene`, `prop` with distinct voices like `Zephyr`, `Puck`, `Kore`, `Fenrir`) and character reference nodes. Set `canvas.consistencyLock` (`locked: true`, `characterIds`, `stylePrompt`) so every downstream `image`/`video` run automatically receives character identity prompts + reference images.
-3. **Design a Clean DAG Layout**:
+1. **Check Available Channel & Models First (Critical)**:
+   - Call `opentv_list_models` before choosing any `model` ID and **only select models with `available: true`** (unconfigured BYOK models such as keyless AtlasCloud presets are marked `available: false` with `unavailableReason`).
+   - **OpenDesign account (no BYOK keys)**: prefer `opendesign:*` models listed as `available: true` (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`), or **omit `model`** in `opentv_add_node` / `opentv_batch_build_workflow` so OpenTV automatically binds the signed-in OpenDesign channel and best compatible model per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+   - **AtlasCloud / BYOK configured (`available: true`)**: you may explicitly pick `budget-10x` BYOK models (`minimax/h3-developer`, `alibaba/happywan`, `google/nano-banana-3`, etc.).
+2. **Bootstrap from Template or Scratch**: Call `opentv_list_templates` to check if a built-in workflow template fits (`opentv_instantiate_template`), or call `opentv_create_project`.
+3. **Extract Entities & Lock Consistency**: Call `opentv_extract_entities` on the story premise/script to register recurring `StoryEntity` records (`character`, `scene`, `prop` with distinct voices like `Zephyr`, `Puck`, `Kore`, `Fenrir`) and character reference nodes. Set `canvas.consistencyLock` (`locked: true`, `characterIds`, `stylePrompt`) so every downstream `image`/`video` run automatically receives character identity prompts + reference images.
+4. **Design a Clean DAG Layout**:
    - Column 0 (`x: 80`): `text` premise / character bible + `script` or `director` node.
    - Column 1 (`x: 440`): Character turnaround sheet `image` node(s) (`role: 'character'`).
-   - Column 2 (`x: 820`): Per-shot keyframe `image` nodes (`y: shotIndex * 260`), plus optional `upscale` (`atlascloud/image-upscaler`) or A/B compare sibling nodes.
-   - Column 3 (`x: 1220`): Per-shot `video` nodes (`minimax/h3-developer/image-to-video`, `alibaba/happywan/image-to-video`, `minimax/h3-fast/reference-to-video`, `veed/lipsync`, or `alibaba/happywan/video-extend`).
-   - Column 4 (`x: 1620`): Multi-speaker `audio` nodes (`audioTrackKind: 'voiceover'` with per-character `voiceId`, `audioTrackKind: 'bgm'`, `audioTrackKind: 'sfx'`).
+   - Column 2 (`x: 820`): Per-shot keyframe `image` nodes (`y: shotIndex * 260`), plus optional `upscale` (BYOK `atlascloud/image-upscaler` when available) or A/B compare sibling nodes.
+   - Column 3 (`x: 1220`): Per-shot `video` nodes using `available: true` models from `opentv_list_models` (e.g. `opendesign:happywan` / `opendesign:magi-2` on OpenDesign, or `minimax/h3-developer/image-to-video` / `alibaba/happywan/image-to-video` / `veed/lipsync` when AtlasCloud BYOK is available), or omit `model` for automatic channel binding.
+   - Column 4 (`x: 1620`): Multi-speaker `audio` nodes (`audioTrackKind: 'voiceover'` with per-character `voiceId`, `audioTrackKind: 'bgm'`, `audioTrackKind: 'sfx'`) using `available: true` audio models or omitted `model`.
    - Column 5 (`x: 2020`): `editor` node receiving all shot `video` + `audio` edges and optional SRT subtitles.
-4. **A/B Branching & Take History**:
-   - To compare two video models (e.g. `minimax/h3-developer` vs `alibaba/happywan`) on the same keyframe, connect both `video` nodes from the same `image` node in `opentv_batch_build_workflow`.
+5. **A/B Branching & Take History**:
+   - To compare two `available: true` video models (e.g. `opendesign:happywan` vs `opendesign:magi-2`, or BYOK `minimax/h3-developer` vs `alibaba/happywan`) on the same keyframe, connect both `video` nodes from the same `image` node in `opentv_batch_build_workflow`.
    - Re-running a node keeps prior outputs in `data.takeHistory` (`v1 / v2`) so nothing is lost.
-5. **Execute, Stitch with SRT & Report Cost**:
+6. **Execute, Stitch with SRT & Report Cost**:
    - Run via `opentv_run_workflow` (or `opentv_cancel_job` if aborting a slow run) and stitch with `opentv_stitch_video` including `subtitlesSrt` when dialogue exists.
-   - Summarize actual cost against the flagship benchmark (`bytedance/seedance-2.5`, $0.125/s).
+   - Summarize actual cost against the flagship benchmark (`bytedance/seedance-2.5`, $0.125/s) when using BYOK models.
 
 ## 5. Edge Wiring & Mode Rules (`WorkflowExecutor`)
 

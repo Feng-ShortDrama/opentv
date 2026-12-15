@@ -133,7 +133,8 @@ async function storeFixture(t: TestContext) {
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
   const mount = store.initializeStore({ get: () => null, set: () => {} }, undefined, CURATED_MODELS);
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
-  return { store, storage, timers, apiUrl, mountApi };
+  const { useAgentTextModels } = await vite.ssrLoadModule('/src/store/useAgentTextModels.ts');
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels };
 }
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
@@ -210,6 +211,27 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(await state().loginOpenDesign(), false);
 });
 
+test('standalone account changes discard the previous cloud catalog even when the new request fails', async t => {
+  const { store, apiUrl } = await storeFixture(t);
+  const { useAppStore } = store;
+  useAppStore.setState({ accountStatus: signedIn, models: [cloud, byok], modelsLoaded: true });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url === apiUrl('/account/status?refresh=true')) {
+      return Response.json({ account: { ...signedIn, workspaceId: 'new', plan: 'Go' } });
+    }
+    return Response.json({ error: 'offline' }, { status: 503 });
+  });
+  await useAppStore.getState().syncAccountOnReturn(true);
+  const state = useAppStore.getState();
+  assert.equal(state.accountStatus.workspaceId, 'new');
+  assert.equal(state.billing.plan, 'go');
+  assert.deepEqual(state.models, [byok]);
+  assert.equal(state.modelsLoaded, false);
+  assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
+});
+
 test('account and catalog requests use the mounted product transport exactly once', async t => {
   const { store, mountApi } = await storeFixture(t);
   const calls: string[] = [];
@@ -220,11 +242,14 @@ test('account and catalog requests use the mounted product transport exactly onc
       fetch: async (url: string, init: RequestInit) => {
         calls.push(url);
         assert.equal(init.mode, 'same-origin');
-        if (url.endsWith('/account/balance')) return Response.json({ availableUsd: 3 });
+        if (url.endsWith('/account/balance')) {
+          assert.equal(new Headers(init.headers).get('X-OpenTV-Account-Scope'), 'personal');
+          return Response.json({ availableUsd: 3 });
+        }
         if (url.endsWith('/account/workspace')) {
           return Response.json({ account: { ...signedIn, workspaceId: 'team' } });
         }
-        if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: signedIn });
+        if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: { ...signedIn, accountScope: 'personal' } });
         if (url.endsWith('/models?refresh=true')) return Response.json({ models: [byok] });
         throw new Error('Unexpected request');
       },
@@ -235,18 +260,19 @@ test('account and catalog requests use the mounted product transport exactly onc
   await state().refreshAccount(true);
   assert.equal(state().accountStatus.signedIn, true);
   assert.equal(state().models[0].providerId, byok.providerId);
+  assert.equal(state().billing.balance, '3');
   await state().selectOpenDesignWorkspace('team');
   assert.equal(state().accountStatus.workspaceId, 'team');
-  assert.equal(await state().getSidebarBalance(new AbortController().signal), 3);
+  assert.equal(state().billing.balance, null);
   assert.deepEqual(calls, [
-    '/account/status?refresh=true', '/models?refresh=true',
-    '/account/workspace', '/models?refresh=true', '/account/balance',
+    '/account/status?refresh=true', '/account/balance', '/models?refresh=true',
+    '/account/workspace', '/models?refresh=true',
   ].map(path => hostedApiPrefix + path));
 });
 
 test('the agent hook resolves a restored session again when live providers replace presets', async (t) => {
-  const { store, storage } = await storeFixture(t);
-  const { useAppStore, useAgentTextModels } = store;
+  const { store, storage, useAgentTextModels } = await storeFixture(t);
+  const { useAppStore } = store;
   // SSR normally reads Zustand's immutable initial state. Read the live snapshot as the client does.
   t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
   function render(agentId: string, selected?: string, choice?: string) {

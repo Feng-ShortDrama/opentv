@@ -40,6 +40,7 @@ import {
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
+import { isHostChromeMode } from '@/utils/hostChrome';
 import { NodeFrame } from './NodeFrame';
 import './Stage3DNode.css';
 
@@ -247,8 +248,14 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
+  const setAgentDock = useAppStore((s) => s.setAgentDock);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const createSession = useAppStore((s) => s.createSession);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
 
   const isZh = locale === 'zh-CN';
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [dispatchingAi, setDispatchingAi] = useState(false);
 
   const stage = useMemo(
     () => resolveStageState(nodeData.stage3d, isZh),
@@ -953,18 +960,116 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   );
 
   const currentLighting = stage.lightingPreset ?? 'studio';
-  const busyAny = building || syncingCams || playingMove || recordingMove || buildingVideo;
+  const busyAny = building || syncingCams || playingMove || recordingMove || buildingVideo || dispatchingAi;
+
+  const handleAskAgentBuild3D = async () => {
+    const brief = aiPrompt.trim();
+    if (!brief || !project || !activeCanvasId || dispatchingAi) return;
+    const fullPrompt = isZh
+      ? `请帮我为当前画布的 Stage3D 节点（projectId: ${project.id}, canvasId: ${activeCanvasId}, nodeId: ${id}）生成 3D 场景白模：「${brief}」。请直接调用 opentv_build_3d_sculta 生成居中、比例合理的 .glb 模型，并用 opentv_stage_update 挂载到该节点，同时配置 2 个 Three.js Y-up 合理机位（A 全景建立 + B 推近机位）方便我直接拖机位并录运镜白模。`
+      : `Please build a 3D blocking set for Stage3D node (projectId: ${project.id}, canvasId: ${activeCanvasId}, nodeId: ${id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A wide establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
+
+    setDispatchingAi(true);
+    try {
+      if (isHostChromeMode() && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          {
+            source: 'opentv-studio',
+            type: 'opentv:agent-prompt',
+            prompt: fullPrompt,
+            projectId: project.id,
+            canvasId: activeCanvasId,
+            nodeId: id,
+          },
+          '*',
+        );
+        setAiPrompt('');
+        pushToast(
+          isZh ? '已发送给左侧 Agent 开始生成 3D 场景…' : 'Sent 3D scene brief to host Agent…',
+          'success',
+        );
+        return;
+      }
+
+      setAgentDock('sidebar');
+      let sessionId = activeSessionId[project.id];
+      if (!sessionId) {
+        const created = await createSession(project.id);
+        sessionId = created?.id;
+      }
+      if (sessionId) {
+        setAiPrompt('');
+        pushToast(
+          isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
+          'success',
+        );
+        void sendAgentMessage(project.id, sessionId, { content: fullPrompt });
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : isZh ? '发送给 Agent 失败' : 'Failed to dispatch to Agent',
+        'error',
+      );
+    } finally {
+      setDispatchingAi(false);
+    }
+  };
 
   return (
     <div className="otv-stage3d-wrap">
       <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
-        {/* Top Bar: Sculta Preset + Build 3D + Lighting Cycle + Full Sculta Studio */}
+        {/* Primary Agent-First Bar: Describe any 3D scene in natural language */}
+        <div className="otv-stage3d-ai-bar nodrag nopan nowheel">
+          <input
+            type="text"
+            className="otv-stage3d-ai-input"
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleAskAgentBuild3D();
+              }
+            }}
+            placeholder={
+              isZh
+                ? '一句话描述 3D 场景，让 Agent 生成…'
+                : 'Describe a 3D scene for Agent to build…'
+            }
+            disabled={dispatchingAi || !project}
+            data-testid="stage3d-ai-prompt-input"
+          />
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            disabled={dispatchingAi || !aiPrompt.trim() || !project}
+            icon={
+              dispatchingAi ? (
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles size={12} aria-hidden="true" />
+              )
+            }
+            onClick={() => void handleAskAgentBuild3D()}
+            title={
+              isZh
+                ? '让 Agent 自动编写 3D 白模并挂载到当前舞台节点'
+                : 'Ask Agent to generate and attach a 3D set to this stage'
+            }
+            data-testid="stage3d-ai-build-btn"
+          >
+            <span>{isZh ? 'AI 建模' : 'AI Build'}</span>
+          </Button>
+        </div>
+
+        {/* Secondary Quick Preset + Lighting + Advanced Code Bar */}
         <div className="otv-stage3d-row nodrag nopan nowheel">
           <SelectDropdown
             size="xs"
             style={{ flex: '1 1 0', minWidth: 0 }}
             value={selectedPresetId}
-            ariaLabel={isZh ? '选择 Sculta 3D 场景白模预设' : 'Select Sculta 3D preset'}
+            ariaLabel={isZh ? '选择内置 3D 场景预设' : 'Select built-in 3D preset'}
             onValueChange={(val) => {
               setSelectedPresetId(val);
               patchStage({ presetId: val });
@@ -974,20 +1079,20 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
           <Button
             type="button"
-            variant="primary"
+            variant="secondary"
             size="xs"
             disabled={building || !project}
             icon={
               building ? (
                 <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Sparkles size={12} aria-hidden="true" />
+                <Layers size={12} aria-hidden="true" />
               )
             }
             onClick={() => void handleBuildPreset()}
-            title={isZh ? '零 GPU 一键生成并加载 3D 场景白模' : 'Build & load Sculta 3D set'}
+            title={isZh ? '直接套用内置 3D 场景白模预设（零等待）' : 'Load built-in 3D preset set'}
           >
-            <span>{building ? (isZh ? '生成中' : 'Building') : isZh ? '生成白模' : 'Build 3D'}</span>
+            <span>{building ? (isZh ? '加载中' : 'Loading') : isZh ? '套用预设' : 'Preset'}</span>
           </Button>
 
           <Button
@@ -1010,8 +1115,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="secondary"
             size="xs"
             onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-            title={isZh ? '打开 Sculta 3D 代码工作室编辑模型' : 'Open Sculta 3D Code Studio'}
-            aria-label={isZh ? '打开 Sculta 3D 工作室' : 'Open Sculta Studio'}
+            title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
+            aria-label={isZh ? '高级：编辑 3D 源码' : 'Advanced: Edit 3D source'}
             icon={<Code2 size={13} aria-hidden="true" />}
           />
         </div>

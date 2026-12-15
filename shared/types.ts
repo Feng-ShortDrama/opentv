@@ -441,6 +441,7 @@ export interface ModelDescriptor {
   featured?: boolean;
   available?: boolean;
   disabledReason?: string;
+  unavailableReason?: string;
 }
 
 export interface ModelCatalogWarning {
@@ -492,6 +493,7 @@ export interface AccountStatus {
   activeWorkspace?: OpenDesignWorkspaceSummary;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
+  accountScope?: string;
   billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;

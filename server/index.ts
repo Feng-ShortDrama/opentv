@@ -1,7 +1,7 @@
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -75,8 +75,9 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from './media/sculta.ts';
-import { standaloneApiPrefix, hostedApiPrefix } from '../shared/api-prefix.ts';
-import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { assetResponse, serializeAssets } from './asset-response.ts';
+import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip } from './projects/archive.ts';
@@ -102,20 +103,17 @@ import {
   getProviderService,
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
-  NoAccountModelError,
-  ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
-import { LinkError } from './providers/link.ts';
-import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
+import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { archiveDisposition, HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
+import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -234,20 +232,6 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   }
 }
 
-// The store and event bus are shared by both mounts. Rebase local file URLs
-// only on the wire, including nested node outputs, without changing the event.
-function serializeAssets(value: unknown, prefix: string): string {
-  if (prefix === standaloneApiPrefix) return JSON.stringify(value);
-  return JSON.stringify(value, (key, item) => {
-    if (key !== 'url' || typeof item !== 'string' || !item.startsWith('/')) return item;
-    return buildAssetUrl(null, item, prefix) || item;
-  });
-}
-
-function assetResponse(c: Context, value: unknown, status: 200 | 201 = 200) {
-  return c.body(serializeAssets(value, basePath(c)), status, { 'Content-Type': 'application/json' });
-}
-
 export async function createServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
@@ -314,43 +298,10 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
-    if (err instanceof LinkError) {
-      if (err.status === 403 && !err.billing) {
-        return c.json({ error: err.message, code: 'link_forbidden' }, 403);
-      }
-      const status = err.billing?.code === 'insufficient_balance' ? 402 : err.status === 403 ? 403 : 400;
-      return c.json({ error: err.message, billing: err.billing }, status);
-    }
-    if (err instanceof OpenDesignMediaError) {
-      if (err.status === 429) return c.json({ error: err.message }, 429);
-      if (err.billing) {
-        return c.json(
-          { error: err.message, billing: err.billing },
-          err.billing.code === 'tier_limit_exceeded' ? 403 : 402,
-        );
-      }
-      if (err.authExpired) {
-        return c.json({ error: err.message, authExpired: true }, 401);
-      }
-    }
-    if (err instanceof NoAccountModelError) {
-      return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);
-    }
-    if (err instanceof NodeValidationError) {
-      return c.json(
-        {
-          error: err.message,
-          code: 'node_validation_error',
-          ...(err.code ? { reason: err.code } : {}),
-        },
-        400,
-      );
-    }
-    if (err instanceof MissingProviderCredentialsError) {
-      return c.json({ error: err.message, code: 'missing_provider_credentials' }, 400);
-    }
-    if (err instanceof ModelUnavailableError) {
-      return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
+    const failure = operationFailure(err);
+    if (failure) {
+      const { status, ...details } = failure;
+      return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
@@ -413,9 +364,9 @@ export async function createServer(
 
   api.get('/events', (c) => {
     if (eventsShutdown.signal.aborted) return c.body(null, 204);
-    const prefix = basePath(c);
     const scope = c.req.query('projectId');
     if (scope && !allowed(c, scope)) return c.notFound();
+    const prefix = basePath(c);
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -451,10 +402,10 @@ export async function createServer(
         unsubscribe = eventBus.subscribe((evt) => {
           if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
           if (evt.projectId && !allowed(c, evt.projectId)) return;
-          // Billing notices for accessible background tasks are app-wide. Keep
-          // job progress, session contents and canvas events project-scoped.
-          const billingNotice = evt.type === 'agent:error' && evt.payload?.billing;
-          if (evt.type !== 'project:updated' && !billingNotice && evt.projectId && scope !== evt.projectId) return;
+          // Navigation and billing notices also reach other authorized project views.
+          const globalNotice = evt.type === 'project:updated' || evt.type === 'studio:open'
+            || (evt.type === 'agent:error' && evt.payload?.billing);
+          if (!globalNotice && evt.projectId && scope !== evt.projectId) return;
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
@@ -721,15 +672,13 @@ export async function createServer(
     }
     const projectId = c.req.param('id');
     const ctx = extractRequestTrackingContext(c.req.raw);
-    // Use only the public mount, never the upstream service URL or its path.
-    const prefix = basePath(c) === hostedApiPrefix ? hostedApiPrefix : standaloneApiPrefix;
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
           const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
-          result = await jobs.archive(jobId, projectId, prefix, filename, stream, signal);
+          result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
           const { buffer, filename } = await exportProjectZip(store, projectId);
           result = new Response(new Uint8Array(buffer), {
@@ -868,6 +817,11 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const result = await store.deleteCanvas(projectId, canvasId);
+    try {
+      await agentRuntime.stopCanvasSessions(projectId, canvasId);
+    } catch {
+      // Canvas deletion already succeeded; keep cleanup failures non-fatal.
+    }
     const project = await store.getProject(projectId);
     emitEvent({
       type: 'project:updated',
@@ -1137,6 +1091,23 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
+    }
+    await next();
+  });
+
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -1177,14 +1148,7 @@ export async function createServer(
         });
         return result;
       } catch (error) {
-        if (error instanceof NodeValidationError) {
-          if (jobId) throw error;
-          return Response.json({
-            error: error.message,
-            code: 'node_validation_error',
-            ...(error.code ? { reason: error.code } : {}),
-          }, { status: 400 });
-        }
+        if (error instanceof NodeValidationError) throw error;
         tracker.trackGenerationFinished({
           durationMs: Date.now() - startedAt,
           outcome: signal.aborted ? 'cancelled' : 'failure',
@@ -1250,14 +1214,7 @@ export async function createServer(
         });
         return result;
       } catch (error) {
-        if (error instanceof NodeValidationError) {
-          if (jobId) throw error;
-          return Response.json({
-            error: error.message,
-            code: 'node_validation_error',
-            ...(error.code ? { reason: error.code } : {}),
-          }, { status: 400 });
-        }
+        if (error instanceof NodeValidationError) throw error;
         tracker.trackWorkflowRunFinished({
           totalNodes: body.nodeIds?.length ?? 0,
           durationMs: Date.now() - startedAt,
@@ -1374,9 +1331,14 @@ export async function createServer(
         ? body.outputName.trim().endsWith('.mp4')
           ? body.outputName.trim()
           : `${body.outputName.trim()}.mp4`
-        : `final-${Date.now()}.mp4`;
+        : `final-${Date.now()}-${randomUUID()}.mp4`;
       const relativePath = `assets/videos/${outName}`;
       const absOutputPath = path.join(project.rootDir, relativePath);
+      // Shutdown cleanup must never remove a pre-existing named export.
+      const inVideoDir = path.dirname(absOutputPath) === path.join(project.rootDir, 'assets/videos');
+      const sidecarPath = absOutputPath.replace(/\.mp4$/i, '.srt');
+      const newVideo = inVideoDir && !existsSync(absOutputPath);
+      const newSidecar = inVideoDir && !existsSync(sidecarPath);
 
       let resolvedSrt = body.subtitlesSrt;
       if (!resolvedSrt && body.subtitles?.length) {
@@ -1416,6 +1378,11 @@ export async function createServer(
           subtitlesSrt: resolvedSrt,
           subtitles: body.subtitles,
         });
+        if (signal.aborted) {
+          if (newVideo && stitched.outputPath === absOutputPath) await rm(absOutputPath, { force: true });
+          if (newSidecar && stitched.srtPath === sidecarPath) await rm(sidecarPath, { force: true });
+          signal.throwIfAborted();
+        }
       } catch (error) {
         tracker.trackExportFinished({
           exportKind: 'video_stitch',
@@ -1580,7 +1547,7 @@ export async function createServer(
     const job = scopedJob(c, c.req.param('jid'));
     if (!job) return c.notFound();
     c.header('Cache-Control', 'no-store');
-    return assetResponse(c, { job, result: jobs.result(job) });
+    return assetResponse(c, { job, result: jobs.result(job, basePath(c)) });
   });
 
   api.get('/jobs/:jid/download', (c) => {
@@ -1775,6 +1742,7 @@ export async function createServer(
   });
 
   api.get('/account/status', async (c) => {
+    c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
@@ -1782,7 +1750,7 @@ export async function createServer(
 
   api.get('/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
+    return c.json({ availableUsd: await providers.getAccountBalanceUsd(c.req.header('X-OpenTV-Account-Scope')) });
   });
 
   api.post('/account/login', async (c) => {
@@ -2013,7 +1981,9 @@ export async function createServer(
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
     ]);
-    const buf = await createDiagnosticsZip(providers, media, agents, executor.listJobs());
+    const visible = executor.listJobs().filter(job =>
+      job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId));
+    const buf = await createDiagnosticsZip(providers, media, agents, visible);
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
@@ -2088,7 +2058,11 @@ export async function createServer(
   });
 
   api.get('/projects/:id/agent/sessions', async (c) => {
-    const sessions = await agentRuntime.listSessions(c.req.param('id'));
+    const canvasId = c.req.query('canvasId')?.trim() || undefined;
+    const sessions = await agentRuntime.listSessions(
+      c.req.param('id'),
+      canvasId ? { canvasId } : undefined,
+    );
     return c.json({ sessions });
   });
 
@@ -2209,6 +2183,7 @@ export async function createServer(
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       requestId?: string;
+      canvasId?: string;
     };
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
@@ -2367,6 +2342,7 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    await agentRuntime.validateSessionCanvas(projectId, sessionId, body.canvasId);
     return jobs.run(c, { kind: 'agent-message', projectId }, async () => {
       const startedAt = Date.now();
       const ctx = extractRequestTrackingContext(c.req.raw);
@@ -2572,8 +2548,8 @@ export async function createServer(
   app.get('*', async (c) => {
     const reqPath = c.req.path;
     if (
-      reqPath === '/api' ||
-      reqPath.startsWith('/api/') ||
+      reqPath === standaloneApiPrefix ||
+      reqPath.startsWith(standaloneApiPrefix + '/') ||
       reqPath === '/mcp' ||
       reqPath.startsWith('/mcp/')
     ) {

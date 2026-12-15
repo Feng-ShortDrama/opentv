@@ -23,7 +23,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
 const FAVORITES_KEY = 'agent.favorites.v1';

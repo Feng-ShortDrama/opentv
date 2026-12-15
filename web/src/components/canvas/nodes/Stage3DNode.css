@@ -173,3 +173,28 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.otv-stage3d-ai-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.otv-stage3d-ai-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-inset);
+  color: var(--otv-text-1);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+.otv-stage3d-ai-input::placeholder {
+  color: var(--otv-text-3);
+}
+.otv-stage3d-ai-input:focus {
+  border-color: var(--otv-accent);
+}

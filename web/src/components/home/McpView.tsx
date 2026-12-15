@@ -1,4 +1,5 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
+import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -28,7 +29,8 @@ import {
   type McpClientConfig,
   type McpToolCategory,
 } from '../../api/client';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { useAppStore } from '../../store/useAppStore';
 import './mcp-hub.css';
 
 type ToolFilterCategory = 'all' | McpToolCategory;
@@ -288,15 +290,10 @@ export function McpView() {
   };
 
   const openExternalDeeplink = async (url: string): Promise<{ ok: boolean; error?: string }> => {
-    const desktopBridge = (
-      window as unknown as {
-        __OPENTV_DESKTOP__?: {
-          openExternal?: (targetUrl: string) => Promise<{ ok: boolean; error?: string }>;
-        };
-      }
-    ).__OPENTV_DESKTOP__;
-    if (desktopBridge?.openExternal) {
-      return desktopBridge.openExternal(url);
+    const host = getHost();
+    if (host.available(external)) {
+      const result = await host.invoke<{ ok: boolean; error?: string }>(external, 'openExternal', { url });
+      return result.ok ? result.data : { ok: false, error: result.error.message };
     }
     window.location.assign(url);
     return { ok: true };

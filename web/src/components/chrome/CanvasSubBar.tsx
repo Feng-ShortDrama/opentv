@@ -38,7 +38,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
-import { confirmCanvasLeave, useCanvasSaveStatus, planLabel as selectPlan, showAccountAction, showPricing, useAppStore, useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { confirmCanvasLeave, useCanvasSaveStatus, planLabel as selectPlan, showAccountAction, showPricing, useAppStore } from '../../store/useAppStore';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {

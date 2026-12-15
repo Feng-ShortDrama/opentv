@@ -1,6 +1,3 @@
-import { basePath } from 'hono/route';
-import { buildAssetUrl } from '../../shared/asset-urls.ts';
-import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, open, readdir, rm, rmdir, stat } from 'node:fs/promises';
@@ -9,25 +6,46 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
+import { SessionCanvasMismatchError } from '../agents/runtime.ts';
+import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
-import { NoAccountModelError } from '../providers/store.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
 import { LinkError } from '../providers/link.ts';
-import type { JobRetention, WorkflowExecutor } from './executor.ts';
+import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
-export function archiveDisposition(filename: string, projectId: string) {
-  const safeFilename = filename.toWellFormed();
-  const asciiStem =
-    safeFilename
-      .replace(/\.opentv\.zip$/i, '')
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || projectId;
-  const asciiFilename = `${asciiStem}.opentv.zip`;
-  const encodedFilename = encodeURIComponent(safeFilename).replace(
-    /[!'()*]/g,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodedFilename}`;
+// Keep the public error details identical for ?wait=1 and polled jobs.
+export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof SessionCanvasMismatchError) {
+    return {
+      status: 409, code: error.code, sessionId: error.sessionId,
+      sessionCanvasId: error.sessionCanvasId, requestedCanvasId: error.requestedCanvasId,
+    };
+  }
+  if (error instanceof NodeValidationError) {
+    return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
+  }
+  if (error instanceof MissingProviderCredentialsError) {
+    return { status: 400, code: 'missing_provider_credentials' };
+  }
+  if (error instanceof ModelUnavailableError) {
+    return { status: 400, code: 'model_unavailable', modelId: error.modelId };
+  }
+  if (error instanceof NoAccountModelError) {
+    return { status: 400, code: 'no_account_model_for_modality', modality: error.modality };
+  }
+  if (error instanceof LinkError) {
+    if (error.status === 403 && !error.billing) return { status: 403, code: 'link_forbidden' };
+    const status = error.billing?.code === 'insufficient_balance' ? 402 : error.status === 403 ? 403 : 400;
+    return { status, billing: error.billing };
+  }
+  if (error instanceof OpenDesignMediaError) {
+    if (error.status === 429) return { status: 429 };
+    if (error.billing) {
+      return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
+    }
+    if (error.authExpired) return { status: 401, authExpired: true };
+  }
 }
 
 export interface JobLimits extends JobRetention {
@@ -77,6 +95,21 @@ export async function cleanAbandonedExports(root = tmpdir()) {
   }
 }
 
+export function archiveDisposition(filename: string, projectId: string) {
+  const safeFilename = filename.toWellFormed();
+  const asciiStem =
+    safeFilename
+      .replace(/\.opentv\.zip$/i, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || projectId;
+  const asciiFilename = `${asciiStem}.opentv.zip`;
+  const encodedFilename = encodeURIComponent(safeFilename).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodedFilename}`;
+}
+
 export function downloadUrl(prefix: string, projectId: string, id: string) {
   return `${prefix}/jobs/${encodeURIComponent(id)}/download?projectId=${encodeURIComponent(projectId)}`;
 }
@@ -115,7 +148,12 @@ export class HttpJobs {
     };
   }
 
-  result(job: WorkflowJob) {
+  result(job: WorkflowJob, prefix: string) {
+    // The same job can be polled through either public mount.
+    const archive = this.archives.get(job.id);
+    if (archive && job.status === 'completed') {
+      return { filename: archive.filename, downloadUrl: downloadUrl(prefix, archive.projectId, job.id) };
+    }
     return this.results.get(job.id)?.result;
   }
 
@@ -145,7 +183,7 @@ export class HttpJobs {
     if (c.req.query('wait') === '1') {
       try {
         const result = await work({ signal: controller.signal, progress: () => {} });
-        return result instanceof Response ? result : c.body(serializeAssets(result, basePath(c)), status, { 'Content-Type': 'application/json' });
+        return result instanceof Response ? result : assetResponse(c, result, status);
       } finally {
         this.active.delete(controller);
       }
@@ -185,17 +223,8 @@ export class HttpJobs {
       this.executor.finishJob(completed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof NoAccountModelError) {
-        this.save(queued, { status: 400, code: 'no_account_model_for_modality', modality: error.modality }, true);
-      } else if (error instanceof LinkError) {
-        const status = error.billing?.code === 'insufficient_balance' ? 402 : error.status === 403 ? 403 : 400;
-        const code = status === 403 && !error.billing ? 'link_forbidden' : undefined;
-        this.save(queued, { billing: error.billing, code, status }, true);
-      } else if (error instanceof OpenDesignMediaError) {
-        if (error.status === 429) this.save(queued, { status: 429 }, true);
-        else if (error.billing) this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402 }, true);
-        else if (error.authExpired) this.save(queued, { authExpired: true, status: 401 }, true);
-      }
+      const failure = operationFailure(error);
+      if (failure) this.save(queued, failure, true);
       this.executor.finishJob({
         ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : 'error',
         message, error: message, finishedAt: new Date().toISOString(),
@@ -206,7 +235,7 @@ export class HttpJobs {
     }
   }
 
-  async archive(id: string, projectId: string, prefix: string, filename: string, stream: NodeJS.ReadableStream, signal: AbortSignal) {
+  async archive(id: string, projectId: string, filename: string, stream: NodeJS.ReadableStream, signal: AbortSignal) {
     const directory = await mkdtemp(path.join(this.limits.tempRoot ?? tmpdir(), `opentv-export-${process.pid}-`));
     const limit = this.limits.archiveBytes ?? 2 * 1024 ** 3;
     let size = 0;
@@ -232,7 +261,7 @@ export class HttpJobs {
         this.executor.forgetJob(this.archives.keys().next().value!);
       }
       this.archives.set(id, { directory, filename, projectId, size });
-      return { filename, downloadUrl: downloadUrl(prefix, projectId, id) };
+      return { filename };
     } catch (error) {
       this.archiveBytes -= size;
       await discard(directory).catch(() => {});
@@ -272,14 +301,4 @@ export class HttpJobs {
     this.executor.close();
     await Promise.all(this.deleting);
   }
-}
-
-// The store and event bus are shared by both mounts. Rebase local file URLs
-// only on the wire, including nested node outputs, without changing the event.
-function serializeAssets(value: unknown, prefix: string): string {
-  if (prefix === standaloneApiPrefix) return JSON.stringify(value);
-  return JSON.stringify(value, (key, item) => {
-    if (key !== 'url' || typeof item !== 'string' || !item.startsWith('/')) return item;
-    return buildAssetUrl(null, item, prefix) || item;
-  });
 }

@@ -1,6 +1,7 @@
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
+import { abortJobRequests } from './job-poll.ts';
 
 interface ApiMount {
   manifest: { name: string };
@@ -45,6 +46,8 @@ export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
     const previous = host.requests;
     host.requests = new AbortController();
     host.paused = needsLogin(next);
+    // Also stop polling between HTTP requests, before the next account can issue a read.
+    abortJobRequests();
     previous.abort();
     host.streams.forEach(listener => listener('reset'));
   });
@@ -53,6 +56,7 @@ export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
     if (mounted !== host) return;
     mounted = null;
     off();
+    abortJobRequests();
     host.requests.abort();
     host.streams.forEach(listener => listener('dispose'));
     host.streams.clear();

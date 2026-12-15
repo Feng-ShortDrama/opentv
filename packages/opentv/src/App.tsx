@@ -7,6 +7,7 @@ import '@/styles/tokens.css';
 import '@/styles/global.css';
 import { PortalContainer } from '@/productRoot';
 import { createAppRouter } from '@/router';
+import { bindShellHost } from '@/host';
 import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';
 import { canvasGuard, shellCapabilities } from './host';
@@ -37,6 +38,7 @@ export const mount: ProductMount = async (el, ctx) => {
 
   try {
     const sdk = await connectShell(ctx.bridge);
+    cleanup.push(bindShellHost(ctx, sdk));
     const account = await sdk.session.getAccount();
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
     const guard = canvasGuard(sdk, ctx.locale);

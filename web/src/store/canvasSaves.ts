@@ -1,3 +1,5 @@
+import { getHost, nativeCanvasFlush } from '../host.ts';
+
 type Save = {
   write: (signal: AbortSignal) => Promise<unknown>;
   timer?: ReturnType<typeof setTimeout>;
@@ -81,7 +83,7 @@ export function createCanvasSaves() {
     // edits with the native prompt while starting any debounced writes.
     // Electron already flushed before its native dialog. A second PUT here
     // could save the very version the user just elected to discard.
-    if (typeof window === 'undefined' || !('__OPENTV_DESKTOP__' in window)) void flushAll();
+    if (!getHost().available(nativeCanvasFlush)) void flushAll();
     event.preventDefault();
     event.returnValue = true;
   }

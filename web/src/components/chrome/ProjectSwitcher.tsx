@@ -1,7 +1,8 @@
 import { use, type ReactElement } from 'react';
 import { FolderOpen, GitBranch, Plus } from 'lucide-react';
 import { PortalContainer } from '../../productRoot';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { useAppStore } from '../../store/useAppStore';
 import {
   Dropdown,
   DropdownContent,

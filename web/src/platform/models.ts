@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-defaults.ts';
 import { isModelAvailable } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
@@ -69,8 +70,11 @@ export function selectTextModels(
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const available = scoped.filter(isModelAvailable);
-  const textModels = [...available, ...scoped.filter(m => !isModelAvailable(m))];
+  const usable = scoped.filter(isModelAvailable);
+  // Standalone setup previews keyless presets. Execution still checks credentials.
+  const preview = !signedIn && !options.hostDefaults && !usable.length && scoped.length > 0;
+  const available = preview ? scoped.map(m => ({ ...m, available: true })) : usable;
+  const textModels = preview ? available : [...available, ...scoped.filter(m => !isModelAvailable(m))];
   const account = available.find(m => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find(m => m.providerKind === 'opendesign-account');
   const pin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
@@ -81,7 +85,9 @@ export function selectTextModels(
   if (options.native !== false && !session && !choice && pin && !saved) {
     return agentSelection(textModels, pin, preferred ?? '');
   }
-  const model = session ?? saved ?? (atlas && available.find((m) => m.providerId === atlas.id))
+  const model = session ?? saved
+    ?? (preview ? available.find(m => m.id === DEFAULT_MODEL_BY_MODALITY.text)
+      : atlas && available.find(m => m.providerId === atlas.id))
     ?? account ?? available[0];
   return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
 }

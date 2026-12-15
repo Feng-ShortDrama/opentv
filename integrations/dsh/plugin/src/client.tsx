@@ -1189,6 +1189,40 @@ export function apply(ctx: DshClientContextLike): void {
     await openRightStudioTab(extra ?? {}, sessionId);
   };
 
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    const onStudioAgentPrompt = (event: MessageEvent) => {
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        prompt?: string;
+        projectId?: string;
+        canvasId?: string;
+      } | null;
+      if (!data || data.source !== 'opentv-studio' || data.type !== 'opentv:agent-prompt') return;
+      const promptText = typeof data.prompt === 'string' ? data.prompt.trim() : '';
+      if (!promptText) return;
+      try {
+        const expectedOrigin = validateLoopbackOrigin(store.getState().studioOrigin);
+        if (event.origin && event.origin !== expectedOrigin) return;
+      } catch {
+        return;
+      }
+      if (store.getState().expanded) {
+        store.setExpanded(false);
+      }
+      void begin(promptText, {
+        ...(data.projectId ? { projectId: data.projectId } : {}),
+        ...(data.canvasId ? { canvasId: data.canvasId } : {}),
+      });
+    };
+    window.addEventListener('message', onStudioAgentPrompt);
+    disposers.push(() => {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('message', onStudioAgentPrompt);
+      }
+    });
+  }
+
   const openConversation = async (sessionId?: string): Promise<void> => {
     if (sessionId && typeof services.uiWorkspace?.openSession === 'function') {
       await services.uiWorkspace.openSession(sessionId);

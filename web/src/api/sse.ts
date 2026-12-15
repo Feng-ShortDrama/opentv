@@ -5,10 +5,10 @@ import type { AppEvent } from '@shared/types';
 type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
 
 export function openApiEvents(projectId?: string | null): ApiEvents {
-  const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
   if (!canOpenEvents()) {
     return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
   }
+  const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
   if (!isApiMounted()) return new EventSource(apiUrl(path));
 
   // Native EventSource cannot use the shell's fetch or surface an HTTP status.
@@ -64,7 +64,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
 
     const current = source;
     const handleRaw = (raw: string) => {
-      if (closed || current !== source) return;
+      if (current !== source) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
@@ -80,6 +80,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       'message',
       'connected',
       'project:updated',
+      'studio:open',
       'canvas:updated',
       'assets:updated',
       'node:updated',

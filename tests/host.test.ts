@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
+import { connectShell } from '@opendesignai/shell-sdk';
+import {
+  appInfo, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
+  nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
+} from '../web/src/host.ts';
+
+test('web exposes no desktop capabilities, even with a misleading UA', async () => {
+  const web = createStandaloneHost({ navigator: { platform: 'MacIntel', userAgent: 'Electron' } });
+  assert.equal(web.platform, 'darwin');
+  assert.equal(web.surface, 'web');
+  assert.equal((await web.info()).hostKind, 'web');
+  assert.deepEqual(await web.capabilities(), []);
+  assert.equal(web.insets, undefined);
+  assert.equal(web.available(folder), false);
+  const result = await web.invoke(folder, 'selectFolder');
+  assert.ok(!result.ok && result.error.code === 'UNSUPPORTED');
+  web.subscribe(menu, 'action', () => assert.fail())();
+});
+
+test('standalone capabilities negotiate with shell-sdk and delegate to Electron', async () => {
+  const calls: string[] = [];
+  const host = createStandaloneHost({
+    __OPENTV_DESKTOP__: {
+      platform: 'darwin', insetLeft: 76,
+      selectFolder: async () => '/chosen',
+      setTheme: async theme => { calls.push(theme); },
+      openExternal: async url => { calls.push(url); return { ok: false, error: 'denied' }; },
+      openPath: async path => { calls.push(path); return { ok: true }; },
+      getAppInfo: async () => ({ isPackaged: true }),
+      windowClose: async () => { calls.push('close'); },
+    },
+    opentvDesktop: { selectFolder: async () => assert.fail('prefer primary bridge') },
+  });
+  assert.equal(host.surface, 'desktop');
+  const sdk = await connectShell(host);
+  for (const id of [folder, nativeCanvasFlush, nativeTheme, external, titleBar, appInfo, localPath, windowControls] as const) {
+    assert.ok(host.available(id) && sdk.available(id));
+  }
+  assert.equal(sdk.available('opentv.folder@2'), false);
+  assert.deepEqual(await host.invoke(folder, 'selectFolder'), { ok: true, data: '/chosen' });
+  assert.deepEqual(await host.invoke(titleBar, 'getInsets'), { ok: true, data: { paddingLeft: 76 } });
+  assert.deepEqual(await host.invoke(appInfo, 'getAppInfo'), { ok: true, data: { isPackaged: true } });
+  const invalid = await host.invoke(nativeTheme, 'setTheme', { theme: 'system' });
+  assert.ok(!invalid.ok && invalid.error.code === 'INVALID_PARAMS');
+  await host.invoke(nativeTheme, 'setTheme', { theme: 'dark' });
+  assert.deepEqual(await host.invoke(external, 'openExternal', { url: 'example:open' }),
+    { ok: true, data: { ok: false, error: 'denied' } });
+  await host.invoke(localPath, 'openPath', { path: '/chosen' });
+  await host.invoke(windowControls, 'windowClose');
+  const missing = await host.invoke(windowControls, 'windowMinimize');
+  assert.ok(!missing.ok && missing.error.code === 'UNSUPPORTED');
+  assert.deepEqual(calls, ['dark', 'example:open', '/chosen', 'close']);
+});
+
+test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {
+  const legacy = createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } });
+  assert.ok(legacy.available(folder));
+  assert.equal(legacy.surface, 'web');
+  assert.equal((await legacy.info()).hostKind, 'web');
+  assert.equal(legacy.available(projectShortcuts), false);
+  assert.equal(legacy.available(titleBar), false);
+  assert.deepEqual(await legacy.invoke(folder, 'selectFolder'), { ok: true, data: null });
+  const partial = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    platform: 'win32', selectFolder: async () => { throw new Error('IPC failed'); },
+  } });
+  assert.equal(partial.available(nativeTheme), false);
+  assert.equal(partial.available(external), false);
+  assert.deepEqual(partial.insets, { paddingRight: 138 });
+  assert.equal((await partial.invoke(folder, 'selectFolder')).ok, false);
+  const linux = createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', insetLeft: 0 } });
+  assert.deepEqual(linux.insets, { paddingLeft: 0 });
+});
+
+test('beforeunload skips a second canvas write only when the host flushes before discard', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const host of [
+    createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'darwin' } }),
+    createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } }),
+  ]) {
+    const release = bindHost(host);
+    try {
+      const saves = createCanvasSaves();
+      let writes = 0;
+      saves.enqueue('p:a', async () => { writes++; });
+      const event = new Event('beforeunload', { cancelable: true });
+      saves.beforeUnload(event as BeforeUnloadEvent);
+      assert.ok(event.defaultPrevented);
+      assert.equal(writes, host.surface === 'desktop' ? 0 : 1);
+      await saves.flushAll();
+      assert.equal(writes, 1);
+    } finally {
+      release();
+    }
+  }
+});
+
+test('only Windows and Linux preloads delegate project shortcuts, independently of menu IPC', async () => {
+  for (const platform of ['win32', 'linux', 'darwin'] as const) {
+    const host = createStandaloneHost({ __OPENTV_DESKTOP__: { platform } });
+    assert.equal(host.available(menu), false);
+    assert.equal(host.available(projectShortcuts), platform !== 'darwin');
+    assert.equal((await connectShell(host)).available(projectShortcuts), platform !== 'darwin');
+  }
+  const web = createStandaloneHost({ navigator: { platform: 'Win32', userAgent: 'Electron' } });
+  assert.equal(web.available(projectShortcuts), false);
+});
+
+test('menu subscriptions filter by capability and event and release the preload listener', () => {
+  const listeners = new Set<(action: string) => void>();
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    subscribeMenuActions(callback) {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    },
+  } });
+  assert.ok(host.available(menu));
+  host.subscribe('opentv.menu@2', 'action', () => assert.fail())();
+  host.subscribe(menu, 'unknown', () => assert.fail())();
+  const actions: unknown[] = [];
+  const unsubscribe = host.subscribe(menu, 'action', action => actions.push(action));
+  for (const listener of listeners) listener('new-project');
+  unsubscribe();
+  assert.deepEqual(actions, ['new-project']);
+  assert.equal(listeners.size, 0);
+});
+
+test('an explicitly bound host takes precedence until released', () => {
+  const injected = createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } });
+  const release = bindHost(injected);
+  assert.equal(getHost(), injected);
+  assert.ok(getHost().available(folder));
+  release();
+  assert.notEqual(getHost(), injected);
+  assert.equal(getHost().available(folder), false);
+});
+
+test('only the host adapter can inspect preload globals or browser platform hints', async () => {
+  const root = path.resolve('web/src');
+  for (const file of await readdir(root, { recursive: true })) {
+    if (file === 'host.ts' || !/\.[cm]?[jt]sx?$/.test(file)) continue;
+    const source = await readFile(path.join(root, file), 'utf8');
+    assert.doesNotMatch(source,
+      /__OPENTV_DESKTOP__|opentvDesktop|userAgent|navigator\s*(?:\??\.|(?:\?\.)?\[)\s*['"]?platform/i, file);
+  }
+});
