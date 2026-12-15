@@ -9,6 +9,7 @@ import {
   Download,
   LogIn,
   LogOut,
+  MoreHorizontal,
   Plus,
   Redo2,
   RefreshCw,
@@ -60,6 +61,17 @@ interface PendingCanvasDelete {
   hasDuplicateName: boolean;
 }
 
+// Keep aligned 1-to-1 with @container canvas-subbar breakpoints in canvas-subbar.css.
+const SUBBAR_BP = {
+  LABELS_MD: 1320,
+  OVERFLOW_SECONDARY: 1220,
+  COMPACT_CHROME: 960,
+  COMPACT_ACTIONS: 820,
+  ICON_PRIMARY: 680,
+  COLLAPSE_UTILITIES: 580,
+  ULTRA_NARROW: 460,
+} as const;
+
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
   const location = useLocation();
@@ -103,6 +115,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const [billingMenuOpen, setBillingMenuOpen] = useState(false);
   const [billingBusy, setBillingBusy] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreMenuWidth, setMoreMenuWidth] = useState(1440);
+  const [overflowAnchor, setOverflowAnchor] = useState<'jobs' | 'billing' | 'template' | null>(null);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
@@ -111,6 +126,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
   const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setTitleDraft(project?.name ?? '');
@@ -205,14 +221,37 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const avatarTitle = accountStatus?.signedIn
     ? `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
     : t.app.byokMode;
+  const anyPopoverOpen = canvasMenuOpen || jobsMenuOpen || billingMenuOpen || saveTemplateOpen;
+
+  const showSyncInMore = moreMenuWidth <= SUBBAR_BP.COMPACT_ACTIONS;
+  const showUndoRedoInMore = moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
+  const showJobsInMore = moreMenuWidth <= SUBBAR_BP.ULTRA_NARROW && totalRunningCount === 0;
+  const showModelsInMore = moreMenuWidth <= SUBBAR_BP.COMPACT_CHROME;
+  const showBillingInMore = moreMenuWidth <= SUBBAR_BP.OVERFLOW_SECONDARY;
+  const showSaveTemplateInMore = moreMenuWidth <= SUBBAR_BP.OVERFLOW_SECONDARY;
+  const showShareInMore = !hostChrome && moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
+  const showSignInInMore = !hostChrome && !accountStatus?.signedIn && moreMenuWidth <= SUBBAR_BP.COLLAPSE_UTILITIES;
+
+  const hasWorkspaceMoreItems =
+    showJobsInMore || showModelsInMore || showBillingInMore || showSaveTemplateInMore || showShareInMore;
+
+  const billingSummaryLabel = accountStatus?.signedIn && cloudBilling
+    ? isZh
+      ? `云端余额 · ${formatCompactUsd(cloudBilling.balanceUsd)}`
+      : `Balance · ${formatCompactUsd(cloudBilling.balanceUsd)}`
+    : isZh
+      ? `项目估算 · $${projectSpendUsd.toFixed(4)}`
+      : `Est. spend · $${projectSpendUsd.toFixed(4)}`;
 
   return (
     <div
       ref={setRow2El}
       className="otv-row2"
       data-testid="canvas-sub-bar"
-      style={hostChrome ? { height: 38, padding: '0 10px' } : undefined}
+      data-host-chrome={hostChrome ? 'true' : undefined}
+      data-popover-open={anyPopoverOpen ? 'true' : undefined}
     >
+      <div className="otv-row2-inner">
       <div className="otv-row2-left">
         {!hostChrome && (
         <div
@@ -303,6 +342,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="ghost"
           size="sm"
+          className="otv-subbar-add-canvas-btn"
           onClick={async () => {
             const created = await createCanvas(project.id);
             if (created) {
@@ -429,6 +469,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="ghost"
           size="sm"
+          className="otv-subbar-undo-btn"
           disabled={!canUndo}
           onClick={undo}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
@@ -441,6 +482,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="ghost"
           size="sm"
+          className="otv-subbar-redo-btn"
           disabled={!canRedo}
           onClick={redo}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
@@ -450,7 +492,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         />
 
         <span
-          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+          className={`otv-badge otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
           role="status"
           aria-label={syncLabel}
           data-icon-tooltip={syncLabel}
@@ -464,7 +506,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <span className="otv-hide-label-md">{syncLabel}</span>
         </span>
 
-        <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
+        <Popover
+          open={jobsMenuOpen}
+          onOpenChange={(nextOpen) => {
+            setJobsMenuOpen(nextOpen);
+            if (!nextOpen && overflowAnchor === 'jobs') {
+              setOverflowAnchor(null);
+            }
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -472,9 +522,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="plain"
                 className={cn(
                   'otv-badge otv-subbar-jobs-pill',
+                  totalRunningCount === 0 && 'otv-subbar-jobs-idle',
                   totalRunningCount > 0 && 'otv-badge-accent otv-subbar-jobs-running',
                 )}
-                style={{ cursor: 'pointer', height: 28 }}
                 title={jobsTitle}
                 aria-label={jobsTitle}
               >
@@ -492,6 +542,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             placement="bottom-end"
             arrow={false}
             sideOffset={6}
+            anchor={overflowAnchor === 'jobs' ? moreBtnRef : undefined}
             container={row2El}
             positionerClassName="otv-od-positioner"
             className="otv-popover"
@@ -625,8 +676,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Button
           type="button"
           variant="plain"
-          className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
-          style={{ height: 28, cursor: 'pointer' }}
+          className="otv-badge otv-badge-cyan otv-subbar-icon-pill otv-subbar-models-pill"
           onClick={() => openModal('settings', 'models')}
           title={t.settings.modelManager}
           aria-label={t.settings.modelManager}
@@ -635,17 +685,24 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
         </Button>
 
-        <Popover open={billingMenuOpen} onOpenChange={setBillingMenuOpen}>
+        <Popover
+          open={billingMenuOpen}
+          onOpenChange={(nextOpen) => {
+            setBillingMenuOpen(nextOpen);
+            if (!nextOpen && overflowAnchor === 'billing') {
+              setOverflowAnchor(null);
+            }
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
                 type="button"
                 variant="plain"
                 className={cn(
-                  'otv-badge otv-badge-btn otv-hide-narrow',
+                  'otv-badge otv-badge-btn otv-subbar-cost-pill',
                   accountStatus?.signedIn && scope.isTeam && 'otv-badge-accent',
                 )}
-                style={{ height: 28, cursor: 'pointer' }}
                 data-testid="canvas-cost-pill"
                 title={
                   accountStatus?.signedIn && cloudBilling
@@ -699,6 +756,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             placement="bottom-end"
             arrow={false}
             sideOffset={6}
+            anchor={overflowAnchor === 'billing' ? moreBtnRef : undefined}
             container={row2El}
             positionerClassName="otv-od-positioner"
             className="otv-popover"
@@ -883,13 +941,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             type="button"
             variant="secondary"
             size="sm"
+            className="otv-subbar-agent-btn"
             icon={<Bot size={14} aria-hidden="true" />}
             onClick={() => setAgentDock('sidebar')}
             title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
             aria-label={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
             data-testid="reopen-agent-btn"
           >
-            <span className="otv-hide-compact">Agent</span>
+            <span className="otv-subbar-label-actions">Agent</span>
           </Button>
         )}
 
@@ -897,13 +956,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
+            className="otv-subbar-signin-btn"
             icon={<LogIn size={13} aria-hidden="true" />}
+            title={locale === 'zh-CN' ? '登录' : 'Sign in'}
             aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
           >
-            <span className="otv-hide-compact">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
+            <span className="otv-subbar-label-actions">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
           </Button>
         )}
 
@@ -977,116 +1038,277 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         </Dropdown>
         )}
 
-        <div className="otv-hide-narrow">
-          <Popover
-            open={saveTemplateOpen}
-            onOpenChange={(nextOpen) => {
-              if (nextOpen) {
-                setTemplateName(`${project.name} 模板`);
-                setTemplateDesc(project.description ?? '');
-              }
-              setSaveTemplateOpen(nextOpen);
+        <Popover
+          open={saveTemplateOpen}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              setTemplateName(`${project.name} 模板`);
+              setTemplateDesc(project.description ?? '');
+            } else if (overflowAnchor === 'template') {
+              setOverflowAnchor(null);
+            }
+            setSaveTemplateOpen(nextOpen);
+          }}
+        >
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="otv-subbar-save-template-btn"
+                icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                data-testid="save-template-btn"
+              >
+                <span>{t.workspace.saveTemplate}</span>
+              </Button>
+            }
+          />
+          <PopoverContent
+            placement="bottom-end"
+            arrow={false}
+            sideOffset={6}
+            anchor={overflowAnchor === 'template' ? moreBtnRef : undefined}
+            container={row2El}
+            positionerClassName="otv-od-positioner"
+            className="otv-popover"
+            style={{
+              width: 'min(260px, calc(100vw - 24px))',
+              padding: 'var(--od-space-10)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-8)',
             }}
           >
-            <PopoverTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  icon={<BookmarkPlus size={14} aria-hidden="true" />}
-                  data-testid="save-template-btn"
-                >
-                  <span>{t.workspace.saveTemplate}</span>
-                </Button>
-              }
+            <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
+            <input
+              className="otv-input"
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+              placeholder={locale === 'zh-CN' ? '模板名称' : 'Template name'}
             />
-            <PopoverContent
-              placement="bottom-end"
-              arrow={false}
-              sideOffset={6}
-              container={row2El}
-              positionerClassName="otv-od-positioner"
-              className="otv-popover"
-              style={{
-                width: 'min(260px, calc(100vw - 24px))',
-                padding: 'var(--od-space-10)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 'var(--od-space-8)',
-              }}
-            >
-              <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
-              <input
-                className="otv-input"
-                value={templateName}
-                onChange={(e) => setTemplateName(e.target.value)}
-                placeholder={locale === 'zh-CN' ? '模板名称' : 'Template name'}
-              />
-              <input
-                className="otv-input"
-                value={templateDesc}
-                onChange={(e) => setTemplateDesc(e.target.value)}
-                placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSaveTemplateOpen(false)}
-                >
-                  {t.app.cancel}
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  className="otv-btn-primary"
-                  onClick={async () => {
-                    if (!templateName.trim()) return;
-                    await saveTemplate({
-                      name: templateName.trim(),
-                      description: templateDesc.trim() || undefined,
-                      category: project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-                    });
-                    setSaveTemplateOpen(false);
-                  }}
-                >
-                  {t.app.save}
-                </Button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
+            <input
+              className="otv-input"
+              value={templateDesc}
+              onChange={(e) => setTemplateDesc(e.target.value)}
+              placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setSaveTemplateOpen(false)}
+              >
+                {t.app.cancel}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="otv-btn-primary"
+                onClick={async () => {
+                  if (!templateName.trim()) return;
+                  await saveTemplate({
+                    name: templateName.trim(),
+                    description: templateDesc.trim() || undefined,
+                    category: project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama',
+                  });
+                  setSaveTemplateOpen(false);
+                }}
+              >
+                {t.app.save}
+              </Button>
+            </div>
+          </PopoverContent>
+        </Popover>
 
         {!hostChrome && (
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            className="otv-subbar-share-btn"
             icon={<Share2 size={14} aria-hidden="true" />}
             onClick={() => openModal('export', 'bundle')}
             title={t.workspace.shareBundle}
             aria-label={t.workspace.shareBundle}
             data-testid="share-bundle-btn"
           >
-            <span className="otv-hide-tablet">{t.workspace.shareBundle}</span>
+            <span className="otv-subbar-label-chrome">{t.workspace.shareBundle}</span>
           </Button>
         )}
+
+        <Dropdown
+          open={moreMenuOpen}
+          onOpenChange={(open) => {
+            if (open && row2El) {
+              setMoreMenuWidth(row2El.clientWidth);
+            }
+            setMoreMenuOpen(open);
+          }}
+        >
+          <DropdownTrigger
+            render={
+              <IconButton
+                ref={moreBtnRef}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="otv-subbar-more-btn"
+                title={isZh ? '更多操作' : 'More actions'}
+                aria-label={isZh ? '更多操作' : 'More actions'}
+                data-testid="canvas-subbar-more-btn"
+                icon={<MoreHorizontal size={15} aria-hidden="true" />}
+              />
+            }
+          />
+          <DropdownContent
+            placement="bottom-end"
+            positionerClassName="otv-od-positioner"
+            className="otv-subbar-more-menu"
+            data-testid="canvas-subbar-more-menu"
+          >
+            {showSyncInMore && (
+              <div className="otv-subbar-more-status" title={project.rootDir}>
+                <Badge
+                  dot
+                  size="sm"
+                  variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+                />
+                <span>{syncLabel}</span>
+              </div>
+            )}
+            {showSyncInMore && (showUndoRedoInMore || hasWorkspaceMoreItems || showSignInInMore) && (
+              <DropdownSeparator />
+            )}
+
+            {showUndoRedoInMore && (
+              <>
+                <DropdownItem
+                  icon={<Undo2 size={14} aria-hidden="true" />}
+                  disabled={!canUndo}
+                  data-testid="more-menu-undo"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    undo();
+                  }}
+                >
+                  {t.workspace.undo}
+                </DropdownItem>
+                <DropdownItem
+                  icon={<Redo2 size={14} aria-hidden="true" />}
+                  disabled={!canRedo}
+                  data-testid="more-menu-redo"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    redo();
+                  }}
+                >
+                  {t.workspace.redo}
+                </DropdownItem>
+              </>
+            )}
+            {showUndoRedoInMore && (hasWorkspaceMoreItems || showSignInInMore) && (
+              <DropdownSeparator />
+            )}
+
+            {showJobsInMore && (
+              <DropdownItem
+                icon={<Activity size={14} aria-hidden="true" />}
+                data-testid="more-menu-jobs"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setOverflowAnchor('jobs');
+                  setJobsMenuOpen(true);
+                }}
+              >
+                {jobsTitle}
+              </DropdownItem>
+            )}
+            {showModelsInMore && (
+              <DropdownItem
+                icon={<Sparkles size={14} aria-hidden="true" />}
+                data-testid="more-menu-models"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openModal('settings', 'models');
+                }}
+              >
+                {t.settings.modelManager}
+              </DropdownItem>
+            )}
+            {showBillingInMore && (
+              <DropdownItem
+                icon={accountStatus?.signedIn && cloudBilling ? <Wallet size={14} aria-hidden="true" /> : <DollarSign size={14} aria-hidden="true" />}
+                data-testid="more-menu-billing"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setOverflowAnchor('billing');
+                  setBillingMenuOpen(true);
+                }}
+              >
+                {billingSummaryLabel}
+              </DropdownItem>
+            )}
+            {showSaveTemplateInMore && (
+              <DropdownItem
+                icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                data-testid="more-menu-save-template"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setTemplateName(`${project.name} 模板`);
+                  setTemplateDesc(project.description ?? '');
+                  setOverflowAnchor('template');
+                  setSaveTemplateOpen(true);
+                }}
+              >
+                {t.workspace.saveTemplate}
+              </DropdownItem>
+            )}
+            {showShareInMore && (
+              <DropdownItem
+                icon={<Share2 size={14} aria-hidden="true" />}
+                data-testid="more-menu-share"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openModal('export', 'bundle');
+                }}
+              >
+                {t.workspace.shareBundle}
+              </DropdownItem>
+            )}
+            {hasWorkspaceMoreItems && showSignInInMore && <DropdownSeparator />}
+
+            {showSignInInMore && (
+              <DropdownItem
+                icon={<LogIn size={14} aria-hidden="true" />}
+                data-testid="more-menu-signin"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void loginOpenDesign({ hookId: 'canvas_avatar_signin' });
+                }}
+              >
+                {isZh ? '登录' : 'Sign in'}
+              </DropdownItem>
+            )}
+          </DropdownContent>
+        </Dropdown>
 
         <Button
           type="button"
           variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
+          className="otv-subbar-export-btn"
           icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-compact">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-subbar-label-primary">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
+      </div>
       </div>
 
       <ConfirmDialog
