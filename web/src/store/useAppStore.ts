@@ -29,7 +29,8 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { api, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -121,6 +122,27 @@ export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
   message: ReactNode;
+}
+
+function linkBilling(error: unknown): LinkBilling | undefined {
+  if (!(error instanceof ApiError)) return;
+  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
+  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
+  return billing;
+}
+
+function billingNotice(billing: LinkBilling, zh: boolean) {
+  const tier = billing.code === 'tier_limit_exceeded';
+  const reset = billing.resetAt && new Date(billing.resetAt);
+  const resetLabel = reset && Number.isFinite(reset.getTime())
+    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
+  return createElement('span', null,
+    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
+      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
+    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
+    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
+      zh ? '充值或升级套餐' : 'Top up or upgrade'),
+  );
 }
 
 const STORAGE_THEME = 'opentv.theme';
@@ -483,7 +505,7 @@ export interface AppState {
   openModal: (kind: NonNullable<ModalState>['kind'], section?: string) => void;
   closeModal: () => void;
 
-  pushToast: (message: string, kind?: ToastItem['kind']) => void;
+  pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
 
   handleAppEvent: (event: AppEvent) => void;
@@ -1460,7 +1482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Node execution failed';
       get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -1485,7 +1507,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
   },
 
@@ -1585,7 +1607,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return res.entities;
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error', linkBilling(err));
       return [];
     }
   },
@@ -2154,7 +2176,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
@@ -2211,17 +2233,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeModal: () => set({ modal: null }),
 
-  pushToast: (message, kind = 'info') => {
+  pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const billing = kind === 'error' && message.includes('OpenDesign Link HTTP 402');
-    const zh = get().locale === 'zh-CN';
-    const description = billing
-      ? createElement('span', null,
-          zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. ',
-          createElement('a', { href: 'https://go.open-design.ai/', target: '_blank', rel: 'noopener noreferrer' },
-            zh ? '充值或升级套餐' : 'Top up or upgrade'),
-        )
-      : message;
+    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
     window.setTimeout(() => {
@@ -2397,7 +2411,7 @@ function selectTextModels(
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const account = text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = account && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const model = textModels.find((m) => m.id === selected)
     ?? textModels.find((m) => m.id === preferred)
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))

@@ -10,6 +10,8 @@ import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
+import { createLink } from '../../server/agent-models/link.ts';
+import { LinkError } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
@@ -17,6 +19,14 @@ import { ProjectStore } from '../../server/projects/store.ts';
 import { clearOpenDesignCaches } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
 import { WorkflowExecutor } from '../../server/workflows/executor.ts';
+
+const resetAt = '2026-12-16T10:00:00Z';
+const rechargeUrl = 'https://billing.open-design.ai/plans';
+const firstModel = {
+  id: 'one', name: 'Model One', context_length: 64000, max_completion_tokens: 8192,
+  supports_reasoning: true, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+  default: true, enabled: true,
+};
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-account-'));
@@ -34,13 +44,20 @@ async function fixture(t: TestContext) {
   const runtimeKey = randomUUID();
   const controlKey = randomUUID();
   const atlasKey = randomUUID();
-  const state = { status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0 };
+  const state = {
+    status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0, streamError: false,
+    error: { message: 'private upstream diagnostic' } as Record<string, unknown>,
+  };
   const server = createServer(async (req, res) => {
     const json = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
     };
     const bearer = req.headers.authorization;
+    if (req.url === '/byok/models' && bearer) return json({ data: [{ id: 'custom' }] });
+    if (req.url === '/byok/chat/completions' && bearer && bearer !== 'Bearer ' + runtimeKey) {
+      return json({ choices: [{ message: { content: 'compatible' } }] });
+    }
     if (req.url === '/atlas/api/v1/models') return json({ data: [] });
     if (req.url === '/api/v1/media/models?include_audio=true' && bearer === 'Bearer ' + controlKey) {
       return json({ models: [{ model: 'still', kind: 'image' }] });
@@ -52,18 +69,25 @@ async function fixture(t: TestContext) {
     if (bearer !== 'Bearer ' + runtimeKey) return json({}, 403);
     if (req.url === '/link/v1/models') {
       state.catalog++;
-      return json({ data: [{ id: 'one', name: 'Model One' }, { id: 'two' }] });
+      return json({ data: [firstModel, { id: 'two' }] });
     }
     if (req.url !== '/link/v1/chat/completions') return json({}, 404);
     state.chats++;
     let raw = '';
     for await (const part of req) raw += part;
     const body = JSON.parse(raw);
-    if (state.status !== 200) return json({ error: 'private upstream diagnostic' }, state.status);
+    if (state.status !== 200) return json({ error: state.error }, state.status);
     if (body.stream) {
       if (body.model !== 'one' || !body.tools?.length || body.tool_choice !== 'auto') return json({}, 400);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const send = (delta: unknown) => res.write('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n');
+      res.write(': ping\r\n\r\n');
+      send({ reasoning: 'hidden reasoning' });
+      if (state.streamError) {
+        send({ content: 'partial' });
+        const error = { code: 'tier_limit_exceeded', message: 'private upstream diagnostic' };
+        return res.end('data: ' + JSON.stringify({ error, choices: [{ delta: { content: 'ignored' } }] }));
+      }
       const last = body.messages.at(-1);
       if (last.role !== 'tool') {
         send({ tool_calls: [{ index: 0, id: 'call1', function: { name: 'get_', arguments: '{' } }] });
@@ -71,7 +95,7 @@ async function fixture(t: TestContext) {
       } else {
         state.tools = last.tool_call_id === 'call1' && Boolean(JSON.parse(last.content).revision);
         send({ content: 'Hello' });
-        send({ content: ' world' });
+        return res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: ' world' } }] }));
       }
       return res.end('data: [DONE]\n\n');
     }
@@ -107,7 +131,7 @@ async function fixture(t: TestContext) {
   const store = new ProjectStore(path.join(home, 'projects'));
   const { project, canvas } = await store.createProject({ name: 'Account text' });
   const runtime = new AgentRuntime({ projectStore: store, providers });
-  return { home, state, providers, runtime, signIn, configureAtlas, project, canvas, store };
+  return { home, apiUrl, state, providers, runtime, signIn, configureAtlas, project, canvas, store };
 }
 
 test('native turns stream Link text and execute fragmented tool calls after sign-in', async t => {
@@ -177,7 +201,7 @@ test('missing runtime credentials never use control credentials and Link errors 
   await assert.rejects(providers.generateText({ messages: [] }), /401.*重新登录/);
   assert.equal(state.chats, 0);
   await signIn();
-  for (const [status, pattern] of [[402, /credits.*余额/], [429, /Rate limit.*频繁/], [401, /Sign in.*登录/]] as const) {
+  for (const [status, pattern] of [[402, /credits.*余额/], [429, /Rate limit.*频繁/], [401, /Sign in.*登录/], [503, /Service unavailable.*暂不可用/]] as const) {
     state.status = status;
     await assert.rejects(generate, (error: Error) => {
       assert.match(error.message, pattern);
@@ -187,7 +211,90 @@ test('missing runtime credentials never use control credentials and Link errors 
   }
 });
 
-test('browser login selects Link without a reload and a 402 offers account plans', async t => {
+test('catalog metadata survives validation and caller cancellation stops discovery', async t => {
+  const { signIn } = await fixture(t);
+  await signIn();
+  const link = createLink();
+  await assert.rejects(link.loadCatalog(AbortSignal.abort()), { name: 'AbortError' });
+  const { data } = await link.loadCatalog();
+  assert.deepEqual(data[0], firstModel);
+  assert.deepEqual(data[1], { id: 'two' });
+});
+
+test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
+  const { signIn, runtime, project, state } = await fixture(t);
+  await signIn();
+  state.streamError = true;
+  const events: string[] = [];
+  t.after(eventBus.subscribe(event => events.push(event.type)));
+  const session = await runtime.createSession(project.id, { agentId: 'builtin' });
+  assert.equal(session.agentId, 'opentv-native');
+  await assert.rejects(runtime.sendMessage(project.id, session.id, { agentId: 'builtin', content: 'Hello' }),
+    (error: Error) => {
+      assert.ok(error instanceof LinkError);
+      assert.equal(error.billing?.code, 'tier_limit_exceeded');
+      assert.doesNotMatch(error.message, /private upstream/);
+      return true;
+    });
+  assert.ok(events.includes('agent:delta'));
+  assert.ok(events.includes('agent:error'));
+  assert.ok(!events.includes('agent:done'));
+  const saved = await runtime.getSession(project.id, session.id);
+  assert.doesNotMatch(JSON.stringify(saved), /private upstream|hidden reasoning/);
+  assert.equal(saved?.messages.at(-1)?.streaming, false);
+});
+
+test('account pins reject unprefixed IDs and a configured compatible provider stays on BYOK', async t => {
+  const { providers, state, signIn, apiUrl } = await fixture(t);
+  await signIn();
+  await assert.rejects(providers.generateText({
+    providerId: 'opendesign-account', model: 'one', messages: [],
+  }), /opendesign:/);
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, apiKey: randomUUID(), baseUrl: apiUrl + '/byok',
+  });
+  const result = await providers.generateText({ model: 'custom', messages: [] });
+  assert.equal(result.providerId, 'byok');
+  assert.equal(result.content, 'compatible');
+  assert.equal(state.catalog, 0);
+  assert.equal(state.chats, 0);
+});
+
+test('Link billing details survive extraction while invalid fields and oversized errors stay private', async t => {
+  const { providers, store, signIn, project, state } = await fixture(t);
+  await signIn();
+  state.status = 402;
+  state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
+  await assert.rejects(extractProjectEntities(store, createWorkflowProviderAdapter(providers), project.id, { text: 'Hello' }),
+    (error: Error) => {
+      assert.ok(error instanceof LinkError);
+      assert.deepEqual(error.billing, { code: 'insufficient_balance', resetAt, rechargeUrl });
+      return true;
+    });
+  state.status = 400;
+  state.error = { code: 'tier_limit_exceeded', details: { reset_at: resetAt, recharge_url: 'https://open-design.ai/plans' } };
+  const generate = () => providers.generateText({ model: 'opendesign:one', messages: [] });
+  await assert.rejects(generate(), (error: LinkError) => {
+    assert.match(error.message, /Plan limit.*套餐限额/);
+    assert.equal(error.billing?.resetAt, resetAt);
+    assert.equal(error.billing?.rechargeUrl, 'https://open-design.ai/plans');
+    return true;
+  });
+  for (const url of ['http://open-design.ai', 'https://open-design.ai.evil.test/', 'https://evilopen-design.ai',
+    'https://open-design.ai@evil.test', 'https://user@go.open-design.ai', 'javascript:alert(1)', 123]) {
+    const error = new LinkError(402, { error: { details: { recharge_url: url, reset_at: '2026-02-31T00:00:00Z' } } });
+    assert.equal(error.billing?.rechargeUrl, 'https://go.open-design.ai/');
+    assert.equal(error.billing?.resetAt, undefined);
+  }
+  state.error = { message: 'x'.repeat(4096), code: 'tier_limit_exceeded' };
+  await assert.rejects(generate(), (error: LinkError) => {
+    assert.equal(error.billing, undefined);
+    assert.doesNotMatch(error.message, /xxx/);
+    return true;
+  });
+});
+
+test('browser login selects Link for the agent and canvas and both billing errors offer plans', async t => {
   const executablePath = process.env.CHROME_PATH;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
@@ -228,10 +335,29 @@ test('browser login selects Link without a reload and a 402 offers account plans
   });
   await page.waitForFunction(() => document.querySelector('.otv-composer-select-model')?.textContent?.includes('Model One'));
   state.status = 402;
+  state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
   await page.type('[data-testid="home-composer-input"]', 'Hello');
   const submitted = page.waitForRequest(req => req.url().endsWith('/messages') && req.method() === 'POST');
   await page.keyboard.press('Enter');
   assert.equal(JSON.parse((await submitted).postData()!).modelId, 'opendesign:one');
+  await page.waitForSelector(`a[href="${rechargeUrl}"]`, { visible: true });
+  assert.match(await page.$eval(`a[href="${rechargeUrl}"]`, a => a.parentElement?.textContent ?? ''), /2026/);
+  state.status = 400;
+  state.error = { code: 'tier_limit_exceeded', details: { recharge_url: 'https://not-open-design.ai/' } };
+  await page.waitForSelector('.otv-agent-composer textarea');
+  await page.type('.otv-agent-composer textarea', 'Again');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('a[href="https://go.open-design.ai/"]', { visible: true });
-  assert.equal(state.chats, 1);
+  assert.equal(state.chats, 2);
+
+  await page.waitForSelector('.react-flow__pane');
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: 'text' } }));
+  });
+  const picker = await page.waitForSelector('.otv-param-dock .otv-dock-footer-controls .otv-dock-inline-btn');
+  await picker!.evaluate(button => (button as HTMLButtonElement).click());
+  await page.waitForSelector('.otv-dock-popover .otv-mention-item');
+  const labels = await page.$$eval('.otv-dock-popover .otv-mention-item', rows => rows.map(row => row.textContent));
+  assert.equal(labels.length, 2);
+  assert.ok(labels.every(label => label?.includes('opendesign:')));
 });

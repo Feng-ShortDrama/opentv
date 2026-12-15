@@ -39,6 +39,11 @@ import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
+function normalizeAgentId(value?: string): string {
+  const id = value?.trim();
+  return !id || id === 'builtin' ? NATIVE_AGENT_ID : id;
+}
+
 export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
   providers?: ProviderService;
@@ -771,7 +776,7 @@ export class AgentRuntime {
   ): Promise<AgentSession> {
     const project = await this.projectStore.getProject(projectId);
     const now = new Date().toISOString();
-    const agentId = opts.agentId?.trim() || NATIVE_AGENT_ID;
+    const agentId = normalizeAgentId(opts.agentId);
     const modelId = opts.modelId?.trim() || (agentId === NATIVE_AGENT_ID
       ? (await this.providers.getUserSettings()).defaultModels?.text
       : undefined);
@@ -918,7 +923,7 @@ export class AgentRuntime {
       });
     }
 
-    if (input.agentId) session.agentId = input.agentId;
+    session.agentId = normalizeAgentId(input.agentId || session.agentId);
     if (input.modelId) session.modelId = input.modelId;
     if (input.mode) session.mode = input.mode;
     if (input.canvasId) session.canvasId = input.canvasId;
@@ -958,7 +963,7 @@ export class AgentRuntime {
         input.attachments,
       );
 
-      if (session.agentId === NATIVE_AGENT_ID || !session.agentId) {
+      if (session.agentId === NATIVE_AGENT_ID) {
         await this.runNativeTurn(session, assistantMsg, resolved, input.signal);
       } else {
         await this.runLocalCliTurn(

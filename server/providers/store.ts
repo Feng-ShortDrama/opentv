@@ -791,6 +791,7 @@ export class ProviderService {
     modelIdOrAlias?: string,
     fallbackModality: ModelModality = 'text',
     explicitProviderId?: string,
+    signal?: AbortSignal,
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const providers = await this.loadInternalProviders();
     const enabled = providers.filter((p) => p.enabled);
@@ -816,6 +817,9 @@ export class ProviderService {
     const needsKey = (p: ProviderConfig) =>
       ['atlascloud', 'fal', 'wavespeed'].includes(p.kind) && !p.apiKey?.trim();
     const pinned = pickProvider(explicitProviderId);
+    if (text && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
+      throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
+    }
     if (text && pinned && needsKey(pinned)) explicitProviderId = undefined;
     const candidates = enabled.filter((p) =>
       (!explicitProviderId || p.id === explicitProviderId) &&
@@ -955,7 +959,7 @@ export class ProviderService {
       const odStatus = await getOpenDesignAccountStatus(false);
       if (odStatus.signedIn) {
         const odModels = text
-          ? await listOpenDesignTextModels()
+          ? await listOpenDesignTextModels(false, signal)
           : allModels.filter((m) => m.providerId === opendesign.id);
         if (odModels.length > 0) {
           const preferred = text ? (await this.getUserSettings()).defaultModels?.text : undefined;
@@ -1010,7 +1014,7 @@ export class ProviderService {
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
-    const { model, provider } = await this.resolveModel(requested, 'text', req.providerId);
+    const { model, provider } = await this.resolveModel(requested, 'text', req.providerId, req.signal);
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey) throw new Error('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');

@@ -12,23 +12,29 @@ const recommended: Record<AgentId, string> = {
 };
 
 export function createLink(profile = getAgentLinkProfile) {
-  const loadCatalog = createLinkCatalog();
+  const fetchCatalog = createLinkCatalog();
+  async function loadCatalog(signal?: AbortSignal) {
+    const account = await profile();
+    if (!account) throw new SwitchError('not_signed_in');
+    const apiKey = account.runtimeKey;
+    if (!apiKey) throw new SwitchError('key_missing');
+    try {
+      const catalog = await fetchCatalog(account.linkBaseUrl, apiKey, { signal });
+      return { ...catalog, apiKey };
+    } catch {
+      signal?.throwIfAborted();
+      throw new SwitchError('link_failed');
+    }
+  }
   return {
     profile,
+    loadCatalog,
     async load(agent: AgentId) {
-      const account = await profile();
-      if (!account) throw new SwitchError('not_signed_in');
-      const apiKey = account.runtimeKey;
-      if (!apiKey) throw new SwitchError('key_missing');
-      try {
-        const { linkBaseUrl, data } = await loadCatalog(account.linkBaseUrl, apiKey);
-        const models = data.map(({ id, name }) => ({
-          id, name: name || id, recommended: recommended[agent] === id,
-        }));
-        return { linkBaseUrl, apiKey, models };
-      } catch {
-        throw new SwitchError('link_failed');
-      }
+      const { linkBaseUrl, apiKey, data } = await loadCatalog();
+      const models = data.map(({ id, name }) => ({
+        id, name: name || id, recommended: recommended[agent] === id,
+      }));
+      return { linkBaseUrl, apiKey, models };
     },
   };
 }

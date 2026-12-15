@@ -438,10 +438,10 @@ async function requireLinkProfile() {
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
 
-export async function listOpenDesignTextModels(refresh = false): Promise<ModelDescriptor[]> {
+export async function listOpenDesignTextModels(refresh = false, signal?: AbortSignal): Promise<ModelDescriptor[]> {
   const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
   try {
-    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, refresh);
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
     return data.map(({ id, name }) => ({
       id: 'opendesign:' + id,
       name: name || id,
@@ -454,6 +454,7 @@ export async function listOpenDesignTextModels(refresh = false): Promise<ModelDe
       priceLabel: 'OpenDesign Cloud',
     }));
   } catch (error) {
+    signal?.throwIfAborted();
     throw error instanceof LinkError ? error : new LinkError();
   }
 }
@@ -788,7 +789,7 @@ export async function generateOpenDesignText(
       apiKey: runtimeKey,
       model: stripProviderPrefix(opts.model),
       redirect: 'error',
-      httpError: (status) => new LinkError(status),
+      httpError: (status, body) => new LinkError(status, body),
     });
   } catch (error) {
     if (opts.signal?.aborted || error instanceof LinkError) throw error;

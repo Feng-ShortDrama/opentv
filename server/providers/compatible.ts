@@ -1,3 +1,4 @@
+import { readErrorBody } from './error-body.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput } from './atlascloud.ts';
@@ -121,7 +122,7 @@ export interface CompatibleTextOptions {
   onDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
   redirect?: RequestRedirect;
-  httpError?: (status: number) => Error;
+  httpError?: (status: number | undefined, body: unknown) => Error;
 }
 
 export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
@@ -145,13 +146,14 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   });
 
   if (!response.ok) {
-    if (opts.httpError) throw opts.httpError(response.status);
+    if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
     const errText = await response.text().catch(() => '');
     throw new Error(`Compatible chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);
   }
 
   if (!useStream) {
     const json = (await response.json()) as any;
+    if (json?.error != null && opts.httpError) throw opts.httpError(undefined, json);
     const choice = json?.choices?.[0];
     return {
       content: choice?.message?.content ?? '',
@@ -170,8 +172,8 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
+    if (done && buffer) buffer += '\n';
     let nl: number;
     while ((nl = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nl).trim();
@@ -184,6 +186,10 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
         chunk = JSON.parse(raw);
       } catch {
         continue;
+      }
+      if (chunk?.error != null && opts.httpError) {
+        void reader.cancel().catch(() => {});
+        throw opts.httpError(undefined, chunk);
       }
       const choice = chunk?.choices?.[0];
       if (!choice) continue;
@@ -209,6 +215,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
         }
       }
     }
+    if (done) break;
   }
 
   return {
