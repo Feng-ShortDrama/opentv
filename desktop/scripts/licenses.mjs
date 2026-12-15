@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 
 function read(file) {
   const text = readFileSync(file, 'utf8').trim();
@@ -15,12 +15,20 @@ function licenseText(dir, pkg) {
     return text;
   }
   if (pkg.name === 'lazy-val' && pkg.version === '1.0.5' && pkg.license === 'MIT') {
+    // Standard MIT text with the author credited in the published package.json.
     return read(join(import.meta.dirname, 'lazy-val.LICENSE'));
   }
 
-  const files = readdirSync(dir).filter(name => /^(licen[cs]e|copying|notice)(\.|$)/i.test(name)).sort();
-  if (!files.some(name => !/^notice/i.test(name))) throw new Error(`Missing license for ${pkg.name}`);
-  const texts = files.map(file => read(join(dir, file)));
+  // Include separately licensed assets (e.g. bundled fonts and icons), but
+  // leave nested npm packages to their own lockfile entries.
+  const files = readdirSync(dir, { recursive: true }).filter(file =>
+    !file.split(sep).includes('node_modules') &&
+    /(?:^|[-.])(licen[cs]e|copying|notices?|ofl)(?:\.(txt|md|markdown))?$/i.test(basename(file))
+  ).sort();
+  if (!files.some(file => /^(licen[cs]e|copying)(\.|$)/i.test(file))) {
+    throw new Error(`Missing license for ${pkg.name}`);
+  }
+  const texts = files.map(file => `${file.split(sep).join('/')}\n\n${read(join(dir, file))}`);
   if (pkg.name === 'pako') {
     // LICENSE covers the MIT wrapper. The zlib port carries a separate notice.
     const notice = read(join(dir, 'lib/zlib/deflate.js')).match(/(?:^\/\/.*\r?\n)+/m)?.[0];

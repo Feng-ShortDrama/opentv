@@ -15,6 +15,9 @@ test('desktop notices cover both production locks and embedded license texts', (
   assert.ok(text.includes('Copyright (c) Vladimir Krivosheev'));
   assert.ok(text.includes('Copyright (c) 2013 Julian Gruber'));
   assert.ok(text.includes('Jean-loup Gailly and Mark Adler'));
+  assert.ok(text.includes('remix-icon-LICENSE.txt\n\n'));
+  assert.ok(text.includes('dist/fonts/Albert-Sans-OFL.txt\n\n'));
+  assert.ok(text.includes('dist/fonts/IBM-Plex-Mono-OFL.txt\n\n'));
   assert.ok(text.includes('专有，经授权再分发'));
   assert.ok(text.includes(`@powerformer/vela-cli-${process.platform}-${process.arch}@`));
   assert.ok(!text.includes('\nelectron-builder@'));
