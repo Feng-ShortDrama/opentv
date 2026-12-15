@@ -76,6 +76,12 @@ export interface McpHostStatusSummary {
   reason?: string;
 }
 
+export interface McpClientNativePlugin {
+  pathHint: string;
+  startCommand: string;
+  configText: string;
+}
+
 export interface McpClientConfig {
   id: string;
   hostId?: string;
@@ -93,6 +99,7 @@ export interface McpClientConfig {
   httpDeeplinkUrl?: string;
   pluginInstallCommand?: string;
   supportsOneClickSetup?: boolean;
+  nativePlugin?: McpClientNativePlugin;
   connection?: McpHostStatusSummary;
 }
 
