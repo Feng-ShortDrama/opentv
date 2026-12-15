@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -10,19 +10,20 @@ import {
   Images,
   LogIn,
   LogOut,
-  Moon,
   Plug,
   Puzzle,
   Settings,
   Sparkles,
-  Sun,
 } from 'lucide-react';
+import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
+import { DarkMode } from 'open-design-ui/dark-mode';
+import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
-import { useDismissable } from '../../utils/useDismissable';
 import { LazyBoundary } from '../common/RouteBoundary';
 
 export function HomeShell() {
@@ -31,17 +32,15 @@ export function HomeShell() {
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
+  const locale = useAppStore((s) => s.locale);
   const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
-  const userMenuRef = useRef<HTMLDivElement | null>(null);
-  const closeUserMenu = useCallback(() => setShowUserMenu(false), []);
-  useDismissable(showUserMenu, closeUserMenu, userMenuRef);
 
   const matchedTab = pathToHomeTab(location.pathname);
 
@@ -63,9 +62,13 @@ export function HomeShell() {
     { id: 'challenge', label: t.app.challenge, icon: Award },
   ];
 
+  const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
+  const userLabel = accountStatus?.signedIn
+    ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
+    : t.app.byokMode;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -104,7 +107,7 @@ export function HomeShell() {
           })}
         </div>
 
-        <div ref={userMenuRef} className="otv-nav-group" style={{ position: 'relative' }}>
+        <div className="otv-nav-group" style={{ position: 'relative' }}>
           <NavLink
             to={homeTabToPath('usage')}
             className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
@@ -124,53 +127,83 @@ export function HomeShell() {
             <span>{t.app.memberCenter}</span>
           </Button>
 
-          <div className="otv-divider" style={{ margin: '6px 0' }} />
+          <Divider hairline="subtle" className="my-1.5" />
 
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item"
-            style={{ height: 42 }}
-            onClick={() => setShowUserMenu((v) => !v)}
-            data-testid="sidebar-user-btn"
-          >
-            <span className="otv-avatar">{avatarInitial}</span>
-            <div style={{ minWidth: 0, textAlign: 'left' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {accountStatus?.signedIn
-                  ? accountStatus.displayName || accountStatus.email
-                  : t.app.byokMode}
-              </div>
-              <div className="otv-subtle" style={{ fontSize: 11 }}>
-                {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
-              </div>
-            </div>
-          </Button>
+          <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  style={{ height: 42 }}
+                  data-testid="sidebar-user-btn"
+                >
+                  <Avatar
+                    size={28}
+                    variant="accent"
+                    fallback={avatarInitial}
+                    alt={userLabel}
+                  />
+                  <div style={{ minWidth: 0, textAlign: 'left' }}>
+                    <div
+                      style={{
+                        fontSize: 'var(--od-text-sm)',
+                        fontWeight: 600,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {userLabel}
+                    </div>
+                    <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
+                    </div>
+                  </div>
+                </Button>
+              }
+            />
 
-          {showUserMenu && (
-            <div
-              className="otv-popover"
+            <PopoverContent
+              placement="top-start"
+              arrow={false}
+              sideOffset={6}
+              positionerClassName="otv-od-positioner"
               style={{
-                position: 'absolute',
-                bottom: 48,
-                left: 0,
-                width: 220,
+                width: 228,
+                padding: 'var(--od-space-8)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 4,
+                gap: 'var(--od-space-6)',
               }}
             >
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                onClick={() => {
-                  toggleTheme();
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 'var(--od-space-8)',
+                  padding: 'var(--od-space-2) var(--od-space-6)',
                 }}
               >
-                {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
-                <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
-              </Button>
+                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)', fontWeight: 500 }}>
+                  {isZh ? '外观' : 'Theme'}
+                </span>
+                <DarkMode
+                  size="sm"
+                  value={theme}
+                  onValueChange={(mode) => setTheme(mode)}
+                  aria-label={isZh ? '切换主题模式' : 'Switch theme mode'}
+                  labels={
+                    isZh
+                      ? { system: '跟随系统', light: '浅色', dark: '深色' }
+                      : { system: 'System', light: 'Light', dark: 'Dark' }
+                  }
+                />
+              </div>
+
+              <Divider hairline="subtle" />
+
               <Button
                 type="button"
                 variant="plain"
@@ -210,8 +243,8 @@ export function HomeShell() {
                   <span>{t.app.signIn}</span>
                 </Button>
               )}
-            </div>
-          )}
+            </PopoverContent>
+          </Popover>
         </div>
       </aside>
 

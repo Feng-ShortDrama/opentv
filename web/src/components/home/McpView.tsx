@@ -17,8 +17,9 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
+import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
-import { cn } from 'open-design-ui/cn';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import {
   api,
   type McpCheckResponse,
@@ -359,9 +360,7 @@ export function McpView() {
             )}
           </div>
           {mcpCheckError && (
-            <div className="otv-muted" style={{ fontSize: 12, color: 'var(--otv-danger)' }}>
-              {mcpCheckError}
-            </div>
+            <Alert variant="error" className="w-full" description={mcpCheckError} />
           )}
           {mcpCheck && (
             <div className="otv-grid-2">
@@ -512,24 +511,20 @@ export function McpView() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div className="otv-seg-tabs" role="group" aria-label="MCP Transport">
-                <Button
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-seg-tab', setupTransport === 'stdio' && 'active')}
-                  onClick={() => setSetupTransport('stdio')}
-                >
-                  {isZh ? '受管 Stdio' : 'Managed Stdio'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-seg-tab', setupTransport === 'http' && 'active')}
-                  onClick={() => setSetupTransport('http')}
-                >
-                  HTTP (:{endpointPort})
-                </Button>
-              </div>
+              <Tabs
+                variant="pill"
+                size="sm"
+                value={setupTransport}
+                onValueChange={(value) => setSetupTransport(value as 'stdio' | 'http')}
+              >
+                <TabsList aria-label="MCP Transport">
+                  <TabsIndicator />
+                  <TabsTrigger value="stdio">
+                    {isZh ? '受管 Stdio' : 'Managed Stdio'}
+                  </TabsTrigger>
+                  <TabsTrigger value="http">HTTP (:{endpointPort})</TabsTrigger>
+                </TabsList>
+              </Tabs>
               <Button
                 type="button"
                 variant="primary"
@@ -566,21 +561,21 @@ export function McpView() {
             </div>
           </div>
 
-          <div className="otv-seg-tabs" role="tablist" aria-label="MCP Clients" style={{ flexWrap: 'wrap' }}>
-            {clients.map((client) => (
-              <Button
-                key={client.id}
-                type="button"
-                variant="plain"
-                role="tab"
-                aria-selected={client.id === activeClient.id}
-                className={cn('otv-seg-tab', client.id === activeClient.id && 'active')}
-                onClick={() => setActiveClientId(client.id)}
-              >
-                {client.name}
-              </Button>
-            ))}
-          </div>
+          <Tabs
+            variant="pill"
+            size="sm"
+            value={activeClient.id}
+            onValueChange={(value) => setActiveClientId(String(value))}
+            className="otv-od-tabs-wrap"
+          >
+            <TabsList aria-label="MCP Clients">
+              {clients.map((client) => (
+                <TabsTrigger key={client.id} value={client.id}>
+                  {client.name}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
 
           {activeSetupCommand && (
             <div className="otv-kv-copy">
@@ -598,22 +593,11 @@ export function McpView() {
           )}
 
           {hostInstallStatus[activeClient.id] && (
-            <div
-              style={{
-                fontSize: 12,
-                padding: '7px 10px',
-                borderRadius: 6,
-                background: hostInstallStatus[activeClient.id]!.ok
-                  ? 'var(--otv-success-soft)'
-                  : 'var(--otv-danger-soft)',
-                color: hostInstallStatus[activeClient.id]!.ok
-                  ? 'var(--otv-success)'
-                  : 'var(--otv-danger)',
-                wordBreak: 'break-word',
-              }}
-            >
-              {hostInstallStatus[activeClient.id]!.message}
-            </div>
+            <Alert
+              variant={hostInstallStatus[activeClient.id]!.ok ? 'success' : 'error'}
+              className="w-full"
+              description={hostInstallStatus[activeClient.id]!.message}
+            />
           )}
 
           <pre className="otv-code-block">{activeConfigText}</pre>
@@ -659,21 +643,21 @@ export function McpView() {
           </div>
         </div>
 
-        <div className="otv-seg-tabs" role="tablist" aria-label="MCP Tool Categories" style={{ flexWrap: 'wrap' }}>
-          {(Object.keys(CATEGORY_LABELS) as ToolFilterCategory[]).map((cat) => (
-            <Button
-              key={cat}
-              type="button"
-              variant="plain"
-              role="tab"
-              aria-selected={toolCategory === cat}
-              className={cn('otv-seg-tab', toolCategory === cat && 'active')}
-              onClick={() => setToolCategory(cat)}
-            >
-              {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({categoryCounts[cat]})
-            </Button>
-          ))}
-        </div>
+        <Tabs
+          variant="pill"
+          size="sm"
+          value={toolCategory}
+          onValueChange={(value) => setToolCategory(value as ToolFilterCategory)}
+          className="otv-od-tabs-wrap"
+        >
+          <TabsList aria-label="MCP Tool Categories">
+            {(Object.keys(CATEGORY_LABELS) as ToolFilterCategory[]).map((cat) => (
+              <TabsTrigger key={cat} value={cat}>
+                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({categoryCounts[cat]})
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
         <div className="otv-grid-2">
           {filteredTools.map((tool) => (
@@ -690,7 +674,7 @@ export function McpView() {
               }}
             >
               <div className="otv-form-row" style={{ gap: 8 }}>
-                <code style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--otv-text)' }}>
+                <code style={{ fontSize: 'var(--od-text-md)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
                   {tool.name}
                 </code>
                 <span

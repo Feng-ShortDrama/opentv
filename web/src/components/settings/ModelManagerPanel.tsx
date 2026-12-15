@@ -19,6 +19,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 export function ModelManagerPanel() {
   const t = useI18n();
@@ -226,16 +227,19 @@ export function ModelManagerPanel() {
                 <label className="otv-muted" style={{ fontSize: 11 }}>
                   {locale === 'zh-CN' ? '协议类型' : 'Protocol Kind'}
                 </label>
-                <select
-                  className="otv-select"
+                <SelectDropdown
+                  size="lg"
+                  style={{ width: '100%' }}
                   value={newKind}
-                  onChange={(e) => setNewKind(e.target.value as ProviderKind)}
-                >
-                  <option value="openai-compatible">OpenAI-Compatible</option>
-                  <option value="atlascloud">AtlasCloud</option>
-                  <option value="fal">Fal.ai</option>
-                  <option value="wavespeed">WaveSpeed</option>
-                </select>
+                  ariaLabel={locale === 'zh-CN' ? '协议类型' : 'Protocol Kind'}
+                  onValueChange={(val) => setNewKind(val as ProviderKind)}
+                  options={[
+                    { value: 'openai-compatible', label: 'OpenAI-Compatible' },
+                    { value: 'atlascloud', label: 'AtlasCloud' },
+                    { value: 'fal', label: 'Fal.ai' },
+                    { value: 'wavespeed', label: 'WaveSpeed' },
+                  ]}
+                />
               </div>
               <div className="otv-form-stack">
                 <label className="otv-muted" style={{ fontSize: 11 }}>Base URL</label>

@@ -10,8 +10,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { Button, buttonClasses } from 'open-design-ui/button';
-import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
@@ -129,27 +129,30 @@ export function ProjectsView() {
       </div>
 
       <div className="otv-filter-bar">
-        <div className="otv-filter-pills">
-          {(
-            [
-              { id: 'all', label: t.assets.all, count: counts.all },
-              { id: 'short-drama', label: locale === 'zh-CN' ? '短剧' : 'Short Drama', count: counts['short-drama'] },
-              { id: 'comic-drama', label: locale === 'zh-CN' ? '漫剧' : 'Motion Comic', count: counts['comic-drama'] },
-              { id: 'video', label: locale === 'zh-CN' ? '视频' : 'Video', count: counts.video },
-            ] as const
-          ).map((tab) => (
-            <Button
-              key={tab.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-pill', kindFilter === tab.id && 'active')}
-              onClick={() => setKindFilter(tab.id)}
-            >
-              <span>{tab.label}</span>
-              <span className="otv-pill-count">{tab.count}</span>
-            </Button>
-          ))}
-        </div>
+        <Tabs
+          variant="pill"
+          size="sm"
+          value={kindFilter}
+          onValueChange={(value) => setKindFilter(String(value))}
+          className="otv-od-tabs-scroll"
+        >
+          <TabsList aria-label={t.home.allProjects}>
+            <TabsIndicator />
+            {(
+              [
+                { id: 'all', label: t.assets.all, count: counts.all },
+                { id: 'short-drama', label: locale === 'zh-CN' ? '短剧' : 'Short Drama', count: counts['short-drama'] },
+                { id: 'comic-drama', label: locale === 'zh-CN' ? '漫剧' : 'Motion Comic', count: counts['comic-drama'] },
+                { id: 'video', label: locale === 'zh-CN' ? '视频' : 'Video', count: counts.video },
+              ] as const
+            ).map((tab) => (
+              <TabsTrigger key={tab.id} value={tab.id}>
+                <span>{tab.label}</span>
+                <span className="otv-pill-count">{tab.count}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
         <div className="otv-search-wrap" style={{ width: 240 }}>
           <Search size={14} className="otv-subtle" />
