@@ -32,7 +32,7 @@ import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey, pinnedKey } from '../../platform/models';
-import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
@@ -151,7 +151,10 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const plan = useAppStore(planLabel);
+  const accountAction = useAppStore(showAccountAction);
   const billing = useAppStore((s) => s.billing);
+  const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
   const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
@@ -172,6 +175,7 @@ export function SettingsCenter() {
   const setDefaultModel = useAppStore((s) => s.setDefaultModel);
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [navSearch, setNavSearch] = useState('');
@@ -223,7 +227,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      await loginOpenDesign();
+      if (!(await loginOpenDesign())) return;
       pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
@@ -308,11 +312,11 @@ export function SettingsCenter() {
                             ? '本地 BYOK 模式'
                             : 'Local BYOK'}
                       </span>
-                      {billing.plan && <span className="otv-sc-pill">{billing.plan}</span>}
+                      {plan && <span className="otv-sc-pill">{plan}</span>}
                     </div>
                     <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
-                        ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}`
+                        ? standalone ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}` : accountStatus.email
                         : isZh
                           ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
                           : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
@@ -335,7 +339,7 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountStatus?.signedIn ? (
+                  {accountAction && (accountStatus?.signedIn ? (
                     <Button
                       type="button"
                       variant="secondary"
@@ -358,7 +362,7 @@ export function SettingsCenter() {
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
                     </Button>
-                  )}
+                  ))}
                 </div>
               </div>
 
@@ -401,29 +405,31 @@ export function SettingsCenter() {
               </p>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">
-                    {billing.plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
-                    {billing.balance != null && ` · ${isZh ? '余额' : 'Balance'} ${billing.balance}`}
+            {pricing && (
+              <div className="otv-sc-card">
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">
+                      {plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
+                      {billing.balance != null && ` · ${isZh ? '余额' : 'Balance'} ${billing.balance}`}
+                    </div>
+                    <div className="otv-sc-row-desc">
+                      {isZh
+                        ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
+                        : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.'}
+                    </div>
                   </div>
-                  <div className="otv-sc-row-desc">
-                    {isZh
-                      ? '本地无限画布、MCP 与 BYOK 永久免费；升级 OpenDesign 会员可享 365 天无限额度与高速队列。'
-                      : 'Local canvas, MCP, and BYOK are free forever. Upgrade to OpenDesign for unlimited flagship quotas.'}
-                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    onClick={() => openModal('pricing')}
+                  >
+                    <span>{isZh ? '查看会员方案' : 'View plans'}</span>
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  onClick={() => openModal('pricing')}
-                >
-                  <span>{isZh ? '查看会员方案' : 'View plans'}</span>
-                </Button>
               </div>
-            </div>
+            )}
 
             <div className="otv-sc-card">
               <div className="otv-sc-card-pad">
@@ -558,7 +564,7 @@ export function SettingsCenter() {
               {modalityRows.map((row) => {
                 const list = modelsByModality[row.id];
                 const saved = userSettings.defaultModels?.[row.id];
-                const currentVal = defaults[row.id] ?? pinnedKey(row.id, saved) ?? saved ?? '';
+                const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">

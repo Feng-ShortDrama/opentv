@@ -180,6 +180,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         patch.audioTrackKind = 'voiceover';
       }
     }
+    if (patch.model) {
+      patch.providerId = models.find((m) => m.id === patch.model)?.providerId;
+    }
     updateNode(node.id, patch);
     setOpenPop(null);
   };

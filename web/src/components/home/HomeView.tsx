@@ -17,8 +17,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
-import { modelKey } from '../../platform/models';
-import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { textModelOptions } from '../../platform/models';
+import { showPricing, useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -35,6 +35,7 @@ export function HomeView() {
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [prompt, setPrompt] = useState('');
@@ -158,15 +159,17 @@ export function HomeView() {
             <span style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>{t.home.announcement}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              onClick={() => openModal('pricing')}
-            >
-              <span>{t.home.viewModels}</span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </Button>
+            {pricing && (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                onClick={() => openModal('pricing')}
+              >
+                <span>{t.home.viewModels}</span>
+                <ArrowRight size={13} aria-hidden="true" />
+              </Button>
+            )}
             <IconButton
               type="button"
               variant="ghost"
@@ -313,10 +316,7 @@ export function HomeView() {
               value={selectedKey}
               onValueChange={setModelChoice}
               ariaLabel="Select Model"
-              options={textModels.map((m) => ({
-                value: modelKey(m),
-                label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
-              }))}
+              options={textModelOptions(textModels, 'home')}
             />
           </div>
         </div>

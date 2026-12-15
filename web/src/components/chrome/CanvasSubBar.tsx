@@ -34,7 +34,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showAccountAction, showPricing, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
@@ -50,6 +50,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
@@ -63,6 +64,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -445,17 +447,19 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </PopoverContent>
         </Popover>
 
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          className="otv-btn-gold otv-hide-narrow"
-          icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing')}
-          data-testid="open-pricing-btn"
-        >
-          <span>{t.workspace.openMembership}</span>
-        </Button>
+        {pricing && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            className="otv-btn-gold otv-hide-narrow"
+            icon={<Gem size={14} aria-hidden="true" />}
+            onClick={() => openModal('pricing')}
+            data-testid="open-pricing-btn"
+          >
+            <span>{t.workspace.openMembership}</span>
+          </Button>
+        )}
 
         <Button
           type="button"
@@ -522,7 +526,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             >
               {t.app.settings}
             </DropdownItem>
-            {accountStatus?.signedIn ? (
+            {accountAction && (accountStatus?.signedIn ? (
               <DropdownItem
                 icon={<LogOut size={14} aria-hidden="true" />}
                 onClick={() => void logoutOpenDesign()}
@@ -536,7 +540,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               >
                 {t.app.signIn}
               </DropdownItem>
-            )}
+            ))}
           </DropdownContent>
         </Dropdown>
         )}

@@ -27,13 +27,11 @@ export function rememberProvider(model: ModelDescriptor) {
 
 export function pinnedKey(kind: ModelModality, id?: string): string | undefined {
   if (!id) return;
-  let pin = pins.get(kind);
-  if (!pin) {
-    try {
-      pin = JSON.parse(localStorage.getItem(storageKey(kind)) ?? 'null');
-    } catch {
-      return;
-    }
+  let pin: ModelRef | null | undefined;
+  try {
+    pin = JSON.parse(localStorage.getItem(storageKey(kind)) ?? 'null');
+  } catch {
+    pin = pins.get(kind);
   }
   if (pin?.id === id && typeof pin.providerId === 'string' && pin.providerId) return modelKey(pin);
 }
@@ -59,19 +57,20 @@ export function selectTextModels(
   preferred?: string,
   selected?: string,
   choice?: string,
+  hostDefault?: string | null,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const pin = pinnedKey('text', preferred);
+  const pin = hostDefault === undefined ? pinnedKey('text', preferred) : hostDefault;
   const model = textModels.find((m) => m.id === selected)
     ?? textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred)
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
     ?? account ?? textModels[0];
   // A saved pin must not bind to the same wire id at a different provider.
-  const key = choice ?? (model?.id === preferred ? pin : undefined);
+  const key = choice ?? (model?.id === preferred ? pin ?? undefined : undefined);
   return agentSelection(textModels, key, model?.id ?? '');
 }
 
@@ -90,4 +89,21 @@ export function agentSelection(models: ModelDescriptor[], choice: string | undef
     selectedKey: choice ?? (selected ? modelKey(selected) : selectedModelId),
     unavailable: ambiguous || Boolean(choice && !selected),
   };
+}
+
+export function textModelOptions(models: ModelDescriptor[], surface: 'home' | 'agent') {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const m of models) {
+    if (ids.has(m.id)) duplicates.add(m.id);
+    if (names.has(m.displayName)) duplicates.add(m.displayName);
+    ids.add(m.id);
+    names.add(m.displayName);
+  }
+  return models.map((m) => {
+    const detail = surface === 'home' ? m.priceLabel : m.providerKind === 'opendesign-account' ? 'OpenDesign' : '';
+    const provider = duplicates.has(m.id) || duplicates.has(m.displayName) ? ` (${m.providerId})` : '';
+    return { value: modelKey(m), label: m.displayName + provider + (detail ? ` (${detail})` : '') };
+  });
 }

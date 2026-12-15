@@ -16,7 +16,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
 import { modelKey } from '../../platform/models';
-import { useAppStore } from '../../store/useAppStore';
+import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
 
@@ -46,7 +46,7 @@ export function ModelProvidersSection() {
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const billing = useAppStore((s) => s.billing);
+  const plan = useAppStore(planLabel);
   const defaults = useAppStore((s) => s.modelDefaults);
   const saveProvider = useAppStore((s) => s.saveProvider);
   const deleteProvider = useAppStore((s) => s.deleteProvider);
@@ -411,8 +411,8 @@ export function ModelProvidersSection() {
                       {activeProvider.kind === 'opendesign-account' && (
                         <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
                       )}
-                      {activeProvider.kind === 'opendesign-account' && billing.plan && (
-                        <span className="otv-sc-pill">{billing.plan}</span>
+                      {activeProvider.kind === 'opendesign-account' && plan && (
+                        <span className="otv-sc-pill">{plan}</span>
                       )}
                       {isConfigured(activeProvider) && (
                         <span className="otv-sc-pill otv-sc-pill--success">

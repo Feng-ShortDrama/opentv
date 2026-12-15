@@ -1,34 +1,35 @@
 import type {
-  BillingSummary, BillingV1, ModelCatalog, ModelInfo, ModelsV1, SessionAccount, SessionV1,
+  BillingSummary, BillingV1, HostInvokeResult, ModelCatalog, ModelInfo, ModelsV1, SessionAccount, SessionV1,
 } from '@opendesignai/contracts';
 import type { AccountStatus, ModelDescriptor, ModelModality, UserSettingsConfig } from '../../../shared/types.ts';
 import { modelDefaults, modelKey } from './models.ts';
 
-type AccountQuery = SessionV1['methods']['getAccount']['params'];
-type SummaryQuery = BillingV1['methods']['getSummary']['params'];
+type Result<T> = Promise<HostInvokeResult<T>>;
+type Events<T> = {
+  on?<E extends keyof T & string>(event: E, callback: (payload: T[E]) => void): () => void;
+};
 type Upgrade = BillingV1['methods']['openUpgrade'];
-type CatalogQuery = ModelsV1['methods']['listModels']['params'] & { providerId?: string; q?: string };
 
-// Preserve connector diagnostics and rich canvas parameters on this side of
-// the boundary. These are never parameters to a host bridge invocation.
+// Optional standalone metadata never appears in host query parameters.
 type Account = SessionAccount & { local?: AccountStatus };
-type Catalog = Omit<ModelCatalog, 'models'> & { models: (ModelInfo & { descriptor: ModelDescriptor })[] };
+type Catalog = Omit<ModelCatalog, 'models'> & { models: (ModelInfo & { descriptor?: ModelDescriptor })[] };
 
 export interface Capabilities {
-  session: {
-    getAccount(params?: AccountQuery): Promise<Account>;
-    // Login/logout are product actions, not session@1 RPCs.
-    // Refresh corresponds to getAccount({ refresh: true }).
-    login(): Promise<Account>;
-    logout(): Promise<Account>;
-    refresh(): Promise<Account>;
+  session: Events<SessionV1['events']> & {
+    getAccount(params?: SessionV1['methods']['getAccount']['params']): Result<Account>;
   };
-  billing: {
-    getSummary(params?: SummaryQuery, snapshot?: Account): Promise<BillingSummary>;
-    openUpgrade(params: Upgrade['params']): Promise<Upgrade['result']>;
+  billing: Events<BillingV1['events']> & {
+    getSummary(params?: BillingV1['methods']['getSummary']['params']): Result<BillingSummary>;
+    openUpgrade(params: Upgrade['params']): Result<Upgrade['result']>;
   };
-  models: {
-    listModels(params?: CatalogQuery): Promise<Catalog>;
+  models?: Events<ModelsV1['events']> & {
+    listModels(params?: ModelsV1['methods']['listModels']['params']): Result<Catalog>;
+  };
+  // Product actions, not session@1 RPCs. A host may own either action and
+  // deliver the new account asynchronously via accountChanged.
+  auth?: {
+    login?(): Result<{ started: boolean; account?: Account }>;
+    logout?(): Result<{ account?: Account }>;
   };
 }
 
@@ -36,7 +37,21 @@ interface StandaloneApi {
   getAccountStatus(refresh?: boolean): Promise<AccountStatus>;
   startAccountLogin(): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
-  listModels(opts: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]>;
+  listModels(opts: { modality?: ModelModality; refresh?: boolean }): Promise<ModelDescriptor[]>;
+}
+
+async function localResult<T>(run: () => T | Promise<T>): Result<T> {
+  try {
+    return { ok: true, data: await run() };
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: error instanceof Error && error.name === 'AbortError' ? 'ABORTED' : 'EXEC_FAILED',
+        message: error instanceof Error ? error.message : 'Local request failed',
+      },
+    };
+  }
 }
 
 function toAccount(local: AccountStatus): Account {
@@ -47,37 +62,39 @@ function toAccount(local: AccountStatus): Account {
   return { state, user, local };
 }
 
+function localSummary(local: AccountStatus): BillingSummary {
+  if (!local.signedIn && local.error) return { available: false };
+  return { available: true, plan: local.plan?.toLowerCase(), balance: null };
+}
+
+function isModality(kind: string): kind is ModelModality {
+  return kind === 'text' || kind === 'image' || kind === 'video' || kind === 'audio';
+}
+
 export function createStandaloneCapabilities(
   api: StandaloneApi,
   showPricing: () => void,
   getDefaults: () => UserSettingsConfig['defaultModels'],
 ): Capabilities {
-  const getAccount = async (params?: AccountQuery) => toAccount(await api.getAccountStatus(params?.refresh));
   return {
     session: {
-      getAccount,
-      login: async () => toAccount(await api.startAccountLogin()),
-      logout: async () => toAccount(await api.logoutAccount()),
-      refresh: () => getAccount({ refresh: true }),
+      getAccount: (params) => localResult(async () => toAccount(await api.getAccountStatus(params?.refresh))),
+    },
+    auth: {
+      login: () => localResult(async () => ({ started: true, account: toAccount(await api.startAccountLogin()) })),
+      logout: () => localResult(async () => ({ account: toAccount(await api.logoutAccount()) })),
     },
     billing: {
-      async getSummary(params, snapshot) {
-        // vela already returned the plan. No second status probe or invented credit balance.
-        const account = snapshot ?? await getAccount(params);
-        if (account.state === 'unavailable') return { available: false };
-        return { available: true, plan: account.local?.plan?.toLowerCase(), balance: null };
-      },
-      async openUpgrade() {
+      getSummary: (params) => localResult(async () => localSummary(await api.getAccountStatus(params?.refresh))),
+      openUpgrade: () => localResult(() => {
         showPricing();
         return { opened: true };
-      },
+      }),
     },
     models: {
-      async listModels({ kind, ...filters } = {}) {
-        if (kind !== undefined && kind !== 'text' && kind !== 'image' && kind !== 'video' && kind !== 'audio') {
-          return { status: 'empty', models: [], defaults: {} };
-        }
-        const list = await api.listModels({ ...filters, modality: kind });
+      listModels: ({ kind, refresh } = {}) => localResult<Catalog>(async () => {
+        if (kind !== undefined && !isModality(kind)) return { status: 'empty', models: [], defaults: {} };
+        const list = await api.listModels({ modality: kind, refresh });
         return {
           status: list.length ? 'ready' : 'empty',
           gateway: 'custom',
@@ -92,22 +109,52 @@ export function createStandaloneCapabilities(
             descriptor,
           })),
         };
-      },
+      }),
     },
   };
 }
 
-export async function accountSnapshot(capabilities: Capabilities, account: Promise<Account>) {
-  const result = await account;
-  const billing: BillingSummary = await capabilities.billing.getSummary({}, result).catch(() => ({ available: false }));
-  const accountStatus: AccountStatus = result.local ?? {
-    signedIn: result.state === 'signed-in',
-    userId: result.user?.id,
-    displayName: result.user?.name,
-    email: result.user?.email,
+export function catalogModels(catalog: Catalog): ModelDescriptor[] {
+  const models: ModelDescriptor[] = [];
+  for (const item of catalog.models) {
+    if (!item.enabled || !isModality(item.kind)) continue;
+    models.push(item.descriptor ?? {
+      id: item.modelId,
+      providerId: item.provider,
+      providerKind: catalog.gateway === 'opendesign' ? 'opendesign-account' : 'openai-compatible',
+      name: item.label,
+      displayName: item.label,
+      modality: item.kind,
+      categories: [],
+      costTier: 'standard',
+      isDefault: catalog.defaults[item.kind] === item.id,
+    });
+  }
+  return models;
+}
+
+export function accountStatus(account: Account): AccountStatus {
+  return account.local ?? {
+    signedIn: account.state === 'signed-in',
+    userId: account.user?.id,
+    displayName: account.user?.name,
+    email: account.user?.email,
     mode: 'opendesign',
     connectorInstalled: false,
     checkedAt: new Date().toISOString(),
   };
-  return { accountStatus, billing };
+}
+
+export async function accountSnapshot(capabilities: Capabilities, refresh?: boolean) {
+  const result = await capabilities.session.getAccount({ refresh });
+  if (!result.ok) return result;
+  return { ok: true, data: await snapshotFor(capabilities, result.data, refresh) } as const;
+}
+
+export async function snapshotFor(capabilities: Capabilities, account: Account, refresh?: boolean) {
+  // Reuse the vela response instead of probing account status twice.
+  const summary = account.local
+    ? { ok: true as const, data: localSummary(account.local) }
+    : await capabilities.billing.getSummary({ refresh });
+  return { accountStatus: accountStatus(account), billing: summary.ok ? summary.data : { available: false } };
 }

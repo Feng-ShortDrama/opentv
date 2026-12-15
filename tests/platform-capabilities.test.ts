@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
-import { accountSnapshot, createStandaloneCapabilities } from '../web/src/platform/capabilities.ts';
-import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels } from '../web/src/platform/models.ts';
+import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
+import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
   mode: 'byok', signedIn: false, connectorInstalled: true, checkedAt: '2026-01-01',
@@ -20,6 +23,11 @@ const cloud: ModelDescriptor = {
   ...byok, providerId: 'opendesign-account', providerKind: 'opendesign-account', id: 'opendesign:shared:model',
 };
 
+function data<T>(result: HostInvokeResult<T>) {
+  assert.ok(result.ok);
+  return result.data;
+}
+
 test('standalone maps the v1 actions without a second account probe or a fabricated balance', async () => {
   const requests: unknown[] = [];
   const adapter = createStandaloneCapabilities({
@@ -29,20 +37,20 @@ test('standalone maps the v1 actions without a second account probe or a fabrica
     async listModels(query) { requests.push(query); return [byok, cloud]; },
   }, () => requests.push('pricing'), () => ({ text: cloud.id }));
 
-  assert.equal((await adapter.session.getAccount()).state, 'signed-out');
-  assert.equal((await adapter.session.login()).user?.id, 'fixture');
-  const snapshot = await accountSnapshot(adapter, adapter.session.refresh());
+  assert.equal(data(await adapter.session.getAccount()).state, 'signed-out');
+  assert.equal(data(await adapter.auth!.login!()).account?.user?.id, 'fixture');
+  const snapshot = data(await accountSnapshot(adapter, true));
   assert.equal(snapshot.accountStatus, signedIn);
   assert.deepEqual(snapshot.billing, { available: true, plan: 'pro', balance: null });
-  assert.equal((await adapter.session.logout()).state, 'signed-out');
-  assert.deepEqual(await adapter.billing.openUpgrade({ mode: 'upgrade', hookId: 'test' }), { opened: true });
-  const catalog = await adapter.models.listModels({ kind: 'text', refresh: true });
+  assert.equal(data(await adapter.auth!.logout!()).account?.state, 'signed-out');
+  assert.deepEqual(data(await adapter.billing.openUpgrade({ mode: 'upgrade', hookId: 'test' })), { opened: true });
+  const catalog = data(await adapter.models!.listModels({ kind: 'text', refresh: true }));
   assert.deepEqual(requests, [undefined, true, 'pricing', { modality: 'text', refresh: true }]);
   assert.equal(catalog.status, 'ready');
   assert.equal(catalog.defaults.text, 'opendesign-account:opendesign:shared:model');
   assert.equal(catalog.models[1].modelId, cloud.id);
   assert.equal(catalog.models[1].descriptor, cloud);
-  assert.equal((await adapter.models.listModels({ kind: 'embedding' })).status, 'empty');
+  assert.equal(data(await adapter.models!.listModels({ kind: 'embedding' })).status, 'empty');
 });
 
 test('native account text keeps the Link default, explicit choices and configured AtlasCloud priority', () => {
@@ -78,7 +86,7 @@ test('provider selections survive reordering, missing providers and same-id coll
   assert.equal(agentSelection([lookalike], modelKey(byok), cloud.id).unavailable, true);
 });
 
-test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
+async function storeFixture(t: TestContext) {
   const vite = await createServer({
     configFile: path.resolve('web/vite.config.ts'),
     server: { middlewareMode: true, hmr: false, watch: null },
@@ -103,6 +111,12 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
       else Reflect.deleteProperty(globalThis, key);
     });
   }
+  const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  return { store, storage, timers };
+}
+
+test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
+  const { store, storage, timers } = await storeFixture(t);
   const calls: string[] = [];
   let models = [byok, cloud];
   let login = signedIn;
@@ -114,10 +128,11 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     if (url.startsWith('/api/account/')) return Response.json({ account: url.endsWith('logout') ? signedOut : signedIn });
     throw new Error('Unexpected request');
   });
-  const { useAppStore } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { useAppStore } = store;
   const state = useAppStore.getState;
   await state().loginOpenDesign();
   assert.equal(state().billing.plan, 'pro');
+  assert.equal(store.planLabel(state()), 'Pro');
   assert.equal(state().models[1].id, cloud.id);
   await state().setDefaultModel(cloud);
   assert.equal(state().userSettings.defaultModels.text, cloud.id);
@@ -165,19 +180,137 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     assert.equal(link.props.href, expected);
   }
   assert.equal(timers.length, 0, 'billing notices persist');
+  const prior = storage.get('od.opentv.v1.defaultModel.text');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'fixture' }, { status: 400 }));
+  assert.equal(await state().setDefaultModel(byok), false);
+  assert.equal(storage.get('od.opentv.v1.defaultModel.text'), prior);
+  assert.equal(state().userSettings.defaultModels.text, cloud.id);
+  assert.equal(await state().loginOpenDesign(), false);
 });
 
-test('home, agent and settings keep catalog keys separate from wire ids', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const component = (name: string) => readFile(path.resolve('web/src/components', name + '.tsx'), 'utf8');
-  for (const name of ['home/HomeView', 'agent/AgentPanel']) {
-    const source = await component(name);
-    assert.match(source, /useAgentTextModels\(/);
-    assert.match(source, /value=\{selectedKey\}/);
-    assert.match(source, /!canUseModel\(\)/);
-    assert.match(source, /modelId: selectedModelId/);
+test('the agent hook resolves a restored session again when live providers replace presets', async (t) => {
+  const { store, storage } = await storeFixture(t);
+  const { useAppStore, useAgentTextModels } = store;
+  // SSR normally reads Zustand's immutable initial state. Read the live snapshot as the client does.
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
+  function render(agentId: string, selected?: string, choice?: string) {
+    let selection!: ReturnType<typeof agentSelection> & { canUseModel(): boolean };
+    function Probe() {
+      selection = useAgentTextModels(agentId, selected, choice);
+      return null;
+    }
+    renderToStaticMarkup(React.createElement(Probe));
+    return selection;
   }
-  assert.match(await component('settings/SettingsCenter'), /setDefaultModel\(model\)/);
-  assert.match(await component('settings/ModelProvidersSection'), /setDefaultModel\(m\)/);
-  assert.match(await component('canvas/NodeParamDock'), /model: m.id, providerId: m.providerId/);
+
+  const preset = CURATED_MODELS.find((m) => m.modality === 'text')!;
+  const local = { ...byok, id: preset.id };
+  const response = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, 'fetch', () => response.promise);
+  const pending = useAppStore.getState().refreshModels();
+  const native = 'opentv-native';
+  assert.equal(render(native, preset.id).selectedKey, modelKey(preset));
+  response.resolve(Response.json({ models: [byok, local] }));
+  await pending;
+  assert.equal(render(native, preset.id).selectedKey, modelKey(local));
+  assert.equal(render(native, preset.id).canUseModel(), true);
+  assert.equal(render(native, byok.id).selectedKey, modelKey(byok));
+  useAppStore.setState({ userSettings: { defaultModels: { text: local.id } } });
+  assert.equal(render(native).selectedKey, modelKey(local));
+
+  const other = { ...local, providerId: 'other' };
+  useAppStore.setState({ models: [local, other] });
+  assert.equal(render(native, local.id, modelKey(other)).canUseModel(), false);
+  assert.equal(render('codex', local.id, modelKey(other)).canUseModel(), true);
+  assert.equal(render('codex', local.id, modelKey(cloud)).canUseModel(), true);
+  const options = textModelOptions([local, other, byok], 'agent');
+  assert.match(options[0].label, /custom/);
+  assert.match(options[1].label, /other/);
+  assert.match(options[2].label, /custom/);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ settings: { defaultModels: { text: local.id } } }));
+  await useAppStore.getState().setDefaultModel(local);
+  storage.set('od.opentv.v1.defaultModel.text', JSON.stringify({ id: other.id, providerId: other.providerId }));
+  assert.equal(render(native).selectedKey, modelKey(other));
+});
+
+test('injected capabilities handle missing catalogs, events, errors, guest upgrades and disposal', async (t) => {
+  const { store, storage } = await storeFixture(t);
+  const { setCapabilities, useAppStore, showPricing, showAccountAction } = store;
+  const state = useAppStore.getState;
+  let accountChanged!: (value: SessionAccount) => void;
+  let summaryChanged!: (value: BillingSummary) => void;
+  let catalogChanged!: (value: null) => void;
+  let disposed = 0;
+  const off = () => { disposed++; };
+  const modes: string[] = [];
+  const host: Capabilities = {
+    session: {
+      getAccount: async () => ({ ok: true, data: { state: 'signed-out' } }),
+      on(name, cb) { assert.equal(name, 'accountChanged'); accountChanged = cb; return off; },
+    },
+    billing: {
+      getSummary: async () => ({ ok: true, data: { available: false } }),
+      openUpgrade: async ({ mode }) => {
+        modes.push(mode);
+        return mode === 'guest' ? { ok: true, data: { opened: false } }
+          : { ok: false, error: { code: 'POLICY_DENIED', message: 'Denied' } };
+      },
+      on(name, cb) { assert.equal(name, 'summaryChanged'); summaryChanged = cb; return off; },
+    },
+    auth: { login: async () => ({ ok: true, data: { started: true } }) },
+  };
+  const disposeFirst = setCapabilities(host);
+  await state().refreshAccount(true);
+  assert.equal(showPricing(state()), false);
+  state().openModal('pricing');
+  assert.deepEqual(modes, []);
+  summaryChanged({ available: true });
+  state().openModal('pricing');
+  await Promise.resolve();
+  assert.equal(state().toasts.length, 1);
+  assert.equal(await state().loginOpenDesign(), true);
+  assert.equal(state().accountStatus.signedIn, false);
+  accountChanged({ state: 'signed-in', user: { id: 'fixture' } });
+  summaryChanged({ available: true, balance: '7' });
+  await Promise.resolve();
+  assert.equal(state().billing.balance, '7');
+  assert.equal(showAccountAction(state()), false);
+  state().openModal('pricing');
+  await Promise.resolve();
+  assert.deepEqual(modes, ['guest', 'upgrade']);
+  assert.equal(state().toasts.at(-1).message, 'Denied');
+  const catalog: ModelCatalog = {
+    status: 'ready', defaults: { text: 'studio:b' },
+    models: ['a', 'b'].map((id) => ({
+      id: 'studio:' + id, modelId: id, provider: 'studio', label: id, kind: 'text', enabled: true,
+    })),
+  };
+  const dispose = setCapabilities({
+    ...host,
+    auth: { login: async () => ({ ok: false, error: { code: 'ABORTED', message: 'cancel' } }) },
+    models: {
+      async listModels(query) {
+        assert.deepEqual(Object.keys(query ?? {}).sort(), ['kind', 'refresh']);
+        return { ok: true, data: catalog };
+      },
+      on(name, cb) { assert.equal(name, 'catalogChanged'); catalogChanged = cb; return off; },
+    },
+  } satisfies Capabilities);
+  disposeFirst();
+  assert.equal(disposed, 2);
+  assert.equal(await state().loginOpenDesign(), false);
+  assert.equal(state().toasts.length, 2);
+  catalogChanged(null);
+  await Promise.resolve();
+  assert.equal(state().models[1].id, 'b');
+  assert.equal(state().models[1].providerId, 'studio');
+  assert.equal(state().modelDefaults.text, 'studio:b');
+  catalog.status = 'auth-required';
+  catalog.models = [];
+  await state().refreshModels();
+  assert.equal(state().models.length, 2);
+  assert.equal(storage.size, 0);
+  dispose();
+  assert.equal(disposed, 5);
+  assert.equal(state().standalone, true);
 });

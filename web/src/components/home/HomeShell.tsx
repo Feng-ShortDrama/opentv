@@ -26,7 +26,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { showAccountAction, showPricing, useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
 
@@ -42,9 +42,11 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -124,15 +126,17 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <span>{t.app.creditsCost}</span>
           </NavLink>
 
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item"
-            onClick={() => openModal('pricing')}
-          >
-            <Gem size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} aria-hidden="true" />
-            <span>{t.app.memberCenter}</span>
-          </Button>
+          {pricing && (
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-nav-item"
+              onClick={() => openModal('pricing')}
+            >
+              <Gem size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} aria-hidden="true" />
+              <span>{t.app.memberCenter}</span>
+            </Button>
+          )}
 
           <Divider hairline="subtle" className="my-1.5" />
 
@@ -251,7 +255,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <Keyboard size={14} aria-hidden="true" />
                 <span>{t.app.shortcuts}</span>
               </Button>
-              {accountStatus?.signedIn ? (
+              {accountAction && (accountStatus?.signedIn ? (
                 <Button
                   type="button"
                   variant="plain"
@@ -277,7 +281,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <LogIn size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
                 </Button>
-              )}
+              ))}
             </PopoverContent>
           </Popover>
         </div>

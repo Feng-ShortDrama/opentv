@@ -21,7 +21,7 @@ import {
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
-import { modelKey } from '../../platform/models';
+import { modelKey, textModelOptions } from '../../platform/models';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
@@ -480,10 +480,7 @@ export const AgentPanel: React.FC = () => {
               value={selectedKey}
               onValueChange={setModelChoice}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-              options={textModels.map((m) => ({
-                value: modelKey(m),
-                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
-              }))}
+              options={textModelOptions(textModels, 'agent')}
             />
           </div>
         )}
