@@ -17,6 +17,7 @@ files:
   - package.json
 
 beforePack: scripts/check-media.cjs
+afterPack: scripts/smoke-sidecar.cjs
 
 extraResources:
   - from: .media

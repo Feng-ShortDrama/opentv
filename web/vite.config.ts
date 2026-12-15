@@ -59,6 +59,11 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/');
+          // Keep Vite's preload helper in the eager React vendor chunk so lazy chunks
+          // with internal dynamic imports (such as @powerformer/lens) never get eagerly preloaded.
+          if (normalized.includes('vite/preload-helper')) {
+            return 'vendor-react';
+          }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }
@@ -106,6 +111,7 @@ export default defineConfig({
             return 'vendor-three';
           }
           if (
+            normalized.includes('/node_modules/@powerformer/lens/') ||
             normalized.includes('/node_modules/@powerformer/tracert/') ||
             normalized.includes('/node_modules/web-vitals/')
           ) {

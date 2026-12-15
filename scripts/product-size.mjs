@@ -75,7 +75,7 @@ if (manifestFile) {
   if (check && gzip > 102_400) violations.push(`First load: ${gzip} gzip bytes exceeds 102400`);
 
   // Guard the actual graph. A separate output file can still be eagerly imported.
-  if (Object.keys(manifest).some(key => /@powerformer\/tracert\/|\/tracert-client\.ts$/.test(key))) {
+  if (Object.keys(manifest).some(key => /@powerformer\/(?:tracert|lens)\/|\/tracert-client\.ts$/.test(key))) {
     throw new Error('Mounted product must not ship the standalone tracking SDK');
   }
   for (const name of ['SettingsCenter', 'ProjectSwitcher']) {

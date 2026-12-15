@@ -73,8 +73,12 @@ export async function buildDeterministicZip(bundleDir: string): Promise<Buffer> 
   assert(files.some((f) => f.name === 'project.json'), `Template bundle in ${bundleDir} must contain project.json`);
   const zip = new JSZip();
   for (const file of files) {
-    zip.file(file.name, file.data, { date: FIXED_ZIP_DATE, binary: true });
+    zip.file(file.name, file.data, { binary: true });
   }
+  // JSZip also creates parent directories with the current time.
+  zip.forEach((_, entry) => {
+    entry.date = FIXED_ZIP_DATE;
+  });
   const buf = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',

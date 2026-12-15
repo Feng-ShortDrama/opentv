@@ -1158,7 +1158,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         import { pathToFileURL } from 'node:url';
 
         const repoRoot = process.env.OPENTV_TEST_REPO_ROOT;
-        const fakeSdkUrl = 'virtual:fake-tracert-sdk';
+        const fakeSdkUrl = 'virtual:fake-lens-web-sdk';
+        const fakeSyncPluginUrl = 'virtual:fake-lens-tracert-sync';
         registerHooks({
           resolve(specifier, context, nextResolve) {
             if (specifier === '@shared/tracking-config') {
@@ -1167,28 +1168,68 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
             if (specifier === '@shared/types') {
               return { url: pathToFileURL(path.join(repoRoot, 'shared', 'types.ts')).href, shortCircuit: true };
             }
-            if (specifier === '@powerformer/tracert') {
+            if (specifier === '@powerformer/lens/web') {
               return { url: fakeSdkUrl, shortCircuit: true };
+            }
+            if (specifier === '@powerformer/lens/plugins/tracert/sync') {
+              return { url: fakeSyncPluginUrl, shortCircuit: true };
             }
             return nextResolve(specifier, context);
           },
           load(url, context, nextLoad) {
+            if (url === fakeSyncPluginUrl) {
+              return {
+                format: 'module',
+                shortCircuit: true,
+                source: \`
+                  export let lastSyncPluginOptions = null;
+                  export function syncTracertPlugin(options) {
+                    lastSyncPluginOptions = options;
+                    return {
+                      name: 'tracert-sync-mock',
+                      init() {},
+                      identify() {},
+                      reset() {},
+                      setContext() {},
+                      setConsent() {},
+                      track() {},
+                      recordMetric() {},
+                      getSessionId() { return null; },
+                      getAnonymousId() { return null; },
+                      getPropagationHeaders() { return {}; },
+                      async flush() {},
+                    };
+                  }
+                \`,
+              };
+            }
             if (url === fakeSdkUrl) {
               return {
                 format: 'module',
                 shortCircuit: true,
                 source: \`
-                  export const pageViews = () => ({});
-                  export const webPerformance = () => ({});
-                  export const httpPropagation = () => ({});
-                  export class Tracert {
-                    init() { return this; }
-                    setConsent() {}
-                    setContext() {}
-                    identify() {}
-                    reset() {}
-                    capture() {}
-                    async flush() {}
+                  export let lastWebLensConfig = null;
+                  export const consentCalls = [];
+                  export function createWebLens(config) {
+                    lastWebLensConfig = config;
+                    return {
+                      identify() {},
+                      reset() {},
+                      setContext() {},
+                      setConsent(next) { consentCalls.push(next); },
+                      track() {},
+                      captureError() {},
+                      recordMetric() {},
+                      startTimer() { return { end: () => 0, cancel() {} }; },
+                      getContext() { return {}; },
+                      getPropagationHeaders() { return {}; },
+                      async flush() { return { ok: true }; },
+                      startReplay() {},
+                      stopReplay() {},
+                      createReactErrorHandlers() {
+                        return { onUncaughtError() {}, onCaughtError() {}, onRecoverableError() {} };
+                      },
+                    };
                   }
                 \`,
               };
@@ -1266,7 +1307,41 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         globalThis.window.location.search = '?utm_source=reddit&utm_medium=post';
         const headersAfterSessionSwitch = mod.getTrackingAttributionHeaders();
 
-        console.log(JSON.stringify({ ...afterRecovery, headersAfterSessionSwitch }));
+        const lensMod = await import('@powerformer/lens/web');
+        const syncMod = await import('@powerformer/lens/plugins/tracert/sync');
+        const cfg = lensMod.lastWebLensConfig;
+        const pluginOpts = syncMod.lastSyncPluginOptions;
+        const beforeSend = pluginOpts?.extraConfig?.beforeSend;
+        const stampedDraft = typeof beforeSend === 'function'
+          ? beforeSend({ context: {}, properties: { area: 'test', prompt: 'SECRET_MUST_STRIP' } })
+          : null;
+        // Calling initWebTracking({ telemetryEnabled: false }) on an active lensClient must revoke consent.
+        await mod.initWebTracking({ telemetryEnabled: false });
+        const blockedDraft = typeof beforeSend === 'function'
+          ? beforeSend({ context: {}, properties: { area: 'test' } })
+          : 'missing';
+
+        console.log(JSON.stringify({
+          ...afterRecovery,
+          headersAfterSessionSwitch,
+          lensGuard: {
+            app: cfg?.app,
+            fallbackSession: cfg?.fallbackSession,
+            autoPageHideFlush: cfg?.autoPageHideFlush,
+            trackerPluginName: cfg?.tracker?.name,
+            spmA: pluginOpts?.spmA,
+            autoClick: pluginOpts?.features?.autoClick,
+            autoExpo: pluginOpts?.features?.autoExpo,
+            autoSubmit: pluginOpts?.features?.autoSubmit,
+            autoChange: pluginOpts?.features?.autoChange,
+            autoDeadClick: pluginOpts?.features?.autoDeadClick,
+            spmPre: pluginOpts?.features?.spmPre,
+            resources: pluginOpts?.features?.webPerformance?.resources,
+          },
+          consentCalls: lensMod.consentCalls,
+          stampedDraft,
+          blockedDraft,
+        }));
       `;
       const { stdout } = await execFileAsync(
         process.execPath,
@@ -1284,6 +1359,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         sessionUtm: Record<string, string> | null;
         headersAfterRecovery: Record<string, string>;
         headersAfterSessionSwitch: Record<string, string>;
+        lensGuard: {
+          app?: string;
+          fallbackSession?: boolean;
+          autoPageHideFlush?: boolean;
+          trackerPluginName?: string;
+          spmA?: number;
+          autoClick?: boolean;
+          autoExpo?: boolean;
+          autoSubmit?: boolean;
+          autoChange?: boolean;
+          autoDeadClick?: boolean;
+          spmPre?: boolean;
+          resources?: boolean;
+        };
+        consentCalls: string[];
+        stampedDraft: {
+          context?: { attribution?: Record<string, unknown> };
+          properties?: Record<string, unknown>;
+        } | null;
+        blockedDraft: unknown;
       };
     };
 
@@ -1298,6 +1393,24 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-source'], 'reddit');
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-medium'], 'post');
     assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-scope'], 'session');
+    assert.equal(transient.lensGuard.app, 'opentv');
+    assert.equal(transient.lensGuard.fallbackSession, false);
+    assert.equal(transient.lensGuard.autoPageHideFlush, false);
+    assert.equal(transient.lensGuard.trackerPluginName, 'tracert-sync-mock');
+    assert.equal(transient.lensGuard.spmA, 9);
+    assert.equal(transient.lensGuard.autoClick, false);
+    assert.equal(transient.lensGuard.autoExpo, false);
+    assert.equal(transient.lensGuard.autoSubmit, false);
+    assert.equal(transient.lensGuard.autoChange, false);
+    assert.equal(transient.lensGuard.autoDeadClick, false);
+    assert.equal(transient.lensGuard.spmPre, false);
+    assert.equal(transient.lensGuard.resources, false);
+    assert.deepEqual(transient.consentCalls, ['denied']);
+    assert.equal(transient.stampedDraft?.properties?.utm_source, 'reddit');
+    assert.equal(transient.stampedDraft?.properties?.first_utm_source, 'transient_ph');
+    assert.equal(transient.stampedDraft?.properties?.prompt, undefined);
+    assert.equal(transient.stampedDraft?.context?.attribution?.utm_source, 'reddit');
+    assert.equal(transient.blockedDraft, null);
 
     const explicitOptOut = await runWebTrackingScenario(true);
     assert.equal(explicitOptOut.firstTouch, null);
@@ -1354,9 +1467,13 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         const unconfStorage = await unconfPage.evaluate(() => ({
           firstTouch: window.localStorage.getItem('opentv.tracking.first_touch'),
           sessionUtm: window.sessionStorage.getItem('opentv.tracking.session_utm'),
+          lensFallbackSession: window.sessionStorage.getItem('lens.fallback.session.v1'),
+          lensFallbackAnon: window.sessionStorage.getItem('lens.fallback.anonymous.v1'),
         }));
         assert.equal(unconfStorage.firstTouch, null, 'Unconfigured mode must not write first_touch');
         assert.equal(unconfStorage.sessionUtm, null, 'Unconfigured mode must not write session_utm');
+        assert.equal(unconfStorage.lensFallbackSession, null, 'Unconfigured mode must not write Lens fallback session');
+        assert.equal(unconfStorage.lensFallbackAnon, null, 'Unconfigured mode must not write Lens fallback anonymous');
 
         await unconfPage.click('[data-testid="sidebar-pricing-btn"]');
         await unconfPage.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
@@ -1636,6 +1753,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(correlatedWork.properties?.first_utm_source, 'xcom');
       assert.equal(correlatedWork.properties?.first_utm_campaign, 'launch_20261216');
+      assert.equal(
+        collector.events.some((e) => e.event === 'element_click' || e.event === 'page_resource'),
+        false,
+        'Lens wildcard autoClick and page_resource streaming must stay disabled',
+      );
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });

@@ -30,6 +30,8 @@ await build({
   outExtension: { '.js': '.mjs' },
   format: 'esm',
   splitting: true,
+  // The UMD factory hides relative require calls from esbuild.
+  alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
   chunkNames: 'chunks/[name]-[hash]',
   // CommonJS dependencies can still require Node built-ins.
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },

@@ -1,6 +1,8 @@
 import type { AccountStatus } from '@shared/types';
 import {
   buildOpenDesignOutboundUrl,
+  buildUtmContextAttribution,
+  buildUtmEventProperties,
   buildUtmSnapshotHeaders,
   generateTrackingUuid,
   hasUtmParams,
@@ -18,7 +20,7 @@ import {
   type UtmAttributionSnapshot,
   type UtmTouch,
 } from '@shared/tracking-config';
-import type { Tracert as TracertClient } from '@powerformer/tracert';
+import type { WebLensClient } from '@powerformer/lens/web';
 
 export type ClientSurface = 'web' | 'desktop';
 
@@ -44,9 +46,17 @@ interface InitWebTrackingInput {
 interface QueuedEvent {
   readonly event: string;
   readonly properties: Record<string, unknown>;
+  readonly sendInstantly?: boolean;
 }
 
-const MAX_PENDING_CONSENT_EVENTS = 50;
+interface TrackingEventDraftLike {
+  readonly context: {
+    readonly attribution?: Record<string, unknown>;
+    readonly [key: string]: unknown;
+  };
+  readonly properties?: Record<string, unknown>;
+  readonly [key: string]: unknown;
+}
 
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
 // to its host and never imports the client or accumulates a local queue.
@@ -62,6 +72,8 @@ interface RawLandingSnapshot {
   readonly referrer: string;
   readonly capturedAt: string;
 }
+
+const MAX_BOOT_QUEUE = 50;
 
 function captureInitialLanding(): RawLandingSnapshot | null {
   try {
@@ -79,8 +91,8 @@ function captureInitialLanding(): RawLandingSnapshot | null {
 
 let runtimeConfig: BrowserTrackingRuntimeConfig | null = null;
 let runtimeConfigPromise: Promise<BrowserTrackingRuntimeConfig | null> | null = null;
-let tracertClient: TracertClient | null = null;
-let initPromise: Promise<TracertClient | null> | null = null;
+let lensClient: WebLensClient | null = null;
+let initPromise: Promise<WebLensClient | null> | null = null;
 let consentEnabled: boolean | null = null;
 let currentLocale = 'zh';
 let latestAccount: AccountStatus | null = null;
@@ -332,7 +344,7 @@ function shouldCollectNow(): boolean {
   );
 }
 
-function applyIdentity(client: TracertClient, account: AccountStatus | null): void {
+function applyIdentity(client: WebLensClient, account: AccountStatus | null): void {
   const nextUserId =
     account?.signedIn && typeof account.userId === 'string' && account.userId.trim()
       ? account.userId.trim()
@@ -362,20 +374,24 @@ function applyIdentity(client: TracertClient, account: AccountStatus | null): vo
   }
 }
 
-function flushBootQueue(client: TracertClient): void {
+function flushBootQueue(client: WebLensClient): void {
   if (bootQueue.length === 0) return;
   const pending = bootQueue;
   bootQueue = [];
   for (const item of pending) {
     try {
-      client.capture(item.event, item.properties);
+      client.track(
+        item.event,
+        item.properties,
+        item.sendInstantly ? { immediate: true } : undefined,
+      );
     } catch {
       // Best-effort replay.
     }
   }
 }
 
-async function ensureTracertInitialized(): Promise<TracertClient | null> {
+async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const load = loadTracking;
   if (!load) return null;
   const cfg = await resolveRuntimeConfig();
@@ -384,22 +400,25 @@ async function ensureTracertInitialized(): Promise<TracertClient | null> {
     return null;
   }
 
-  if (tracertClient) {
+  if (lensClient) {
     try {
       const surface = detectClientSurface();
       syncInboundUtmAttribution();
-      tracertClient.setConsent('granted');
-      tracertClient.setContext('runtime', {
-        product: OPENTV_PRODUCT,
-        surface,
-      });
-      tracertClient.setContext('browser', { locale: currentLocale });
-      applyIdentity(tracertClient, latestAccount);
-      flushBootQueue(tracertClient);
+      lensClient.setConsent('granted');
+      lensClient.setContext(
+        {
+          product: OPENTV_PRODUCT,
+          surface,
+        },
+        { scope: 'runtime' },
+      );
+      lensClient.setContext({ locale: currentLocale }, { scope: 'browser' });
+      applyIdentity(lensClient, latestAccount);
+      flushBootQueue(lensClient);
     } catch {
       // Ignore SDK state sync failures.
     }
-    return tracertClient;
+    return lensClient;
   }
 
   if (initPromise) return initPromise;
@@ -407,24 +426,99 @@ async function ensureTracertInitialized(): Promise<TracertClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      const { createTrackingClient } = await load();
+      const { createWebLens, syncTracertPlugin } = await load();
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
       }
       syncInboundUtmAttribution();
       const surface = detectClientSurface();
-      const client = createTrackingClient(targetTracert, surface, () => currentLocale, syncInboundUtmAttribution);
-      tracertClient = client;
-      // Override any stale persisted 'denied' consent when OpenTV's authoritative setting is enabled.
-      client.setConsent('granted');
-      client.setContext('runtime', {
-        product: OPENTV_PRODUCT,
-        surface,
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+      const client = createWebLens({
+        app: OPENTV_PRODUCT,
+        environment: targetTracert.environment,
+        release: targetTracert.appVersion,
+        consent: 'granted',
+        // Prevent Lens from writing fallback sessionStorage keys outside active Tracert sessions.
+        fallbackSession: false,
+        // Let Tracert's native sendBeacon/keepalive pagehide handler own unload delivery without duplicate fetch().
+        autoPageHideFlush: false,
+        tracker: syncTracertPlugin({
+          spmA: targetTracert.spmA,
+          endpoint: targetTracert.endpoint,
+          identity: {
+            storage: 'localStorage',
+            sessionScope: 'browser',
+          },
+          runtimeContext: {
+            product: OPENTV_PRODUCT,
+            surface,
+          },
+          features: {
+            pageViews: {
+              mode: 'history',
+              engagement: { enabled: true, heartbeatMs: 15_000 },
+              captureLeave: true,
+            },
+            webPerformance: {
+              softNavigation: true,
+              reportMode: 'load+final',
+              longTasks: true,
+              resources: false,
+            },
+            httpPropagation: origin
+              ? {
+                  targets: [origin],
+                  exclude: ['/api/events', '/api/tracking/config'],
+                }
+              : false,
+            // Keep privacy-first curated events; disable wildcard DOM auto-capture so local project titles never leak.
+            autoClick: false,
+            autoExpo: false,
+            autoSubmit: false,
+            autoChange: false,
+            autoDeadClick: false,
+            spmPre: false,
+          },
+          extraConfig: {
+            queueStorage: surface === 'desktop' ? 'localStorage' : 'sessionStorage',
+            beforeSend(draft: TrackingEventDraftLike) {
+              if (!shouldCollectNow()) return null;
+              const snapshot = syncInboundUtmAttribution();
+              const utmProps = buildUtmEventProperties(snapshot);
+              const utmContext = buildUtmContextAttribution(snapshot);
+              const cleaned = sanitizeTrackingProperties({
+                product: OPENTV_PRODUCT,
+                surface,
+                ...utmProps,
+                ...(draft.properties ?? {}),
+              });
+              const nextAttribution = utmContext
+                ? sanitizeTrackingProperties({
+                    ...(draft.context.attribution ?? {}),
+                    ...utmContext,
+                  })
+                : draft.context.attribution;
+              return {
+                ...draft,
+                ...(nextAttribution
+                  ? {
+                      context: {
+                        ...draft.context,
+                        attribution: nextAttribution,
+                      },
+                    }
+                  : {}),
+                properties: cleaned,
+              };
+            },
+          },
+        }),
       });
-      client.setContext('browser', {
-        locale: currentLocale,
-      });
+
+      lensClient = client;
+      client.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(client, latestAccount);
       flushBootQueue(client);
       return client;
@@ -447,6 +541,14 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
   const dntBlocked = isBrowserDntEnabled();
   if (consentEnabled !== true || dntBlocked) {
     bootQueue = [];
+    lastIdentifiedUserId = null;
+    if (lensClient) {
+      try {
+        lensClient.setConsent('denied');
+      } catch {
+        // Ignore consent revoke failures.
+      }
+    }
     if (dntBlocked || input.clearStoredOnDisable !== false) {
       clearStoredUtmAttribution();
     } else {
@@ -460,7 +562,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
     return;
   }
   syncInboundUtmAttribution();
-  await ensureTracertInitialized();
+  await ensureLensInitialized();
 }
 
 export function syncTrackingConsent(enabled: boolean): void {
@@ -469,9 +571,9 @@ export function syncTrackingConsent(enabled: boolean): void {
     bootQueue = [];
     lastIdentifiedUserId = null;
     clearStoredUtmAttribution();
-    if (tracertClient) {
+    if (lensClient) {
       try {
-        tracertClient.setConsent('denied');
+        lensClient.setConsent('denied');
       } catch {
         // Ignore consent revoke failures.
       }
@@ -481,21 +583,21 @@ export function syncTrackingConsent(enabled: boolean): void {
   }
   notifyStatusListeners();
   syncInboundUtmAttribution();
-  void ensureTracertInitialized();
+  void ensureLensInitialized();
 }
 
 export function syncTrackingIdentity(account: AccountStatus | null): void {
   latestAccount = account;
-  if (tracertClient && shouldCollectNow()) {
-    applyIdentity(tracertClient, account);
+  if (lensClient && shouldCollectNow()) {
+    applyIdentity(lensClient, account);
   }
 }
 
 export function syncTrackingLocale(locale: string): void {
   currentLocale = locale;
-  if (tracertClient && shouldCollectNow()) {
+  if (lensClient && shouldCollectNow()) {
     try {
-      tracertClient.setContext('browser', { locale });
+      lensClient.setContext({ locale }, { scope: 'browser' });
     } catch {
       // Ignore context update failures.
     }
@@ -517,12 +619,12 @@ export function trackEvent(
     ...properties,
   });
 
-  if (tracertClient) {
+  if (lensClient) {
     try {
-      tracertClient.capture(
+      lensClient.track(
         event,
         cleaned,
-        options?.sendInstantly ? { sendInstantly: true } : undefined,
+        options?.sendInstantly ? { immediate: true } : undefined,
       );
     } catch {
       // Never throw from analytics.
@@ -530,9 +632,13 @@ export function trackEvent(
     return;
   }
 
-  // Bound events while consent is unknown. Replay the full approved import gap.
-  if (bootQueue.length < MAX_PENDING_CONSENT_EVENTS || (initPromise && shouldCollectNow())) {
-    bootQueue.push({ event, properties: cleaned });
+  // Only cap pending consent. During the approved SDK import replay every event.
+  if (bootQueue.length < MAX_BOOT_QUEUE || (initPromise && shouldCollectNow())) {
+    bootQueue.push({
+      event,
+      properties: cleaned,
+      ...(options?.sendInstantly ? { sendInstantly: true } : {}),
+    });
   }
 }
 
@@ -610,9 +716,9 @@ export function trackOutboundClick(input: {
 }
 
 export async function flushWebTracking(timeoutMs = 2000): Promise<void> {
-  if (!tracertClient || !shouldCollectNow()) return;
+  if (!lensClient || !shouldCollectNow()) return;
   try {
-    await tracertClient.flush({ timeoutMs });
+    await lensClient.flush({ timeoutMs });
   } catch {
     // Best-effort flush.
   }
