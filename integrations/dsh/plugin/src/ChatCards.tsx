@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { DEFAULT_STUDIO_ORIGIN, type StudioDeepLink } from './editing.tsx';
+import briefCyberImg from './assets/brief-cyber.jpg';
+import briefGuofengImg from './assets/brief-guofeng.jpg';
+import briefNoirImg from './assets/brief-noir.jpg';
+import briefStage3dImg from './assets/brief-stage3d.jpg';
 
 export interface DshToolBlockLike {
   callId?: string;
@@ -177,10 +181,34 @@ function useLiveProgress(active: boolean): LiveProgressSnapshot | null {
 }
 
 const BRIEF_STYLES = [
-  { id: 'cyber', label: '赛博霓虹', gradient: 'linear-gradient(135deg, #0ea5e9 0%, #312e81 60%, #09090b 100%)' },
-  { id: 'guofeng', label: '国风漫剧', gradient: 'linear-gradient(135deg, #10b981 0%, #134e4a 58%, #0f172a 100%)' },
-  { id: 'noir', label: '都市悬疑', gradient: 'linear-gradient(135deg, #f59e0b 0%, #451a03 55%, #09090b 100%)' },
-  { id: 'stage3d', label: '3D 实拍预演', gradient: 'linear-gradient(135deg, #a855f7 0%, #3b0764 58%, #09090b 100%)' },
+  {
+    id: 'cyber',
+    label: '赛博霓虹',
+    sub: '雨夜霓虹 · 高反差',
+    image: briefCyberImg,
+    gradient: 'linear-gradient(135deg, #0ea5e9 0%, #312e81 60%, #09090b 100%)',
+  },
+  {
+    id: 'guofeng',
+    label: '国风漫剧',
+    sub: '国潮光影 · 东方美学',
+    image: briefGuofengImg,
+    gradient: 'linear-gradient(135deg, #10b981 0%, #134e4a 58%, #0f172a 100%)',
+  },
+  {
+    id: 'noir',
+    label: '都市悬疑',
+    sub: '暗调雨巷 · 电影质感',
+    image: briefNoirImg,
+    gradient: 'linear-gradient(135deg, #f59e0b 0%, #451a03 55%, #09090b 100%)',
+  },
+  {
+    id: 'stage3d',
+    label: '3D 实拍预演',
+    sub: '片场机位 · 运镜重绘',
+    image: briefStage3dImg,
+    gradient: 'linear-gradient(135deg, #a855f7 0%, #3b0764 58%, #09090b 100%)',
+  },
 ] as const;
 
 const BRIEF_ROUTES = [
@@ -697,18 +725,39 @@ export function OpenTvQuickBriefCard({ callId, block }: DshToolViewProps): React
         <div className="otv-brief-group">
           <div className="otv-brief-label">视觉基调</div>
           <div className="otv-brief-style-grid">
-            {BRIEF_STYLES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`otv-style-tile ${style === s.id ? 'is-selected' : ''}`}
-                onClick={() => setStyle(s.id)}
-                disabled={submitting}
-              >
-                <div className="otv-style-swatch" style={{ background: s.gradient }} />
-                <div className="otv-style-name">{s.label}</div>
-              </button>
-            ))}
+            {BRIEF_STYLES.map((s) => {
+              const isSelected = style === s.id;
+              const customImg =
+                parsed.args?.styleImages && typeof parsed.args.styleImages[s.id] === 'string'
+                  ? parsed.args.styleImages[s.id]
+                  : null;
+              const previewSrc = customImg || s.image;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`otv-style-tile ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => setStyle(s.id)}
+                  disabled={submitting}
+                >
+                  <div className="otv-style-swatch" style={{ background: s.gradient }}>
+                    {previewSrc ? (
+                      <img className="otv-style-img" src={previewSrc} alt={s.label} loading="lazy" />
+                    ) : null}
+                    <span className="otv-style-scrim" aria-hidden="true" />
+                    {isSelected ? (
+                      <span className="otv-style-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="otv-style-meta">
+                    <div className="otv-style-name">{s.label}</div>
+                    <div className="otv-style-sub">{s.sub}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

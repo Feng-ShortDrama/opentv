@@ -3,12 +3,12 @@ import {
   accountSnapshot, accountStatus as toAccountStatus, catalogModels,
   createStandaloneCapabilities, snapshotFor, type Capabilities,
 } from '../platform/capabilities';
-import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
-import { createElement, type ReactNode, useMemo } from 'react';
+import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
+import { createElement, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { pollBrowserLogin } from './login-poll';
+import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
   computeAlignedPositions,
   findDownstreamNodeIds,
@@ -24,7 +24,7 @@ import {
 } from '@shared/canvas-ports';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
 import {
   applyNodeOverrides,
   validateCanvasNodeInputs,
@@ -168,12 +168,23 @@ export interface ToastItem {
   message: ReactNode;
 }
 
+function parseLinkBilling(raw: unknown): LinkBilling | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const billing = raw as Partial<LinkBilling>;
+  if (billing.code !== 'insufficient_balance' && billing.code !== 'tier_limit_exceeded') return;
+  return {
+    code: billing.code,
+    ...(typeof billing.resetAt === 'string' && billing.resetAt ? { resetAt: billing.resetAt } : {}),
+    rechargeUrl: safeRechargeUrl(billing.rechargeUrl),
+  };
+}
+
 function linkBilling(error: unknown): LinkBilling | undefined {
   if (!(error instanceof ApiError)) return;
-  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
-  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
-  return billing;
+  return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
+
+const blockingAgentSessions = new Map<string, number>();
 
 function billingNotice(billing: LinkBilling, zh: boolean) {
   const tier = billing.code === 'tier_limit_exceeded';
@@ -326,7 +337,12 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+function makeDefaultNodeData(
+  nodeType: NodeType,
+  aspectRatio: AspectRatio,
+  state: AppState,
+  requestedMode?: string,
+): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
@@ -363,42 +379,60 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
         }),
   };
 
+  const atlasHasKey = providers.some(
+    (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
+  const keepAccountScoped = Boolean(accountStatus?.signedIn && !atlasHasKey);
+
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = selectTextModels(
+    const pickedTextId = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
       undefined, undefined, { hostDefaults: state.standalone ? undefined : state.modelDefaults },
-    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
+    ).selectedModelId;
+    if (pickedTextId) {
+      base.model = pickedTextId;
+    } else if (!keepAccountScoped) {
+      base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    }
+    if (requestedMode) base.mode = requestedMode;
   } else if (nodeType === 'image') {
+    const mode = requestedMode || 'text-to-image';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.image);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-image';
+    base.mode = mode;
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
+    const mode = requestedMode || 'image-to-video';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'image-to-video';
+    base.mode = mode;
     base.durationSec = 5;
     base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
+    const mode = requestedMode || 'text-to-speech';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.audio);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-speech';
+    base.mode = mode;
   }
   return base;
 }
 
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
+let accountRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
@@ -618,7 +652,8 @@ export interface AppState {
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
-  refreshAccount: (refresh?: boolean) => Promise<void>;
+  refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
+  selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
@@ -773,7 +808,6 @@ const standalone = createStandaloneCapabilities(
 
 let capabilities = standalone;
 let unsubscribe: (() => void)[] = [];
-let accountVersion = 0;
 let billingVersion = 0;
 
 export const showPricing = (state: AppState) => state.standalone || state.billing.available;
@@ -786,10 +820,11 @@ export function setCapabilities(next: Capabilities) {
   for (const off of unsubscribe) off();
   unsubscribe = [];
   stopLoginPoll?.();
+  cancelCloudBalanceRefresh();
   capabilities = next;
   ++modelRequest;
   ++loginAttempt;
-  ++accountVersion;
+  ++accountRequest;
   ++billingVersion;
   const local = next === standalone;
   useAppStore.setState({
@@ -804,7 +839,7 @@ export function setCapabilities(next: Capabilities) {
   });
   const listeners = [
     next.session.on?.('accountChanged', (account) => {
-      ++accountVersion;
+      ++accountRequest;
       const version = ++billingVersion;
       const accountStatus = toAccountStatus(account);
       useAppStore.setState({ accountStatus, sessionExpired: false, billing: { available: false } });
@@ -829,6 +864,21 @@ export function setCapabilities(next: Capabilities) {
 
 function reportCapabilityError(error: HostError) {
   if (error.code !== 'ABORTED') useAppStore.getState().pushToast(error.message, 'error');
+}
+
+let cloudBalanceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelCloudBalanceRefresh(): void {
+  if (cloudBalanceRefreshTimer) {
+    clearTimeout(cloudBalanceRefreshTimer);
+    cloudBalanceRefreshTimer = null;
+  }
+}
+function scheduleCloudBalanceRefresh(run: () => void): void {
+  cancelCloudBalanceRefresh();
+  cloudBalanceRefreshTimer = setTimeout(() => {
+    cloudBalanceRefreshTimer = null;
+    run();
+  }, 1_500);
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -938,7 +988,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           set({ projectsLoaded: true });
         });
 
-      const accountAtStart = accountVersion;
+      const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const fastPromise = Promise.allSettled([
         api.getHealth(),
@@ -950,7 +1000,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountVersion
+            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest
               ? { accountStatus: accountR.value.data.accountStatus,
                   billing: billingAtStart === billingVersion ? accountR.value.data.billing : state.billing }
               : {}),
@@ -1583,7 +1633,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
+    const defaults = makeDefaultNodeData(
+      nodeType,
+      project?.aspectRatio ?? defaultAspectRatio,
+      get(),
+      opts?.data?.mode,
+    );
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -2743,15 +2798,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true;
   },
 
-  refreshAccount: async (refresh) => {
-    const version = ++accountVersion;
+  refreshAccount: async (refresh, opts) => {
+    const version = ++accountRequest;
     const summary = billingVersion;
     const result = await accountSnapshot(capabilities, refresh);
-    if (version !== accountVersion || !result.ok) return;
+    if (version !== accountRequest) return get().accountStatus;
+    if (!result.ok) return null;
     const { accountStatus, billing } = result.data;
     set({ accountStatus, sessionExpired: accountStatus.signedIn ? false : get().sessionExpired, billing: summary === billingVersion ? billing : get().billing });
     syncTrackingIdentity(accountStatus);
-    await get().refreshModels({ refresh });
+    if (!opts?.skipModels) await get().refreshModels({ refresh });
+    return accountStatus;
+  },
+
+  selectOpenDesignWorkspace: async (workspaceId) => {
+    cancelCloudBalanceRefresh();
+    const reqId = ++accountRequest;
+    if (!capabilities.auth?.selectWorkspace) return null;
+    const result = await capabilities.auth.selectWorkspace(workspaceId);
+    if (reqId !== accountRequest) return get().accountStatus;
+    if (!result.ok) {
+      reportCapabilityError(result.error);
+      return null;
+    }
+    const snapshot = await snapshotFor(capabilities, result.data);
+    if (reqId !== accountRequest) return get().accountStatus;
+    set(snapshot);
+    syncTrackingIdentity(snapshot.accountStatus);
+    await get().refreshModels({ refresh: true });
+    return snapshot.accountStatus;
   },
 
   markCheckoutOutbound: () => set({ pendingCheckoutRefresh: true }),
@@ -2760,15 +2835,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!get().pendingCheckoutRefresh) return;
     set({ pendingCheckoutRefresh: false });
     // An active browser login already refreshes on the same focus event.
-    if (!get().standalone) return get().refreshAccount(true);
+    if (!get().standalone) {
+      await get().refreshAccount(true);
+      return;
+    }
     if (stopLoginPoll?.isActive()) return;
     const attempt = loginAttempt;
+    const reqId = ++accountRequest;
     const prev = get().accountStatus;
     try {
-      const next = await api.getAccountStatus(true);
-      if (attempt !== loginAttempt) return;
+      const result = await accountSnapshot(capabilities, true);
+      if (!result.ok) return;
+      const { accountStatus: next, billing } = result.data;
+      if (attempt !== loginAttempt || reqId !== accountRequest) return;
       set((state) => ({
-        accountStatus: next,
+        accountStatus: next, billing,
         sessionExpired: next.signedIn ? false : state.sessionExpired,
       }));
       syncTrackingIdentity(next);
@@ -2799,10 +2880,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
-    const version = ++accountVersion;
+    const version = ++accountRequest;
     const result = await capabilities.auth.login(get().standalone ? { hookId, entryId, entryOccurredAt } : undefined);
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
@@ -2810,9 +2892,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
     const { account, started } = result.data;
-    if (!started || !account || version !== accountVersion) return started;
+    if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
-    if (attempt !== loginAttempt || version !== accountVersion) return started;
+    if (attempt !== loginAttempt || version !== accountRequest) return started;
     const { accountStatus } = snapshot;
     set({ ...snapshot, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
@@ -2820,35 +2902,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().refreshModels({ refresh: true });
     } else if (get().standalone && !accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      stopLoginPoll = pollBrowserLogin(async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        const snapshot = await accountSnapshot(capabilities, true);
-        if (!snapshot.ok) return false;
-        const status = snapshot.data.accountStatus;
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        if (!status?.signedIn) return Boolean(status?.error);
-        set({ ...snapshot.data, sessionExpired: false });
-        syncTrackingIdentity(status);
-        await get().refreshModels({ refresh: true });
-        return true;
-      });
+      stopLoginPoll = pollBrowserLogin(() =>
+        checkBrowserLoginOnce({
+          attempt,
+          getLoginAttempt: () => loginAttempt,
+          nextAccountRequest: () => ++accountRequest,
+          getAccountRequest: () => accountRequest,
+          isSignedIn: () => Boolean(get().accountStatus?.signedIn),
+          fetchStatus: async () => {
+            const result = await accountSnapshot(capabilities, true);
+            return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
+          },
+          onSignedIn: async ({ summary, ...status }) => {
+            set({ accountStatus: status, billing: summary, sessionExpired: false });
+            syncTrackingIdentity(status);
+            await get().refreshModels({ refresh: true });
+          },
+        }),
+      );
     }
     return started;
   },
 
   logoutOpenDesign: async () => {
     if (!capabilities.auth?.logout) return;
+    cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     ++loginAttempt;
-    const version = ++accountVersion;
+    const version = ++accountRequest;
     set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     const result = await capabilities.auth.logout();
-    if (version !== accountVersion) return;
+    if (version !== accountRequest) return;
     if (!result.ok) return reportCapabilityError(result.error);
     if (!result.data.account) return;
     const snapshot = await snapshotFor(capabilities, result.data.account);
-    if (version !== accountVersion) return;
+    if (version !== accountRequest) return;
     set({ ...snapshot, modelWarnings: get().modelWarnings.filter(w => w.providerId !== 'opendesign-account') });
     syncTrackingIdentity(snapshot.accountStatus);
     await get().refreshModels();
@@ -3159,8 +3248,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
     } catch (err) {
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -3371,6 +3461,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
       undefined;
 
+    blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
     try {
       const res = await api.sendAgentMessage(projectId, sessionId, {
         ...payload,
@@ -3419,6 +3510,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...state.sessions, [projectId]: updated } };
       });
+    } finally {
+      const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
+      if (remaining <= 0) blockingAgentSessions.delete(sessionId);
+      else blockingAgentSessions.set(sessionId, remaining);
     }
   },
 
@@ -3549,6 +3644,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         jobs: [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 30),
       }));
       if (job.status === 'completed' || job.status === 'error') {
+        if (job.status === 'completed' && get().accountStatus?.signedIn) {
+          scheduleCloudBalanceRefresh(() => {
+            void get().refreshAccount(true, { skipModels: true });
+          });
+        }
         if (event.projectId && event.canvasId) {
           void api
             .getCanvas(event.projectId, event.canvasId)
@@ -3574,6 +3674,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
+      const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
@@ -3604,6 +3705,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
+
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
+      }
 
       if (event.type === 'agent:done') {
         void state.loadSessions(event.projectId);
@@ -3662,6 +3767,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
 
+      if (incoming.state === 'failed' && incoming.agentId !== 'opentv-native') {
+        const previous = state.sessions[incoming.projectId]?.find(s => s.id === incoming.id);
+        if (previous?.state !== 'failed') void state.refreshAgents();
+      }
+
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
         const sessCanvasId =
           incoming.canvasId ??
@@ -3687,7 +3797,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 }));
 
 export function useAgentTextModels(agentId: "opentv-native", selected?: string, choice?: string): ReturnType<typeof selectTextModels> & { canUseModel: () => boolean };
-export function useAgentTextModels(agentId: string, selected?: string, choice?: string): { textModels: (ModelDescriptor | { id: string; displayName: string; available?: boolean })[]; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string): { textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[]; defaultId: string; selectedKey: string; selectedModelId: string; canUseModel: () => boolean };
 export function useAgentTextModels(agentId: string, selected?: string, choice?: string) {
   const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
   const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
@@ -3698,12 +3808,28 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   const native = agentId === 'opentv-native';
   const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
-  const selection = useMemo(
-    () => selectTextModels(models, providers, signedIn && native, preferred, selected, choice, {
+  const ready = useAppStore(s => s.bootstrapped && s.modelsLoaded);
+  const initial = useMemo(
+    () => selectTextModels(models, providers, signedIn && native, preferred, selected, undefined, {
       native, hostDefaults: standalone ? undefined : defaults,
     }),
-    [models, providers, signedIn, preferred, selected, choice, native, standalone, defaults],
+    [models, providers, signedIn, preferred, selected, native, standalone, defaults],
   );
+
+  // Keep the first live provider for this composer. Presets are only placeholders.
+  // An explicit choice or a changed preference takes precedence over this snapshot.
+  const [implicit, setImplicit] = useState<{ key: string; id: string; preferred?: string }>();
+  const retain = ready && native && !selected && !choice;
+  const held = retain && implicit?.preferred === preferred ? implicit : undefined;
+  useEffect(() => {
+    if (!retain) setImplicit(undefined);
+    else if (!held && initial.selectedKey && !initial.unavailable) {
+      setImplicit({ key: initial.selectedKey, id: initial.selectedModelId, preferred });
+    }
+  }, [retain, held, initial, preferred]);
+  const selection = choice || held
+    ? agentSelection(initial.textModels, choice ?? held?.key, held?.id ?? initial.selectedModelId)
+    : initial;
 
   function canUseModel() {
     if (!native || !selection.unavailable) return true;
@@ -3715,48 +3841,24 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   }
   if (!native) {
     const cli = selectCliModels(agent, choice ?? selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined);
-    return { ...cli, selectedKey: cli.selectedModelId, unavailable: false, canUseModel };
+    const defaultId = choice ? selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined).selectedModelId : cli.selectedModelId;
+    return { ...cli, defaultId, selectedKey: cli.selectedModelId, unavailable: false, canUseModel };
   }
-  return { ...selection, canUseModel };
+  return { ...selection, defaultId: initial.selectedKey, canUseModel };
 }
 
-function selectMediaModel(
-  models: ModelDescriptor[],
-  providers: ProviderConfig[],
-  signedIn: boolean | undefined,
-  modality: 'image' | 'video' | 'audio',
-  preferred?: string,
-): ModelDescriptor | undefined {
-  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
-  if (signedIn && !atlasHasKey) {
-    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
-    if (odModels.length > 0) {
-      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
-      if (fromPreferred) return fromPreferred;
-      const matched = matchOpenDesignModel(
-        preferred ?? '',
-        DEFAULT_MODEL_BY_MODALITY[modality],
-        modality,
-        odModels,
-      );
-      if (matched) return matched;
-      if (modality === 'video') {
-        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
-        if (happywan) return happywan;
-      }
-      if (modality === 'audio') {
-        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
-        if (tts) return tts;
-      }
-      return odModels.find((m) => m.isDefault) ?? odModels[0];
-    }
-  }
-  if (preferred) {
-    const found = pool.find((m) => m.id === preferred);
-    if (found) return found;
-  }
-  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
+export function previewDefaultNodeAspectRatio(
+  nodeType: NodeType,
+  requestedMode?: string,
+): AspectRatio | undefined {
+  const state = useAppStore.getState();
+  const project = state.getActiveProject();
+  return makeDefaultNodeData(
+    nodeType,
+    project?.aspectRatio ?? state.defaultAspectRatio,
+    state,
+    requestedMode,
+  ).aspectRatio;
 }
 
 export function useI18n(): TranslationDict {

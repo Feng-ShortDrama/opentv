@@ -2,7 +2,17 @@ import type { ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
 
-// Compatible providers support image generation and speech, but not video.
+export function isSeedanceModel(model: string): boolean {
+  return /^(?:doubao-)?seedance(?:[-.]|$)/i.test(model);
+}
+
+export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  if (!isSeedanceModel(model)) return false;
+  const endpoint = URL.parse(baseUrl);
+  return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
+    Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
+}
+
 // Never send an explicit account request to a different endpoint.
 export function compatibleMediaFallback(
   providers: readonly ProviderConfig[],

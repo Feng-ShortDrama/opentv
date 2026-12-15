@@ -1,3 +1,4 @@
+import { isModelAvailable } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
@@ -60,20 +61,22 @@ export function selectTextModels(
   options: { hostDefaults?: Record<string, string>; native?: boolean } = {},
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
-    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const available = scoped.filter(isModelAvailable);
+  const textModels = [...available, ...scoped.filter(m => !isModelAvailable(m))];
+  const account = available.find(m => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? available.find(m => m.providerKind === 'opendesign-account');
   const pin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
-  const session = textModels.find((m) => m.id === selected);
-  const saved = textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred);
+  const session = available.find((m) => m.id === selected);
+  const saved = available.find((m) => pin ? modelKey(m) === pin : m.id === preferred);
   // A missing explicit provider must not silently switch a native request to
   // another account. Unpinned presets retain the normal Link/Atlas fallback.
   if (options.native !== false && !session && !choice && pin && !saved) {
     return agentSelection(textModels, pin, preferred ?? '');
   }
-  const model = session ?? saved ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
-    ?? account ?? textModels[0];
+  const model = session ?? saved ?? (atlas && available.find((m) => m.providerId === atlas.id))
+    ?? account ?? available[0];
   return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
 }
 

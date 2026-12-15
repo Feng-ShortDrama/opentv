@@ -26,7 +26,6 @@ export interface BuildDshHeadlessArgsOptions {
 }
 
 const ANSI_ESCAPE_RE =
-  // eslint-disable-next-line no-control-regex
   /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

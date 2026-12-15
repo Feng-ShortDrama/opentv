@@ -53,6 +53,9 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
+          if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
+            return 'model-catalog';
+          }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }

@@ -21,6 +21,7 @@ import { modelKey } from '../../platform/models';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 
 type ModalityFilter = 'all' | ModelModality;
 
@@ -467,7 +468,26 @@ export function ModelProvidersSection() {
                     <p className="otv-sc-detail-sub">
                       {activeProvider.kind === 'opendesign-account'
                         ? accountStatus?.signedIn
-                          ? `${accountStatus.email || accountStatus.displayName || 'OpenDesign'} · ${isZh ? '你的账号' : 'Your account'}`
+                          ? (() => {
+                              const scope = formatWorkspaceScope(accountStatus, isZh);
+                              const scopeText = scope.isTeam
+                                ? isZh
+                                  ? `团队工作区「${scope.displayName}」`
+                                  : `Team workspace “${scope.displayName}”`
+                                : scope.kindLabel;
+                              const balText = accountStatus.billing
+                                ? isZh
+                                  ? `余额 ${formatUsd(accountStatus.billing.balanceUsd)}`
+                                  : `Balance ${formatUsd(accountStatus.billing.balanceUsd)}`
+                                : undefined;
+                              return [
+                                accountStatus.email || accountStatus.displayName || 'OpenDesign',
+                                scopeText,
+                                balText,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ');
+                            })()
                           : isZh
                             ? '登录 OpenDesign 账号后自动解锁全套文本、图片、视频与音频模型'
                             : 'Sign in with OpenDesign to use all text, image, video, and audio models automatically'
