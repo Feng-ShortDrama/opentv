@@ -9,6 +9,7 @@ import puppeteer from 'puppeteer-core';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
 import { eventBus } from '../server/events.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -437,7 +438,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
   it('immediately releases an event subscription if the client already aborted', async () => {
     const handle = await eventServer();
     const initial = eventBus.subscriberCount;
-    const response = await handle.app.request('/api/events', { signal: AbortSignal.abort() });
+    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
     try {
       assert.equal(response.status, 200);
       assert.equal(eventBus.subscriberCount, initial);
@@ -484,9 +485,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const handle = await eventServer();
     const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
     const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
-    await assertShutdownWithStreams(handle, [
-      '/api/events', `/api/projects/${project.id}/agent/sessions/${session.id}/events`,
-    ]);
+    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
+      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
+    ]));
   });
 
   it('stops the sidecar with an external MCP event stream still open', async () => {
@@ -520,7 +521,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const page = await browser.newPage();
       await page.setViewport({ width: 1520, height: 900 });
       const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
-      const endpoint = `/api/projects/${project.id}/canvases/${canvas.id}`;
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
       await page.evaluateOnNewDocument(() => {
         Object.assign(window, {
           __OPENTV_DESKTOP__: {
@@ -543,7 +544,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         if (failRead && request.method() === 'GET' && request.url().endsWith(endpoint)) {
           return void request.respond({ status: 503, body: '{}' });
         }
-        if (failCreate && request.method() === 'POST' && request.url().endsWith('/api/projects')) {
+        if (failCreate && request.method() === 'POST' && request.url().endsWith(`${standaloneApiPrefix}/projects`)) {
           return void request.respond({ status: 503, body: '{}' });
         }
         if (offline && request.method() === 'PUT' && request.url().endsWith(endpoint)) {
@@ -636,7 +637,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector(retry);
       discard = true;
       failCreate = true;
-      const failed = page.waitForResponse(r => r.url().endsWith('/api/projects') && r.status() === 503);
+      const failed = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`) && r.status() === 503);
       await menu('new-project');
       await failed;
       await page.waitForFunction(() =>
@@ -697,7 +698,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     try {
       const page = await browser.newPage();
       await page.setViewport({ width: 1520, height: 900 });
-      const endpoint = `/api/projects/${project.id}/canvases/${canvas.id}`;
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
       const attempts: string[] = [];
       const timestamps: number[] = [];
       const dialogs: string[] = [];
