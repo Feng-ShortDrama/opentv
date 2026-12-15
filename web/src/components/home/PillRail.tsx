@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 export function PillRail({ children, variant }: {
   children: ReactNode;

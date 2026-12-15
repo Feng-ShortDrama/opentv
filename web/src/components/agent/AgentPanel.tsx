@@ -35,7 +35,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, AssetRef, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { agentDraftKey, canvasKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { agentDraftKey, canvasKey, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -123,8 +124,8 @@ export const AgentPanel: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
-  const [selection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
-  const choices = selection?.key === draftKey ? selection.values : {};
+  const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
+  const choices = explicitSelection?.key === draftKey ? explicitSelection.values : {};
   const setChoices = (values: AgentExplicitSettings) => setSelection({ key: draftKey, values });
   const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -148,9 +149,8 @@ export const AgentPanel: React.FC = () => {
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const { selectedModelId: currentModelId } = useAgentTextModels(
-    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
-  );
+  const selection = useAgentTextModels(currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId);
+  const currentModelId = selection.selectedModelId;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? draftPermissionMode;
@@ -415,7 +415,7 @@ export const AgentPanel: React.FC = () => {
       choiceCardResponse?: AgentChoiceCardResponse;
     },
   ) => {
-    if (!textToSend.trim() || !activeProjectId || !canvas || canvas.id !== activeCanvasId || sending || updating) return;
+    if (!textToSend.trim() || !activeProjectId || !canvas || canvas.id !== activeCanvasId || sending || updating || !selection.canUseModel()) return;
     if (!currentModelId) {
       pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
       return;
@@ -581,7 +581,7 @@ export const AgentPanel: React.FC = () => {
               type="button"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,

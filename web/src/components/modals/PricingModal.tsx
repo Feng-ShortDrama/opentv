@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check, Crown, Gem, LogIn, X } from 'lucide-react';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 

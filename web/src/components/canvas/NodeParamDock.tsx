@@ -66,7 +66,10 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
+import { modelKey, nodeModelId } from '../../platform/models';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { planLabel, showPricing, useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -285,6 +288,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
+  const plan = useAppStore(planLabel);
+  const pricing = useAppStore(showPricing);
+  const canLogin = useAppStore(s => s.canLogin);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -395,22 +401,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
   const nodeModality = getModalityForNode(node.type);
-  const boundTextModel = useMemo(
-    () => (nodeModality === 'text' && node.data.model ? models.find((m) => m.id === node.data.model) : undefined),
-    [nodeModality, node.data.model, models],
-  );
-  const modelId =
-    nodeModality === 'text'
-      ? boundTextModel && !isModelAvailable(boundTextModel)
-        ? node.data.model
-        : selectedModelId
-      : node.data.model;
+  const modelId = nodeModelId(nodeModality, node.data.model, selectedModelId);
   const currentModel = useMemo(() => {
     const candidates = models.filter(model => model.modality === nodeModality &&
       (!node.data.providerId || model.providerId === node.data.providerId));
     return candidates.find(model => model.id === modelId) ??
-      candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase())) ??
-      models.find(model => model.id === modelId && model.modality === nodeModality);
+      candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase()));
   }, [models, modelId, nodeModality, node.data.providerId]);
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
@@ -469,7 +465,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       return { ready: false as const, reason: missingAccountModelMessage(missingModality, isZh) };
     }
     if (accountStatus?.signedIn && nodeModality === 'text' && node.data.model?.startsWith('opendesign:') &&
-        node.data.model !== selectedModelId && odModelsForModality.length && !boundTextModel) {
+        node.data.model !== selectedModelId && odModelsForModality.length && !currentModel) {
       return {
         ready: false as const,
         suggestedModel: odModelsForModality[0],
@@ -541,7 +537,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   }, [
     node.type,
     missingModality,
-    boundTextModel,
     node.data.model,
     node.data.providerId,
     modelId,
@@ -556,7 +551,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     isZh,
   ]);
 
-  const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -1813,7 +1808,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     />
                   </div>
 
-                  {!hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+                  {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
                     <div
                       style={{
                         marginBottom: 'var(--od-space-8)',
@@ -1850,7 +1845,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   {!hasConfiguredByokProvider(providers) &&
                     accountStatus?.signedIn &&
                     modelTab !== 'text' &&
-                    !isPaidMultimodalPlan(accountStatus.plan) && (
+                    pricing && !isPaidMultimodalPlan(plan) && (
                       <div
                         style={{
                           marginBottom: 'var(--od-space-8)',
@@ -1900,10 +1895,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       filteredModels.map((m: ModelDescriptor) => {
                         const available = isModelAvailable(m);
                         const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                        const active = available && m.id === currentModel?.id && m.providerId === currentModel?.providerId;
+                        const active = available && m === currentModel;
                         return (
                           <Button
-                            key={`${m.providerId}:${m.id}`}
+                            key={modelKey(m)}
                             type="button"
                             variant="plain"
                             disabled={!available}

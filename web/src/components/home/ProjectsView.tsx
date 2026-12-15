@@ -15,7 +15,8 @@ import { Link, useNavigate } from 'react-router';
 import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
