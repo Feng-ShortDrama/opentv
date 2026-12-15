@@ -1,3 +1,4 @@
+import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -205,16 +206,16 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  t.mock.method(handle.providers, 'listModels', async () => []);
-  t.mock.method(handle.providers, 'generateText', async () => ({ content: 'Offline reply', toolCalls: [] }));
+  await stubAgentReply(t, 'Offline reply');
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
+  const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
+  assert.equal(response.status, 200);
   const savedSession = JSON.parse(await readFile(runtimeFile, 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
