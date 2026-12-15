@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
+import { bindShellHost } from '@/host';
 import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';
 import { PortalContainer } from '@/productRoot';
@@ -36,6 +37,7 @@ export const mount: ProductMount = async (el, ctx) => {
 
   try {
     const sdk = await connectShell(ctx.bridge);
+    cleanup.push(bindShellHost(sdk));
     const [preferences, account] = await Promise.all([
       shellPreferences(sdk.storage),
       sdk.session.getAccount(),
@@ -57,6 +59,7 @@ export const mount: ProductMount = async (el, ctx) => {
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });
     cleanup.push(store.dispose);
+    cleanup.push(sdk.session.on('accountChanged', store.accountChanged));
     cleanup.push(sdk.i18n.on('localeChanged', ({ locale }) => store.setLocale(locale)));
     const reflectTheme = () => {
       const theme = (el.closest('[data-theme]') ?? doc.documentElement).getAttribute('data-theme');

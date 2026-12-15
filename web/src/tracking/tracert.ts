@@ -1,3 +1,4 @@
+import { getHost } from '../host.ts';
 import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
 import {
@@ -282,14 +283,7 @@ export function subscribeTrackingStatus(listener: () => void): () => void {
 }
 
 export function detectClientSurface(): ClientSurface {
-  try {
-    if (typeof window !== 'undefined' && '__OPENTV_DESKTOP__' in window) {
-      return 'desktop';
-    }
-  } catch {
-    // Ignore restricted global access.
-  }
-  return 'web';
+  return getHost().surface;
 }
 
 export function isBrowserDntEnabled(): boolean {

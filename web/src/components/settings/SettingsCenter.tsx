@@ -857,13 +857,17 @@ export function SettingsCenter() {
                       style={{ minWidth: 200, maxWidth: 260 }}
                       value={currentVal}
                       placeholder={
-                        savedUnavailable
+                        availableList.length === 0
                           ? isZh
-                            ? '当前默认不可用，请重新选择'
-                            : 'Default unavailable — select one'
-                          : isZh
                             ? '暂无可用模型'
                             : 'No available models'
+                          : savedUnavailable
+                            ? isZh
+                              ? '当前默认不可用，请重新选择'
+                              : 'Default unavailable — select one'
+                            : isZh
+                              ? '暂无可用模型'
+                              : 'No available models'
                       }
                       testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}

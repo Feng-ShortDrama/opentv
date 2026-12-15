@@ -4,15 +4,26 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { ApiError, JobCancelledError, pollJob } from '../web/src/api/job-poll.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
 import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
+import { createServer as createHttpServer } from 'node:http';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { MissingProviderCredentialsError, ProviderService } from '../server/providers/store.ts';
+import {
+  createWorkflowProviderAdapter,
+  MissingProviderCredentialsError,
+  ModelUnavailableError,
+  NoAccountModelError,
+  ProviderService,
+} from '../server/providers/store.ts';
+import { extractProjectEntities } from '../server/projects/entities.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +36,10 @@ import {
   NATIVE_AGENT_TOOLS,
   stageAgySessionMcpPlugin,
 } from '../server/agents/runtime.ts';
+import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
+import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
+import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildCursorMcpDeeplink,
@@ -562,6 +576,418 @@ esac
     }
   });
 
+  async function poll<T>(url: string, ticket: { id: string; projectId: string }, expected = 'completed') {
+    const { id, projectId } = ticket;
+    for (let i = 0; i < 500; i++) {
+      const response = await fetch(`${url}/api/jobs/${id}?projectId=${encodeURIComponent(projectId)}`);
+      assert.equal(response.status, 200);
+      const snapshot = await response.json() as { job: WorkflowJob; result: T };
+      if (snapshot.job.finishedAt) {
+        assert.equal(snapshot.job.status, expected, snapshot.job.error);
+        assert.equal(snapshot.job.id, id);
+        if (expected === 'completed') assert.equal(snapshot.job.progress, 100);
+        return snapshot.result;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('Job never settled');
+  }
+
+  it('runs project operations as pollable jobs and retains explicit synchronous calls', { timeout: 20000 }, async () => {
+    const root = await makeTempDir('opentv-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+      enableWatcher: false,
+    });
+    const { url } = await handle.listen(0);
+    const post = { method: 'POST' };
+    const submit = async (route: string, init: RequestInit = post) => {
+      const response = await fetch(url + route, init);
+      assert.equal(response.status, 202);
+      const { jobId, job } = await response.json() as { jobId: string; job: WorkflowJob };
+      assert.equal(jobId, job.id);
+      assert.equal(job.status, 'queued');
+      return job;
+    };
+
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'HTTP jobs' });
+      const base = `/api/projects/${project.id}`;
+      const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+      handle.agentRuntime.compactSession = async () => session;
+      handle.agentRuntime.sendMessage = async () => session;
+      for (const action of ['compact', 'messages']) {
+        const ticket = await submit(`${base}/agent/sessions/${session.id}/${action}`, { ...post, body: '{}' });
+        const result = await poll<{ session: { id: string } }>(url, ticket);
+        assert.equal(result.session.id, session.id);
+      }
+      const canvasPath = `${base}/canvases/${canvas.id}`;
+      const template = { ...post, body: JSON.stringify({ templateId: 'tpl-short-drama-9x16' }) };
+      for (const route of ['/api/projects/from-template', `${base}/canvases/from-template`]) {
+        const ticket = await submit(route, template);
+        const result = await poll<{ canvas: { nodes: unknown[] } }>(url, ticket);
+        assert.ok(result.canvas.nodes.length > 0);
+      }
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'Offline' },
+      });
+      for (const route of [`${canvasPath}/nodes/${node.id}/run`, `${canvasPath}/run`]) {
+        const id = await submit(route);
+        const result = await poll<{ job: WorkflowJob; canvas: { id: string } }>(url, id);
+        assert.equal(result.job.id, id.id);
+        assert.equal(result.canvas.id, canvas.id);
+        const sync = await fetch(url + route + '?wait=1', post);
+        assert.equal(sync.status, 200);
+        assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
+      }
+      assert.equal(await poll(url, await submit(canvasPath + '/stitch'), 'error'), undefined);
+
+      for (const [operation, payload] of [
+        ['build', { code: 'box()' }],
+        ['render', { glbRelativePath: 'assets/3d/missing.glb' }],
+      ] as const) {
+        const route = `/api/projects/missing/3d/sculta/${operation}`;
+        const id = await submit(route, { ...post, body: JSON.stringify(payload) });
+        assert.equal(await poll(url, id, 'error'), undefined);
+      }
+
+      // Hold the provider open until cancellation. Submission must return independently.
+      const started = Promise.withResolvers<void>();
+      const aborted = Promise.withResolvers<void>();
+      handle.providers.generateText = async ({ signal }) => {
+        started.resolve();
+        return new Promise((_, reject) => {
+          signal!.addEventListener('abort', () => {
+            aborted.resolve();
+            reject(signal!.reason);
+          }, { once: true });
+        });
+      };
+      const extract = base + '/extract-entities';
+      const pending = await submit(extract);
+      await started.promise;
+      const statusUrl = `${url}/api/jobs/${pending.id}`;
+      for (const suffix of ['', '?projectId=other']) {
+        assert.equal((await fetch(statusUrl + suffix)).status, 404);
+        assert.equal((await fetch(statusUrl + '/cancel' + suffix, post)).status, 404);
+      }
+      assert.equal((await fetch(url + '/api/jobs')).status, 404);
+      assert.deepEqual(await (await fetch(url + '/api/jobs?projectId=other')).json(), { jobs: [] });
+      const cancel = await fetch(statusUrl + '/cancel?projectId=' + project.id, post);
+      assert.equal((await cancel.json() as { ok: boolean }).ok, true);
+      await aborted.promise;
+      assert.equal(await poll(url, pending, 'cancelled'), undefined);
+      assert.equal((await handle.store.getProject(project.id)).entities?.length ?? 0, 0);
+
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [],
+        content: '[{"name":"Ada","kind":"character"}]',
+      });
+      const result = await poll<{ entities: { name: string }[] }>(url, await submit(extract));
+      assert.equal(result.entities[0].name, 'Ada');
+      const upload = await submit(base + '/assets?filename=note.txt', { ...post, body: 'test' });
+      const { asset } = await poll<{ asset: { relativePath: string } }>(url, upload);
+      const copy = await submit(base + '/assets/copy', {
+        ...post, body: JSON.stringify({ sourceProjectId: project.id, relativePath: asset.relativePath }),
+      });
+      const copied = await poll<{ asset: { relativePath: string } }>(url, copy);
+      assert.notEqual(copied.asset.relativePath, asset.relativePath);
+      assert.equal((await fetch(url + base + '/export')).status, 405);
+      const id = await submit(base + '/export');
+      const archive = await poll<{ downloadUrl: string }>(url, id);
+      assert.equal(archive.downloadUrl, `/api/jobs/${id.id}/download?projectId=${project.id}`);
+      assert.equal(downloadUrl('/api/opentv', project.id, id.id), '/api/opentv' + archive.downloadUrl.slice(4));
+      const denied = await fetch(`${url}/api/jobs/${id.id}/download?projectId=other`);
+      assert.equal(denied.status, 404);
+      const download = await fetch(url + archive.downloadUrl);
+      assert.equal(download.headers.get('content-type'), 'application/zip');
+      assert.match(download.headers.get('content-disposition')!, /attachment/);
+      const zip = await download.blob();
+      assert.equal(download.headers.get('accept-ranges'), 'bytes');
+      const part = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=0-1' } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get('content-range'), `bytes 0-1/${zip.size}`);
+      assert.equal(await part.text(), 'PK');
+      const suffix = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=-8' } });
+      assert.deepEqual(await suffix.arrayBuffer(), await zip.slice(-8).arrayBuffer());
+      const invalid = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=999999999-' } });
+      assert.equal(invalid.status, 416);
+      assert.equal(invalid.headers.get('content-range'), `bytes */${zip.size}`);
+      const form = new FormData();
+      form.append('file', zip, 'bundle.zip');
+      const imported = await poll<{ project: { id: string } }>(
+        url,
+        await submit('/api/projects/import', { ...post, body: form }),
+      );
+      assert.notEqual(imported.project.id, project.id);
+      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, body: zip });
+      assert.equal(sync.status, 201);
+      assert.ok((await sync.json() as { project: unknown }).project);
+      assert.equal((await fetch(url + '/api/jobs/missing/download')).status, 404);
+      const list = await (await fetch(url + '/api/jobs?projectId=' + project.id)).text();
+      assert.ok(!list.includes('downloadUrl') && !list.includes('"entities"'));
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('preserves validation status, code and reason when polling node and workflow submissions', async () => {
+    const root = await makeTempDir('opentv-validation-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Validation' });
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: {},
+      });
+      const base = `/projects/${project.id}/canvases/${canvas.id}`;
+      for (const route of [`${base}/nodes/${node.id}/run`, `${base}/run`]) {
+        await assert.rejects(pollJob(async (path, init) => {
+          const response = await handle.app.request(standaloneApiPrefix + path, init);
+          assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+          return response.json();
+        }, route, { method: 'POST', body: '{}' }), error => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(error.status, 400);
+          assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
+          return true;
+        });
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('filters job events by project and applies the same access policy to reads and writes', async () => {
+    const root = await makeTempDir('opentv-scoped-events-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+      canAccessProject: (_, id) => id !== 'private',
+    });
+    try {
+      for (const route of ['/api/events?projectId=private', '/api/jobs?projectId=private']) {
+        assert.equal((await handle.app.request(route)).status, 404);
+      }
+      assert.equal((await handle.app.request('/api/projects/private/export', { method: 'POST' })).status, 404);
+      for (const scope of ['', '?projectId=mine']) {
+        const stream = await handle.app.request('/api/events' + scope);
+        const reader = stream.body!.getReader();
+        await reader.read(); // connected
+        eventBus.emitType('studio:open', { projectId: 'private' });
+        eventBus.emitType('studio:open', { projectId: 'other' });
+        const preview = new TextDecoder().decode((await reader.read()).value);
+        assert.match(preview, /event: studio:open/);
+        assert.match(preview, /"projectId":"other"/);
+        for (const projectId of ['other', 'mine']) {
+          eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
+        }
+        eventBus.emitType('project:updated', { projectId: 'mine' });
+        const first = new TextDecoder().decode((await reader.read()).value);
+        assert.ok(first.includes(scope ? 'mine-job' : 'project:updated'));
+        assert.ok(!first.includes('other-job'));
+        await reader.cancel();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('bounds active jobs and reclaims all terminal jobs and abandoned or expired ZIPs', async () => {
+    const root = await makeTempDir('opentv-retention-');
+    const stale = path.join(root, 'opentv-export-2147483647-ABCDEF');
+    await mkdir(stale);
+    await writeFile(path.join(stale, 'bundle.zip'), 'stale');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      enableWatcher: false, jobLimits: { ttlMs: 700, concurrency: 1, archiveCount: 1, maxFinished: 3, tempRoot: root },
+    });
+    const { url } = await handle.listen(0);
+    try {
+      assert.equal(existsSync(stale), false);
+      const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
+      const base = `/api/projects/${project.id}`;
+      const post = { method: 'POST' };
+      const oversize = await handle.app.request('/api/projects/import', {
+        ...post, headers: { 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
+      });
+      assert.equal(oversize.status, 413);
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'local' },
+      });
+      for (let i = 0; i < 2; i++) await handle.executor.runWorkflow(project.id, canvas.id);
+      assert.equal(handle.executor.listJobs().length, 3);
+      const signalSeen = Promise.withResolvers<AbortSignal>();
+      handle.providers.generateText = async ({ signal }) => {
+        signalSeen.resolve(signal!);
+        return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)));
+      };
+      const route = base + '/canvases/' + canvas.id;
+      const run = await fetch(url + route + '/nodes/' + node.id + '/run', {
+        ...post, body: JSON.stringify({ mode: 'llm' }),
+      });
+      const { job } = await run.json() as { job: WorkflowJob };
+      const signal = await signalSeen.promise;
+      assert.equal((await fetch(url + base + '/export', post)).status, 429);
+      assert.equal(handle.executor.cancelJob(job.id), true);
+      assert.equal(signal.aborted, true);
+      await poll(url, job, 'cancelled');
+      // Cancellation is acknowledged before the node's final idle write completes.
+      for (let i = 0; i < 100 && handle.executor.isNodeRunning(project.id, canvas.id, node.id); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(handle.executor.isNodeRunning(project.id, canvas.id, node.id), false);
+
+      const submit = async () => {
+        const res = await fetch(url + base + '/export', post);
+        assert.equal(res.status, 202);
+        return (await res.json() as { job: WorkflowJob }).job;
+      };
+      const first = await submit();
+      const result = await poll<{ downloadUrl: string }>(url, first);
+      const second = await submit();
+      await poll(url, second);
+      assert.equal((await fetch(url + result.downloadUrl)).status, 404);
+      assert.equal(handle.executor.getJob(first.id), undefined);
+      await new Promise(resolve => setTimeout(resolve, 850));
+      assert.equal(handle.executor.listJobs().length, 0);
+      assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('locks the editor and its workflow during final mux and removes aborted output before registration', async t => {
+    const root = await makeTempDir('opentv-editor-commit-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { store, executor } = handle;
+    try {
+      const { project, canvas } = await store.createProject({ name: 'Editor commit' });
+      const image = await store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const { node } = await store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
+      });
+      const external = new AbortController();
+      const register = t.mock.method(store, 'registerExistingAsset');
+      let abortDuringMux = false;
+      let interruptedOutput = '';
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(85);
+        const running = () => executor.listJobs(project.id).filter(job => job.status === 'running');
+        assert.ok(running().every(job => job.cancellable !== false));
+        onProgress?.(95);
+        const active = running();
+        assert.deepEqual(active.map(job => job.kind).sort(), abortDuringMux ? ['stitch'] : ['stitch', 'workflow']);
+        for (const job of active) {
+          assert.equal(job.cancellable, false);
+          assert.equal(executor.cancelJob(job.id), false);
+        }
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        await writeFile(outputPath, 'video');
+        const srtPath = outputPath + '.srt';
+        await writeFile(srtPath, 'captions');
+        if (abortDuringMux) {
+          interruptedOutput = outputPath;
+          external.abort();
+        }
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 5, hasAudio: false };
+      });
+      const finished = await executor.runWorkflow(project.id, canvas.id);
+      assert.equal(finished.job.status, 'completed');
+      assert.equal(finished.canvas.nodes.find(n => n.id === node.id)?.data.status, 'completed');
+      assert.equal(register.mock.callCount(), 1);
+      abortDuringMux = true;
+      await assert.rejects(executor.runNode(project.id, canvas.id, node.id, { signal: external.signal }), { name: 'AbortError' });
+      assert.ok(interruptedOutput);
+      assert.equal(existsSync(interruptedOutput), false);
+      assert.equal(existsSync(interruptedOutput + '.srt'), false);
+      assert.equal(register.mock.callCount(), 1);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards direct stitch output if shutdown interrupts the final mux', async t => {
+    const root = await makeTempDir('opentv-stitch-shutdown-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+      const image = await handle.store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const register = t.mock.method(handle.store, 'registerExistingAsset');
+      let files: string[] = [];
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(95);
+        const srtPath = outputPath.replace(/\.mp4$/, '.srt');
+        files = [outputPath, srtPath];
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        for (const file of files) await writeFile(file, 'fixture');
+        handle.executor.close();
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 7, hasAudio: false };
+      });
+      await assert.rejects(pollJob(async (path, init) => {
+        const response = await handle.app.request(standaloneApiPrefix + path, init);
+        return response.json();
+      }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
+        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+      }), JobCancelledError);
+      assert.equal(files.length, 2);
+      assert.ok(files.every(file => !existsSync(file)));
+      assert.equal(register.mock.callCount(), 0);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('cancels queued operations and rejects cancellation after the persistence boundary', async () => {
+    const root = await makeTempDir('opentv-cancel-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Cancellation' });
+    const base = `/api/projects/${project.id}`;
+    const route = base + '/canvases/' + canvas.id;
+    let accepted: boolean | undefined;
+    const unsubscribe = eventBus.subscribe(event => {
+      const job = event.payload?.job as WorkflowJob | undefined;
+      if (job?.projectId === project.id && job.status === 'running' && job.cancellable === false) {
+        accepted = handle.executor.cancelJob(job.id);
+      }
+    });
+    try {
+      for (const path of [route + '/run', route + '/stitch', base + '/3d/sculta/build', base + '/3d/sculta/render']) {
+        const response = await handle.app.request(path, {
+          method: 'POST', body: JSON.stringify({ code: 'box()', glbRelativePath: 'missing.glb' }),
+        });
+        assert.equal(response.status, 202);
+        const { job } = await response.json() as { job: WorkflowJob };
+        assert.equal(handle.executor.cancelJob(job.id), true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(handle.executor.getJob(job.id)?.status, 'cancelled');
+      }
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [], content: '[]',
+      });
+      const { url } = await handle.listen(0);
+      const res = await fetch(url + base + '/extract-entities', { method: 'POST' });
+      const { job } = await res.json() as { job: WorkflowJob };
+      await poll(url, job);
+      assert.equal(accepted, false);
+    } finally {
+      unsubscribe();
+      await handle.close();
+    }
+  });
+
   it('verifies HTTP /mcp, local agent discovery, native session, and FFmpeg /stitch endpoint', async () => {
     const projectsDir = await makeTempDir('opentv-http-proj-');
     const cfgDir = await makeTempDir('opentv-http-cfg-');
@@ -944,7 +1370,7 @@ esac
         wavPath,
       ]);
 
-      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -957,7 +1383,7 @@ esac
       assert.equal(clipUploadRes.status, 201);
       const uploadedClip = (await clipUploadRes.json()) as { asset: { relativePath: string } };
 
-      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -972,7 +1398,7 @@ esac
       const uploadedAudio = (await audioUploadRes.json()) as { asset: { relativePath: string } };
 
       const stitchRes = await fetch(
-        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch?wait=1`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1001,6 +1427,16 @@ esac
       assert.equal(probed.videoCodec, 'h264');
       assert.equal(probed.audioCodec, 'aac');
       assert.ok(probed.durationSec >= 1.0);
+
+      const asyncStitch = await fetch(
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        { method: 'POST', body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
+      );
+      assert.equal(asyncStitch.status, 202);
+      const { jobId } = await asyncStitch.json() as { jobId: string };
+      const completed = await poll<{ job: WorkflowJob; asset: { relativePath: string } }>(baseUrl, { id: jobId, projectId: projOut.project.id });
+      assert.equal(completed.job.id, jobId);
+      assert.match(completed.asset.relativePath, /\.mp4$/);
     } finally {
       await handle.close();
     }
@@ -1482,7 +1918,11 @@ esac
       assert.equal(doc.mcp.resourceCount, 5);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
-      assert.ok((doc.modelsSummary?.total ?? 0) > 0);
+      assert.ok((doc.modelsSummary?.catalogTotal ?? 0) > 0);
+      assert.equal(
+        (doc.modelsSummary?.total ?? 0) + (doc.modelsSummary?.unavailable ?? 0),
+        doc.modelsSummary?.catalogTotal,
+      );
       for (const p of doc.providers as Array<Record<string, unknown>>) {
         assert.equal('apiKey' in p, false, 'opentv_doctor must never leak apiKey');
       }
@@ -1496,6 +1936,7 @@ esac
       assert.notEqual(modelsCall.isError, true);
       const videoModels = modelsCall.structuredContent!.models as Array<any>;
       assert.ok(videoModels.length > 0);
+      assert.equal(typeof videoModels[0].available, 'boolean');
       assert.equal(videoModels[0].inputContract.supportsReferenceImages, true);
       assert.equal(videoModels[0].inputContract.modality, 'video');
 
@@ -2611,5 +3052,755 @@ if (args.at(-1).includes('FAIL')) {
     win.dispatchEvent(new Event('focus'));
     assert.equal(calls, 3);
     stop();
+  });
+
+  it('OPEND-7116, OPEND-7120 & OPEND-7080: credential-aware model availability, Agent/MCP OpenDesign auto-binding, executor routing, empty-modality guard, and BYOK preservation', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-routing-'));
+    const projectsDir = path.join(tmpRoot, 'projects');
+    const cfgDir = path.join(tmpRoot, 'cfg');
+    const amrDir = path.join(tmpRoot, '.amr');
+    await mkdir(projectsDir, { recursive: true });
+    await mkdir(cfgDir, { recursive: true });
+    await mkdir(amrDir, { recursive: true });
+
+    const prevEnv = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      AMR_HOME: process.env.AMR_HOME,
+      OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
+      ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
+      FAL_API_KEY: process.env.FAL_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+    };
+    t.after(async () => {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      clearOpenDesignCaches();
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    process.env.HOME = tmpRoot;
+    process.env.USERPROFILE = tmpRoot;
+    process.env.AMR_HOME = amrDir;
+    process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
+    delete process.env.ATLASCLOUD_API_KEY;
+    delete process.env.FAL_API_KEY;
+    delete process.env.WAVESPEED_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    delete process.env.OPENAI_COMPATIBLE_API_KEY;
+    clearOpenDesignCaches();
+
+    const submittedCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const mockState = {
+      mediaModels: [
+        {
+          model: 'nano-banana-3',
+          kind: 'image',
+          display_name: 'Nano Banana 3',
+          enabled: true,
+          capabilities: {
+            edits: true,
+            sizes: { values: ['1K', '2K'], default: '1K' },
+            profiles: {
+              generations: {
+                profiles: [
+                  { aspect_ratio: '9:16', resolution: '1K' },
+                  { aspect_ratio: '16:9', resolution: '1K' },
+                ],
+                default: { aspect_ratio: '16:9', resolution: '1K' },
+              },
+            },
+          },
+        },
+        {
+          model: 'happywan',
+          kind: 'video',
+          display_name: 'HappyWan',
+          enabled: true,
+          capabilities: {
+            durations: { values: [5], default: 5 },
+            resolutions: { values: ['720p', '1080p'], default: '720p' },
+            ratios: { values: ['16:9', '9:16'], default: '16:9' },
+            max_input_images: 1,
+          },
+        },
+        {
+          model: 'magi-2',
+          kind: 'video',
+          display_name: 'Magi-2',
+          enabled: true,
+          capabilities: {
+            durations: { values: [5], default: 5 },
+            resolutions: { values: ['1080p'], default: '1080p' },
+            ratios: { values: ['16:9', '9:16'], default: '16:9' },
+            max_input_images: 2,
+          },
+        },
+        {
+          model: 'byteplus-tts-2',
+          kind: 'audio_speech',
+          display_name: 'BytePlus Seed Speech',
+          enabled: true,
+          capabilities: {},
+        },
+      ] as Array<Record<string, unknown>>,
+      linkModels: [
+        {
+          id: 'deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          default: true,
+          enabled: true,
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+        },
+      ] as Array<Record<string, unknown>>,
+    };
+
+    let apiBaseUrl = '';
+    const mockOdServer = createHttpServer(async (req, res) => {
+      const urlPath = req.url ?? '';
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const parsedBody =
+        rawBody && req.headers['content-type']?.includes('json')
+          ? (JSON.parse(rawBody) as Record<string, unknown>)
+          : {};
+
+      if (urlPath === '/api/v1/media/models?include_audio=true') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: mockState.mediaModels }));
+        return;
+      }
+      if (urlPath === '/link/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: mockState.linkModels }));
+        return;
+      }
+      if (urlPath === '/link/v1/chat/completions') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-1',
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({
+                    characters: [
+                      {
+                        name: '林夜',
+                        description: '雨夜侦探，黑色风衣',
+                        promptAnchor: 'detective Lin Ye in black trench coat',
+                      },
+                    ],
+                    shots: [
+                      {
+                        index: 1,
+                        title: '雨夜开场',
+                        scene: '霓虹雨夜街头',
+                        visualPrompt: 'Cyberpunk rain street at night, neon reflections',
+                        motionPrompt: 'Slow cinematic dolly forward',
+                        dialogue: '雨停了，但故事才刚刚开始。',
+                        durationSec: 5,
+                      },
+                    ],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 20 },
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/api/v1/media/uploads') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            asset_id: 'upload-1',
+            upload_url: `${apiBaseUrl}/upload-put`,
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/upload-put') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (urlPath === '/api/v1/media/uploads/upload-1/commit') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/images/generations' || urlPath === '/api/v1/media/images/edits') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'img-task-1' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/images/tasks/img-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'succeeded',
+            assets: [{ url: `${apiBaseUrl}/files/out.png` }],
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/api/v1/media/videos/tasks') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'vid-task-1' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/videos/tasks/vid-task-1/content') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('fake-mp4-bytes'));
+        return;
+      }
+      if (urlPath === '/api/v1/media/audio/speech') {
+        submittedCalls.push({ path: urlPath, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'aud-task-1' }));
+        return;
+      }
+      if (urlPath === '/api/v1/media/audio/tasks/aud-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'succeeded',
+            assets: [{ url: `${apiBaseUrl}/files/out.mp3` }],
+          }),
+        );
+        return;
+      }
+      if (urlPath === '/files/out.png') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(
+          Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+            'base64',
+          ),
+        );
+        return;
+      }
+      if (urlPath === '/files/out.mp3') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        res.end(Buffer.from('ID3fake-mp3-bytes'));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise<void>((resolve) => mockOdServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => mockOdServer.close(() => resolve())));
+    const odAddr = mockOdServer.address();
+    assert.ok(odAddr && typeof odAddr === 'object');
+    apiBaseUrl = `http://127.0.0.1:${odAddr.port}`;
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      enableWatcher: false,
+    });
+    t.after(async () => {
+      await handle.close();
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+
+    const mcpCall = async (toolName: string, args: Record<string, unknown>) => {
+      const res = await fetch(`${url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: randomUUID(),
+          method: 'tools/call',
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        result?: { isError?: boolean; structuredContent?: Record<string, any> };
+      };
+      return body.result!;
+    };
+
+    // --- 1. OPEND-7120: Signed out + no BYOK key -> AtlasCloud models marked unavailable ---
+    const signedOutModels = await mcpCall('opentv_list_models', { limit: 100 });
+    assert.notEqual(signedOutModels.isError, true);
+    const signedOutSC = signedOutModels.structuredContent!;
+    assert.equal(signedOutSC.availableCount, 0);
+    assert.ok(signedOutSC.unavailableCount > 0);
+    const signedOutAtlas = (signedOutSC.models as Array<any>).filter((m) => m.providerId === 'atlascloud');
+    assert.ok(signedOutAtlas.length > 0);
+    assert.ok(signedOutAtlas.every((m) => m.available === false && typeof m.unavailableReason === 'string' && m.unavailableReason.length > 0));
+
+    const signedOutDoctor = await mcpCall('opentv_doctor', { includeModelsSummary: true });
+    assert.equal(signedOutDoctor.structuredContent!.modelsSummary.total, 0);
+    assert.ok(signedOutDoctor.structuredContent!.modelsSummary.unavailable > 0);
+    assert.ok(signedOutDoctor.structuredContent!.modelsSummary.catalogTotal > 0);
+
+    // --- 2. Sign into OpenDesign (no AtlasCloud key) ---
+    await writeFile(
+      path.join(amrDir, 'config.json'),
+      JSON.stringify({
+        profiles: {
+          prod: {
+            apiUrl: apiBaseUrl,
+            controlKey: 'od-control-key',
+            runtimeKey: 'od-runtime-key',
+            linkBaseUrl: `${apiBaseUrl}/link`,
+            user: { id: 'u-od', email: 'od@example.com' },
+          },
+        },
+      }),
+    );
+    clearOpenDesignCaches();
+
+    const accountStatus = await handle.providers.getAccountStatus(true);
+    assert.equal(accountStatus.signedIn, true);
+    assert.equal(accountStatus.mode, 'opendesign');
+
+    // OPEND-7120: OpenDesign models are available: true and listed first; keyless AtlasCloud stays available: false
+    const odOnlyModelsCall = await mcpCall('opentv_list_models', { limit: 100 });
+    const odOnlySC = odOnlyModelsCall.structuredContent!;
+    assert.ok(odOnlySC.availableCount >= 5);
+    const allListed = odOnlySC.models as Array<any>;
+    const firstNonAvailableIdx = allListed.findIndex((m) => m.available === false);
+    assert.ok(firstNonAvailableIdx > 0, 'Available OpenDesign models must sort ahead of unavailable BYOK models');
+    assert.ok(allListed.slice(0, firstNonAvailableIdx).every((m) => m.providerId === 'opendesign-account' && m.available === true));
+    assert.ok(
+      allListed
+        .filter((m) => m.providerId === 'atlascloud')
+        .every((m) => m.available === false && typeof m.unavailableReason === 'string' && /API key|密钥/i.test(m.unavailableReason)),
+    );
+
+    // --- 3. Agent / MCP auto-binding to OpenDesign (no manual per-node switching) ---
+    const createdProj = await mcpCall('opentv_create_project', { name: 'OD Auto-Bind Project' });
+    const projectId = createdProj.structuredContent!.project.id as string;
+    const canvasId = createdProj.structuredContent!.canvas.id as string;
+
+    // 3a. MCP opentv_add_node: omitted model, hardcoded keyless AtlasCloud models (H3 Dev, Magi-2, TTS), BGM strict guard, passive text
+    const addedImg = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'image',
+      prompt: 'Neon alleyway in rain',
+      aspectRatio: '9:16',
+      resolution: '720p',
+    });
+    assert.equal(addedImg.structuredContent!.node.data.model, 'opendesign:nano-banana-3');
+    assert.equal(addedImg.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedH3Vid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Camera dolly forward',
+      model: 'minimax/h3-developer/image-to-video',
+      aspectRatio: '9:16',
+    });
+    assert.equal(addedH3Vid.structuredContent!.node.data.model, 'opendesign:happywan');
+    assert.equal(addedH3Vid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedMagiVid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Slow cinematic orbit',
+      model: 'sand-ai/magi-2/image-to-video',
+    });
+    assert.equal(addedMagiVid.structuredContent!.node.data.model, 'opendesign:magi-2');
+    assert.equal(addedMagiVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    const addedTts = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'audio',
+      prompt: '雨停了，但故事才刚刚开始。',
+      model: 'google/gemini-2.5-flash-tts',
+    });
+    assert.equal(addedTts.structuredContent!.node.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(addedTts.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // Strict sub-modalities absent from OpenDesign (BGM, image upscale, video-extend) must NOT misbind unrelated models
+    const addedBgm = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'audio',
+      prompt: 'Dark synthwave underscore',
+      audioTrackKind: 'bgm',
+    });
+    assert.notEqual(addedBgm.structuredContent!.node.data.model, 'opendesign:byteplus-tts-2');
+
+    const addedImgUpscale = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'image',
+      mode: 'upscale',
+      model: 'atlascloud/image-upscaler',
+    });
+    assert.notEqual(addedImgUpscale.structuredContent!.node.data.model, 'opendesign:nano-banana-3');
+
+    const addedVidExtend = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      mode: 'video-extend',
+      prompt: 'Extend shot',
+    });
+    assert.notEqual(addedVidExtend.structuredContent!.node.data.model, 'opendesign:happywan');
+
+    // Passive text node without model/mode='llm' stays model-less
+    const addedPassiveText = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'text',
+      prompt: 'Static prompt seed',
+    });
+    assert.equal(addedPassiveText.structuredContent!.node.data.model, undefined);
+
+    // 3b. MCP opentv_update_node rewrites keyless AtlasCloud model to OpenDesign
+    const updatedVid = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: addedMagiVid.structuredContent!.node.id,
+      model: 'alibaba/happywan/image-to-video',
+    });
+    assert.equal(updatedVid.structuredContent!.node.data.model, 'opendesign:happywan');
+    assert.equal(updatedVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // 3c. MCP opentv_batch_build_workflow auto-binds media nodes while keeping passive text model-less
+    const batchRes = await mcpCall('opentv_batch_build_workflow', {
+      projectId,
+      canvasId,
+      replaceExisting: true,
+      nodes: [
+        { key: 'seed', type: 'text', label: 'Prompt', prompt: 'Cyberpunk rain' },
+        { key: 'img', type: 'image', label: 'Hero Frame', prompt: 'Hero standing on rooftop', model: 'google/nano-banana-3/text-to-image' },
+        { key: 'vid', type: 'video', label: 'Hero Clip', prompt: 'Slow push-in', model: 'minimax/h3-developer/image-to-video' },
+        { key: 'aud', type: 'audio', label: 'VO', prompt: '我们出发吧' },
+      ],
+      edges: [{ sourceKey: 'img', targetKey: 'vid' }],
+    });
+    assert.notEqual(batchRes.isError, true);
+    const batchCanvas = await handle.store.getCanvas(projectId, canvasId);
+    const seedNode = batchCanvas.nodes.find((n) => n.data.label === 'Prompt')!;
+    const heroImg = batchCanvas.nodes.find((n) => n.data.label === 'Hero Frame')!;
+    const heroVid = batchCanvas.nodes.find((n) => n.data.label === 'Hero Clip')!;
+    const heroAud = batchCanvas.nodes.find((n) => n.data.label === 'VO')!;
+    assert.equal(seedNode.data.model, undefined);
+    assert.equal(heroImg.data.model, 'opendesign:nano-banana-3');
+    assert.equal(heroImg.data.providerId, 'opendesign-account');
+    assert.equal(heroVid.data.model, 'opendesign:happywan');
+    assert.equal(heroVid.data.providerId, 'opendesign-account');
+    assert.equal(heroAud.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(heroAud.data.providerId, 'opendesign-account');
+
+    // 3d. Native AgentRuntime tools + channel guidance prompt
+    const nativeSession = await handle.agentRuntime.createSession(projectId, { canvasId });
+    const nativeModels = (await handle.agentRuntime.executeNativeTool(nativeSession, 'list_models', {})) as Array<any>;
+    assert.ok(nativeModels.length >= 5);
+    assert.ok(nativeModels.every((m) => m.providerId === 'opendesign-account' && m.available === true));
+
+    const nativeAdd = (await handle.agentRuntime.executeNativeTool(nativeSession, 'add_node', {
+      type: 'video',
+      label: 'Native Video',
+      prompt: 'Drone reveal',
+      model: 'minimax/h3-developer/image-to-video',
+    })) as { addedNode: Record<string, unknown> };
+    assert.equal(nativeAdd.addedNode.model, 'opendesign:happywan');
+    assert.equal(nativeAdd.addedNode.providerId, 'opendesign-account');
+
+    const superCreate = (await handle.agentRuntime.executeNativeTool(nativeSession, 'create_canvas_node', {
+      type: 'video',
+      title: 'Super Agent Video',
+      prompt: 'Slow pan over neon skyline',
+    })) as { nodeId: string; model?: string; providerId?: string };
+    assert.equal(superCreate.model, 'opendesign:happywan');
+    assert.equal(superCreate.providerId, 'opendesign-account');
+
+    const superUpdate = (await handle.agentRuntime.executeNativeTool(nativeSession, 'update_canvas_node', {
+      nodeId: superCreate.nodeId,
+      model: 'sand-ai/magi-2/image-to-video',
+    })) as { nodeId: string; model?: string; providerId?: string };
+    assert.equal(superUpdate.model, 'opendesign:magi-2');
+    assert.equal(superUpdate.providerId, 'opendesign-account');
+
+    const nativeGuidance = await handle.agentRuntime.buildChannelModelGuidance('native');
+    assert.match(nativeGuidance, /OpenDesign/i);
+    assert.match(nativeGuidance, /opendesign:happywan/);
+    assert.doesNotMatch(nativeGuidance, /minimax\/h3-developer/);
+
+    const mcpGuidance = await handle.agentRuntime.buildChannelModelGuidance('mcp');
+    assert.match(mcpGuidance, /opentv_list_models/);
+    assert.doesNotMatch(mcpGuidance, /minimax\/h3-developer/);
+
+    // --- 4. OPEND-7116: Running image / video (T2V, I2V, FLF) / audio nodes with NO model set ---
+    const execCanvas = await handle.store.createCanvas(projectId, { name: 'Model-less Exec' });
+    const { node: bareImg } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Bare Image', prompt: 'Portrait of a detective' },
+    });
+    const { node: bareImgEnd } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Bare End Image', prompt: 'Detective turns away' },
+    });
+    const { node: bareT2v } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'video',
+      data: { label: 'Bare T2V', prompt: 'Rain falls over skyline' },
+    });
+    const { node: bareFlf } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'video',
+      data: { label: 'Bare FLF', mode: 'first_last_frame', prompt: 'Smooth turn transition' },
+    });
+    const { node: bareAud } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'audio',
+      data: { label: 'Bare TTS', prompt: '你好，欢迎来到 OpenTV。' },
+    });
+    await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImg.id, target: bareFlf.id, targetHandle: 'first_frame' });
+    await handle.store.connectNodes(projectId, execCanvas.id, { source: bareImgEnd.id, target: bareFlf.id, targetHandle: 'last_frame' });
+
+    const executor = new WorkflowExecutor(handle.store, createWorkflowProviderAdapter(handle.providers));
+    const imgRun = await executor.runNode(projectId, execCanvas.id, bareImg.id);
+    assert.equal(imgRun.node.data.status, 'completed');
+    assert.equal(imgRun.node.data.model, 'opendesign:nano-banana-3');
+    assert.equal(imgRun.node.data.providerId, 'opendesign-account');
+
+    await executor.runNode(projectId, execCanvas.id, bareImgEnd.id);
+
+    const t2vRun = await executor.runNode(projectId, execCanvas.id, bareT2v.id);
+    assert.equal(t2vRun.node.data.status, 'completed');
+    assert.equal(t2vRun.node.data.model, 'opendesign:happywan');
+    assert.equal(t2vRun.node.data.providerId, 'opendesign-account');
+
+    const flfRun = await executor.runNode(projectId, execCanvas.id, bareFlf.id);
+    assert.equal(flfRun.node.data.status, 'completed');
+    // magi-2 has max_input_images: 2 (supportsFirstLastFrame), proving capability-based FLF selection
+    assert.equal(flfRun.node.data.model, 'opendesign:magi-2');
+    assert.equal(flfRun.node.data.providerId, 'opendesign-account');
+
+    // P0 regression: template text node with AtlasCloud model & no providerId runs cleanly twice without corrupting providerId
+    const { node: templateTextNode } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'script',
+      data: { label: 'Template Script', prompt: 'Write a short scene', model: 'deepseek-ai/deepseek-v4.1-flash' },
+    });
+    const scriptRun1 = await executor.runNode(projectId, execCanvas.id, templateTextNode.id);
+    assert.equal(scriptRun1.node.data.status, 'completed');
+    assert.equal(scriptRun1.node.data.model, 'deepseek-ai/deepseek-v4.1-flash');
+    assert.notEqual(scriptRun1.node.data.providerId, 'opendesign-account');
+    const scriptRun2 = await executor.runNode(projectId, execCanvas.id, templateTextNode.id);
+    assert.equal(scriptRun2.node.data.status, 'completed');
+
+    // P1 regression: disabling atlascloud still resolves legacy pinned image nodes via OpenDesign; disabling opendesign rejects opendesign:* cleanly
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: false, apiKey: '' });
+    const resolvedWithDisabledAtlas = await handle.providers.resolveModel(
+      'google/nano-banana-3/text-to-image',
+      'image',
+      'atlascloud',
+    );
+    assert.equal(resolvedWithDisabledAtlas.provider.kind, 'opendesign-account');
+    assert.equal(resolvedWithDisabledAtlas.model.id, 'opendesign:nano-banana-3');
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
+
+    await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+    await assert.rejects(
+      () => handle.providers.resolveModel('opendesign:happywan', 'video'),
+      MissingProviderCredentialsError,
+    );
+    await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
+
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id);
+    assert.equal(audRun.node.data.status, 'completed');
+    assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(audRun.node.data.providerId, 'opendesign-account');
+
+    // Entity extraction with createCharacterNodes also binds OpenDesign image model
+    const extracted = await extractProjectEntities(
+      handle.store,
+      createWorkflowProviderAdapter(handle.providers),
+      projectId,
+      {
+        text: '侦探林夜穿着黑色风衣站在雨夜街头。',
+        canvasId: execCanvas.id,
+        createCharacterNodes: true,
+      },
+    );
+    assert.ok(extracted.createdNodes.length >= 1);
+    assert.equal(extracted.createdNodes[0]!.data.model, 'opendesign:nano-banana-3');
+    assert.equal(extracted.createdNodes[0]!.data.providerId, 'opendesign-account');
+
+    // --- 5. OPEND-7080: Empty OpenDesign modality catalog must NOT fall through to AtlasCloud key missing ---
+    mockState.mediaModels = [
+      {
+        model: 'magi-2',
+        kind: 'video',
+        display_name: 'Magi-2',
+        enabled: true,
+        capabilities: { durations: { values: [5], default: 5 } },
+      },
+    ];
+    clearOpenDesignCaches();
+
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
+        return true;
+      },
+    );
+
+    const { node: emptyModalityImg } = await handle.store.addNode(projectId, execCanvas.id, {
+      type: 'image',
+      data: { label: 'Go Plan Image', prompt: 'Mountain sunrise' },
+    });
+    const runEmptyRes = await fetch(
+      `${url}${standaloneApiPrefix}/projects/${projectId}/canvases/${execCanvas.id}/nodes/${emptyModalityImg.id}/run?wait=1`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(runEmptyRes.status, 400);
+    const runEmptyBody = (await runEmptyRes.json()) as { error?: string; code?: string; modality?: string };
+    assert.equal(runEmptyBody.code, 'no_account_model_for_modality');
+    assert.equal(runEmptyBody.modality, 'image');
+    assert.match(runEmptyBody.error ?? '', /OpenDesign/);
+    assert.doesNotMatch(runEmptyBody.error ?? '', /AtlasCloud API key is missing/i);
+
+    // Also when all OpenDesign image models exist in catalog but are disabled for the current plan
+    mockState.mediaModels = [
+      {
+        model: 'nano-banana-3',
+        kind: 'image',
+        display_name: 'Nano Banana 3',
+        enabled: false,
+        disabled_reason: 'Requires Pro plan',
+      },
+      {
+        model: 'magi-2',
+        kind: 'video',
+        display_name: 'Magi-2',
+        enabled: true,
+      },
+    ];
+    clearOpenDesignCaches();
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        assert.doesNotMatch(err.message, /AtlasCloud API key is missing/i);
+        return true;
+      },
+    );
+
+    // Also verify text-only openai-compatible provider does NOT hijack empty OpenDesign image modality (OPEND-7080)
+    await handle.providers.upsertProvider({
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'ds-text-only-key',
+      enabled: true,
+    });
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'image'),
+      (err: unknown) => {
+        assert.ok(err instanceof NoAccountModelError);
+        assert.equal(err.modality, 'image');
+        assert.match(err.message, /OpenDesign/);
+        return true;
+      },
+    );
+    await handle.providers.upsertProvider({
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      enabled: false,
+      apiKey: '',
+    });
+
+    // --- 6. BYOK preservation & hybrid update switching ---
+    await handle.providers.upsertProvider({
+      id: 'atlascloud',
+      kind: 'atlascloud',
+      enabled: true,
+      apiKey: 'atlas-live-byok-key',
+    });
+    const hybridStatus = await handle.providers.getAccountStatus(true);
+    assert.equal(hybridStatus.mode, 'hybrid');
+
+    const hybridModelsCall = await mcpCall('opentv_list_models', { providerId: 'atlascloud', limit: 20 });
+    const hybridAtlas = hybridModelsCall.structuredContent!.models as Array<any>;
+    assert.ok(hybridAtlas.length > 0);
+    assert.ok(hybridAtlas.every((m) => m.available === true && m.unavailableReason === undefined));
+
+    const byokVid = await mcpCall('opentv_add_node', {
+      projectId,
+      canvasId,
+      type: 'video',
+      prompt: 'Explicit AtlasCloud BYOK video',
+      model: 'minimax/h3-developer/image-to-video',
+    });
+    assert.equal(byokVid.structuredContent!.node.data.model, 'minimax/h3-developer/image-to-video');
+    assert.notEqual(byokVid.structuredContent!.node.data.providerId, 'opendesign-account');
+
+    // P1 regression: updating an OpenDesign-pinned node to an AtlasCloud model in hybrid mode clears stale opendesign-account providerId
+    const switchedToByok = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: heroVid.id,
+      model: 'minimax/h3-developer/image-to-video',
+    });
+    assert.equal(switchedToByok.structuredContent!.node.data.model, 'minimax/h3-developer/image-to-video');
+    assert.equal(switchedToByok.structuredContent!.node.data.providerId, 'atlascloud');
+    const resolvedSwitched = await handle.providers.resolveModel(
+      switchedToByok.structuredContent!.node.data.model,
+      'video',
+      switchedToByok.structuredContent!.node.data.providerId,
+    );
+    assert.equal(resolvedSwitched.provider.kind, 'atlascloud');
+
+    // Switching back from AtlasCloud-pinned node to opendesign:* re-pins canonical opendesign-account providerId
+    const switchedToOd = await mcpCall('opentv_update_node', {
+      projectId,
+      canvasId,
+      nodeId: heroVid.id,
+      model: 'opendesign:magi-2',
+    });
+    assert.equal(switchedToOd.structuredContent!.node.data.model, 'opendesign:magi-2');
+    assert.equal(switchedToOd.structuredContent!.node.data.providerId, 'opendesign-account');
   });
 });

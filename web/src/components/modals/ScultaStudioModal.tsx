@@ -24,7 +24,7 @@ import type {
   ScultaPreset,
   ScultaStatus,
 } from '@shared/types';
-import { api } from '@/api/client';
+import { api, JobCancelledError } from '@/api/client';
 import {
   GlbViewport,
   type GlbCameraPreset,
@@ -213,6 +213,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         'success',
       );
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : String(err);
       setBuildError(msg);
       pushToast(msg, 'error');
@@ -392,6 +393,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         'success',
       );
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setCapturing(null);

@@ -3,7 +3,8 @@ import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } fr
 import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { Button } from 'open-design-ui/button';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {

@@ -1,3 +1,4 @@
+import { getHost, menu, projectShortcuts } from '../../host';
 import { projectShortcut } from '../../utils/projectShortcuts';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
@@ -58,14 +59,13 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    const desktop = (window as Window & {
-      __OPENTV_DESKTOP__?: {
-        platform?: string;
-        subscribeMenuActions?: (callback: (action: string) => void) => () => void;
-      };
-    }).__OPENTV_DESKTOP__;
-    const unsubscribe = desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
-    if (desktop?.platform !== 'win32' && desktop?.platform !== 'linux') return unsubscribe;
+    const host = getHost();
+    const unsubscribe = host.available(menu)
+      ? host.subscribe(menu, 'action', (action) => {
+          if (typeof action === 'string') onMenuAction(action);
+        })
+      : undefined;
+    if (!host.available(projectShortcuts)) return unsubscribe;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.ctrlKey) return;

@@ -15,7 +15,8 @@ import {
 import { Button } from 'open-design-ui/button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import './plugins-view.css';
 
 interface BuiltInSkillItem {

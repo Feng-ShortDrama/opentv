@@ -46,6 +46,7 @@ import {
   getAllowedResolutions,
   isModelAvailable,
   matchOpenDesignModel,
+  pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '@shared/model-capabilities';
 import {
@@ -67,7 +68,8 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -481,7 +483,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       return { ready: true as const };
     }
     if (modelId.startsWith('local/')) return { ready: true as const };
-    if (currentModel && !isModelAvailable(currentModel)) {
+    const isCredentialGatedByokModel = Boolean(
+      currentModel &&
+        currentModel.providerKind !== 'opendesign-account' &&
+        ['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind),
+    );
+    if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
       const suggested =
         nodeModality === 'text'
           ? (textModels.find((m) => m.id === selectedModelId && isModelAvailable(m)) ??
@@ -611,6 +618,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
+    if (modeId === 'text-to-sfx') patch.audioTrackKind = 'sfx';
+    else if (modeId === 'text-to-music') patch.audioTrackKind = 'bgm';
+    else if (modeId === 'text-to-speech') patch.audioTrackKind = 'voiceover';
+
     const normalizedSupported = (currentModel?.supportedModes ?? []).map((m) =>
       node.type === 'image'
         ? normalizeImageMode(m)
@@ -622,6 +633,25 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     );
     const supportsMode = normalizedSupported.includes(modeId);
     if (!supportsMode) {
+      if (accountStatus?.signedIn && !atlasHasApiKey && odModelsForModality.length > 0) {
+        const odPicked = pickPreferredOpenDesignModel(nodeModality, odModelsForModality, {
+          mode: modeId,
+          audioTrackKind: patch.audioTrackKind,
+        });
+        if (odPicked) {
+          patch.model = odPicked.id;
+          patch.providerId = odPicked.providerId;
+          if (node.type === 'image' || node.type === 'video') {
+            Object.assign(
+              patch,
+              reconcileNodeParamsForModel(node.type, { ...node.data, ...patch }, odPicked),
+            );
+          }
+          updateNode(node.id, patch);
+          setOpenPop(null);
+          return;
+        }
+      }
       if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
       else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
       else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
@@ -638,13 +668,13 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
       } else if (modeId === 'text-to-sfx') {
         patch.model = 'elevenlabs/sfx-v3/text-to-sound-effects';
-        patch.audioTrackKind = 'sfx';
       } else if (modeId === 'text-to-music') {
         patch.model = 'minimax/music-3.0';
-        patch.audioTrackKind = 'bgm';
       } else if (modeId === 'text-to-speech') {
         patch.model = 'google/gemini-2.5-flash-tts';
-        patch.audioTrackKind = 'voiceover';
+      }
+      if (patch.model) {
+        patch.providerId = 'atlascloud';
       }
     }
     updateNode(node.id, patch);

@@ -18,6 +18,10 @@ function setupWindow(t, path) {
     'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
+  // The mounted renderer must use the supplied bridge even inside Electron.
+  const preload = t.mock.fn(() => undefined);
+  Object.defineProperty(window, '__OPENTV_DESKTOP__', { get: preload });
+  t.after(() => assert.equal(preload.mock.callCount(), 0));
   const release = 'sha256:' + 'a'.repeat(64);
   window.document.head.innerHTML = `<meta name="od-release" content="${release}">`;
   const requests = [];
@@ -98,18 +102,27 @@ test('the built product mounts twice below the supplied basename and releases it
   }
 
   const { mount } = await import('@opendesignai/opentv/App');
-  const context = createFakeHost({ product: manifest.name, basePath }).context();
+  const shell = createFakeHost({ product: manifest.name, basePath });
+  const context = shell.context();
   const el = window.document.createElement('div');
   await assert.rejects(mount(el, { ...context, basePath: '' }), /base path/);
   window.document.documentElement.dataset.theme = 'light';
   const handle = await mount(el, context);
   assert.equal(el.firstElementChild.dataset.theme, 'light');
   window.document.body.append(el);
+  const refreshes = () => requests.filter(r => r.url === prefix + '/account/status?refresh=true').length;
+  const before = refreshes();
+  shell.emit('session@1', 'accountChanged', { state: 'signed-out', guestMode: true });
+  await waitFor(() => refreshes() > before);
   window.document.documentElement.dataset.theme = 'dark';
   await delay(30);
   assert.equal(el.firstElementChild.dataset.theme, 'dark');
   await Promise.all([handle.unmount(), handle.unmount()]);
   assert.equal(el.childNodes.length, 0);
+  const after = refreshes();
+  shell.emit('session@1', 'accountChanged', { state: 'signed-out', guestMode: true });
+  await delay(0);
+  assert.equal(refreshes(), after);
 
   // A rejected lazy chunk must leave shell navigation and reload under host control.
   const log = console.error;
@@ -155,6 +168,7 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   assert.equal(styles.length, 1);
   const css = await readFile(new URL(styles[0], dist), 'utf8');
   assert.match(css, /\.otv-stage3d-wrap/);
+  assert.match(css, /\.otv-stage3d-ai-input/);
 });
 
 test('home previews use the product API and ship no media files', async (t) => {

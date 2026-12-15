@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
   Clapperboard,
-  Download,
   FolderOpen,
   Layers,
   Plus,
@@ -9,14 +8,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { Button, buttonClasses } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { Link, useNavigate } from 'react-router';
 import { useProjectActions } from '../chrome/ProjectActions';
-import { api } from '../../api/client';
+import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
@@ -26,6 +26,7 @@ export function ProjectsView() {
   const { projects, busy, handleQuickNew } = useProjectActions();
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const deleteProject = useAppStore((s) => s.deleteProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -71,9 +72,10 @@ export function ProjectsView() {
             variant="secondary"
             size="sm"
             icon={<Upload size={14} aria-hidden="true" />}
+            disabled={!!importing}
             onClick={() => fileRef.current?.click()}
           >
-            <span>{t.home.importZip}</span>
+            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
           </Button>
           <input
             ref={fileRef}
@@ -195,16 +197,7 @@ export function ProjectsView() {
                   </div>
                 </Link>
                 <div className="otv-project-actions">
-                  <a
-                    data-odui-component="icon-button"
-                    className={buttonClasses('ghost', 'size-ctl')}
-                    href={api.getExportProjectUrl(p.id)}
-                    download
-                    title={t.home.exportProject}
-                    aria-label={`${t.home.exportProject} ${label}`}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                  </a>
+                  <ProjectDownload projectId={p.id} projectLabel={label} />
                   <IconButton
                     type="button"
                     variant="ghost"

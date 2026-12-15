@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
   computeEstimatedCostUsd,
-  DEFAULT_MODEL_BY_MODALITY,
-  resolveModelAlias,
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
@@ -48,6 +47,25 @@ export interface GeneratedMediaOutput {
 }
 
 export interface ProviderGatewayLike {
+  resolveNodeModelBinding?(input: {
+    nodeType: CanvasNode['type'];
+    model?: string;
+    providerId?: string;
+    mode?: string;
+    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+    hasFirstFrame?: boolean;
+    hasLastFrame?: boolean;
+    hasReferenceImages?: boolean;
+    hasVideoInput?: boolean;
+    aspectRatio?: AspectRatio;
+    resolution?: string;
+    durationSec?: number;
+  }): Promise<{
+    model?: string;
+    providerId?: string;
+    reconciledParams?: Partial<Pick<CanvasNode['data'], 'aspectRatio' | 'resolution' | 'durationSec'>>;
+  }>;
+
   generateText(input: {
     model?: string;
     providerId?: string;
@@ -116,6 +134,7 @@ export interface ProviderGatewayLike {
     text?: string;
     voiceId?: string;
     mode?: string;
+    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
     durationSec?: number;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -133,6 +152,7 @@ export interface RunNodeOptions {
   idempotencyKey?: string;
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
+  beginStitchCommit?: () => () => void;
   overrides?: {
     model?: string;
     prompt?: string;
@@ -149,6 +169,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  jobId?: string;
   idempotencyKey?: string;
   conversationKey?: string;
   nodeIds?: string[];
@@ -292,7 +313,17 @@ export class NodeValidationError extends Error {
   }
 }
 
+export interface JobRetention {
+  ttlMs?: number;
+  maxFinished?: number;
+}
+
 export class WorkflowExecutor {
+  private retention: JobRetention;
+  private finished = new Map<string, NodeJS.Timeout>();
+  private managed = new Set<string>();
+  onForget?: (id: string) => void;
+
   private store: ProjectStore;
   private providers: ProviderGatewayLike;
   private jobs: Map<string, WorkflowJob> = new Map();
@@ -300,7 +331,8 @@ export class WorkflowExecutor {
   private abortControllers: Map<string, AbortController> = new Map();
   private activeNodeJobs: Map<string, string> = new Map();
 
-  constructor(store: ProjectStore, providers: ProviderGatewayLike) {
+  constructor(store: ProjectStore, providers: ProviderGatewayLike, retention: JobRetention = {}) {
+    this.retention = retention;
     this.store = store;
     this.providers = providers;
   }
@@ -322,7 +354,7 @@ export class WorkflowExecutor {
 
   cancelJob(jobId: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
+    if (!job || job.cancellable === false || job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
       return false;
     }
     this.cancelledJobs.add(jobId);
@@ -348,7 +380,57 @@ export class WorkflowExecutor {
     return true;
   }
 
+  private retain(id: string) {
+    if (this.managed.has(id) || this.finished.has(id)) return;
+    const timer = setTimeout(() => this.forgetJob(id), this.retention.ttlMs ?? 900_000);
+    this.finished.set(id, timer.unref());
+    while (this.finished.size > Math.max(1, this.retention.maxFinished ?? 256)) {
+      this.forgetJob(this.finished.keys().next().value!);
+    }
+  }
+
+  close() {
+    for (const controller of this.abortControllers.values()) controller.abort();
+    for (const id of this.finished.keys()) this.forgetJob(id);
+  }
+
+  forgetJob(id: string): void {
+    clearTimeout(this.finished.get(id));
+    this.finished.delete(id);
+    this.onForget?.(id);
+    this.jobs.delete(id);
+    this.cancelledJobs.delete(id);
+    this.abortControllers.delete(id);
+  }
+
+  reportProgress(id: string, progress: number, message: string, cancellable?: boolean) {
+    const job = this.jobs.get(id);
+    if (!job || job.finishedAt) return;
+    this.upsertJob({ ...job, progress, message, cancellable, status: 'running' });
+  }
+
+  submitJob(job: WorkflowJob, controller: AbortController) {
+    this.managed.add(job.id);
+    this.abortControllers.set(job.id, controller);
+    return this.upsertJob(job);
+  }
+
+  // HTTP completion is published only once its result is readable.
+  finishJob(job: WorkflowJob) {
+    this.managed.delete(job.id);
+    this.abortControllers.delete(job.id);
+    this.upsertJob(job);
+    this.retain(job.id);
+  }
+
   private upsertJob(job: WorkflowJob): WorkflowJob {
+    if (job.finishedAt && this.managed.has(job.id)) return job;
+    const current = this.jobs.get(job.id);
+    if (current?.status === 'cancelled') {
+      if (job.finishedAt) this.retain(job.id);
+      return current;
+    }
+    if (job.finishedAt) this.retain(job.id);
     this.jobs.set(job.id, job);
     emitEvent({
       type: 'job:progress',
@@ -1043,13 +1125,15 @@ export class WorkflowExecutor {
       effectiveNode,
     );
 
-    const jobId = options.jobId ?? `job-${randomUUID().slice(0, 8)}`;
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
+    const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
-    const controller = new AbortController();
+    const controller = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
+    let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
       if (options.signal.aborted) {
@@ -1071,15 +1155,15 @@ export class WorkflowExecutor {
       startedAt,
     });
 
-    canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
-      lastJobId: jobId,
-      errorMessage: undefined,
-      stale: false,
-      staleReason: undefined,
-      staleSince: undefined,
-    });
-
     try {
+      canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+        lastJobId: jobId,
+        errorMessage: undefined,
+      });
+
       if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
         throw new Error('Job cancelled');
       }
@@ -1096,7 +1180,7 @@ export class WorkflowExecutor {
 
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1121,7 +1205,7 @@ export class WorkflowExecutor {
           updatePatch.outputText =
             effectiveNode.data.outputText || combinedPrompt;
         } else {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1145,7 +1229,7 @@ export class WorkflowExecutor {
           costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         }
       } else if (effectiveNode.type === 'director') {
-        const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+        const model = effectiveNode.data.model?.trim() || undefined;
         const res = await this.providers.generateText({
           model,
           conversationKey: options.conversationKey,
@@ -1181,16 +1265,8 @@ export class WorkflowExecutor {
           effectiveNode.data.mode,
           effectiveNode.data.model,
         );
-        const defaultImgModel =
-          imageMode === 'upscale'
-            ? 'atlascloud/image-upscaler'
-            : imageMode === 'image-to-image'
-              ? 'google/nano-banana-3/edit'
-              : DEFAULT_MODEL_BY_MODALITY.image;
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultImgModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         const imagePrompt =
           imageMode === 'image-to-image'
@@ -1202,7 +1278,7 @@ export class WorkflowExecutor {
             ? upstream.directImagePaths
             : upstream.referenceImagePaths;
         const res = await this.providers.generateImage({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           prompt: imagePrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
@@ -1210,11 +1286,11 @@ export class WorkflowExecutor {
           resolution: effectiveNode.data.resolution,
           imagePaths,
           seed: effectiveNode.data.seed,
-          mode: effectiveNode.data.mode,
+          mode: effectiveNode.data.mode || imageMode,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1230,7 +1306,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: combinedPrompt,
             source: 'generated',
           });
@@ -1245,36 +1321,18 @@ export class WorkflowExecutor {
         updatePatch.outputAssets = savedRefs;
         costUsd =
           res.costUsd ??
-          computeEstimatedCostUsd(model, { count: Math.max(1, savedRefs.length) });
+          (usedModel ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length) }) : 0);
       } else if (effectiveNode.type === 'video') {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isExtend = videoMode === 'video-extend';
-        const isFirstLast = videoMode === 'first-last-frame';
-        const isRef2V = videoMode === 'reference-to-video';
         const isTextToVideo = videoMode === 'text-to-video';
 
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
 
-        const defaultVideoModel = isLipsync
-          ? 'veed/lipsync'
-          : isUpscale
-            ? 'atlascloud/video-upscaler'
-            : isExtend
-              ? 'alibaba/happywan/video-extend'
-              : isFirstLast
-                ? 'black-forest-labs/flux-3/first-last-frame-to-video'
-                : isRef2V
-                  ? 'minimax/h3-fast/reference-to-video'
-                  : isTextToVideo
-                    ? 'minimax/h3-developer/text-to-video'
-                    : DEFAULT_MODEL_BY_MODALITY.video;
-
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultVideoModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         const videoPrompt =
@@ -1286,7 +1344,7 @@ export class WorkflowExecutor {
         const usesVideoInput =
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         const res = await this.providers.generateVideo({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
@@ -1307,7 +1365,7 @@ export class WorkflowExecutor {
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1323,7 +1381,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: combinedPrompt,
             source: 'generated',
             durationSec,
@@ -1357,23 +1415,15 @@ export class WorkflowExecutor {
         }
         updatePatch.outputAssets = savedRefs;
         costUsd =
-          res.costUsd ?? computeEstimatedCostUsd(model, { durationSec });
+          res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
         const audioMode = normalizeAudioMode(
           effectiveNode.data.mode,
           effectiveNode.data.audioTrackKind,
           effectiveNode.data.model,
         );
-        const defaultAudioModel =
-          audioMode === 'text-to-sfx'
-            ? 'elevenlabs/sfx-v3/text-to-sound-effects'
-            : audioMode === 'text-to-music'
-              ? 'minimax/music-3.0'
-              : DEFAULT_MODEL_BY_MODALITY.audio;
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultAudioModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const textOrPrompt =
           audioMode === 'text-to-speech'
             ? effectiveNode.data.dialogueText?.trim() || combinedPrompt
@@ -1382,17 +1432,18 @@ export class WorkflowExecutor {
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
 
         const res = await this.providers.generateAudio({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           text: textOrPrompt,
           prompt: textOrPrompt,
           voiceId: effectiveVoiceId,
-          mode: effectiveNode.data.mode,
+          mode: effectiveNode.data.mode || audioMode,
+          audioTrackKind: effectiveNode.data.audioTrackKind,
           durationSec: effectiveNode.data.durationSec,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1415,7 +1466,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: textOrPrompt,
             source: 'generated',
           });
@@ -1445,7 +1496,7 @@ export class WorkflowExecutor {
           });
         }
         updatePatch.outputAssets = savedRefs;
-        costUsd = res.costUsd ?? computeEstimatedCostUsd(model);
+        costUsd = res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel) : 0);
       } else if (effectiveNode.type === 'editor') {
         const clips =
           upstream.videoClipPaths.length > 0
@@ -1461,7 +1512,7 @@ export class WorkflowExecutor {
           effectiveNode.data.aspectRatio ?? project.aspectRatio,
           effectiveNode.data.resolution ?? '1080p',
         );
-        const filename = `final-${Date.now()}.mp4`;
+        const filename = `final-${Date.now()}-${randomUUID()}.mp4`;
         const relativePath = `assets/videos/${filename}`;
         const absOutputPath = path.join(project.rootDir, relativePath);
 
@@ -1478,6 +1529,14 @@ export class WorkflowExecutor {
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
+          signal: controller.signal,
+          onProgress: progress => {
+            if (progress >= 95 && job.cancellable !== false) {
+              releaseStitchCommit = options.beginStitchCommit?.();
+            }
+            job = this.upsertJob({ ...job, progress, cancellable: progress < 95 });
+            controller.signal.throwIfAborted();
+          },
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
@@ -1487,6 +1546,12 @@ export class WorkflowExecutor {
           subtitlesSrt,
         });
 
+        // A shutdown or an external signal can still abort during the final mux.
+        if (controller.signal.aborted) {
+          await rm(stitched.outputPath, { force: true });
+          if (stitched.srtPath) await rm(stitched.srtPath, { force: true });
+          controller.signal.throwIfAborted();
+        }
         const registered = await this.store.registerExistingAsset(
           project.id,
           relativePath,
@@ -1513,6 +1578,8 @@ export class WorkflowExecutor {
       }
 
       const durationMs = Date.now() - startMs;
+      controller.signal.throwIfAborted();
+      job = this.upsertJob({ ...job, cancellable: false });
       const latestNode = canvas.nodes.find((n) => n.id === nodeId) ?? currentNode;
       const take: NodeTake = {
         id: `take-${randomUUID().slice(0, 6)}`,
@@ -1532,6 +1599,12 @@ export class WorkflowExecutor {
       const nextTakes = [...(latestNode.data.takeHistory ?? []), take];
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
+      if (!latestNode.data.model && !options.overrides?.model && usedModel) {
+        updatePatch.model = usedModel;
+        if (usedProviderId) {
+          updatePatch.providerId = usedProviderId;
+        }
+      }
 
       canvas = await this.setNodeStatus(
         project.id,
@@ -1611,7 +1684,7 @@ export class WorkflowExecutor {
           staleSince: undefined,
         },
         jobId,
-      );
+      ).catch(() => undefined);
       this.upsertJob({
         ...job,
         status: isCancelled ? 'cancelled' : 'error',
@@ -1622,6 +1695,7 @@ export class WorkflowExecutor {
       });
       throw error;
     } finally {
+      releaseStitchCommit?.();
       if (this.activeNodeJobs.get(nodeExecKey) === jobId) {
         this.activeNodeJobs.delete(nodeExecKey);
       }
@@ -1653,7 +1727,7 @@ export class WorkflowExecutor {
         activeTakeIndex: takeIndex,
         ...(chosen.outputAssets ? { outputAssets: chosen.outputAssets } : {}),
         ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-        ...(chosen.modelId ? { model: chosen.modelId } : {}),
+        ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
         ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
         ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
       },
@@ -1699,8 +1773,36 @@ export class WorkflowExecutor {
     const videoNodeIds: string[] = [];
     const audioNodeIds: string[] = [];
 
+    const aspectRatio = directorNode.data.aspectRatio ?? '9:16';
+    const [imgBinding, audBinding, shotVidBindings] = await Promise.all([
+      this.providers
+        .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio })
+        .catch(() => undefined),
+      this.providers
+        .resolveNodeModelBinding?.({
+          nodeType: 'audio',
+          mode: 'text-to-speech',
+          audioTrackKind: 'voiceover',
+        })
+        .catch(() => undefined),
+      Promise.all(
+        shots.map((shot) =>
+          this.providers
+            .resolveNodeModelBinding?.({
+              nodeType: 'video',
+              mode: 'image-to-video',
+              hasFirstFrame: true,
+              aspectRatio,
+              durationSec: shot.durationSec || 5,
+            })
+            .catch(() => undefined),
+        ),
+      ),
+    ]);
+
     for (let i = 0; i < shots.length; i++) {
       const shot = shots[i];
+      const vidBinding = shotVidBindings[i];
       const y = baseY + i * 280;
       const imgId = `shot-img-${i + 1}-${randomUUID().slice(0, 4)}`;
       const vidId = `shot-vid-${i + 1}-${randomUUID().slice(0, 4)}`;
@@ -1717,8 +1819,11 @@ export class WorkflowExecutor {
           nodeType: 'image',
           status: 'idle',
           prompt: shot.visualPrompt,
-          model: DEFAULT_MODEL_BY_MODALITY.image,
-          aspectRatio: directorNode.data.aspectRatio ?? '9:16',
+          mode: 'text-to-image',
+          ...(imgBinding?.model ? { model: imgBinding.model } : {}),
+          ...(imgBinding?.providerId ? { providerId: imgBinding.providerId } : {}),
+          aspectRatio,
+          ...(imgBinding?.reconciledParams ?? {}),
         },
       });
 
@@ -1737,9 +1842,12 @@ export class WorkflowExecutor {
           nodeType: 'video',
           status: 'idle',
           prompt: shot.motionPrompt || shot.visualPrompt,
-          model: DEFAULT_MODEL_BY_MODALITY.video,
+          mode: 'image-to-video',
+          ...(vidBinding?.model ? { model: vidBinding.model } : {}),
+          ...(vidBinding?.providerId ? { providerId: vidBinding.providerId } : {}),
           durationSec: shot.durationSec || 5,
-          aspectRatio: directorNode.data.aspectRatio ?? '9:16',
+          aspectRatio,
+          ...(vidBinding?.reconciledParams ?? {}),
         },
       });
 
@@ -1764,8 +1872,10 @@ export class WorkflowExecutor {
             status: 'idle',
             dialogueText: shot.dialogue,
             prompt: shot.dialogue,
-            model: DEFAULT_MODEL_BY_MODALITY.audio,
+            ...(audBinding?.model ? { model: audBinding.model } : {}),
+            ...(audBinding?.providerId ? { providerId: audBinding.providerId } : {}),
             mode: 'text-to-speech',
+            audioTrackKind: 'voiceover',
           },
         });
         newEdges.push({
@@ -1910,10 +2020,11 @@ export class WorkflowExecutor {
       }
     }
 
-    const jobId = `wf-${randomUUID().slice(0, 8)}`;
+    if (options.jobId && this.cancelledJobs.has(options.jobId)) throw new Error('Job cancelled');
+    const jobId = options.jobId ?? `wf-${randomUUID()}`;
     const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;
     const startedAt = new Date().toISOString();
-    const wfController = new AbortController();
+    const wfController = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, wfController);
 
     let job = this.upsertJob({
@@ -1941,6 +2052,15 @@ export class WorkflowExecutor {
 
     let completedCount = 0;
     let totalCostUsd = 0;
+    // Parallel editors can overlap. Keep the workflow locked until the last
+    // editor has attached its final asset to the canvas.
+    let committingEditors = 0;
+    const beginStitchCommit = () => {
+      if (++committingEditors === 1) job = this.upsertJob({ ...job, cancellable: false });
+      return () => {
+        if (--committingEditors === 0) job = this.upsertJob({ ...job, cancellable: true });
+      };
+    };
 
     try {
       for (const level of levels) {
@@ -1949,6 +2069,7 @@ export class WorkflowExecutor {
         }
 
         for (let i = 0; i < level.length; i += concurrency) {
+          wfController.signal.throwIfAborted();
           const batch = level.slice(i, i + concurrency);
           const results = await Promise.allSettled(
             batch.map((node) =>
@@ -1957,6 +2078,7 @@ export class WorkflowExecutor {
                 autoCreateWorkflow: false,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 signal: wfController.signal,
+                beginStitchCommit,
               }),
             ),
           );
@@ -1980,6 +2102,7 @@ export class WorkflowExecutor {
       }
 
       const finalCanvas = await this.store.getCanvas(project.id, initialCanvas.id);
+      wfController.signal.throwIfAborted();
       job = this.upsertJob({
         ...job,
         status: 'completed',

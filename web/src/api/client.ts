@@ -1,4 +1,6 @@
 import { apiFetch, apiUrl } from './transport';
+import { ApiError, pollJob } from './job-poll';
+export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
@@ -212,18 +214,6 @@ export interface McpSyncResponse {
   };
 }
 
-export class ApiError extends Error {
-  status: number;
-  body?: unknown;
-
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.body = body;
-  }
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const dnt = isBrowserDntEnabled();
@@ -261,11 +251,36 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
+let reportJob: ((job: WorkflowJob, expired?: boolean) => void) | undefined;
+export function observeJobs(observer: typeof reportJob) {
+  reportJob = observer;
+}
+
+function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
+  return pollJob<T>(request, url, init, reportJob);
+}
+
 function unwrap<T>(data: unknown, key: string): T {
   if (data && typeof data === 'object' && key in data) {
     return (data as Record<string, T>)[key];
   }
   return data as T;
+}
+
+async function readAccount(data: unknown, recheck = true): Promise<AccountStatus> {
+  const account = unwrap<AccountStatus>(data, 'account');
+  if (!account.signedIn || account.billing || !account.connectorInstalled || !account.accountScope) return account;
+  if (account.workspaceId && account.workspaceType !== 'personal') return account;
+  const balance = await request<{ availableUsd: number | null }>('/account/balance', {
+    headers: { 'X-OpenTV-Account-Scope': account.accountScope },
+  }).catch(() => null);
+  if (balance?.availableUsd == null) {
+    const current = unwrap<AccountStatus>(await request('/account/status?refresh=true'), 'account');
+    if (current.accountScope === account.accountScope || !current.signedIn) return current;
+    if (!recheck) throw new Error('OpenDesign account changed during refresh.');
+    return readAccount(current, false);
+  }
+  return { ...account, billing: { balanceUsd: balance.availableUsd, source: 'profile' } };
 }
 
 export const api = {
@@ -340,15 +355,15 @@ export const api = {
   async importProjectZip(file: File): Promise<{ project: ProjectMetadata }> {
     const form = new FormData();
     form.append('file', file);
-    const data = await request<Record<string, unknown>>('/projects/import', {
+    const data = await requestJob<Record<string, unknown>>('/projects/import', {
       method: 'POST',
       body: form,
     });
     return { project: unwrap<ProjectMetadata>(data, 'project') };
   },
 
-  getExportProjectUrl(projectId: string): string {
-    return apiUrl(`/projects/${encodeURIComponent(projectId)}/export`);
+  async exportProject(projectId: string, signal?: AbortSignal): Promise<{ downloadUrl: string; filename: string }> {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, { signal, method: 'POST', cache: 'no-store' });
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -406,7 +421,7 @@ export const api = {
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
     if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
-    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/assets`, {
+    const data = await requestJob<unknown>(`/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
     });
@@ -414,7 +429,7 @@ export const api = {
   },
 
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
-    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+    const data = await requestJob<unknown>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
       method: 'POST',
       body: JSON.stringify({ sourceProjectId, relativePath }),
     });
@@ -425,22 +440,24 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
-  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
+  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>, scope = 'local'): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': scope },
       body: JSON.stringify(overrides ?? {}),
     });
   },
 
-  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[]): Promise<{
+  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[], scope = 'local'): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': scope },
       body: JSON.stringify({ nodeIds }),
     });
   },
@@ -459,19 +476,19 @@ export const api = {
       burnSubtitles?: boolean;
     },
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     });
   },
 
-  async listJobs(): Promise<WorkflowJob[]> {
-    const data = await request<unknown>('/jobs');
+  async listJobs(projectId: string): Promise<WorkflowJob[]> {
+    const data = await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
-  async cancelJob(jobId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
-    return request(`/jobs/${encodeURIComponent(jobId)}/cancel`, {
+  async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
+    return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -496,7 +513,7 @@ export const api = {
     projectId: string,
     input: { text: string; canvasId?: string; createCharacterNodes?: boolean },
   ): Promise<{ entities: StoryEntity[]; project?: ProjectMetadata; canvas?: CanvasDocument }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/extract-entities`, {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/extract-entities`, {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -535,7 +552,7 @@ export const api = {
     templateId: string;
     name?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/projects/from-template', {
+    const data = await requestJob<Record<string, unknown>>('/projects/from-template', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -548,7 +565,7 @@ export const api = {
     projectId: string,
     input: { templateId: string; name?: string },
   ): Promise<CanvasDocument> {
-    const data = await request<unknown>(
+    const data = await requestJob<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/from-template`,
       {
         method: 'POST',
@@ -615,12 +632,7 @@ export const api = {
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
     const data = await request<unknown>(`/account/status${refresh ? '?refresh=true' : ''}`);
-    return unwrap<AccountStatus>(data, 'account');
-  },
-
-  async getAccountBalanceUsd(signal: AbortSignal): Promise<number | null> {
-    const data = await request<{ availableUsd: number | null }>('/account/balance', { signal });
-    return data.availableUsd;
+    return readAccount(data);
   },
 
   async startAccountLogin(attribution?: {
@@ -632,7 +644,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(attribution ?? {}),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   async logoutAccount(): Promise<AccountStatus> {
@@ -640,7 +652,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   async selectAccountWorkspace(workspaceId: string): Promise<AccountStatus> {
@@ -648,7 +660,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ workspaceId }),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   getAgentModelsStatus() {
@@ -735,9 +747,17 @@ export const api = {
     return apiUrl('/diagnostics/export');
   },
 
-  async listAgentSessions(projectId: string): Promise<AgentSession[]> {
-    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`);
+  async listAgentSessions(projectId: string, canvasId?: string): Promise<AgentSession[]> {
+    const qs = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : '';
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions${qs}`);
     return unwrap<AgentSession[]>(data, 'sessions');
+  },
+
+  async getAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+    );
+    return unwrap<AgentSession>(data, 'session');
   },
 
   async createAgentSession(
@@ -905,7 +925,7 @@ export const api = {
   },
 
   async compactAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
-    const data = await request<unknown>(
+    const data = await requestJob<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
       { method: 'POST' },
     );
@@ -958,7 +978,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<{ session: AgentSession }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -989,7 +1009,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<ScultaBuildResult> {
-    return request<ScultaBuildResult>(
+    return requestJob<ScultaBuildResult>(
       `/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
       {
         method: 'POST',
@@ -1007,7 +1027,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<{ previewAsset: AssetItem; durationMs: number }> {
-    return request<{ previewAsset: AssetItem; durationMs: number }>(
+    return requestJob<{ previewAsset: AssetItem; durationMs: number }>(
       `/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
       {
         method: 'POST',

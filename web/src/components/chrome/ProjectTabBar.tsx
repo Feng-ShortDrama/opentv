@@ -1,6 +1,6 @@
-import { use } from "react";
 import { PortalContainer } from "../../productRoot";
-import { useEffect, useState } from 'react';
+import { getHost, titleBar } from '../../host';
+import { use, useEffect, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -17,7 +17,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -73,11 +74,6 @@ function GitHubStarLink() {
   );
 }
 
-interface DesktopHint {
-  platform?: 'darwin' | 'win32' | 'linux';
-  insetLeft?: number;
-}
-
 export function ProjectTabBar() {
   const t = useI18n();
   const location = useLocation();
@@ -93,17 +89,9 @@ export function ProjectTabBar() {
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
 
-  const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
-  const isElectron =
-    Boolean(desktop) ||
-    (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
-
-  const windowInsets: React.CSSProperties | undefined = isElectron
-    ? desktop?.platform === 'win32'
-      ? { paddingRight: 138 }
-      : { paddingLeft: desktop?.insetLeft ?? 76 }
-    : undefined;
+  const host = getHost();
+  const windowInsets = host.available(titleBar) ? host.insets : undefined;
 
   const handleCloseTab = async (pid: string) => {
     if (useAppStore.getState().activeProjectId === pid && !await confirmCanvasLeave()) return;
@@ -117,7 +105,7 @@ export function ProjectTabBar() {
   };
 
   // Keep space for window controls when the desktop title bar has no announcement.
-  const sidebarOnly = homeTab && !isHome && (!isElectron || showAnnouncement)
+  const sidebarOnly = homeTab && !isHome && (!windowInsets || showAnnouncement)
     && !projects.some(project => openProjectIds.includes(project.id));
 
   const tabBar = (

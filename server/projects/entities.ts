@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
+import { resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   CanvasDocument,
   CanvasNode,
@@ -14,6 +14,8 @@ import type { ProjectStore } from './store.ts';
 const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
 export interface ExtractEntitiesOptions {
+  signal?: AbortSignal;
+  onPersist?: () => void;
   text?: string;
   canvasId?: string;
   conversationKey?: string;
@@ -197,6 +199,7 @@ ${sourceText}
       systemPrompt:
         '你是 OpenTV 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。',
       responseFormatJson: true,
+      signal: opts.signal,
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch (error) {
@@ -204,6 +207,8 @@ ${sourceText}
     extracted = deterministicFallbackEntities(sourceText);
   }
 
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   if (extracted.length === 0) {
     extracted = deterministicFallbackEntities(sourceText);
   }
@@ -230,6 +235,9 @@ ${sourceText}
   const createdNodes: CanvasNode[] = [];
   if (opts.createCharacterNodes && canvas) {
     const characters = merged.filter((e) => e.kind === 'character');
+    const charImgBinding = await providers
+      .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
+      .catch(() => undefined);
     const newNodes: CanvasNode[] = [];
     for (let i = 0; i < characters.length; i++) {
       const char = characters[i];
@@ -248,8 +256,11 @@ ${sourceText}
           label: `角色三视图 · ${char.name}`,
           nodeType: 'image',
           status: 'idle',
-          model: DEFAULT_MODEL_BY_MODALITY.image,
+          mode: 'text-to-image',
+          ...(charImgBinding?.model ? { model: charImgBinding.model } : {}),
+          ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
           aspectRatio: '16:9',
+          ...(charImgBinding?.reconciledParams ?? {}),
           prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
         },
       };
