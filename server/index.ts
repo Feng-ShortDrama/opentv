@@ -97,6 +97,7 @@ import {
   getProviderService,
   loadLocalEnvOnce,
   MissingProviderCredentialsError,
+  NoAccountModelError,
   ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
@@ -297,6 +298,9 @@ export async function createServer(
       if (err.authExpired) {
         return c.json({ error: err.message, authExpired: true }, 401);
       }
+    }
+    if (err instanceof NoAccountModelError) {
+      return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);
     }
     if (err instanceof NodeValidationError) {
       return c.json(
@@ -1583,7 +1587,7 @@ export async function createServer(
     const result = await templateStore.instantiateProject(
       store,
       body.templateId,
-      { name: body.name, locale: body.locale },
+      { name: body.name, locale: body.locale, providers },
     );
     if (options.enableWatcher !== false) {
       watcher.watchProject(result.project);
@@ -1614,7 +1618,7 @@ export async function createServer(
       store,
       projectId,
       body.templateId,
-      { name: body.name, locale: body.locale },
+      { name: body.name, locale: body.locale, providers },
     );
     const project = await store.getProject(projectId);
     emitEvent({
