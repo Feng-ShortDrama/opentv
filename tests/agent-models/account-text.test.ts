@@ -1137,6 +1137,39 @@ test('Super Agent leaves an omitted audio model open for a music-only account', 
   assert.equal(result.blockedNodes, undefined);
 });
 
+test('OPEND-7178 account pins reject missing speech and cross-modality aliases', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  state.media = [{ model: 'byteplus-tts-2', kind: 'audio_speech' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  for (const model of ['audio-tts', 'seedance']) {
+    const data = { model, providerId: 'opendesign-account', prompt: 'Rain' };
+    const result = await runtime.executeNativeTool(session, 'create_canvas_node', { type: 'audio', ...data });
+    assert.match(JSON.stringify(result), /blockedNodes.*可用模型/);
+    await assert.rejects(providers.generateAudio(data), /可用模型/);
+  }
+});
+
+test('OPEND-7178 account IDs and historical speech presets bind consistently on creation, edit and run', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  const video = 'doubao-seedance-2-5-flash-261115';
+  state.media = [{ model: 'byteplus-tts-2', kind: 'audio_speech' }, { model: 'seedream-5.5', kind: 'image' }, { model: video, kind: 'video' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  for (const providerId of [undefined, 'atlascloud']) {
+    for (const [type, model, expected = model] of [['audio', 'byteplus-tts-2'], ['image', 'seedream-5.5'],
+      ['video', video], ['audio', 'elevenlabs/v3/text-to-speech', 'byteplus-tts-2']] as const) {
+      const created = await runtime.executeNativeTool(session, 'create_canvas_node', { type, model, providerId, prompt: 'Rain' }) as
+        { model: string; nodeId: string; blockedNodes?: unknown };
+      assert.equal(created.model, `opendesign:${expected}`);
+      assert.equal(created.blockedNodes, undefined);
+      const edited = await runtime.executeNativeTool(session, 'update_canvas_node', { nodeId: created.nodeId, model, providerId }) as { model: string };
+      assert.equal(edited.model, created.model);
+      assert.equal((await providers.resolveModel(model, type, providerId)).model.id, created.model);
+    }
+  }
+});
+
 test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
   const { runtime, project, store, providers, state, signIn, apiUrl, configureAtlas } = await fixture(t);
   state.media = [magi, { model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'minimax-tts', kind: 'audio_speech' }];
