@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -46,4 +46,35 @@ echo corrupt > "$2"
       assert.equal(existsSync(path.join(root, '.media-src', 'ffmpeg-8.1.4.tar.xz')), false);
     }
     assert.equal(await readFile(path.join(root, 'requests'), 'utf8'), 'called\ncalled\n');
+  });
+
+test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated sidecar',
+  { skip: process.platform === 'win32' }, async t => {
+    const root = await fixture(t, 'smoke-pi.cjs');
+    const app = path.join(root, 'OpenTV.app');
+    const contents = path.join(app, 'Contents');
+    const helper = path.join(contents, 'Frameworks', 'OpenTV Helper.app', 'Contents', 'MacOS');
+    await mkdir(helper, { recursive: true });
+    await symlink(process.execPath, path.join(helper, 'OpenTV Helper'));
+    const server = path.join(contents, 'Resources', 'app-server');
+    await mkdir(path.join(server, 'server', 'agents'), { recursive: true });
+    await mkdir(path.join(server, 'mcp'));
+    for (const entry of ['server', 'mcp']) {
+      await writeFile(path.join(server, entry, 'index.mjs'), `console.log('${entry} imported')`);
+    }
+    await writeFile(path.join(server, 'server', 'agents', 'pi-smoke.mjs'), `
+      import assert from 'node:assert/strict';
+      import { resolve } from 'node:path';
+      export function runPiSmoke() {
+        assert.equal(process.env.PATH, '');
+        assert.equal(process.env.ELECTRON_RUN_AS_NODE, '1');
+        assert.equal(resolve(import.meta.dirname, '../..'), resolve('app-server'));
+        console.log('probe called');
+      }
+    `);
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'smoke-pi.cjs'), app], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /server imported.*mcp imported.*probe called/s);
   });
