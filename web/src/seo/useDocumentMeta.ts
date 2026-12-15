@@ -1,3 +1,4 @@
+import { getHost } from '../host';
 import { useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
 import { useAppStore } from '../store/useAppStore';
@@ -42,6 +43,7 @@ export function useDocumentMeta(): void {
   }, [setLocale]);
 
   useEffect(() => {
+    if (getHost().preferences) return;
     const isZh = locale === 'zh-CN';
     const activeProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
 

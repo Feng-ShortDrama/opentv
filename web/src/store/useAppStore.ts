@@ -1,3 +1,4 @@
+import { getHost, nativeTheme } from '../host';
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
@@ -306,11 +307,9 @@ function applyThemeToDom(theme: ThemeMode) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved;
-  const desktopBridge = (
-    window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
-  ).__OPENTV_DESKTOP__;
-  if (typeof desktopBridge?.setTheme === 'function') {
-    void desktopBridge.setTheme(resolved).catch(() => {});
+  const host = getHost();
+  if (host.available(nativeTheme)) {
+    void host.invoke(nativeTheme, 'setTheme', { theme: resolved });
   }
 }
 
@@ -742,12 +741,13 @@ export interface AppState {
   handleAppEvent: (event: AppEvent) => void;
 }
 
-const initialTheme = readStoredTheme();
-applyThemeToDom(initialTheme);
+const preferences = getHost().preferences;
+const initialTheme = preferences?.theme ?? readStoredTheme();
+if (!preferences) applyThemeToDom(initialTheme);
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
-  locale: readStoredLocale(),
+  locale: preferences?.locale ?? readStoredLocale(),
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -904,6 +904,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTheme: (theme) => {
+    if (getHost().preferences) return;
     applyThemeToDom(theme);
     try {
       localStorage.setItem(STORAGE_THEME, theme);
@@ -919,6 +920,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLocale: (locale) => {
+    if (getHost().preferences) return;
     try {
       localStorage.setItem(STORAGE_LOCALE, locale);
     } catch {

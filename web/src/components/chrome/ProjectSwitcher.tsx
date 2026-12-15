@@ -1,3 +1,4 @@
+import { getHost, menu } from '../../host';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
 import {
@@ -65,12 +66,11 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    const desktop = (window as Window & {
-      __OPENTV_DESKTOP__?: {
-        subscribeMenuActions?: (callback: (action: string) => void) => () => void;
-      };
-    }).__OPENTV_DESKTOP__;
-    return desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
+    const host = getHost();
+    if (!host.available(menu)) return;
+    return host.subscribe(menu, 'action', (action) => {
+      if (typeof action === 'string') onMenuAction(action);
+    });
   }, []);
 
   return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;

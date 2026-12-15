@@ -79,6 +79,8 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@opendesignai/contracts": "0.1.0-alpha.0",
+    "@opendesignai/shell-sdk": "0.1.0-alpha.0",
     "@types/node": "^22.19.1",
     "@types/proper-lockfile": "^4.1.4",
     "@types/react": "^19.2.7",

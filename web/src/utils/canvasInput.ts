@@ -1,24 +1,11 @@
-export type ClientPlatform = 'darwin' | 'win32' | 'linux';
+import { getHost, type ClientPlatform } from '../host.ts';
+export type { ClientPlatform } from '../host.ts';
 export type CanvasInputMode = 'auto' | 'trackpad' | 'mouse';
 export type CanvasScrollbarMode = 'auto' | 'always' | 'hidden';
 export type WheelAction = 'pan' | 'horizontal-pan' | 'zoom';
 
-interface DesktopBridgeHint {
-  platform?: ClientPlatform;
-}
-
 export function detectClientPlatform(): ClientPlatform {
-  if (typeof window === 'undefined') return 'linux';
-  const bridgePlatform = (window as unknown as { __OPENTV_DESKTOP__?: DesktopBridgeHint })
-    .__OPENTV_DESKTOP__?.platform;
-  if (bridgePlatform === 'darwin' || bridgePlatform === 'win32' || bridgePlatform === 'linux') {
-    return bridgePlatform;
-  }
-  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-  const raw = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`.toLowerCase();
-  if (raw.includes('mac')) return 'darwin';
-  if (raw.includes('win')) return 'win32';
-  return 'linux';
+  return getHost().platform;
 }
 
 export function getModKeyLabel(platform: ClientPlatform = detectClientPlatform()): string {

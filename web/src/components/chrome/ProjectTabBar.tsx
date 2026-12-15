@@ -1,3 +1,4 @@
+import { getHost, titleBar } from '../../host';
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
@@ -67,11 +68,6 @@ function GitHubStarLink() {
   );
 }
 
-interface DesktopHint {
-  platform?: 'darwin' | 'win32' | 'linux';
-  insetLeft?: number;
-}
-
 export function ProjectTabBar() {
   const t = useI18n();
   const location = useLocation();
@@ -87,17 +83,9 @@ export function ProjectTabBar() {
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
 
-  const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
-  const isElectron =
-    Boolean(desktop) ||
-    (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
-
-  const windowInsets: React.CSSProperties | undefined = isElectron
-    ? desktop?.platform === 'win32'
-      ? { paddingRight: 138 }
-      : { paddingLeft: desktop?.insetLeft ?? 76 }
-    : undefined;
+  const host = getHost();
+  const windowInsets = host.available(titleBar) ? host.insets : undefined;
 
   const handleCloseTab = (pid: string) => {
     const result = closeProjectTab(pid);
@@ -110,7 +98,7 @@ export function ProjectTabBar() {
   };
 
   // Keep space for window controls when the desktop title bar has no announcement.
-  const sidebarOnly = homeTab && !isHome && (!isElectron || showAnnouncement)
+  const sidebarOnly = homeTab && !isHome && (!windowInsets || showAnnouncement)
     && !projects.some(project => openProjectIds.includes(project.id));
 
   const tabBar = (
