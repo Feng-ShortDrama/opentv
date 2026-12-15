@@ -13,42 +13,59 @@ const recommended: Record<AgentId, string> = {
 };
 
 const catalog = z.object({
-  data: z.array(z.object({ id: z.string().min(1), name: z.string().optional() })),
+  data: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    context_length: z.number().int().positive().optional().catch(undefined),
+    max_completion_tokens: z.number().int().positive().optional().catch(undefined),
+    supports_reasoning: z.boolean().optional().catch(undefined),
+    architecture: z.object({
+      input_modalities: z.array(z.string()).optional(),
+      output_modalities: z.array(z.string()).optional(),
+    }).optional().catch(undefined),
+    default: z.boolean().optional().catch(undefined),
+    enabled: z.boolean().optional().catch(undefined),
+  })),
 });
 
 export function createLink(profile = getAgentLinkProfile) {
   let cache: { key: string; expires: number; data: z.infer<typeof catalog>['data'] } | undefined;
+  async function loadCatalog(signal?: AbortSignal) {
+    const account = await profile();
+    if (!account) throw new SwitchError('not_signed_in');
+    const apiKey = account.runtimeKey;
+    if (!apiKey) throw new SwitchError('key_missing');
+    try {
+      const url = new URL(account.linkBaseUrl);
+      const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+      if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+          url.username || url.password || url.search || url.hash) throw new SwitchError('link_failed');
+      const linkBaseUrl = url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
+      const key = hash(JSON.stringify([linkBaseUrl, apiKey]));
+      if (cache?.key !== key || cache.expires <= Date.now()) {
+        const response = await fetch(linkBaseUrl + '/v1/models', {
+          headers: { Authorization: 'Bearer ' + apiKey },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+          redirect: 'error',
+        });
+        if (!response.ok) throw new SwitchError('link_failed');
+        const { data } = catalog.parse(await response.json());
+        cache = { key, expires: Date.now() + 60_000, data };
+      }
+      return { linkBaseUrl, apiKey, data: cache.data };
+    } catch {
+      throw new SwitchError('link_failed');
+    }
+  }
   return {
     profile,
+    loadCatalog,
     async load(agent: AgentId) {
-      const account = await profile();
-      if (!account) throw new SwitchError('not_signed_in');
-      const apiKey = account.runtimeKey;
-      if (!apiKey) throw new SwitchError('key_missing');
-      try {
-        const url = new URL(account.linkBaseUrl);
-        const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-        if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-            url.username || url.password || url.search || url.hash) throw new SwitchError('link_failed');
-        const linkBaseUrl = url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
-        const key = hash(JSON.stringify([linkBaseUrl, apiKey]));
-        if (cache?.key !== key || cache.expires <= Date.now()) {
-          const response = await fetch(linkBaseUrl + '/v1/models', {
-            headers: { Authorization: 'Bearer ' + apiKey },
-            signal: AbortSignal.timeout(10_000),
-            redirect: 'error',
-          });
-          if (!response.ok) throw new SwitchError('link_failed');
-          const { data } = catalog.parse(await response.json());
-          cache = { key, expires: Date.now() + 60_000, data };
-        }
-        const models = cache.data.map(({ id, name }) => ({
-          id, name: name || id, recommended: recommended[agent] === id,
-        }));
-        return { linkBaseUrl, apiKey, models };
-      } catch {
-        throw new SwitchError('link_failed');
-      }
+      const { linkBaseUrl, apiKey, data } = await loadCatalog();
+      const models = data.map(({ id, name }) => ({
+        id, name: name || id, recommended: recommended[agent] === id,
+      }));
+      return { linkBaseUrl, apiKey, models };
     },
   };
 }
