@@ -2315,7 +2315,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       });
 
       modelId = response.modelId;
-      session.modelId = modelId;
+      await callbacks.onModelResolved?.(modelId);
       if (response.usage) {
         await callbacks.onUsageUpdate({
           inputTokens: response.usage.promptTokens,
@@ -2516,7 +2516,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
         signal: abortSignal,
-        callbacks,
+        callbacks: modelId ? { ...callbacks, onModelResolved: undefined } : callbacks,
       });
       return;
     }
@@ -2527,7 +2527,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const switchedModel = await readSwitchedAgentModel(canonicalAgentId);
       const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
       if (switchedModel) {
-        session.modelId = switchedModel;
+        await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
@@ -2979,7 +2979,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   private async executeTurn(
-    initialSession: AgentSession,
+    session: AgentSession,
     _userMsg: AgentMessage,
     input: SendAgentMessageInput,
     resolvedMentions: ResolvedMentions,
@@ -2987,7 +2987,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     turnStartedAt: number,
     abortController: AbortController,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
-    const session = initialSession;
+    const turn = { ...session };
     const sessionId = session.id;
     const projectId = session.projectId;
     const turnToolCalls: AgentToolCall[] = [];
@@ -3009,15 +3009,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
     const callbacks: ProviderAdapterCallbacks = {
       onThreadId: async (threadId) => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = threadId;
         await this.saveSession(session);
       },
-      onModelResolved: async (resolved) => {
-        if (!session.modelId || session.modelId === 'default') {
-          session.modelId = resolved;
-        }
+      onModelResolved: (resolved) => {
+        if (session.agentId === turn.agentId && session.modelId === turn.modelId) session.modelId = resolved;
+        turn.modelId = resolved;
       },
       onStaleResume: async () => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = undefined;
         await this.saveSession(session);
       },
@@ -3079,8 +3080,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             role: 'assistant',
             content: cleanText,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
-            agentId: session.agentId,
-            modelId: session.modelId,
+            agentId: turn.agentId,
+            modelId: turn.modelId,
             status: 'streaming',
             streaming: true,
             phase: phase ?? existing?.phase,
@@ -3097,8 +3098,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           role: 'assistant',
           content: extracted ? extracted.text : text,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           streaming: false,
           phase: phase ?? existing?.phase ?? 'final_answer',
@@ -3189,14 +3190,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
       const { systemPrompt, projectDir } = await this.buildCanvasSystemPrompt(
         projectId,
-        session.canvasId,
-        session.mode,
+        turn.canvasId,
+        turn.mode,
         `${mentionBlock}${mediaModelHint}`.trim() || undefined,
       );
 
-      if (session.agentId === NATIVE_AGENT_ID) {
+      if (turn.agentId === NATIVE_AGENT_ID) {
         await this.runNativeTurn(
-          session,
+          turn,
           projectDir,
           systemPrompt,
           chosenModel,
@@ -3205,7 +3206,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       } else {
         await this.runLocalCliTurn(
-          session,
+          turn,
           projectDir,
           `${input.content}${mentionBlock}`,
           systemPrompt,
@@ -3226,8 +3227,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           role: 'assistant',
           content: '已完成执行。',
           createdAt: new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           phase: 'final_answer',
         };
@@ -3267,9 +3268,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       const message = error instanceof Error ? error.message : String(error);
       const code = classifyAgentErrorCode(message);
+      const billing = error instanceof LinkError ? error.billing : undefined;
       session.error = message;
       session.errorCode = code;
-      session.billing = error instanceof LinkError ? error.billing : undefined;
+      session.billing = billing;
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
       session.approvals = undefined;
@@ -3281,8 +3283,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
       emitEvent({
-        type: 'agent:error', projectId, sessionId, canvasId: session.canvasId,
-        payload: { error: message, billing: session.billing },
+        type: 'agent:error',
+        projectId,
+        sessionId,
+        canvasId: session.canvasId,
+        payload: { error: message, ...(billing ? { billing } : {}) },
       });
       // startTurn observes the promise without blocking. sendMessage must still reject.
       throw error;

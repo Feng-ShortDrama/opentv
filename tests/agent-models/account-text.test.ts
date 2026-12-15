@@ -50,6 +50,7 @@ async function fixture(t: TestContext) {
   const atlasKey = randomUUID();
   const state = {
     status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0, streamError: false,
+    chatGate: undefined as Promise<void> | undefined,
     media: [{ model: 'still', kind: 'image' }],
     models: [firstModel, { id: 'two' }],
     error: { message: 'private upstream diagnostic' } as Record<string, unknown>,
@@ -91,6 +92,7 @@ async function fixture(t: TestContext) {
     for await (const part of req) raw += part;
     const body = JSON.parse(raw);
     if (!state.models.some(m => m.id === body.model)) return json({ error: { code: 'model_not_found' } }, 404);
+    if (state.chatGate) await state.chatGate;
     if (state.status !== 200) return json({ error: state.error }, state.status);
     if (body.stream) {
       if (body.model !== 'one' || !body.tools?.length || body.tool_choice !== 'auto') return json({}, 400);
@@ -352,21 +354,27 @@ test('edits during a turn and a late stop preserve the terminal billing error', 
   await signIn();
   const session = await runtime.createSession(project.id);
   const release = Promise.withResolvers<void>();
-  t.mock.method(providers, 'generateText', async () => {
-    await release.promise;
-    throw new LinkError(402);
+  let sessionStarted = false;
+  t.mock.method(providers, 'listModels', async () => {
+    if (sessionStarted) await release.promise;
+    return [];
   });
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new LinkError(402); });
   const failed = Promise.withResolvers<void>();
   t.after(runtime.subscribeSession(session.id, current => {
+    if (current.state === 'running') sessionStarted = true;
     if (current.state === 'failed') failed.resolve();
   }));
   await runtime.startTurn(project.id, session.id, { content: 'Hello' });
-  await runtime.updateSession(project.id, session.id, { title: 'Renamed' });
+  await runtime.updateSession(project.id, session.id, { title: 'Renamed', agentId: 'next-agent', modelId: 'next-model' });
   release.resolve();
   await failed.promise;
   const saved = await runtime.stopSession(project.id, session.id);
+  assert.equal(generate.mock.callCount(), 1);
   assert.equal(saved?.state, 'failed');
   assert.equal(saved.title, 'Renamed');
+  assert.equal(saved.agentId, 'next-agent');
+  assert.equal(saved.modelId, 'next-model');
   assert.equal(saved.billing?.code, 'insufficient_balance');
 });
 
@@ -474,11 +482,13 @@ test('browser login selects Link for the agent and canvas and both billing error
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store, signIn, state } = await fixture(t);
   state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
+  const releaseChat = Promise.withResolvers<void>();
   const studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
   });
   t.after(async () => {
+    releaseChat.resolve();
     await browser.close();
     await studio.close();
   });
@@ -501,6 +511,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   page.on('request', async request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
+    if (request.method() === 'DELETE' && target.pathname.includes('/queue/')) return;
     if (holdTasks && target.pathname === '/api/agent/tasks') return;
     if (offlineEvents && target.pathname === '/api/events') return request.abort();
     if (offlineEvents && target.pathname.endsWith('/turn')) {
@@ -559,11 +570,22 @@ test('browser login selects Link for the agent and canvas and both billing error
   await choose('agent', 'opentv-native');
   await choose('model', 'opendesign:two');
   state.status = 402;
+  state.chatGate = releaseChat.promise;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
   await page.type('[data-testid="home-composer-input"]', 'Hello');
   const submitted = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
   assert.equal(JSON.parse((await submitted).postData()!).modelId, 'opendesign:two');
+  await page.waitForSelector('.otv-queue-tray');
+  const [running] = await studio.agentRuntime.listAllTaskSummaries();
+  await studio.agentRuntime.enqueueMessage(running.projectId, running.id, { content: 'Follow up' });
+  const remove = await page.waitForSelector('.otv-queue-actions .is-danger');
+  const deleting = page.waitForRequest(request => request.method() === 'DELETE' && request.url().includes('/queue/'));
+  await remove!.click();
+  const heldDelete = await deleting;
+  const deleted = await (await fetch(heldDelete.url(), { method: 'DELETE' })).json();
+  assert.equal(deleted.session.state, 'running');
+  releaseChat.resolve();
   const card = '.otv-recovery-card.is-failed';
   const verifyBalance = async () => {
     const link = `${card} a[href="${rechargeUrl}"]`;
@@ -573,8 +595,13 @@ test('browser login selects Link for the agent and canvas and both billing error
       return ['zh-CN', 'en-US'].some(locale => text.includes(new Date(date).toLocaleString(locale)));
     }, resetAt);
     assert.ok(reset);
+    assert.equal(await page.$(`.otv-toast-stack a[href="${rechargeUrl}"]`), null);
     assert.equal(state.chats, 1);
   };
+  await verifyBalance();
+  const delivered = page.waitForResponse(response => response.url() === heldDelete.url());
+  await heldDelete.respond({ contentType: 'application/json', body: JSON.stringify(deleted) });
+  await (await delivered).json();
   await verifyBalance();
   await capture('402');
   offlineEvents = true;
@@ -621,10 +648,25 @@ test('browser login selects Link for the agent and canvas and both billing error
   const [task] = tasks;
   await studio.agentRuntime.updateSession(task.projectId, task.id, { title: 'Fresh task' });
   await page.waitForFunction(() => document.querySelector('.otv-session-drawer')?.textContent?.includes('Fresh task'));
-  tasks.push({ ...task, projectId: 'other', id: 'background', title: 'Background task' });
+  const background = { ...task, projectId: 'other', id: 'background', title: 'Background task' };
+  tasks.push(background);
   await held.respond({ contentType: 'application/json', body: JSON.stringify({ tasks }) });
   await page.waitForFunction(() => document.querySelector('.otv-session-drawer')?.textContent?.includes('Background task'));
   assert.match(await page.$eval('.otv-session-drawer', drawer => drawer.textContent ?? ''), /Fresh task/);
+  const toast = '.otv-toast-stack a[href="https://go.open-design.ai/"]';
+  assert.equal(await page.$(toast), null);
+  const billing = { code: 'insufficient_balance', rechargeUrl: 'https://not-open-design.ai/' };
+  const failed = {
+    ...background, state: 'failed', messages: [{ role: 'user', content: 'Hello' }],
+    error: 'Insufficient credits', billing,
+  };
+  eventBus.emit({ type: 'agent:session', projectId: 'other', payload: { session: failed } });
+  eventBus.emit({
+    type: 'agent:error', projectId: 'other', sessionId: 'background', payload: { error: failed.error, billing },
+  });
+  await page.waitForSelector(toast, { visible: true });
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, '7167-background.png') as `${string}.png` });
+  assert.equal(state.chats, 2);
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
@@ -776,11 +818,11 @@ test('model picker keeps search visible and restores the selected model in a lon
   const open = async (id: string) => {
     await page.click('[data-testid="' + id + '"]');
     await page.waitForSelector(search + ':focus');
-    await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+    await page.waitForSelector('.otv-model-scroll .otv-model-provider');
   };
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
   const checkSelected = () => page.waitForFunction(() => {
-    const list = document.querySelector('.otv-model-results')!.getBoundingClientRect();
+    const list = document.querySelector('.otv-model-scroll')!.getBoundingClientRect();
     const row = document.querySelector('.otv-model-option[data-selected]')?.getBoundingClientRect();
     return row && row.top >= list.top && row.bottom <= list.bottom + 1;
   });
@@ -797,19 +839,31 @@ test('model picker keeps search visible and restores the selected model in a lon
   };
   await open('home-model');
   await checkSelected();
+  assert.equal(await page.$$eval(option, els => els.length), 1);
+  const defaultLabel = '[data-testid="home-model-option-opendesign:one"] .otv-model-default';
+  assert.match(await page.$eval(defaultLabel, el => el.textContent!), /^(Default|默认)$/);
+  assert.equal(await page.$('.otv-model-results .otv-model-heading'), null);
+  assert.equal(await page.$eval('.otv-model-count', el => el.textContent), '122');
+  await page.click('.otv-model-provider');
+  await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+  await page.$eval('.otv-model-scroll', el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await page.$eval(search, el => el.getBoundingClientRect().top > 0));
+  await page.click('.otv-model-picker > .otv-model-provider');
+  await page.waitForSelector(search + ':focus');
   await checkUnavailable('home-model');
-  assert.equal(await page.$eval(popup, el => el.getBoundingClientRect().height), 360);
   await page.keyboard.type('mOdEL oNE');
   assert.equal(await page.$$eval(option, els => els.length), 1);
   await page.keyboard.type('xyz');
   await page.waitForSelector('.otv-model-empty:not(:empty)');
   await page.click(popup + ' button');
-  await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+  await page.waitForSelector('.otv-model-count');
   await page.keyboard.type('OPENDESIGN:example-59');
   await page.click('[data-testid="home-model-option-opendesign:example-59"]');
   await page.waitForSelector(popup, { hidden: true });
   await open('home-model');
   await checkSelected();
+  assert.ok(await page.$(defaultLabel));
+  assert.equal(await page.$('.otv-model-option[data-selected] .otv-model-default'), null);
   await page.keyboard.type('two');
   await page.keyboard.press('Escape');
   await page.waitForSelector(popup, { hidden: true });
@@ -818,6 +872,20 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.click('h1');
   await page.waitForSelector(popup, { hidden: true });
   assert.ok(await page.$('[data-testid="home-model"][data-value="opendesign:example-59"]'));
+
+  for (const id of ['example-19', 'example-29', 'example-39', 'example-19']) {
+    await open('home-model');
+    await page.keyboard.type(id);
+    await page.click(`[data-testid="home-model-option-opendesign:${id}"]`);
+    await page.waitForSelector(popup, { hidden: true });
+  }
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await open('home-model');
+  assert.deepEqual(await page.$$eval(option, els => els.map(el => el.getAttribute('data-testid'))),
+    ['one', 'example-19', 'example-39', 'example-29'].map(id => 'home-model-option-opendesign:' + id));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(popup, { hidden: true });
 
   await page.click('[data-testid="nav-projects"]');
   await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');

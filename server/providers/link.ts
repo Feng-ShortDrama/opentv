@@ -129,15 +129,25 @@ export class LinkError extends Error {
 
 export function createLinkCatalog() {
   let cache: { key: string; expires: number; data: z.infer<typeof catalog>['data'] } | undefined;
-  return async (baseUrl: string, apiKey: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) => {
+  return async (
+    baseUrl: string,
+    apiKey: string,
+    options: { refresh?: boolean; signal?: AbortSignal; workspaceId?: string } = {},
+  ) => {
     const { refresh, signal } = options;
+    const workspaceId = options.workspaceId?.trim() || undefined;
     signal?.throwIfAborted();
     const linkBaseUrl = linkRoot(baseUrl);
-    const key = createHash('sha256').update(JSON.stringify([linkBaseUrl, apiKey])).digest('hex');
+    const key = createHash('sha256')
+      .update(JSON.stringify([linkBaseUrl, apiKey, workspaceId ?? '']))
+      .digest('hex');
     if (refresh || cache?.key !== key || cache.expires <= Date.now()) {
       const timeout = AbortSignal.timeout(10_000);
       const response = await fetch(linkBaseUrl + '/v1/models', {
-        headers: { Authorization: 'Bearer ' + apiKey },
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          ...(workspaceId ? { 'x-vela-workspace-id': workspaceId } : {}),
+        },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         redirect: 'error',
       });
