@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import puppeteer from 'puppeteer-core';
+import { preview } from 'vite';
+import type { AgentStatus } from '../../server/agent-models/types.ts';
+
+const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const dist = path.resolve(import.meta.dirname, '../../web/dist');
+
+test('Local Agents previews the selected model, requires confirmation and restores safely', async (t) => {
+  if (!existsSync(chrome) || !existsSync(path.join(dist, 'index.html'))) {
+    return t.skip('Requires npm run build and a local CHROME_PATH');
+  }
+
+  // Serve only the built SPA. Intercept every API call before it reaches the network.
+  const server = await preview({
+    configFile: false,
+    build: { outDir: dist },
+    preview: { host: '127.0.0.1', port: 0 },
+  });
+  t.after(() => server.close());
+  const origin = new URL(server.resolvedUrls!.local[0]).origin;
+  const browser = await puppeteer.launch({
+    executablePath: chrome,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 820 });
+  page.setDefaultTimeout(5000);
+
+  const base = { installed: true, notes: [], restartHint: '' };
+  const agents: AgentStatus[] = [
+    { ...base, id: 'codex', displayName: 'Codex', state: 'switched', model: 'gpt-5.4' },
+    { ...base, id: 'claude', displayName: 'Claude Code', state: 'drifted' },
+    { ...base, id: 'antigravity', displayName: 'Antigravity', state: 'original' },
+    { ...base, id: 'opencode', displayName: 'OpenCode', state: 'unsupported', notes: ['组织策略限制'] },
+    { ...base, id: 'hermes', displayName: 'Hermes', state: 'not-installed', installed: false },
+  ];
+  let signedIn = false;
+  let keyReady = false;
+  let previews = 0;
+  const posts: unknown[] = [];
+  const file = '/Users/demo/.config/agy/settings.json';
+  await page.setRequestInterception(true);
+  page.on('request', async (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== origin) return request.abort();
+    if (!url.pathname.startsWith('/api/')) return request.continue();
+    const body = JSON.parse(request.postData() || '{}');
+    if (request.method() === 'POST') posts.push([url.pathname, body]);
+    const json = (value: unknown, status = 200) =>
+      request.respond({ status, contentType: 'application/json', body: JSON.stringify(value) });
+    switch (url.pathname + url.search) {
+      case '/api/agents':
+        return json(agents.map((a) => ({
+          id: a.id, label: a.displayName, bin: a.id, installed: a.installed, models: [],
+        })));
+      case '/api/settings': return json({ telemetryEnabled: false });
+      case '/api/account/status': return json({ signedIn });
+      case '/api/agent-models/status': return json({ signedIn, keyReady, agents });
+      case '/api/agent-models/models?agent=antigravity':
+        return json({ models: [
+          { id: 'model-a', name: 'Model A' },
+          { id: 'model-b', name: 'Model B', recommended: true },
+        ] });
+      case '/api/agent-models/preview':
+        return json({
+          previewId: String(++previews),
+          files: [{ path: file, changes: [
+            { field: 'model', before: 'default', after: body.model },
+            { field: 'apiKey', after: '[redacted]' },
+          ] }],
+          warnings: [],
+        });
+      case '/api/agent-models/enable':
+        if (body.previewId === '1') return json({ error: { code: 'preview_expired' } }, 409);
+        return json({ ...agents[2], state: 'switched', model: body.model, restartHint: '请重启 Antigravity' });
+      case '/api/agent-models/restore':
+        if (body.agent !== 'all') return json({ agents: [agents[2]], conflicts: [] });
+        return json({
+          agents: agents.map((a) => a.id === 'codex' ? { ...a, state: 'original' } : a),
+          conflicts: ['model', 'env.ANTHROPIC_BASE_URL'].map((field) => ({
+            agent: 'claude', file: 'C:\\Users\\demo\\.claude\\settings.json', field, current: 'must-stay-hidden',
+          })),
+        });
+      default: return json([]);
+    }
+  });
+
+  const capture = async (name: string) => {
+    const dir = process.env.OPENTV_BRAIN_DIR;
+    if (!dir) return;
+    await mkdir(dir, { recursive: true });
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.screenshot({ path: path.join(dir, name + '.png') });
+  };
+  const open = async () => {
+    await page.goto(origin + '/settings/local');
+    await page.waitForSelector('[data-agent="antigravity"]');
+  };
+  const text = () => page.evaluate(() => document.body.innerText);
+  const action = '[data-agent="antigravity"] button';
+  const next = 'dialog footer button:last-child';
+  await open();
+  assert.equal(await page.$$eval('[data-agent]', (rows) => rows.length), 5);
+  assert.match(await text(), /请先登录/);
+  assert.ok(await page.$(action + ':disabled'));
+  assert.ok(await page.$('[data-agent="claude"] button:enabled'));
+  signedIn = true;
+  await open();
+  assert.match(await text(), /重新授权/);
+  assert.ok(await page.$(action + ':disabled'));
+  await capture('authorization');
+
+  keyReady = true;
+  await open();
+  assert.match(await text(), /组织策略限制/);
+  assert.ok(await page.$('[data-agent="opencode"] button:disabled'));
+  assert.ok(await page.$('[data-agent="hermes"] button:disabled'));
+  await capture('overview');
+  await page.click(action);
+  await page.waitForSelector('dialog select:enabled');
+  assert.equal(await page.$eval('dialog select', (el) => el.value), 'model-b');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('dialog', { hidden: true });
+  assert.equal(new URL(page.url()).pathname, '/settings/local');
+  assert.deepEqual(posts, []);
+  await page.click(action);
+  await page.waitForSelector('dialog select:enabled');
+  await page.select('dialog select', 'model-a');
+  await page.click(next);
+  await page.waitForSelector('.otv-go-file');
+  assert.match(await text(), /Google 登录/);
+  assert.match(await text(), /钱包按量扣费/);
+  assert.match(await text(), /终端里也会生效/);
+  assert.match(await text(), /apiKey/);
+  assert.match(await text(), /••••••/);
+  const target = { agent: 'antigravity', model: 'model-a' };
+  assert.deepEqual(posts, [['/api/agent-models/preview', target]]);
+  await capture('preview');
+  await page.click(next);
+  await page.waitForSelector('dialog [role="alert"]');
+  assert.match(await text(), /预览已过期/);
+  await page.click(next);
+  await page.waitForSelector('.otv-go-file');
+  await page.click(next);
+  await page.waitForSelector('[data-agent="antigravity"] [data-state="switched"]');
+  assert.match(await text(), /请重启 Antigravity/);
+  assert.deepEqual(posts.at(-1), ['/api/agent-models/enable', { ...target, previewId: '2' }]);
+  await capture('switched');
+  await page.click(action);
+  await page.waitForSelector('[data-agent="antigravity"] [data-state="original"]');
+  assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent: 'antigravity' }]);
+
+  await page.evaluate(() => {
+    localStorage.setItem('opentv.locale', 'en-US');
+    localStorage.setItem('opentv.theme', 'light');
+  });
+  signedIn = false;
+  agents[3].notes = ['Managed by your organization'];
+  await open();
+  await page.click('.otv-go .otv-sc-card-head > button');
+  await page.waitForSelector('[role="alert"]');
+  assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent: 'all' }]);
+  assert.equal((await text()).match(/not restored automatically/g)?.length, 2);
+  assert.doesNotMatch(await text(), /must-stay-hidden/);
+  await capture('conflicts');
+});
