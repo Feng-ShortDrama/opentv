@@ -332,6 +332,61 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('shows canvas tooltips for collapsed labels and hides them when labels return', async (t) => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-tooltips-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    t.after(async () => {
+      await browser.close();
+      await handle.close();
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.setViewport({ width: 1320, height: 800 });
+    await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+    await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
+    const jobs = '.otv-subbar-jobs-pill';
+    const pricing = '[data-testid="open-pricing-btn"]';
+    const tip = '.otv-icon-tooltip:popover-open';
+    await page.waitForSelector(pricing, { visible: true });
+    for (const [selector, label] of [
+      ['.otv-subbar-sync-pill', 'Synced'],
+      [jobs, 'Jobs'],
+      [pricing, 'Upgrade'],
+      ['.otv-subbar-icon-pill.otv-badge', 'Model Manager'],
+      ['.otv-row2-right [data-odui-component="avatar"]', 'Account menu'],
+    ]) {
+      await page.hover(selector);
+      await page.waitForSelector(tip);
+      assert.equal(await page.$eval(tip, el => el.textContent), label);
+    }
+    await page.mouse.move(0, 0);
+    await page.focus(jobs);
+    await page.keyboard.press('Tab');
+    await page.waitForSelector(tip);
+    assert.equal(await page.$eval(tip, el => el.textContent), 'Upgrade');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$(tip), null);
+
+    await page.setViewport({ width: 1321, height: 800 });
+    await page.hover(pricing);
+    assert.equal(await page.$eval(pricing, el => (el as HTMLElement).innerText), 'Upgrade');
+    // Native titles are suppressed immediately while a delegated tooltip is pending.
+    assert.equal(await page.$eval(pricing, el => el.getAttribute('title')), 'Upgrade');
+    assert.equal(await page.$(tip), null);
+  });
+
   it('supports deep-link reload, browser back/forward, lazy chunk loading, and 404 in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     if (!existsSync(indexPath) || !existsSync(CHROME_PATH)) {

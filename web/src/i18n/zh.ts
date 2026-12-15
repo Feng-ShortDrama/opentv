@@ -109,6 +109,8 @@ export const zh = {
   workspace: {
     synced: '已同步',
     syncing: '同步中',
+    syncFailed: '同步失败',
+    accountMenu: '账户菜单',
     canvasPrefix: '画布',
     addCanvas: '新建画布',
     runningJobs: '个任务运行中',

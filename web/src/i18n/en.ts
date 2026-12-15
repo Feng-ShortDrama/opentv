@@ -109,6 +109,8 @@ export const en = {
   workspace: {
     synced: 'Synced',
     syncing: 'Syncing',
+    syncFailed: 'Sync failed',
+    accountMenu: 'Account menu',
     canvasPrefix: 'Canvas',
     addCanvas: 'New Canvas',
     runningJobs: 'jobs running',
