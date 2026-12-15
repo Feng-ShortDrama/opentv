@@ -114,6 +114,19 @@ describe('OPEND-7072 Quick-Connect positioning, clamping & provider-safe model r
     );
     assert.equal(upText.x, 400 - 280 - 110);
     assert.equal(upText.y, 240 + 160 + 48);
+
+    // 6. Tall 9:16 target media node (~468px tall) above an existing lower node at y=620 avoids overlap
+    const lowerNode = makeNode('low-1', 'image', pos1.x, 620);
+    const tallTargetPos = computeQuickSpawnPosition(
+      [anchor, lowerNode],
+      anchor,
+      'downstream',
+      'image',
+      { ...measured, 'low-1': { width: 236, height: 220 } },
+      '9:16',
+    );
+    assert.equal(tallTargetPos.x, pos1.x);
+    assert.equal(tallTargetPos.y, 620 + 220 + 48);
   });
 
   it('clamps QuickConnectMenu & SpawnPicker inside short/narrow viewports and flips horizontally near right/left edges', () => {
@@ -445,6 +458,61 @@ describe('OPEND-7072 Quick-Connect positioning, clamping & provider-safe model r
       modelMatchesMediaMode(odModels[5], 'audio', 'text-to-sfx'),
       true,
     );
+
+    // 7. OpenDesign underscore capability tokens (VIDEO_UPSCALE / LIP_SYNC) match normalized modes
+    const odUpscaler: ModelDescriptor = {
+      id: 'opendesign:video-upscaler',
+      name: 'OD Video Upscaler',
+      displayName: 'OD Video Upscaler',
+      providerId: 'opendesign-account',
+      providerKind: 'opendesign-account',
+      modality: 'video',
+      costTier: 'standard',
+      categories: ['VIDEO_UPSCALE'],
+    };
+    assert.equal(modelMatchesMediaMode(odUpscaler, 'video', 'upscale'), true);
+    assert.equal(
+      selectMediaModel([odModels[1], odUpscaler], noAtlasKeyProviders, true, 'video', undefined, 'upscale')?.id,
+      'opendesign:video-upscaler',
+    );
+
+    // 8. OpenDesign-only pool (AtlasCloud disabled) NEVER falls back to a plain model on specialized modes
+    assert.equal(
+      selectMediaModel([odModels[1]], noAtlasKeyProviders, true, 'video', 'opendesign:happywan', 'lipsync'),
+      undefined,
+    );
+
+    // 9. Signed-in OpenDesign user without AtlasCloud key and empty odModels MUST NOT fall back to keyless AtlasCloud
+    assert.equal(
+      selectMediaModel(CURATED_MODELS, noAtlasKeyProviders, true, 'image', undefined, 'text-to-image'),
+      undefined,
+    );
+    // ...unless another credentialed provider (e.g. keyed fal) is enabled
+    const falModel: ModelDescriptor = {
+      id: 'fal:flux-dev',
+      name: 'Flux Dev',
+      displayName: 'Flux Dev',
+      providerId: 'fal',
+      providerKind: 'fal',
+      modality: 'image',
+      costTier: 'standard',
+      categories: ['TEXT-TO-IMAGE'],
+      supportedModes: ['text-to-image'],
+    };
+    assert.equal(
+      selectMediaModel(
+        [...CURATED_MODELS, falModel],
+        [
+          ...noAtlasKeyProviders,
+          { id: 'fal', kind: 'fal', name: 'fal', enabled: true, hasApiKey: true },
+        ],
+        true,
+        'image',
+        undefined,
+        'text-to-image',
+      )?.id,
+      'fal:flux-dev',
+    );
   });
 });
 
@@ -613,10 +681,44 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
         { open: false, nodes: 1, edges: 0 },
       );
 
-      // Re-open, navigate with ArrowDown + Enter to create 1st downstream node ('文生视频')
+      // Re-open, navigate with ArrowDown (moves DOM focus in sync) + Enter to create 1st downstream node ('文生视频')
       await page.mouse.click(h1.x + h1.width / 2, h1.y + h1.height / 2);
       await new Promise((r) => setTimeout(r, 160));
       await page.keyboard.press('ArrowDown');
+      const focusAfterArrow = await page.evaluate(() => {
+        const items = Array.from(document.querySelectorAll('[data-testid="quick-connect-menu"] [role="menuitem"]'));
+        return items.indexOf(document.activeElement as Element);
+      });
+      assert.equal(focusAfterArrow, 1, 'ArrowDown must move DOM focus to the second menuitem');
+
+      // Focusing an external editable textarea while menu is open must NOT let ArrowDown/Enter hijack typing
+      await page.evaluate(() => {
+        const ta = document.createElement('textarea');
+        ta.id = 'test-external-ta';
+        document.body.appendChild(ta);
+        ta.focus();
+      });
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      const externalTaCheck = await page.evaluate(() => {
+        const ta = document.getElementById('test-external-ta') as HTMLTextAreaElement | null;
+        const val = ta?.value ?? '';
+        ta?.remove();
+        return {
+          val,
+          open: Boolean(document.querySelector('[data-testid="quick-connect-menu"]')),
+          nodes: document.querySelectorAll('.react-flow__node').length,
+        };
+      });
+      assert.equal(externalTaCheck.val, '\n', 'Enter inside external textarea must insert newline');
+      assert.equal(externalTaCheck.open, true, 'Menu must not spawn from external textarea Enter');
+      assert.equal(externalTaCheck.nodes, 1);
+
+      // Move focus back into menu item 1 and confirm Enter creates the highlighted item
+      await page.evaluate(() => {
+        const items = document.querySelectorAll<HTMLButtonElement>('[data-testid="quick-connect-menu"] [role="menuitem"]');
+        items[1]?.focus();
+      });
       await page.keyboard.press('Enter');
       await new Promise((r) => setTimeout(r, 260));
 

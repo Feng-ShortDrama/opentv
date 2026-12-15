@@ -38,12 +38,30 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
   onClose,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     setActiveIndex(0);
   }, [options]);
+
+  useEffect(() => {
+    const focusFirstItem = () => {
+      if (options.length > 0) {
+        itemRefs.current[0]?.focus({ preventScroll: true });
+      } else {
+        menuRef.current?.focus({ preventScroll: true });
+      }
+    };
+    focusFirstItem();
+    const frame = window.requestAnimationFrame(() => {
+      if (menuRef.current && !menuRef.current.contains(document.activeElement)) {
+        focusFirstItem();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [anchorNodeId, anchorHandleId, direction, origin, options.length]);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -73,46 +91,61 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       onClose();
     };
 
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        onClose();
-        return;
-      }
-
-      if (options.length === 0) return;
-
-      if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setActiveIndex((prev) => (prev + 1) % options.length);
-      } else if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
-      } else if (ev.key === 'Enter') {
-        const activeEl = document.activeElement;
-        if (menuRef.current && activeEl && menuRef.current.contains(activeEl)) {
-          ev.stopPropagation();
-          return;
-        }
-        const chosen = options[activeIndex];
-        if (chosen) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          onSelect(chosen);
-        }
-      }
+    const handleEscape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.isComposing) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
     };
 
     window.addEventListener('mousedown', handleMouseDown, true);
-    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('keydown', handleEscape, true);
     return () => {
       window.removeEventListener('mousedown', handleMouseDown, true);
-      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keydown', handleEscape, true);
     };
-  }, [activeIndex, anchorHandleId, anchorNodeId, onClose, onSelect, options, origin]);
+  }, [anchorHandleId, anchorNodeId, onClose, origin]);
+
+  const moveFocus = (nextIdx: number) => {
+    setActiveIndex(nextIdx);
+    itemRefs.current[nextIdx]?.focus({ preventScroll: true });
+  };
+
+  const handleMenuKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.nativeEvent.isComposing) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
+      return;
+    }
+    if (options.length === 0) return;
+
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus((activeIndex + 1) % options.length);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus((activeIndex - 1 + options.length) % options.length);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus(options.length - 1);
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      const chosen = options[activeIndex];
+      if (chosen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onSelect(chosen);
+      }
+    }
+  };
 
   const estimatedHeight = 42 + Math.max(1, options.length) * 48 + 12;
   const pos = computeQuickConnectPosition({
@@ -147,6 +180,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     <div
       ref={menuRef}
       role="menu"
+      tabIndex={-1}
       data-testid="quick-connect-menu"
       data-flipped-x={pos.flippedHorizontal ? 'true' : undefined}
       aria-label={headerTitle}
@@ -157,6 +191,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
         maxWidth: pos.maxWidth,
         maxHeight: pos.maxHeight,
       }}
+      onKeyDown={handleMenuKeyDown}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="otv-quick-connect-header">
@@ -180,6 +215,9 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
           options.map((opt, idx) => (
             <Button
               key={opt.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
               type="button"
               role="menuitem"
               variant="plain"

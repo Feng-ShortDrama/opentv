@@ -363,17 +363,28 @@ function makeDefaultNodeData(
         }),
   };
 
+  const atlasHasKey = providers.some(
+    (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
+  const keepAccountScoped = Boolean(accountStatus?.signedIn && !atlasHasKey);
+
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = selectTextModels(
+    const pickedTextId = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
-    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
+    ).selectedModelId;
+    if (pickedTextId) {
+      base.model = pickedTextId;
+    } else if (!keepAccountScoped) {
+      base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    }
     if (requestedMode) base.mode = requestedMode;
   } else if (nodeType === 'image') {
     const mode = requestedMode || 'text-to-image';
     const picked = selectMediaModel(
       models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.image);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
@@ -382,7 +393,8 @@ function makeDefaultNodeData(
     const picked = selectMediaModel(
       models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
     base.durationSec = 5;
@@ -393,7 +405,8 @@ function makeDefaultNodeData(
     const picked = selectMediaModel(
       models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.audio);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
   }

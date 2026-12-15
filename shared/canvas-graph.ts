@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode, NodeType } from './types.ts';
+import type { AspectRatio, CanvasEdge, CanvasNode, NodeType } from './types.ts';
 
 export type AlignMode = 'left' | 'top' | 'center-y' | 'distribute-x';
 
@@ -10,7 +10,18 @@ const LAYOUT_ROW_GAP = 48;
 const QUICK_SPAWN_X_GAP = 110;
 const QUICK_SPAWN_X_PAD = 24;
 
-export function getDefaultNodeDimensions(nodeType: NodeType): { width: number; height: number } {
+export function getDefaultNodeDimensions(
+  nodeType: NodeType,
+  aspectRatio?: AspectRatio,
+): { width: number; height: number } {
+  if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
+    if (aspectRatio === '9:16') return { width: 236, height: 468 };
+    if (aspectRatio === '3:4') return { width: 256, height: 390 };
+    if (aspectRatio === '1:1') return { width: 280, height: 328 };
+    if (aspectRatio === '4:3') return { width: 312, height: 282 };
+    if (aspectRatio === '16:9') return { width: 344, height: 242 };
+    if (aspectRatio === 'auto') return { width: 288, height: 228 };
+  }
   const width =
     nodeType === 'stage3d'
       ? 424
@@ -25,7 +36,7 @@ function getNodeDimensions(
   measured: Record<string, { width?: number; height?: number }>,
 ): { width: number; height: number } {
   const m = measured[node.id];
-  const fallback = getDefaultNodeDimensions(node.type);
+  const fallback = getDefaultNodeDimensions(node.type, node.data.aspectRatio);
   const width =
     typeof m?.width === 'number' && Number.isFinite(m.width) && m.width > 0
       ? m.width
@@ -47,9 +58,10 @@ export function computeQuickSpawnPosition(
   direction: 'downstream' | 'upstream',
   targetType: NodeType,
   measured: Record<string, { width?: number; height?: number }> = {},
+  targetAspectRatio?: AspectRatio,
 ): { x: number; y: number } {
   const anchorDim = getNodeDimensions(anchor, measured);
-  const targetDim = getDefaultNodeDimensions(targetType);
+  const targetDim = getDefaultNodeDimensions(targetType, targetAspectRatio);
   const candidateX =
     direction === 'downstream'
       ? Math.round(anchor.position.x + anchorDim.width + QUICK_SPAWN_X_GAP)

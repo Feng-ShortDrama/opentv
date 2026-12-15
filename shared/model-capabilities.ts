@@ -1,3 +1,4 @@
+import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-presets.ts';
 import type {
   AspectRatio,
@@ -407,12 +408,12 @@ export function modelMatchesMediaMode(
 ): boolean {
   const normalized = mode.trim().toLowerCase();
   if (!normalized) return true;
-  const modes = (model.supportedModes ?? []).map((s) => s.toLowerCase());
-  const cats = (model.categories ?? []).map((c) => c.toUpperCase());
+  const modes = (model.supportedModes ?? []).map((s) => s.toLowerCase().replace(/_/g, '-'));
+  const cats = (model.categories ?? []).map((c) => c.toUpperCase().replace(/_/g, '-'));
 
   if (modality === 'image') {
     if (normalized === 'upscale') {
-      return modes.includes('upscale') || cats.includes('IMAGE-UPSCALE');
+      return modes.includes('upscale') || cats.includes('IMAGE-UPSCALE') || cats.includes('UPSCALE');
     }
     if (normalized === 'image-to-image' || normalized === 'edit' || normalized === 'multi_ref_i2i') {
       return (
@@ -460,7 +461,7 @@ export function modelMatchesMediaMode(
       return modes.includes('video-extend') || cats.includes('VIDEO-EXTEND');
     }
     if (normalized === 'upscale') {
-      return modes.includes('upscale') || cats.includes('VIDEO-UPSCALE');
+      return modes.includes('upscale') || cats.includes('VIDEO-UPSCALE') || cats.includes('UPSCALE');
     }
     if (normalized === 'video-to-video' || normalized === 'video_to_video' || normalized === 'v2v') {
       return modes.includes('video-to-video') || cats.includes('VIDEO-TO-VIDEO');
@@ -508,16 +509,60 @@ const SPECIALIZED_MEDIA_MODES = new Set([
   'upscale',
 ]);
 
+type ProviderSelectionInfo = Pick<ProviderConfig, 'kind' | 'enabled' | 'hasApiKey'> &
+  Partial<Pick<ProviderConfig, 'id' | 'apiKey' | 'baseUrl'>>;
+
+function hasCredentialedNonAtlasProvider(
+  model: ModelDescriptor,
+  providers: ProviderSelectionInfo[],
+): boolean {
+  if (model.providerKind === 'opendesign-account' || model.providerKind === 'atlascloud') {
+    return false;
+  }
+  return providers.some((p) => {
+    if (!p.enabled) return false;
+    const matchesProvider = p.id ? p.id === model.providerId : p.kind === model.providerKind;
+    if (!matchesProvider) return false;
+    if (p.kind === 'local-video') return true;
+    if (p.kind === 'fal' || p.kind === 'wavespeed') {
+      return Boolean(p.hasApiKey || p.apiKey?.trim());
+    }
+    if (p.kind === 'openai-compatible') {
+      if (!p.baseUrl?.trim()) return false;
+      return !(p.id && KEY_REQUIRED_PRESETS.has(p.id)) || Boolean(p.hasApiKey || p.apiKey?.trim());
+    }
+    return false;
+  });
+}
+
+function pickFromScopedPool(
+  scoped: ModelDescriptor[],
+  modality: 'image' | 'video' | 'audio',
+  isGenericMode: boolean,
+  preferred?: string,
+): ModelDescriptor | undefined {
+  if (scoped.length === 0) return undefined;
+  if (preferred) {
+    const found = scoped.find((m) => m.id === preferred);
+    if (found) return found;
+  }
+  if (isGenericMode) {
+    const defaultModel = scoped.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]);
+    if (defaultModel) return defaultModel;
+  }
+  return scoped.find((m) => m.featured) ?? scoped[0];
+}
+
 export function selectMediaModel(
   models: ModelDescriptor[],
-  providers: Pick<ProviderConfig, 'kind' | 'enabled' | 'hasApiKey'>[],
+  providers: ProviderSelectionInfo[],
   signedIn: boolean | undefined,
   modality: 'image' | 'video' | 'audio',
   preferred?: string,
   mode?: string,
 ): ModelDescriptor | undefined {
   const atlasHasKey = providers.some(
-    (p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey,
+    (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
   );
   const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
   const normalizedMode = (mode ?? '').trim().toLowerCase();
@@ -530,9 +575,6 @@ export function selectMediaModel(
       const modeMatches = normalizedMode
         ? odModels.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
         : odModels;
-      // Preserve specialized presets when the OpenDesign account has no matching specialized model
-      // so missingAccountRequirement() surfaces the 'specialized' blocked-node guidance instead of
-      // falsely binding a general video/image model.
       if (!(isSpecialized && modeMatches.length === 0)) {
         const scoped = modeMatches.length > 0 ? modeMatches : odModels;
 
@@ -569,22 +611,38 @@ export function selectMediaModel(
         return scoped.find((m) => m.isDefault) ?? scoped[0];
       }
     }
+
+    // Keep signed-in / no-AtlasCloud selection scoped to OpenDesign or other providers with
+    // real credentials — never fall back to keyless AtlasCloud curated presets when odModels is empty.
+    const credentialedOther = pool.filter((m) => hasCredentialedNonAtlasProvider(m, providers));
+    if (credentialedOther.length > 0) {
+      const otherMatches = normalizedMode
+        ? credentialedOther.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
+        : credentialedOther;
+      if (otherMatches.length > 0) {
+        return pickFromScopedPool(otherMatches, modality, isGenericMode, preferred);
+      }
+      if (!isSpecialized) {
+        return pickFromScopedPool(credentialedOther, modality, isGenericMode, preferred);
+      }
+    }
+
+    if (!isSpecialized) {
+      return undefined;
+    }
+
+    // Specialized modes without an OpenDesign match only select a matching specialized preset so
+    // missingAccountRequirement() surfaces 'specialized' guidance instead of binding a general model.
+    const specializedMatches = pool.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode));
+    return pickFromScopedPool(specializedMatches, modality, isGenericMode, preferred);
   }
 
   const modeMatches = normalizedMode
     ? pool.filter((m) => modelMatchesMediaMode(m, modality, normalizedMode))
     : pool;
+  if (isSpecialized && modeMatches.length === 0) {
+    return undefined;
+  }
   const scoped = modeMatches.length > 0 ? modeMatches : pool;
-
-  if (preferred) {
-    const found = scoped.find((m) => m.id === preferred);
-    if (found) return found;
-  }
-
-  if (isGenericMode) {
-    const defaultModel = scoped.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]);
-    if (defaultModel) return defaultModel;
-  }
-
-  return scoped.find((m) => m.featured) ?? scoped[0];
+  return pickFromScopedPool(scoped, modality, isGenericMode, preferred);
 }

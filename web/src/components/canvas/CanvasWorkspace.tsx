@@ -631,11 +631,13 @@ const CanvasInner: React.FC = () => {
               quickConnect.direction,
               opt.nodeType,
               measuredRef.current,
+              dataPatch.aspectRatio,
             )
           : {
               x: Math.round(
                 quickConnect.direction === 'upstream'
-                  ? (quickConnect.dropFlowX ?? 0) - getDefaultNodeDimensions(opt.nodeType).width
+                  ? (quickConnect.dropFlowX ?? 0) -
+                      getDefaultNodeDimensions(opt.nodeType, dataPatch.aspectRatio).width
                   : (quickConnect.dropFlowX ?? 0),
               ),
               y: Math.round((quickConnect.dropFlowY ?? 0) - 70),
