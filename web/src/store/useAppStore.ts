@@ -1550,7 +1550,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    if (needsProviderSetupForNode(targetNode, accountStatus, providers, bootstrapped)) {
+    const requestedNode = targetNode && overrides
+      ? { ...targetNode, data: { ...targetNode.data, ...overrides } }
+      : targetNode;
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
         modal: {

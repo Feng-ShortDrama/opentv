@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
 import {
   hasConfiguredRemoteProvider,
@@ -72,7 +73,7 @@ test('needsProviderSetupForNode allows OpenDesign signed-in users and configured
 
   const comfyReady: ProviderConfig[] = [
     ...UNCONFIGURED_PROVIDERS,
-    { id: 'comfyui', kind: 'openai-compatible', name: 'ComfyUI', enabled: true },
+    { id: 'comfyui', kind: 'openai-compatible', name: 'ComfyUI', enabled: true, baseUrl: 'http://127.0.0.1:8188' },
   ];
   assert.equal(needsProviderSetupForNode(imageNode, SIGNED_OUT, comfyReady, true), false);
 });
@@ -114,4 +115,55 @@ test('needsProviderSetupForWorkflow checks AI nodes in scope and ignores editor-
   assert.equal(needsProviderSetupForWorkflow(nodes, undefined, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
   assert.equal(needsProviderSetupForWorkflow(nodes, ['ed-1'], SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
   assert.equal(needsProviderSetupForWorkflow(nodes, undefined, SIGNED_IN, UNCONFIGURED_PROVIDERS, true), false);
+});
+
+function assertGate(node: CanvasNode, providers: ProviderConfig[], expected: boolean, account: AccountStatus | null = SIGNED_OUT) {
+  assert.equal(needsProviderSetupForNode(node, account, providers, true), expected);
+  assert.equal(needsProviderSetupForWorkflow([node], undefined, account, providers, true), expected);
+}
+
+test('enabled compatible endpoints can run keyless except for built-in cloud presets', () => {
+  const node = makeNode('text', 'text');
+  const endpoint: ProviderConfig = {
+    id: 'openai-compatible', name: 'Custom', kind: 'openai-compatible',
+    enabled: true, baseUrl: 'http://127.0.0.1:11434/v1',
+  };
+  for (const id of ['openai-compatible', 'ollama', 'lm-studio', 'vllm']) {
+    assertGate(node, [...UNCONFIGURED_PROVIDERS, { ...endpoint, id }], false);
+  }
+  assertGate(node, [{ ...endpoint, enabled: false }], true);
+  assertGate(node, [{ ...endpoint, baseUrl: '  ' }], true);
+  for (const id of ['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']) {
+    assertGate(node, [{ ...endpoint, id }], true);
+    assertGate(node, [{ ...endpoint, id, hasApiKey: true }], false);
+  }
+});
+
+test('local image and video models match enabled providers, including custom IDs and aliases', () => {
+  const provider: ProviderConfig = {
+    id: 'studio', kind: 'local-video', name: 'Studio', enabled: true,
+    customModels: [{
+      id: 'custom-still', aliases: ['studio-alias'], name: 'Still', displayName: 'Still',
+      providerId: 'studio', providerKind: 'local-video', modality: 'image', categories: [], costTier: 'standard',
+    }],
+  };
+  const providers = [...UNCONFIGURED_PROVIDERS, provider];
+  for (const type of ['image', 'video'] as const) {
+    assertGate(makeNode(type, type, { providerId: 'studio' }), providers, false);
+  }
+  for (const descriptor of listLocalVideoModels(provider)) {
+    for (const model of [descriptor.id, ...(descriptor.aliases ?? [])]) {
+      const node = makeNode(model, descriptor.modality === 'image' ? 'image' : 'video', { model });
+      assertGate(node, providers, false);
+      assertGate(node, [{ ...provider, enabled: false }], true);
+    }
+  }
+  assertGate(makeNode('remote', 'image', { model: 'google/nano-banana-3/text-to-image' }), providers, true);
+  assertGate(makeNode('text', 'text', { providerId: 'studio' }), providers, true);
+});
+
+test('either missing bootstrap result leaves node and workflow execution available', () => {
+  const node = makeNode('image', 'image');
+  assertGate(node, UNCONFIGURED_PROVIDERS, false, null);
+  assertGate(node, [], false);
 });
