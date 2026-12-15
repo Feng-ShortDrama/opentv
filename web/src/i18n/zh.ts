@@ -72,7 +72,7 @@ export const zh = {
     runningJobs: '个任务运行中',
     openMembership: '开通会员',
     budgetBadge: '1/10价模型',
-    exportSettings: '导出设置',
+    exportSettings: '导出成片',
     publishShare: '发布与分享',
     saveTemplate: '存为模板',
     undo: '撤销',
@@ -163,7 +163,7 @@ export const zh = {
   },
   modals: {
     pricingTitle: '模型成本对比与会员方案',
-    exportTitle: '导出与打包项目',
+    exportTitle: '导出成片',
     shortcutsTitle: '画布快捷键',
     helpTitle: 'OpenTV 使用指南',
     linkFolderTitle: '关联本地文件夹作为 OpenTV 项目',

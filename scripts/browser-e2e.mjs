@@ -202,6 +202,13 @@ async function main() {
     await page.waitForSelector('[data-testid="template-quick-edit"]', { hidden: true });
     assert.ok(await page.$('.otv-param-dock-wrap textarea'), 'Dismissal keeps the current editor open');
 
+    // A fresh remix has prompts but no generated footage.
+    await page.click('[data-testid="export-settings-btn"]');
+    const exportButton = await page.waitForSelector('[data-testid="export-confirm"]');
+    assert.equal(await exportButton.evaluate(el => el.disabled), true);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="export-modal"]', { hidden: true });
+
     // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
     await page.click('[data-testid="add-canvas-btn"]');
     await sleep(350);
