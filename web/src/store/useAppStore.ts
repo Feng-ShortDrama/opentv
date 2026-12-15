@@ -17,7 +17,7 @@ import {
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
 import {
   applyNodeOverrides,
   validateCanvasNodeInputs,
@@ -318,7 +318,12 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+function makeDefaultNodeData(
+  nodeType: NodeType,
+  aspectRatio: AspectRatio,
+  state: AppState,
+  requestedMode?: string,
+): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
@@ -359,31 +364,35 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     base.model = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
+    if (requestedMode) base.mode = requestedMode;
   } else if (nodeType === 'image') {
+    const mode = requestedMode || 'text-to-image';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image, mode,
     );
     base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-image';
+    base.mode = mode;
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
+    const mode = requestedMode || 'image-to-video';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
     );
     base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'image-to-video';
+    base.mode = mode;
     base.durationSec = 5;
     base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
+    const mode = requestedMode || 'text-to-speech';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode,
     );
     base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-speech';
+    base.mode = mode;
   }
   return base;
 }
@@ -1483,7 +1492,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
+    const defaults = makeDefaultNodeData(
+      nodeType,
+      project?.aspectRatio ?? defaultAspectRatio,
+      get(),
+      opts?.data?.mode,
+    );
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -3527,45 +3541,6 @@ function selectTextModels(
     ?? (atlas && available.find((m) => m.providerId === atlas.id))
     ?? account ?? available[0];
   return { textModels, selectedModelId: model?.id ?? '' };
-}
-
-function selectMediaModel(
-  models: ModelDescriptor[],
-  providers: ProviderConfig[],
-  signedIn: boolean | undefined,
-  modality: 'image' | 'video' | 'audio',
-  preferred?: string,
-): ModelDescriptor | undefined {
-  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
-  if (signedIn && !atlasHasKey) {
-    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
-    if (odModels.length > 0) {
-      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
-      if (fromPreferred) return fromPreferred;
-      const matched = matchOpenDesignModel(
-        preferred ?? '',
-        DEFAULT_MODEL_BY_MODALITY[modality],
-        modality,
-        odModels,
-      );
-      if (matched) return matched;
-      if (modality === 'video') {
-        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
-        if (happywan) return happywan;
-      }
-      if (modality === 'audio') {
-        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
-        if (tts) return tts;
-      }
-      return odModels.find((m) => m.isDefault) ?? odModels[0];
-    }
-  }
-  if (preferred) {
-    const found = pool.find((m) => m.id === preferred);
-    if (found) return found;
-  }
-  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
 }
 
 export function useI18n(): TranslationDict {

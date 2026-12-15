@@ -538,7 +538,14 @@
   display: inline-flex;
 }
 
-/* ==================== QuickConnectMenu ==================== */
+/* ==================== QuickConnectMenu & SpawnPicker ==================== */
+.otv-spawn-picker {
+  position: absolute;
+  width: 220px;
+  overflow-y: auto;
+  z-index: 65;
+}
+
 .otv-quick-connect-menu {
   position: absolute;
   width: 256px;

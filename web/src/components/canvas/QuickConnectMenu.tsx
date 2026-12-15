@@ -1,13 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type { QuickSpawnOption } from '@shared/canvas-ports';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
+import { computeQuickConnectPosition } from './quickConnectPosition';
 
 export interface QuickConnectMenuProps {
-  screenX: number;
-  screenY: number;
+  anchorNodeId: string;
+  anchorHandleId: string | null;
+  anchorScreenX: number;
+  anchorScreenY: number;
+  origin: 'port-click' | 'drag-blank';
   stageWidth: number;
   stageHeight: number;
   direction: 'downstream' | 'upstream';
@@ -19,8 +23,11 @@ export interface QuickConnectMenuProps {
 }
 
 export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
-  screenX,
-  screenY,
+  anchorNodeId,
+  anchorHandleId,
+  anchorScreenX,
+  anchorScreenY,
+  origin,
   stageWidth,
   stageHeight,
   direction,
@@ -32,16 +39,38 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     setActiveIndex(0);
   }, [options]);
 
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const nextHeight = Math.ceil(el.getBoundingClientRect().height);
+    if (nextHeight > 0) {
+      setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    }
+  }, [options, stageWidth, stageHeight, anchorNodeId, anchorHandleId]);
+
   useEffect(() => {
     const handleMouseDown = (ev: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
-        onClose();
+      const target = ev.target as HTMLElement | null;
+      if (menuRef.current && target && menuRef.current.contains(target)) {
+        return;
       }
+      if (origin === 'port-click') {
+        const handleEl = target?.closest<HTMLElement>('.react-flow__handle');
+        if (
+          handleEl &&
+          handleEl.dataset.nodeid === anchorNodeId &&
+          (handleEl.dataset.handleid ?? null) === (anchorHandleId ?? null)
+        ) {
+          return;
+        }
+      }
+      onClose();
     };
 
     const handleKeyDown = (ev: KeyboardEvent) => {
@@ -56,18 +85,22 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
 
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
+        ev.stopPropagation();
         setActiveIndex((prev) => (prev + 1) % options.length);
       } else if (ev.key === 'ArrowUp') {
         ev.preventDefault();
+        ev.stopPropagation();
         setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
       } else if (ev.key === 'Enter') {
         const activeEl = document.activeElement;
         if (menuRef.current && activeEl && menuRef.current.contains(activeEl)) {
+          ev.stopPropagation();
           return;
         }
         const chosen = options[activeIndex];
         if (chosen) {
           ev.preventDefault();
+          ev.stopPropagation();
           onSelect(chosen);
         }
       }
@@ -79,10 +112,19 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       window.removeEventListener('mousedown', handleMouseDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [activeIndex, onClose, onSelect, options]);
+  }, [activeIndex, anchorHandleId, anchorNodeId, onClose, onSelect, options, origin]);
 
-  const left = Math.min(Math.max(12, screenX), Math.max(12, stageWidth - 268));
-  const top = Math.min(Math.max(12, screenY), Math.max(12, stageHeight - 340));
+  const estimatedHeight = 42 + Math.max(1, options.length) * 48 + 12;
+  const pos = computeQuickConnectPosition({
+    anchorScreenX,
+    anchorScreenY,
+    stageWidth,
+    stageHeight,
+    direction,
+    origin,
+    menuWidth: 256,
+    menuHeight: measuredHeight ?? estimatedHeight,
+  });
 
   const headerTitle =
     direction === 'downstream'
@@ -105,9 +147,16 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     <div
       ref={menuRef}
       role="menu"
+      data-testid="quick-connect-menu"
+      data-flipped-x={pos.flippedHorizontal ? 'true' : undefined}
       aria-label={headerTitle}
       className="otv-quick-connect-menu nowheel"
-      style={{ left, top }}
+      style={{
+        left: pos.left,
+        top: pos.top,
+        maxWidth: pos.maxWidth,
+        maxHeight: pos.maxHeight,
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="otv-quick-connect-header">
