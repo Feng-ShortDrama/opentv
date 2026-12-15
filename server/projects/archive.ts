@@ -16,6 +16,12 @@ import {
   sanitizeFilename,
   writeJsonAtomic,
 } from './store.ts';
+import {
+  assetIndexDocument,
+  parseProjectFile,
+  PROJECT_SCHEMA_VERSION,
+  readProjectFile,
+} from './schema.ts';
 
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
 
@@ -26,8 +32,6 @@ function isSafeArchiveRelativePath(rel: string): boolean {
   const parts = rel.split('/');
   return parts.every((part) => part !== '' && part !== '.' && part !== '..');
 }
-
-type ArchivedProject = Omit<ProjectMetadata, 'rootDir'> & { rootDir?: string };
 
 // Tool summaries can contain truncated, stringified JSON. Scrub strings as
 // well as structured fields, without treating API URLs as filesystem paths.
@@ -56,6 +60,7 @@ async function addDirectoryToZip(
   zipFolder: JSZip,
   projectRoot: string,
   relPrefix: string,
+  canvasFiles?: Set<string>,
 ): Promise<void> {
   const absDir = path.join(projectRoot, relPrefix);
   if (!existsSync(absDir)) return;
@@ -67,10 +72,13 @@ async function addDirectoryToZip(
     const full = path.join(absDir, entry.name);
     const rel = `${relPrefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      await addDirectoryToZip(zipFolder, projectRoot, rel);
+      await addDirectoryToZip(zipFolder, projectRoot, rel, canvasFiles);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
         zipFolder.file(rel, await readFile(full));
+      } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
+        const canvas = await readProjectFile('canvas', full);
+        zipFolder.file(rel, archiveJson(canvas, projectRoot));
       } else if (rel.endsWith('.json')) {
         const doc = await readJsonFile(full);
         zipFolder.file(rel, archiveJson(doc, projectRoot));
@@ -96,13 +104,18 @@ export async function exportProjectZip(
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   if (existsSync(assetsIndexPath)) {
-    const index = await readJsonFile(assetsIndexPath);
-    rootFolder.file('assets-index.json', archiveJson(index, project.rootDir));
+    const index = await store.readAssetIndex(project.rootDir);
+    rootFolder.file('assets-index.json', archiveJson(assetIndexDocument(index), project.rootDir));
   }
 
-  for (const directory of ['canvases', 'assets', 'sessions']) {
-    await addDirectoryToZip(rootFolder, project.rootDir, directory);
-  }
+  await addDirectoryToZip(
+    rootFolder,
+    project.rootDir,
+    'canvases',
+    new Set(project.canvases?.map((ref) => ref.file)),
+  );
+  await addDirectoryToZip(rootFolder, project.rootDir, 'assets');
+  await addDirectoryToZip(rootFolder, project.rootDir, 'sessions');
 
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
@@ -172,11 +185,23 @@ export async function importProjectZip(
     throw new Error('Invalid OpenTV archive: missing project.json');
   }
 
-  const parsedMeta = JSON.parse(projectJsonBuf.toString('utf8')) as ArchivedProject;
+  // Validate the entire archive before creating or writing the destination.
+  const parsedMeta = parseProjectFile('project', projectJsonBuf.toString('utf8'));
+  const assetsIndexBuf = fileMap.get('assets-index.json');
+  const parsedIndex = assetsIndexBuf
+    ? parseProjectFile('assets', assetsIndexBuf.toString('utf8'))
+    : undefined;
+  const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
+  const canvases = new Map<string, CanvasDocument>();
+  for (const [name, data] of fileMap) {
+    if (name.startsWith('canvases/') && (name.endsWith('.canvas.json') || canvasFiles.has(name))) {
+      canvases.set(name, parseProjectFile('canvas', data.toString('utf8')));
+    }
+  }
   await store.ensureRoot();
 
   const existingCollision = parsedMeta.id
-    ? existsSync(path.join(store.projectsRoot, parsedMeta.id, 'project.json'))
+    ? existsSync(path.join(store.projectsRoot, parsedMeta.id))
     : true;
   const newProjectId =
     parsedMeta.id && !existingCollision
@@ -195,52 +220,39 @@ export async function importProjectZip(
     const targetPath = path.join(destRoot, relName);
     await mkdir(path.dirname(targetPath), { recursive: true });
 
-    if (relName.startsWith('canvases/') && relName.endsWith('.json')) {
-      try {
-        const canvasDoc = JSON.parse(data.toString('utf8')) as CanvasDocument;
-        canvasDoc.projectId = newProjectId;
-        for (const node of canvasDoc.nodes ?? []) {
-          for (const ref of node.data?.outputAssets ?? []) {
-            if (ref.relativePath) {
-              ref.url = buildAssetUrl(newProjectId, ref.relativePath);
-            }
-          }
-          for (const ref of node.data?.inputAssets ?? []) {
-            if (ref.relativePath) {
-              ref.url = buildAssetUrl(newProjectId, ref.relativePath);
-            }
+    const canvasDoc = canvases.get(relName);
+    if (canvasDoc) {
+      canvasDoc.projectId = newProjectId;
+      for (const node of canvasDoc.nodes ?? []) {
+        for (const ref of node.data?.outputAssets ?? []) {
+          if (ref.relativePath) {
+            ref.url = buildAssetUrl(newProjectId, ref.relativePath);
           }
         }
-        await writeJsonAtomic(targetPath, canvasDoc);
-        continue;
-      } catch {
-        // Fall through to raw write if non-standard JSON
+        for (const ref of node.data?.inputAssets ?? []) {
+          if (ref.relativePath) {
+            ref.url = buildAssetUrl(newProjectId, ref.relativePath);
+          }
+        }
       }
+      await writeJsonAtomic(targetPath, canvasDoc);
+      continue;
     }
 
     await writeFile(targetPath, data);
   }
 
-  const assetsIndexBuf = fileMap.get('assets-index.json');
-  if (assetsIndexBuf) {
-    try {
-      const parsedIndex = JSON.parse(assetsIndexBuf.toString('utf8')) as Record<
-        string,
-        AssetItem
-      >;
-      const rewritten: Record<string, AssetItem> = {};
-      for (const [key, item] of Object.entries(parsedIndex)) {
-        rewritten[key] = {
-          ...item,
-          projectId: newProjectId,
-          projectName: opts.name?.trim() || parsedMeta.name,
-          url: buildAssetUrl(newProjectId, item.relativePath || key),
-        };
-      }
-      await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), rewritten);
-    } catch {
-      // Ignore malformed assets-index.json
+  if (parsedIndex) {
+    const rewritten: Record<string, AssetItem> = {};
+    for (const [key, item] of Object.entries(parsedIndex)) {
+      rewritten[key] = {
+        ...item,
+        projectId: newProjectId,
+        projectName: opts.name?.trim() || parsedMeta.name,
+        url: buildAssetUrl(newProjectId, item.relativePath || key),
+      };
     }
+    await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
   }
 
   const importedMeta: ProjectMetadata = {
@@ -254,6 +266,7 @@ export async function importProjectZip(
 
   if (!importedMeta.canvases || importedMeta.canvases.length === 0) {
     const fallbackCanvas: CanvasDocument = {
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id: 'canvas-1',
       projectId: newProjectId,
       name: '画布 1',

@@ -24,9 +24,11 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-export function HomeShell() {
+export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
+  const hostChrome = hostChromeProp ?? isHostChromeMode();
   const t = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
@@ -72,6 +74,7 @@ export function HomeShell() {
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
+      {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-nav-group">
           {mainNav.map((item) => {
@@ -247,9 +250,32 @@ export function HomeShell() {
           </Popover>
         </div>
       </aside>
+      )}
 
-      <main className="otv-home-main">
+      <main
+        className="otv-home-main"
+        style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
+      >
         <div className="otv-home-container">
+          {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', marginBottom: 'var(--od-space-14)' }}>
+              {communityNav.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    variant={matchedTab === item.id ? 'primary' : 'secondary'}
+                    size="md"
+                    onClick={() => void navigate(homeTabToPath(item.id))}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           <LazyBoundary
             variant="page"
             resetKey={location.pathname}

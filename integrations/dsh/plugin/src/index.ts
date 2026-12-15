@@ -1,0 +1,746 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { studioOrigin } from '../../config.ts';
+import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
+
+async function loadDshMcpClient(): Promise<{
+  apply: (ctx: any, config: Record<string, unknown>) => Promise<unknown> | unknown;
+}> {
+  try {
+    return (await import('@deepseek-ai/dsh-mcp-client')) as any;
+  } catch {
+    const candidates: string[] = [];
+    if (process.env.OPENTV_DSH_MCP_CLIENT_PATH) {
+      candidates.push(process.env.OPENTV_DSH_MCP_CLIENT_PATH);
+    }
+    const entryArg = process.argv[1];
+    if (entryArg) {
+      try {
+        const realEntry = realpathSync(entryArg);
+        const dshPkgRoot = path.resolve(path.dirname(realEntry), '..');
+        candidates.push(
+          path.join(dshPkgRoot, 'node_modules', '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js'),
+        );
+      } catch {
+        // Ignore realpath failure.
+      }
+    }
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return (await import(pathToFileURL(candidate).href)) as any;
+      }
+    }
+    throw new Error(
+      'Unable to resolve @deepseek-ai/dsh-mcp-client from DSH host runtime.',
+    );
+  }
+}
+
+export const name = 'opentv-dsh';
+export const inject = ['webServer', 'tools'];
+export const OPENTV_TEMPLATE_ACTION = 'opentv-template-recommendation';
+
+export interface OpenTvPluginConfig {
+  root: string;
+  executable?: string;
+  host?: string;
+  port?: number;
+  projectsDir?: string;
+  studioOrigin?: string;
+  toolCallTimeoutMs?: number;
+  startupTimeoutMs?: number;
+}
+
+interface WebRouteLike {
+  kind: 'exact' | 'prefix';
+  path: string;
+  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+}
+
+interface WebServerLike {
+  register?: (route: WebRouteLike) => () => void;
+  get?: (
+    routePath: string,
+    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
+  ) => (() => void) | void;
+}
+
+interface ToolEntryLike {
+  name?: string;
+  id?: string;
+}
+
+interface ToolsServiceLike {
+  list?: () => Iterable<ToolEntryLike | string>;
+  getAll?: () => Iterable<ToolEntryLike | string>;
+  schemas?: () => Iterable<ToolEntryLike>;
+  names?: () => Iterable<string>;
+}
+
+export interface TemplateRecommendation {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  aspectRatio: string;
+  estimatedCost?: string;
+  promptStarter?: string;
+  tags: string[];
+  nodeCount: number;
+  pipeline: string[];
+  cloneUrl: string;
+}
+
+export interface ProjectSummaryItem {
+  id: string;
+  name: string;
+  description?: string;
+  kind: string;
+  aspectRatio: string;
+  canvasCount: number;
+  totalCostUsd: number;
+  tags: string[];
+  updatedAt: string;
+  coverUrl?: string;
+}
+
+export interface ActionCardPayload {
+  kind: 'opentv-template-recommendation';
+  title: string;
+  subtitle: string;
+  studioOrigin: string;
+  templates: TemplateRecommendation[];
+}
+
+interface ActionCardsServiceLike {
+  register?: (provider: {
+    id: string;
+    kind: string;
+    match?: (input: { text?: string; prompt?: string }) => boolean;
+    resolve: (input?: { text?: string; prompt?: string; limit?: number }) => Promise<ActionCardPayload>;
+  }) => (() => void) | void;
+  registerProvider?: (
+    id: string,
+    provider: {
+      kind: string;
+      match?: (input: { text?: string; prompt?: string }) => boolean;
+      resolve: (input?: { text?: string; prompt?: string; limit?: number }) => Promise<ActionCardPayload>;
+    },
+  ) => (() => void) | void;
+}
+
+export interface DshContextLike {
+  webServer?: WebServerLike;
+  tools?: ToolsServiceLike;
+  actionCards?: ActionCardsServiceLike;
+  on?: (event: string, listener: () => void | Promise<void>) => (() => void) | void;
+  inject?: (
+    deps: string[],
+    callback: (ctx: DshContextLike) => void | (() => void),
+  ) => (() => void) | void;
+  logger?: (name: string) => {
+    info?: (...args: unknown[]) => void;
+    warn?: (...args: unknown[]) => void;
+    error?: (...args: unknown[]) => void;
+  };
+}
+
+const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
+  {
+    id: 'tpl-short-drama-9x16',
+    name: '9:16 都市悬疑短剧模板',
+    description:
+      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与 FFmpeg 竖屏成片。',
+    category: 'short-drama',
+    aspectRatio: '9:16',
+    estimatedCost: '$0.30 · Local H3 Free',
+    promptStarter:
+      '使用 OpenTV 9:16 都市悬疑短剧模板：雨夜便利店里失忆外卖员收到一封来自明天自己的语音，拆解 3 幕高能反转分镜并在画布生成关键帧、视频与配音成片。',
+    tags: ['短剧', 'AI导演', '1/10成本'],
+    nodeCount: 6,
+    pipeline: ['剧情梗概', 'AI 导演台', '关键帧', 'H3 视频', 'TTS 配音', 'FFmpeg 成片'],
+  },
+  {
+    id: 'tpl-motion-comic-16x9',
+    name: '16:9 赛博漫剧 / 预告片模板',
+    description:
+      '适用于游戏宣发、漫剧 PV 与高燃预告：角色定妆图 → 批量关键帧 → 多镜头视频生成 → 混音字幕导出。',
+    category: 'motion-comic',
+    aspectRatio: '16:9',
+    estimatedCost: '$0.35 · MiniMax H3',
+    promptStarter:
+      '使用 OpenTV 16:9 赛博漫剧模板：霓虹雨城中的机甲少女唤醒沉睡的地下都市，建立角色一致性锁定并批量生成 4 镜头预告片分镜与混音成片。',
+    tags: ['漫剧', '角色锁定', '横屏成片'],
+    nodeCount: 6,
+    pipeline: ['脚本拆解', '角色一致性', '分镜关键帧', '批量视频', '旁白配音', '成片剪辑'],
+  },
+  {
+    id: 'tpl-3d-blocking-stage-16x9',
+    name: '16:9 3D 镜头调度与分镜预演模板',
+    description:
+      '结合 3D Blocking Stage 机位推拉摇移与 Sculta 场景摆拍，先锁定空间透视和运镜轨迹，再图生视频直出电影级质感。',
+    category: '3d-stage',
+    aspectRatio: '16:9',
+    estimatedCost: '$0.18 · 3D Stage + H3',
+    promptStarter:
+      '使用 OpenTV 3D Blocking Stage 模板：在雨夜天台搭建双人对峙 3D 机位调度（推轨+过肩反打），导出 3D 深度参考帧并生成电影感实拍视频。',
+    tags: ['3D Stage', '机位运镜', '电影预演'],
+    nodeCount: 5,
+    pipeline: ['3D 场景摆拍', '多机位渲染', '风格转绘', '图生视频', '成片剪辑'],
+  },
+  {
+    id: 'tpl-game-ua-ad-9x16',
+    name: '9:16 游戏买量广告快剪模板',
+    description:
+      'Game + TV 联动专属：接入 OpenGame 实机画面或角色立绘，3 秒黄金钩子 + 核心卖点分镜 + 竖屏口播广告导出。',
+    category: 'commercial',
+    aspectRatio: '9:16',
+    estimatedCost: '$0.22 · Game+TV Combo',
+    promptStarter:
+      '使用 OpenTV Game+TV 9:16 买量广告模板：结合我刚做的 OpenGame 实机演示和主角立绘，制作 15 秒高转化竖屏买量广告（3 秒强钩子 + 卖点演示 + 口播 CTA）。',
+    tags: ['Game+TV', '买量广告', '竖屏'],
+    nodeCount: 5,
+    pipeline: ['卖点脚本', '实机/角色参考', '钩子分镜', '口播 TTS', '买量成片'],
+  },
+];
+
+const TEMPLATE_INTENT_RE =
+  /(?:短剧|漫剧|分镜|广告|预告片|视频模板|成片|opentv|storyboard|short\s*drama|motion\s*comic|trailer|commercial|video\s*workflow|ugc\s*ad)/i;
+
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}
+
+function registerExactRoute(
+  webServer: WebServerLike | undefined,
+  routePath: string,
+  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
+): (() => void) | undefined {
+  if (!webServer) return undefined;
+  if (typeof webServer.register === 'function') {
+    return webServer.register({ kind: 'exact', path: routePath, handler });
+  }
+  if (typeof webServer.get === 'function') {
+    const disposer = webServer.get(routePath, handler);
+    return typeof disposer === 'function' ? disposer : undefined;
+  }
+  return undefined;
+}
+
+function collectPassthroughEnv(source: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string') {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+async function probeHealth(
+  origin: string,
+  timeoutMs = 1500,
+): Promise<{ ok: boolean; status?: number; data?: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetch(`${origin}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status };
+    }
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: true, status: res.status, data };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForHealth(
+  origin: string,
+  child: ChildProcess,
+  timeoutMs: number,
+  getStderr: () => string,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let exitInfo: string | null = null;
+
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    exitInfo = `code=${code ?? 'null'} signal=${signal ?? 'null'}`;
+  };
+  child.once('exit', onExit);
+
+  try {
+    while (Date.now() < deadline) {
+      if (exitInfo) {
+        const stderrTail = getStderr().trim();
+        throw new Error(
+          `OpenTV server exited before becoming healthy (${exitInfo})${stderrTail ? `: ${stderrTail}` : ''}`,
+        );
+      }
+      const probe = await probeHealth(origin, 1200);
+      if (probe.ok) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    const stderrTail = getStderr().trim();
+    throw new Error(
+      `Timed out after ${timeoutMs}ms waiting for OpenTV server at ${origin}/api/health${
+        stderrTail ? `: ${stderrTail}` : ''
+      }`,
+    );
+  } finally {
+    child.off('exit', onExit);
+  }
+}
+
+function listRegisteredOpenTvTools(toolsService: ToolsServiceLike | undefined): string[] {
+  if (!toolsService) return [];
+  const names = new Set<string>();
+
+  const collect = (iterable: Iterable<ToolEntryLike | string> | undefined) => {
+    if (!iterable) return;
+    for (const item of iterable) {
+      const toolName =
+        typeof item === 'string'
+          ? item
+          : typeof item?.name === 'string'
+            ? item.name
+            : typeof item?.id === 'string'
+              ? item.id
+              : '';
+      if (toolName.startsWith('mcp__opentv__')) {
+        names.add(toolName);
+      }
+    }
+  };
+
+  try {
+    if (typeof toolsService.names === 'function') collect(toolsService.names());
+    if (typeof toolsService.list === 'function') collect(toolsService.list());
+    if (typeof toolsService.getAll === 'function') collect(toolsService.getAll());
+    if (typeof toolsService.schemas === 'function') collect(toolsService.schemas());
+  } catch {
+    // Ignore reflection errors across DSH runtime versions.
+  }
+
+  return Array.from(names).sort();
+}
+
+function buildCloneUrl(origin: string, templateId: string): string {
+  const url = new URL(origin);
+  url.searchParams.set('hostChrome', '1');
+  url.searchParams.set('templateId', templateId);
+  url.searchParams.set('clone', '1');
+  return url.toString();
+}
+
+async function fetchTemplateRecommendations(
+  origin: string,
+  query?: string,
+  limit = 3,
+): Promise<TemplateRecommendation[]> {
+  let rawTemplates: Omit<TemplateRecommendation, 'cloneUrl'>[] = [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    timer.unref?.();
+    try {
+      const res = await fetch(`${origin}/api/templates`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const body = (await res.json()) as
+          | { templates?: Record<string, unknown>[] }
+          | Record<string, unknown>[];
+        const items = Array.isArray(body)
+          ? body
+          : Array.isArray(body?.templates)
+            ? body.templates
+            : [];
+        rawTemplates = items
+          .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+          .map((item) => {
+            const nodes = Array.isArray(item.nodes) ? item.nodes : [];
+            const pipeline = nodes
+              .slice(0, 6)
+              .map((n) => {
+                if (typeof n === 'object' && n !== null) {
+                  const data = (n as Record<string, unknown>).data as Record<string, unknown> | undefined;
+                  if (typeof data?.label === 'string' && data.label.trim()) return data.label.trim();
+                  if (typeof (n as Record<string, unknown>).type === 'string') {
+                    return String((n as Record<string, unknown>).type);
+                  }
+                }
+                return '';
+              })
+              .filter(Boolean);
+            const category = String(item.category || 'short-drama');
+            const fallbackMatch = FALLBACK_TEMPLATES.find(
+              (f) => f.id === String(item.id || '') || f.category === category,
+            );
+            return {
+              id: String(item.id || 'tpl-custom'),
+              name: String(item.name || 'OpenTV Workflow Template'),
+              description: String(item.description || ''),
+              category,
+              aspectRatio: String(item.aspectRatio || '9:16'),
+              estimatedCost:
+                typeof item.estimatedCost === 'string' && item.estimatedCost.trim()
+                  ? item.estimatedCost.trim()
+                  : fallbackMatch?.estimatedCost ?? '$0.30 · Local H3 Free',
+              promptStarter:
+                typeof item.promptStarter === 'string' && item.promptStarter.trim()
+                  ? item.promptStarter.trim()
+                  : fallbackMatch?.promptStarter ??
+                    `基于 OpenTV 模板「${String(item.name || 'OpenTV Workflow')}」新建项目，自动拆解分镜并在画布生成关键帧与成片。`,
+              tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+              nodeCount: nodes.length,
+              pipeline,
+            };
+          });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fall back to curated defaults below.
+  }
+
+  const pool = rawTemplates.length > 0 ? rawTemplates : FALLBACK_TEMPLATES;
+  const q = query?.trim().toLowerCase() ?? '';
+  const scored = pool.map((tpl) => {
+    if (!q) return { tpl, score: 0 };
+    const haystack = `${tpl.name} ${tpl.description} ${tpl.category} ${tpl.aspectRatio} ${tpl.tags.join(' ')}`.toLowerCase();
+    let score = 0;
+    for (const token of q.split(/[\s,，。/]+/).filter((t) => t.length >= 2)) {
+      if (haystack.includes(token)) score += 2;
+    }
+    if ((q.includes('3d') || q.includes('stage') || q.includes('运镜') || q.includes('机位') || q.includes('blocking')) && tpl.category === '3d-stage') {
+      score += 3;
+    }
+    if ((q.includes('游戏') || q.includes('广告') || q.includes('game') || q.includes('ad')) && tpl.category === 'commercial') {
+      score += 3;
+    }
+    if ((q.includes('漫剧') || q.includes('16:9') || q.includes('comic')) && tpl.category === 'motion-comic') {
+      score += 3;
+    }
+    if ((q.includes('短剧') || q.includes('9:16') || q.includes('drama')) && tpl.category === 'short-drama') {
+      score += 3;
+    }
+    return { tpl, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, limit)).map(({ tpl }) => ({
+    ...tpl,
+    cloneUrl: buildCloneUrl(origin, tpl.id),
+  }));
+}
+
+async function fetchStudioProjects(
+  origin: string,
+  timeoutMs = 2500,
+): Promise<{ ok: boolean; projects: ProjectSummaryItem[]; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetch(`${origin}/api/projects`, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { ok: false, projects: [], error: `Upstream HTTP ${res.status}` };
+    }
+    const body = (await res.json().catch(() => ({}))) as
+      | { projects?: Record<string, unknown>[] }
+      | Record<string, unknown>[];
+    const items = Array.isArray(body)
+      ? body
+      : Array.isArray(body?.projects)
+        ? body.projects
+        : [];
+    const projects: ProjectSummaryItem[] = items
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      .map((item) => {
+        const id = String(item.id || '');
+        const canvases = Array.isArray(item.canvases) ? item.canvases : [];
+        const coverAssetPath =
+          typeof item.coverAssetPath === 'string' && item.coverAssetPath.trim()
+            ? item.coverAssetPath.trim()
+            : undefined;
+        return {
+          id,
+          name: String(item.name || id || 'Untitled Project'),
+          description:
+            typeof item.description === 'string' && item.description.trim()
+              ? item.description.trim()
+              : undefined,
+          kind: String(item.kind || 'short-drama'),
+          aspectRatio: String(item.aspectRatio || '9:16'),
+          canvasCount: canvases.length,
+          totalCostUsd: typeof item.totalCostUsd === 'number' && Number.isFinite(item.totalCostUsd) ? item.totalCostUsd : 0,
+          tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+          updatedAt: String(item.updatedAt || item.createdAt || ''),
+          coverUrl:
+            id && coverAssetPath
+              ? `${origin}/api/projects/${encodeURIComponent(id)}/assets/file?path=${encodeURIComponent(coverAssetPath)}`
+              : undefined,
+        };
+      })
+      .filter((project) => Boolean(project.id));
+    return { ok: true, projects };
+  } catch (err) {
+    return {
+      ok: false,
+      projects: [],
+      error: err instanceof Error ? err.message : 'Failed to reach OpenTV server',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function stopChildGracefully(child: ChildProcess): void {
+  if (child.killed || child.exitCode !== null) return;
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  const forceKill = setTimeout(() => {
+    if (child.exitCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore kill race
+      }
+    }
+  }, 4000);
+  forceKill.unref?.();
+}
+
+export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Promise<void> {
+  if (!config || typeof config.root !== 'string' || !config.root.trim()) {
+    throw new Error('opentv-dsh plugin requires a non-empty `config.root` pointing to the OpenTV repository.');
+  }
+
+  const root = path.resolve(config.root);
+  const serverEntry = path.join(root, 'server', 'index.ts');
+  const mcpEntry = path.join(root, 'mcp', 'index.ts');
+
+  if (!existsSync(serverEntry)) {
+    throw new Error(`opentv-dsh: OpenTV server entry not found at ${serverEntry}`);
+  }
+  if (!existsSync(mcpEntry)) {
+    throw new Error(`opentv-dsh: OpenTV MCP entry not found at ${mcpEntry}`);
+  }
+
+  const host = config.host?.trim() || '127.0.0.1';
+  const port = Number.isInteger(config.port) && (config.port ?? 0) > 0 ? Number(config.port) : DEFAULT_OPENTV_PORT;
+  const origin = studioOrigin(config.studioOrigin ?? `http://${host}:${port}`);
+  const projectsDir = path.resolve(
+    config.projectsDir?.trim() || process.env.OPENTV_PROJECTS_DIR || path.join(os.homedir(), 'OpenTVProjects'),
+  );
+  const executable = config.executable?.trim() || process.execPath;
+  const startupTimeoutMs = config.startupTimeoutMs ?? 30_000;
+  const toolCallTimeoutMs = config.toolCallTimeoutMs ?? 180_000;
+
+  const disposers: Array<() => void> = [];
+  let managedChild: ChildProcess | null = null;
+  let serverStderr = '';
+
+  const log = ctx.logger?.('opentv-dsh');
+
+  // 1. Ensure the local OpenTV HTTP server is listening on loopback.
+  const initialHealth = await probeHealth(origin, 1500);
+  if (!initialHealth.ok) {
+    log?.info?.(`Starting OpenTV server at ${origin} from ${serverEntry}`);
+    managedChild = spawn(executable, ['--experimental-strip-types', serverEntry], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...collectPassthroughEnv(process.env),
+        HOST: host,
+        PORT: String(port),
+        OPENTV_PROJECTS_DIR: projectsDir,
+      },
+    });
+
+    managedChild.stderr?.setEncoding('utf8');
+    managedChild.stderr?.on('data', (chunk: string) => {
+      serverStderr = (serverStderr + chunk).slice(-4000);
+    });
+
+    const childRef = managedChild;
+    disposers.push(() => stopChildGracefully(childRef));
+
+    await waitForHealth(origin, childRef, startupTimeoutMs, () => serverStderr);
+  }
+
+  // 2. Attach OpenTV's stdio MCP server (exposing 22+ opentv_* tools as mcp__opentv__*).
+  const mcpClient = await loadDshMcpClient();
+  await mcpClient.apply(ctx, {
+    serverName: 'opentv',
+    transport: 'stdio',
+    command: executable,
+    args: ['--experimental-strip-types', mcpEntry],
+    cwd: root,
+    env: {
+      ...collectPassthroughEnv(process.env),
+      OPENTV_PROJECTS_DIR: projectsDir,
+      OPENTV_SERVER_URL: origin,
+      PORT: String(port),
+    },
+    failOnStartupError: true,
+    toolCallTimeoutMs,
+  });
+
+  // 3. Register HTTP status & client config endpoints on DSH webServer.
+  const statusDisposer = registerExactRoute(
+    ctx.webServer,
+    '/opentv-dsh/status',
+    async (_req, res) => {
+      const health = await probeHealth(origin, 1500);
+      const registeredTools = listRegisteredOpenTvTools(ctx.tools);
+      sendJson(res, health.ok ? 200 : 503, {
+        ok: health.ok,
+        plugin: name,
+        serverUrl: origin,
+        studioOrigin: origin,
+        projectsDir,
+        managedServer: managedChild !== null && managedChild.exitCode === null,
+        health: health.data ?? null,
+        mcpServerName: 'opentv',
+        toolCount: registeredTools.length,
+        tools: registeredTools,
+      });
+    },
+  );
+  if (statusDisposer) disposers.push(statusDisposer);
+
+  const configDisposer = registerExactRoute(
+    ctx.webServer,
+    '/opentv-dsh/config',
+    (_req, res) => {
+      sendJson(res, 200, {
+        pluginId: name,
+        studioOrigin: origin,
+        statusUrl: '/opentv-dsh/status',
+        projectsUrl: '/opentv-dsh/projects',
+        templatesUrl: '/opentv-dsh/templates',
+      });
+    },
+  );
+  if (configDisposer) disposers.push(configDisposer);
+
+  const projectsDisposer = registerExactRoute(
+    ctx.webServer,
+    '/opentv-dsh/projects',
+    async (_req, res) => {
+      const result = await fetchStudioProjects(origin, 2500);
+      sendJson(res, result.ok ? 200 : 503, {
+        ok: result.ok,
+        studioOrigin: origin,
+        projects: result.projects,
+        ...(result.error ? { error: result.error } : {}),
+      });
+    },
+  );
+  if (projectsDisposer) disposers.push(projectsDisposer);
+
+  const templatesDisposer = registerExactRoute(
+    ctx.webServer,
+    '/opentv-dsh/templates',
+    async (req, res) => {
+      const reqUrl = new URL(req.url || '/opentv-dsh/templates', 'http://127.0.0.1');
+      const query = reqUrl.searchParams.get('q') ?? undefined;
+      const limitParam = Number(reqUrl.searchParams.get('limit') || '4');
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 12) : 4;
+      const templates = await fetchTemplateRecommendations(origin, query, limit);
+      sendJson(res, 200, { studioOrigin: origin, templates });
+    },
+  );
+  if (templatesDisposer) disposers.push(templatesDisposer);
+
+  // 4. Hook optional actionCards service for 1-click OpenTV template recommendations.
+  if (typeof ctx.inject === 'function') {
+    const acDisposer = ctx.inject(['actionCards'], (acCtx) => {
+      const registry = acCtx.actionCards;
+      if (!registry) return;
+
+      const provider = {
+        id: 'opentv-template-recommendation',
+        kind: 'opentv-template-recommendation',
+        match: (input: { text?: string; prompt?: string }) => {
+          const text = input.text ?? input.prompt ?? '';
+          return TEMPLATE_INTENT_RE.test(text);
+        },
+        resolve: async (input?: {
+          text?: string;
+          prompt?: string;
+          limit?: number;
+        }): Promise<ActionCardPayload> => {
+          const templates = await fetchTemplateRecommendations(
+            origin,
+            input?.text ?? input?.prompt,
+            input?.limit ?? 3,
+          );
+          return {
+            kind: 'opentv-template-recommendation',
+            title: 'OpenTV 工业化视频模板推荐',
+            subtitle: '一键复刻到 OpenTV 无限画布，立即生成关键帧、视频、配音与成片',
+            studioOrigin: origin,
+            templates,
+          };
+        },
+      };
+
+      const unregister =
+        typeof registry.register === 'function'
+          ? registry.register(provider)
+          : typeof registry.registerProvider === 'function'
+            ? registry.registerProvider(provider.id, provider)
+            : undefined;
+
+      if (typeof unregister === 'function') {
+        disposers.push(unregister);
+      }
+    });
+    if (typeof acDisposer === 'function') {
+      disposers.push(acDisposer);
+    }
+  }
+
+  // 5. Cleanup routes and managed child process when Cordis disposes the plugin.
+  ctx.on?.('dispose', () => {
+    while (disposers.length > 0) {
+      const dispose = disposers.pop();
+      try {
+        dispose?.();
+      } catch {
+        // Ignore cleanup errors during shutdown.
+      }
+    }
+  });
+}

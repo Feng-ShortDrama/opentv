@@ -81,6 +81,15 @@ export default defineConfig({
           if (normalized.includes('/node_modules/lucide-react/')) {
             return 'vendor-icons';
           }
+          if (normalized.includes('/node_modules/three/examples/')) {
+            return 'vendor-three-addons';
+          }
+          if (normalized.includes('/node_modules/three/build/three.core')) {
+            return 'vendor-three-core';
+          }
+          if (normalized.includes('/node_modules/three/')) {
+            return 'vendor-three';
+          }
           if (
             normalized.includes('/node_modules/@powerformer/tracert/') ||
             normalized.includes('/node_modules/web-vitals/')

@@ -395,7 +395,7 @@ OpenTV 作为 **100% 无头可编程本地视频工作站**，通过受管 Stdio
 ### 稳定接口
 
 - Studio 默认端口 `41730` 发布后保持不变。可用 `PORT` 覆盖，`OPENTV_PORT` 优先级更高。桌面端优先尝试指定端口，端口占用时动态选择空闲端口。
-- 已发布的 MCP 工具名和必填参数保持不变。扩展时只添加可选参数或新工具。[契约快照](tests/mcp-agent.test.ts) 覆盖 stdio 和 HTTP 两种传输方式下的全部 28 个工具。
+- 已发布的 MCP 工具名和必填参数保持不变。扩展时只添加可选参数或新工具。[契约快照](tests/mcp-agent.test.ts) 覆盖 stdio 和 HTTP 两种传输方式下的全部 32 个工具。
 - 本地 MCP 保持同步调用语义。例如，`opentv_run_node` 和 `opentv_run_workflow` 会在本次调用中返回执行结果。
 
 ### 28 个 Headless 视频与短剧专用 MCP 工具

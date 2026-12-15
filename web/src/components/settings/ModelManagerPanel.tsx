@@ -19,6 +19,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function ModelManagerPanel() {
@@ -191,6 +192,9 @@ export function ModelManagerPanel() {
         </div>
       </div>
 
+      {/* Local MiniMax H3 (Free) Card */}
+      <LocalH3Card />
+
       {/* Providers List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="otv-form-row">
@@ -235,6 +239,7 @@ export function ModelManagerPanel() {
                   onValueChange={(val) => setNewKind(val as ProviderKind)}
                   options={[
                     { value: 'openai-compatible', label: 'OpenAI-Compatible' },
+                    { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)' },
                     { value: 'atlascloud', label: 'AtlasCloud' },
                     { value: 'fal', label: 'Fal.ai' },
                     { value: 'wavespeed', label: 'WaveSpeed' },

@@ -65,6 +65,7 @@ function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) 
 const publishedTools = {
   opentv_add_node: ['position.x', 'position.y', 'projectId', 'type'],
   opentv_batch_build_workflow: ['nodes', 'nodes[].position.x', 'nodes[].position.y', 'nodes[].type', 'projectId'],
+  opentv_build_3d_sculta: [],
   opentv_cancel_job: ['jobId'],
   opentv_connect_nodes: ['projectId', 'source', 'target'],
   opentv_create_canvas: ['projectId'],
@@ -86,9 +87,15 @@ const publishedTools = {
   opentv_list_models: [],
   opentv_list_projects: [],
   opentv_list_templates: [],
+  opentv_local_h3_status: [],
   opentv_open_project: [],
+  opentv_render_3d_views: ['glbRelativePath'],
   opentv_run_node: ['nodeId', 'projectId'],
   opentv_run_workflow: ['projectId'],
+  opentv_stage_update: [
+    'actors[].color', 'actors[].id', 'actors[].label', 'actors[].position',
+    'cameras[].id', 'cameras[].label', 'cameras[].position', 'cameras[].target',
+  ],
   opentv_stitch_video: ['audioPaths[].path', 'clipPaths', 'projectId', 'subtitles[].endSec', 'subtitles[].startSec', 'subtitles[].text'],
   opentv_update_node: ['nodeId', 'position.x', 'position.y', 'projectId'],
 };
@@ -1147,7 +1154,7 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     try {
       const { url } = await handle.listen(0, '127.0.0.1');
 
-      // 1. /api/mcp/config returns full 28-tool catalog, 4 resources, and expanded hosts
+      // 1. /api/mcp/config returns full 32-tool catalog (28 core + 3 Sculta/Stage3D + 1 Local H3), 4 resources, and expanded hosts
       const cfgRes = await fetch(`${url}/api/mcp/config`);
       assert.equal(cfgRes.status, 200);
       const cfg = (await cfgRes.json()) as {
@@ -1157,10 +1164,10 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
         resources: Array<{ uri: string }>;
       };
       assert.equal(cfg.recommendedTimeoutSec, 1200);
-      assert.equal(cfg.tools.length, 28);
-      assert.equal(cfg.resources.length, 4);
+      assert.equal(cfg.tools.length, 32);
+      assert.equal(cfg.resources.length, 5);
       const clientIds = new Set(cfg.clients.map((c) => c.id));
-      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
+      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'dsh', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
       }
 
@@ -1190,8 +1197,8 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
-      assert.equal(doc.mcp.toolCount, 28);
-      assert.equal(doc.mcp.resourceCount, 4);
+      assert.equal(doc.mcp.toolCount, 32);
+      assert.equal(doc.mcp.resourceCount, 5);
       assert.equal(doc.mcp.recommendedTimeoutSec, 1200);
       assert.equal(typeof doc.media.ffmpegAvailable, 'boolean');
       assert.ok((doc.modelsSummary?.total ?? 0) > 0);
