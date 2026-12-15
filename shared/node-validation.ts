@@ -1,7 +1,7 @@
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { getFrameReferenceConflictModel } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
-import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
+import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import type {
   AssetRef,
   AssetRole,
@@ -39,6 +39,7 @@ export type NodeValidationReasonCode =
   | 'image_t2i_missing_prompt'
   | 'image_i2i_missing_source'
   | 'image_upscale_missing_source'
+  | 'upscale_invalid_spec'
   | 'video_t2v_missing_prompt'
   | 'video_i2v_missing_first_frame'
   | 'video_frame_reference_conflict'
@@ -80,6 +81,7 @@ export class NodeValidationError extends Error {
 
 export interface ResolvedNodeValidationInput {
   node: CanvasNode;
+  models?: readonly ModelDescriptor[];
   videoMode?: NormalizedVideoMode;
   combinedPrompt: string;
   directImageCount: number;
@@ -117,6 +119,10 @@ const VALIDATION_MESSAGES: Record<
   image_upscale_missing_source: {
     zh: '图片高清放大需要连接上游图片节点或上传原图。',
     en: 'Image upscale requires an upstream image node or an uploaded source image.',
+  },
+  upscale_invalid_spec: {
+    zh: '高清放大不支持当前规格，请重新选择放大倍率或输出分辨率。',
+    en: 'Unsupported upscale setting. Select a supported scale or output resolution.',
   },
   video_t2v_missing_prompt: {
     zh: '文生视频模式缺少有效提示词，请输入画面描述或连接上游文本节点。',
@@ -527,6 +533,11 @@ export function validateResolvedNodeInputs(
     ...(mode ? { mode } : {}),
   });
 
+  const upscaler = atlasUpscalerForNode(node.type, node.data, input.models);
+  if (upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale)) {
+    return makeIssue('upscale_invalid_spec', 'upscale');
+  }
+
   switch (node.type) {
     case 'text': {
       if (!trimmedPrompt) {
@@ -828,6 +839,7 @@ export function validateCanvasNodeInputs(
     locale?: NodeValidationLocale;
     plannedUpstreamNodeIds?: ReadonlySet<string>;
     entities?: readonly StoryEntity[];
+    models?: readonly ModelDescriptor[];
   } = {},
 ): NodeValidationIssue | null {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
@@ -946,6 +958,7 @@ export function validateCanvasNodeInputs(
   return validateResolvedNodeInputs(
     {
       node: effectiveNode,
+      models: options.models,
       videoMode,
       combinedPrompt: promptParts.join('\n\n'),
       directImageCount: imageEntries.length,
@@ -982,6 +995,7 @@ export function validateCanvasWorkflowInputs(
   nodeIds?: readonly string[],
   locale: NodeValidationLocale = 'zh-CN',
   entities?: readonly StoryEntity[],
+  models?: readonly ModelDescriptor[],
 ): NodeValidationIssue | null {
   if (!canvas) return null;
   const targetSet = nodeIds && nodeIds.length > 0 ? new Set(nodeIds) : undefined;
@@ -1035,6 +1049,7 @@ export function validateCanvasWorkflowInputs(
         locale,
         plannedUpstreamNodeIds: completedInEarlierLevels,
         entities,
+        models,
       });
       if (issue) {
         return formatWorkflowValidationIssue(issue, node, nodes.length, locale);

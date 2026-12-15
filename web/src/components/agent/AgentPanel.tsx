@@ -69,6 +69,8 @@ export const AgentPanel: React.FC = () => {
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const userSettings = useAppStore((s) => s.userSettings);
+  const savingPermission = useAppStore((s) => s.savingPermission);
+  const updateUserSettings = useAppStore((s) => s.updateUserSettings);
   const agentTasks = useAppStore((s) => s.agentTasks);
 
   const loadSessions = useAppStore((s) => s.loadSessions);
@@ -111,9 +113,6 @@ export const AgentPanel: React.FC = () => {
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
-  const [draftPermissionMode, setDraftPermissionMode] = useState<AgentPermissionMode>(
-    userSettings.permissionMode ?? 'auto',
-  );
 
   // Draft agent/model/reasoning before a session exists
   const defaultReasoning = userSettings.defaultAgent?.reasoning;
@@ -134,7 +133,8 @@ export const AgentPanel: React.FC = () => {
     : undefined;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
-  const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? draftPermissionMode;
+  const currentPermissionMode: AgentPermissionMode =
+    (activeSession ? activeSession.permissionMode : userSettings.permissionMode) ?? 'auto';
 
   const streamEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -154,7 +154,6 @@ export const AgentPanel: React.FC = () => {
     setEditingQueueText('');
     setMentions((prev) => prev.filter((m) => m.kind !== 'node'));
     setDraftMode('auto');
-    setDraftPermissionMode(useAppStore.getState().userSettings.permissionMode ?? 'auto');
   }, [activeProjectId, activeCanvasId]);
 
   // Mark active session completed turn as read when viewed
@@ -905,6 +904,7 @@ export const AgentPanel: React.FC = () => {
 
               <Button variant="plain"
                 type="button"
+                disabled={!activeSession && savingPermission}
                 className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
                 onClick={() => {
                   const nextPerm: AgentPermissionMode =
@@ -914,7 +914,7 @@ export const AgentPanel: React.FC = () => {
                       permissionMode: nextPerm,
                     });
                   } else {
-                    setDraftPermissionMode(nextPerm);
+                    void updateUserSettings({ permissionMode: nextPerm });
                   }
                 }}
                 title={

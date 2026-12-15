@@ -1,5 +1,6 @@
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
+import { atlasUpscaler } from './atlas-upscaler.ts';
 import type {
   AspectRatio,
   CanvasNodeData,
@@ -119,6 +120,7 @@ export function getAllowedResolutions(
   aspectRatio?: string,
   mode?: string,
 ): string[] {
+  if (atlasUpscaler(model)) return model?.capabilities?.resolutions ?? [];
   if (nodeType === 'image') {
     const { profiles } = getActiveImageProfiles(model, mode);
     if (profiles.length > 0) {
@@ -220,6 +222,7 @@ export function reconcileNodeParamsForModel(
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
+  if (atlasUpscaler(model)) return patch;
 
   const caps = model?.capabilities;
   if (nodeType === 'image' && caps?.strictImageSize && (

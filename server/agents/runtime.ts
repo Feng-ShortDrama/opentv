@@ -1263,6 +1263,9 @@ export class AgentRuntime {
       const project = await this.projectStore.getProject(projectId).catch(() => null);
       resolvedCanvasId = project?.activeCanvasId || project?.canvases?.[0]?.id || undefined;
     }
+    const defaults = !input.permissionMode || (!input.modelId && agentId === NATIVE_AGENT_ID)
+      ? await this.providers.getUserSettings()
+      : undefined;
     const session: AgentSession = {
       id,
       projectId,
@@ -1270,11 +1273,11 @@ export class AgentRuntime {
       title: input.title || '新导演对话',
       agentId,
       modelId: input.modelId || (agentId === NATIVE_AGENT_ID
-        ? (await this.providers.getUserSettings()).defaultModels?.text || ''
+        ? defaults?.defaultModels?.text || ''
         : 'default'),
       reasoning: input.reasoning,
       mode: input.mode || 'auto',
-      permissionMode: input.permissionMode || 'auto',
+      permissionMode: input.permissionMode || defaults?.permissionMode || 'auto',
       state: 'idle',
       messages: [],
       createdAt: now,

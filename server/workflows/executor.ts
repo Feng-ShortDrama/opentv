@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
+import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
   computeEstimatedCostUsd,
@@ -115,6 +116,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     negativePrompt?: string;
     aspectRatio?: AspectRatio;
     resolution?: string;
+    outscale?: number;
     imagePaths?: string[];
     seed?: number;
     mode?: string;
@@ -1372,6 +1374,7 @@ export class WorkflowExecutor {
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
           resolution: effectiveNode.data.resolution,
+          outscale: effectiveNode.data.outscale,
           imagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode || imageMode,
@@ -1437,7 +1440,7 @@ export class WorkflowExecutor {
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
-          resolution: effectiveNode.data.resolution ?? '720p',
+          resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
           firstFramePath,
