@@ -1267,7 +1267,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       height: z.number().int().positive().optional(),
       autoCreateWorkflow: z.boolean().optional(),
       presets: STYLE_PRESETS_SCHEMA,
-      data: z.record(z.unknown()).optional(),
+      data: z.record(z.string(), z.unknown()).optional(),
     },
     handler: async (args, deps) => {
       const dataPatch: Partial<CanvasNodeData> = {
@@ -1348,7 +1348,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       audioTrackKind: z.enum(['voiceover', 'bgm', 'sfx']).optional(),
       activeTakeIndex: z.number().int().min(0).optional(),
       presets: STYLE_PRESETS_SCHEMA,
-      data: z.record(z.unknown()).optional(),
+      data: z.record(z.string(), z.unknown()).optional(),
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
@@ -1611,7 +1611,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           height: z.number().int().positive().optional(),
           autoCreateWorkflow: z.boolean().optional(),
           presets: STYLE_PRESETS_SCHEMA,
-          data: z.record(z.unknown()).optional(),
+          data: z.record(z.string(), z.unknown()).optional(),
         }),
       ),
       edges: z
