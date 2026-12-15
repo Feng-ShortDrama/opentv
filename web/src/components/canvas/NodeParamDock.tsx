@@ -3,8 +3,8 @@ import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
 import {
   evaluateNodeModelAvailability,
-  nodeUsesOpenDesignAccount,
   resolveMappedOpenDesignModel,
+  shouldShowCatalogErrorNotice,
 } from './nodeModelAvailability';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -299,6 +299,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const modelsStatus = useAppStore((s) => s.modelsStatus);
   const modelWarnings = useAppStore((s) => s.modelWarnings);
   const refreshModels = useAppStore((s) => s.refreshModels);
+  const refreshAccount = useAppStore((s) => s.refreshAccount);
   const standalone = useAppStore((s) => s.standalone);
   const providers = useAppStore((s) => s.providers);
   const plan = useAppStore(planLabel);
@@ -520,10 +521,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     ],
   );
   const isRunBlocked = !nodeModelCheck.ready;
-  const showCatalogErrorNotice =
-    nodeModelCheck.ready &&
-    nodeModelCheck.catalogState === 'error' &&
-    nodeUsesOpenDesignAccount(node, accountStatus, providers);
+  const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
+    node,
+    availability: nodeModelCheck,
+    accountStatus,
+    providers,
+    modelId,
+    currentModel,
+    modelsStatus,
+  });
 
   const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
@@ -1748,7 +1754,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="outline"
                 size="xs"
                 data-testid="dock-catalog-retry-btn"
-                onClick={() => void refreshModels({ refresh: true })}
+                onClick={() => {
+                  if (accountStatus?.error) void refreshAccount(true);
+                  else void refreshModels({ refresh: true });
+                }}
               >
                 {isZh ? '重新加载目录' : 'Retry catalog'}
               </Button>

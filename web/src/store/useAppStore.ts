@@ -2926,6 +2926,52 @@ function createAppStore(
       });
       return;
     }
+    const targetNodes = nodeIds?.length
+      ? activeNodes.filter((node) => nodeIds.includes(node.id))
+      : activeNodes;
+    if (targetNodes.length > 0) {
+      const {
+        standalone,
+        modelsLoaded,
+        modelsStatus,
+        modelWarnings,
+        userSettings,
+        modelDefaults: hostDefaults,
+      } = get();
+      const textSelection = selectTextModels(
+        models,
+        providers,
+        Boolean(accountStatus?.signedIn),
+        userSettings.defaultModels?.text,
+        undefined,
+        undefined,
+        { native: true, hostDefaults: standalone ? undefined : hostDefaults },
+      );
+      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
+      for (const targetNode of targetNodes) {
+        const availability = evaluateCanvasNodeAvailability({
+          node: targetNode,
+          models,
+          textModels: textSelection.textModels,
+          selectedTextModelId: textSelection.selectedModelId,
+          providers,
+          accountStatus,
+          standalone,
+          modelsLoaded,
+          modelsStatus,
+          modelWarnings,
+          isZh: locale === 'zh-CN',
+        });
+        if (!availability.ready) {
+          const label =
+            typeof targetNode.data.label === 'string' && targetNode.data.label.trim()
+              ? targetNode.data.label.trim()
+              : targetNode.data.title;
+          get().pushToast(label ? `${label}: ${availability.reason}` : availability.reason, 'warning');
+          return;
+        }
+      }
+    }
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId, true)) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds, accountStatus?.accountScope);

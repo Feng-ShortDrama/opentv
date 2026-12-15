@@ -8,22 +8,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce } from '../server/providers/store.ts';
 import type {
   AccountStatus,
+  CanvasDocument,
   CanvasNode,
   ModelCatalogWarning,
   ModelDescriptor,
   ProviderConfig,
 } from '../shared/types.ts';
 import {
+  evaluateCanvasNodeAvailability,
   evaluateNodeModelAvailability,
   nodeUsesOpenDesignAccount,
   resolveAccountCatalogState,
   resolveMappedOpenDesignModel,
+  shouldShowCatalogErrorNotice,
 } from '../web/src/components/canvas/nodeModelAvailability.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -837,6 +842,478 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.equal(byokTextCheck.ready, true);
   });
 
+  it('does not block configured BYOK text/script nodes on OpenDesign text modality gaps', () => {
+    const deepseekProvider: ProviderConfig = {
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      name: 'DeepSeek',
+      enabled: true,
+      baseUrl: 'https://api.deepseek.com/v1',
+      hasApiKey: true,
+    };
+    const deepseekModel: ModelDescriptor = {
+      id: 'deepseek/deepseek-v3',
+      name: 'DeepSeek V3',
+      displayName: 'DeepSeek V3',
+      providerId: 'deepseek',
+      providerKind: 'openai-compatible',
+      modality: 'text',
+      categories: ['TEXT'],
+      supportedModes: ['text'],
+      costTier: 'standard',
+      available: true,
+    };
+    const baseScriptNode: CanvasNode = {
+      id: 'node-script-byok',
+      type: 'script',
+      position: { x: 0, y: 0 },
+      data: {
+        label: 'Script',
+        nodeType: 'script',
+        status: 'idle',
+        model: 'deepseek/deepseek-v3',
+        mode: 'prompt',
+        prompt: 'Write a scene',
+      },
+    };
+
+    for (const providerId of [undefined, 'atlascloud'] as const) {
+      const node: CanvasNode = {
+        ...baseScriptNode,
+        data: providerId
+          ? { ...baseScriptNode.data, providerId }
+          : { ...baseScriptNode.data },
+      };
+      const res = evaluateNodeModelAvailability({
+        node,
+        nodeModality: 'text',
+        modelId: node.data.model,
+        models: [MAGI_VIDEO],
+        providers: [OD_PROVIDER, ATLAS_NO_KEY, deepseekProvider],
+        accountStatus: SIGNED_IN_SINGLE_WS,
+        standalone: true,
+        modelsLoaded: true,
+        modelsStatus: 'ready',
+        modelWarnings: [],
+        isZh: true,
+      });
+      assert.equal(
+        res.ready,
+        true,
+        `providerId=${String(providerId)} must honor configured compatible text provider`,
+      );
+    }
+
+    // Text node whose resolved currentModel is an enabled configured non-OpenDesign provider model.
+    const textNode: CanvasNode = {
+      id: 'node-text-byok',
+      type: 'text',
+      position: { x: 0, y: 0 },
+      data: {
+        label: 'Text',
+        nodeType: 'text',
+        status: 'idle',
+        model: 'deepseek/deepseek-v3',
+        providerId: 'deepseek',
+        mode: 'llm',
+        prompt: 'Write a scene',
+      },
+    };
+    const resolved = evaluateCanvasNodeAvailability({
+      node: textNode,
+      models: [MAGI_VIDEO, deepseekModel],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY, deepseekProvider],
+      accountStatus: SIGNED_IN_SINGLE_WS,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(resolved.ready, true);
+  });
+
+  it('never suggests OpenDesign models that do not support the requested mode', () => {
+    const flfNode = makeVideoNode({
+      model: 'opendesign:missing-video-model',
+      providerId: 'opendesign-account',
+      mode: 'first-last-frame',
+    });
+    const noByokRes = evaluateNodeModelAvailability({
+      node: flfNode,
+      nodeModality: 'video',
+      modelId: flfNode.data.model,
+      models: [MAGI_VIDEO],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY],
+      accountStatus: SIGNED_IN_SINGLE_WS,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(noByokRes.ready, false);
+    assert.equal(noByokRes.kind, 'account_model_not_in_catalog');
+    assert.equal(
+      noByokRes.suggestedModel,
+      undefined,
+      'must not suggest basic magi-2 for first-last-frame',
+    );
+
+    const byokFlfModel: ModelDescriptor = {
+      id: 'atlas/first-last-video',
+      name: 'First Last BYOK',
+      displayName: 'First Last BYOK',
+      providerId: 'atlascloud',
+      providerKind: 'atlascloud',
+      modality: 'video',
+      categories: ['FIRST-LAST-FRAME'],
+      supportedModes: ['first-last-frame'],
+      costTier: 'standard',
+      available: true,
+    };
+    const byokRes = evaluateNodeModelAvailability({
+      node: flfNode,
+      nodeModality: 'video',
+      modelId: flfNode.data.model,
+      models: [MAGI_VIDEO, byokFlfModel],
+      providers: [OD_PROVIDER, ATLAS_WITH_KEY],
+      accountStatus: SIGNED_IN_SINGLE_WS,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(byokRes.ready, false);
+    assert.equal(byokRes.kind, 'account_model_not_in_catalog');
+    assert.equal(byokRes.suggestedModel?.id, 'atlas/first-last-video');
+
+    const i2iNode = makeImageNode({
+      model: 'opendesign:missing-image-model',
+      providerId: 'opendesign-account',
+      mode: 'image-to-image',
+    });
+    const i2iRes = evaluateNodeModelAvailability({
+      node: i2iNode,
+      nodeModality: 'image',
+      modelId: i2iNode.data.model,
+      models: [NANO_BANANA_IMAGE],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY],
+      accountStatus: SIGNED_IN_SINGLE_WS,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(i2iRes.ready, false);
+    assert.equal(i2iRes.kind, 'account_model_not_in_catalog');
+    assert.equal(
+      i2iRes.suggestedModel,
+      undefined,
+      'must not suggest text-to-image nano-banana-3 for image-to-image',
+    );
+  });
+
+  it('shows catalog error notice for transient account probe failures on pinned opendesign:* nodes', () => {
+    const odAudio = makeAudioNode();
+    const probeErrorStatus: AccountStatus = {
+      signedIn: false,
+      mode: 'opendesign',
+      connectorInstalled: true,
+      checkedAt: '2026-12-16T00:00:00.000Z',
+      error: 'ECONNREFUSED',
+    };
+    const availability = evaluateNodeModelAvailability({
+      node: odAudio,
+      nodeModality: 'audio',
+      modelId: odAudio.data.model,
+      models: [],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY],
+      accountStatus: probeErrorStatus,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(availability.ready, true);
+    assert.equal(availability.catalogState, 'error');
+    assert.equal(
+      shouldShowCatalogErrorNotice({
+        node: odAudio,
+        availability,
+        accountStatus: probeErrorStatus,
+        providers: [OD_PROVIDER, ATLAS_NO_KEY],
+        modelId: odAudio.data.model,
+        modelsStatus: 'ready',
+      }),
+      true,
+    );
+
+    const deepseekProvider: ProviderConfig = {
+      id: 'deepseek',
+      kind: 'openai-compatible',
+      name: 'DeepSeek',
+      enabled: true,
+      baseUrl: 'https://api.deepseek.com/v1',
+      hasApiKey: true,
+    };
+    const byokScriptNode: CanvasNode = {
+      id: 'node-script-notice',
+      type: 'script',
+      position: { x: 0, y: 0 },
+      data: {
+        label: 'Script',
+        nodeType: 'script',
+        status: 'idle',
+        model: 'deepseek/deepseek-v3',
+        mode: 'prompt',
+        prompt: 'Write a scene',
+      },
+    };
+    const modelsErrorAvailability = evaluateNodeModelAvailability({
+      node: byokScriptNode,
+      nodeModality: 'text',
+      modelId: byokScriptNode.data.model,
+      models: [],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY, deepseekProvider],
+      accountStatus: probeErrorStatus,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'error',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(modelsErrorAvailability.ready, true);
+    assert.equal(
+      shouldShowCatalogErrorNotice({
+        node: byokScriptNode,
+        availability: modelsErrorAvailability,
+        accountStatus: probeErrorStatus,
+        providers: [OD_PROVIDER, ATLAS_NO_KEY, deepseekProvider],
+        modelId: byokScriptNode.data.model,
+        modelsStatus: 'error',
+      }),
+      false,
+      'configured BYOK text node should not show OpenDesign catalog notice',
+    );
+    const plainTextNode: CanvasNode = {
+      id: 'node-plain-text',
+      type: 'text',
+      position: { x: 0, y: 0 },
+      data: { label: 'Plain', nodeType: 'text', status: 'idle', prompt: 'hello' },
+    };
+    const plainAvailability = evaluateNodeModelAvailability({
+      node: plainTextNode,
+      nodeModality: 'text',
+      modelId: undefined,
+      models: [],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY],
+      accountStatus: probeErrorStatus,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'error',
+      modelWarnings: [],
+      isZh: true,
+    });
+    assert.equal(
+      shouldShowCatalogErrorNotice({
+        node: plainTextNode,
+        availability: plainAvailability,
+        accountStatus: probeErrorStatus,
+        providers: [OD_PROVIDER, ATLAS_NO_KEY],
+        modelsStatus: 'error',
+      }),
+      false,
+      'locally-only plain text node should not show catalog notice',
+    );
+  });
+
+  it('keeps keyless fal: and wavespeed: nodes blocked during catalog loading and error states', () => {
+    const falProvider: ProviderConfig = {
+      id: 'fal',
+      kind: 'fal',
+      name: 'Fal',
+      enabled: true,
+      hasApiKey: false,
+    };
+    const wavespeedProvider: ProviderConfig = {
+      id: 'wavespeed',
+      kind: 'wavespeed',
+      name: 'WaveSpeed',
+      enabled: true,
+      hasApiKey: false,
+    };
+    const cases = [
+      {
+        node: makeVideoNode({ model: 'fal:magi-2', providerId: 'fal' }),
+        provider: falProvider,
+        label: 'fal',
+      },
+      {
+        node: makeVideoNode({ model: 'wavespeed:magi-2', providerId: 'wavespeed' }),
+        provider: wavespeedProvider,
+        label: 'wavespeed',
+      },
+    ];
+    for (const item of cases) {
+      for (const state of [
+        { modelsLoaded: false, modelsStatus: 'loading' as const },
+        { modelsLoaded: true, modelsStatus: 'error' as const },
+      ]) {
+        const res = evaluateNodeModelAvailability({
+          node: item.node,
+          nodeModality: 'video',
+          modelId: item.node.data.model,
+          models: [MAGI_VIDEO],
+          providers: [OD_PROVIDER, item.provider],
+          accountStatus: SIGNED_IN_SINGLE_WS,
+          standalone: true,
+          modelsLoaded: state.modelsLoaded,
+          modelsStatus: state.modelsStatus,
+          modelWarnings: [],
+          isZh: true,
+        });
+        assert.equal(res.ready, false, `${item.label} must stay blocked during ${state.modelsStatus}`);
+        assert.equal(res.kind, 'byok_model_unavailable');
+        assert.match(res.reason, /API Key/);
+      }
+    }
+  });
+
+  it('guards runWorkflow, runFromNode and runStaleNodes against unavailable nodes without calling the API', async (t) => {
+    const { createServer } = await import('vite');
+    const vite = await createServer({
+      configFile: 'web/vite.config.ts',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true },
+    });
+    let session: { dispose: () => Promise<void> } | undefined;
+    t.after(async () => {
+      await session?.dispose();
+      await vite.close();
+      Reflect.deleteProperty(globalThis, 'document');
+      Reflect.deleteProperty(globalThis, 'window');
+    });
+    Object.assign(globalThis, {
+      document: { documentElement: { setAttribute() {}, style: {} } },
+      window: {
+        matchMedia: () => ({ matches: false }),
+        setTimeout() {},
+        clearTimeout() {},
+        addEventListener() {},
+        removeEventListener() {},
+        location: { origin: 'http://localhost' },
+      },
+    });
+    const { useAppStore, initializeStore } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+    session = initializeStore({ get: () => null, set() {} });
+    const { api } = await vite.ssrLoadModule('/src/api/client.ts');
+
+    const blockedNode = makeImageNode({
+      status: 'completed',
+      stale: true,
+      staleReason: 'upstream changed',
+    });
+    const plainTextNode: CanvasNode = {
+      id: 'node-plain-text-2',
+      type: 'text',
+      position: { x: 0, y: 0 },
+      data: {
+        label: 'Plain text',
+        nodeType: 'text',
+        status: 'idle',
+        prompt: 'hello',
+      },
+    };
+    const canvasId = 'canvas-guard';
+    const doc = {
+      projectId: 'project-guard',
+      id: canvasId,
+      nodes: [blockedNode, plainTextNode],
+      edges: [],
+      updatedAt: '1',
+    };
+    useAppStore.setState({
+      activeProjectId: 'project-guard',
+      activeCanvasId: canvasId,
+      canvases: { [`project-guard:${canvasId}`]: doc },
+      models: [MAGI_VIDEO],
+      providers: [OD_PROVIDER, ATLAS_NO_KEY],
+      accountStatus: SIGNED_IN_MULTI_WS,
+      standalone: true,
+      modelsLoaded: true,
+      modelsStatus: 'ready',
+      modelWarnings: [],
+      locale: 'zh-CN',
+      bootstrapped: true,
+      modelDefaults: {},
+      toasts: [],
+    });
+
+    const calls: string[] = [];
+    api.saveCanvas = async (_projectId: string, canvas: CanvasDocument) => canvas;
+    api.runWorkflow = async () => {
+      calls.push('runWorkflow');
+      return {};
+    };
+    api.runNode = async () => {
+      calls.push('runNode');
+      return {};
+    };
+    useAppStore.setState({
+      refreshProjectAssets: async () => {},
+      refreshProjects: async () => {},
+    });
+
+    const lastToastWarning = () => {
+      const toasts = useAppStore.getState().toasts;
+      return toasts.some((toast: { kind?: string; message?: string }) => toast.kind === 'warning' && /OpenDesign/.test(toast.message ?? ''));
+    };
+
+    await useAppStore.getState().runWorkflow();
+    assert.equal(calls.length, 0, 'runWorkflow must not call API when any target node is unavailable');
+    assert.equal(lastToastWarning(), true);
+    assert.equal(
+      useAppStore.getState().getActiveCanvas()?.nodes.find((n: CanvasNode) => n.id === blockedNode.id)?.data.status,
+      'completed',
+      'blocked workflow must not turn completed nodes into Error',
+    );
+
+    useAppStore.setState({ toasts: [] });
+    await useAppStore.getState().runFromNode(blockedNode.id);
+    assert.equal(calls.length, 0, 'runFromNode must not call API when target node is unavailable');
+    assert.equal(lastToastWarning(), true);
+
+    useAppStore.setState({ toasts: [] });
+    await useAppStore.getState().runStaleNodes();
+    assert.equal(calls.length, 0, 'runStaleNodes must not call API when stale node is unavailable');
+    assert.equal(lastToastWarning(), true);
+
+    // Sanity check: an available local-only target still runs.
+    await useAppStore.getState().runWorkflow([plainTextNode.id]);
+    assert.deepEqual(calls, ['runWorkflow']);
+
+    // Multi-select "Run Selected" reflects the unavailable reason with disabled + tooltip.
+    const { MultiSelectBar } = await vite.ssrLoadModule('/src/components/canvas/MultiSelectBar.tsx');
+    const multiSelectMarkup = renderToStaticMarkup(
+      React.createElement(MultiSelectBar, {
+        selectedCount: 2,
+        isZh: false,
+        runDisabledReason: 'blocked reason',
+        onAlign: () => {},
+        onRunSelected: () => {},
+        onDuplicateSelected: () => {},
+        onDeleteSelected: () => {},
+        onClearSelection: () => {},
+      }),
+    );
+    assert.match(multiSelectMarkup, /disabled=""/);
+    assert.match(multiSelectMarkup, /title="blocked reason"/);
+  });
+
   it('browser E2E: blocks unavailable audio/image/video dock CTA, preserves audio playback, distinguishes loading/error, and recovers on workspace/model/BYOK switch', async (t) => {
     const chromePath = resolveChromePath();
     if (!chromePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
@@ -1078,6 +1555,8 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
             label: '口播测试',
             nodeType: 'audio',
             status: 'completed',
+            stale: true,
+            staleReason: 'upstream changed',
             model: 'opendesign:byteplus-tts-2',
             providerId: 'opendesign-account',
             mode: 'text-to-speech',
@@ -1262,6 +1741,79 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
       (el) => (el as HTMLButtonElement).disabled,
     );
     assert.equal(actionRunDisabled, true);
+
+    // Bottom bar Run DAG / Refresh Stale triggers must be disabled with the same reason.
+    const bottomBarTriggers = await page.evaluate(() => {
+      const runBtn = document.querySelector<HTMLButtonElement>('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
+      const staleBtn = document.querySelector<HTMLButtonElement>('.otv-canvas-bottom-bar button.otv-badge-stale');
+      return {
+        runDisabled: runBtn?.disabled ?? false,
+        runTitle: runBtn?.getAttribute('title') ?? '',
+        staleDisabled: staleBtn?.disabled ?? false,
+        staleTitle: staleBtn?.getAttribute('title') ?? '',
+      };
+    });
+    assert.equal(bottomBarTriggers.runDisabled, true, 'Run DAG must be disabled for blocked nodes');
+    assert.ok(bottomBarTriggers.runTitle.length > 0);
+    assert.equal(bottomBarTriggers.staleDisabled, true, 'Refresh Stale must be disabled for blocked stale nodes');
+    assert.ok(bottomBarTriggers.staleTitle.length > 0);
+
+    // Right-click node context menu: Run Node & Downstream disabled with reason.
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('[data-id="node-audio-od"]');
+      if (!el) throw new Error('missing node-audio-od');
+      const rect = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      }));
+    });
+    await page.waitForSelector('.otv-ctx-menu', { visible: true });
+    const nodeMenuItems = await page.$$eval('.otv-ctx-menu [role="menuitem"]', (els) =>
+      els.map((el) => ({
+        text: el.textContent ?? '',
+        disabled: (el as HTMLButtonElement).disabled,
+        title: el.getAttribute('title') ?? '',
+      })),
+    );
+    const runDownstreamItem = nodeMenuItems.find((item) => /运行此节点及下游|Run Node & Downstream/.test(item.text));
+    assert.ok(runDownstreamItem, 'expected Run Node & Downstream menu item');
+    assert.equal(runDownstreamItem.disabled, true);
+    assert.ok(runDownstreamItem.title.length > 0);
+    const runNodeMenuItem = nodeMenuItems.find((item) => /运行此节点|Run This Node/.test(item.text));
+    assert.ok(runNodeMenuItem?.disabled, 'Run This Node must be disabled');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.otv-ctx-menu'));
+
+    // Right-click pane context menu: Refresh Stale disabled with reason.
+    await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>('.react-flow__pane');
+      if (!pane) throw new Error('missing pane');
+      pane.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: 400,
+        clientY: 320,
+      }));
+    });
+    await page.waitForSelector('.otv-ctx-menu', { visible: true });
+    const paneMenuItems = await page.$$eval('.otv-ctx-menu [role="menuitem"]', (els) =>
+      els.map((el) => ({
+        text: el.textContent ?? '',
+        disabled: (el as HTMLButtonElement).disabled,
+        title: el.getAttribute('title') ?? '',
+      })),
+    );
+    const refreshStaleItem = paneMenuItems.find((item) => /刷新过期节点|Refresh Stale/.test(item.text));
+    assert.ok(refreshStaleItem, 'expected Refresh Stale pane menu item');
+    assert.equal(refreshStaleItem.disabled, true);
+    assert.ok(refreshStaleItem.title.length > 0);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.otv-ctx-menu'));
 
     // Attempt click + Cmd/Ctrl+Enter -> must NOT trigger /run or turn node Error.
     await page.evaluate(() => {

@@ -29,6 +29,7 @@ import { Button } from 'open-design-ui/button';
 import {
   computeCompactAutoLayout,
   computeQuickSpawnPosition,
+  findDownstreamNodeIds,
   getDefaultNodeDimensions,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
@@ -254,6 +255,28 @@ const CanvasInner: React.FC = () => {
   );
 
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+
+  const workflowDisabledReasonFor = useCallback(
+    (targetIds?: string[]): string | undefined => {
+      const targets = targetIds?.length
+        ? canvasNodes.filter((n) => targetIds.includes(n.id))
+        : canvasNodes;
+      for (const target of targets) {
+        const availability = evaluateNodeAvailability(target);
+        if (!availability.ready) return availability.reason;
+      }
+      return undefined;
+    },
+    [canvasNodes, evaluateNodeAvailability],
+  );
+  const staleRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
+    [canvasNodes, workflowDisabledReasonFor],
+  );
+  const selectedRunDisabledReason = useMemo(
+    () => workflowDisabledReasonFor(selectedNodeIds),
+    [selectedNodeIds, workflowDisabledReasonFor],
+  );
 
   const rfNodes: Node<CanvasNodeData>[] = useMemo(
     () =>
@@ -1183,6 +1206,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
+              runStaleDisabledReason: staleRunDisabledReason,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -1193,6 +1217,7 @@ const CanvasInner: React.FC = () => {
             setSpawnPicker(null);
             setQuickConnect(null);
             const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
+            const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
             setContextMenu({
               kind: 'node',
               screenX: e.clientX - rect.left,
@@ -1201,6 +1226,7 @@ const CanvasInner: React.FC = () => {
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
               runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
+              runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}
           onEdgeContextMenu={(e, edge) => {
@@ -1316,6 +1342,7 @@ const CanvasInner: React.FC = () => {
           <MultiSelectBar
             selectedCount={selectedNodeIds.length}
             isZh={isZh}
+            runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
             onRunSelected={() => void runWorkflow(selectedNodeIds)}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}

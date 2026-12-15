@@ -127,6 +127,63 @@ function isPlainTextOrManualScript(node: CanvasNode): boolean {
   return false;
 }
 
+function providerSatisfiesNodeWithoutAccount(
+  node: CanvasNode,
+  modelId: string | undefined,
+  currentModel: ModelDescriptor | undefined,
+  providers: readonly ProviderConfig[],
+): boolean {
+  if (!modelId) return false;
+  if (isLocalVideoModelId(modelId)) return true;
+  if (
+    (node.type === 'text' || node.type === 'script' || node.type === 'director') &&
+    !modelId.startsWith('opendesign:') &&
+    hasConfiguredCompatibleTextProvider(providers)
+  ) {
+    return true;
+  }
+  if (currentModel && currentModel.providerKind !== 'opendesign-account' && isModelAvailable(currentModel)) {
+    const provider = providers.find((p) => p.id === currentModel.providerId);
+    if (provider?.enabled) return true;
+  }
+  const providerId = node.data.providerId || currentModel?.providerId;
+  const provider = providerId
+    ? providers.find((p) => p.id === providerId)
+    : undefined;
+  if (!provider?.enabled) return false;
+  if (provider.kind === 'local-video') return true;
+  if (provider.kind === 'opendesign-account') return false;
+  if (provider.kind === 'openai-compatible') {
+    if (!provider.baseUrl?.trim()) return false;
+    if (KEY_REQUIRED_PRESETS.has(provider.id) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
+    return true;
+  }
+  return Boolean(provider.hasApiKey || provider.apiKey?.trim());
+}
+
+export function shouldShowCatalogErrorNotice(params: {
+  node: CanvasNode;
+  availability: NodeModelAvailability;
+  accountStatus: AccountStatus | null | undefined;
+  providers: readonly ProviderConfig[];
+  modelId?: string;
+  currentModel?: ModelDescriptor;
+  modelsStatus?: CatalogLoadStatus;
+}): boolean {
+  const { node, availability, accountStatus, providers, modelId, currentModel, modelsStatus } = params;
+  if (!availability.ready || availability.catalogState !== 'error') return false;
+  if (node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node)) {
+    return false;
+  }
+  if (nodeUsesOpenDesignAccount(node, accountStatus, providers)) return true;
+  const effectiveModelId = modelId ?? node.data.model;
+  if (effectiveModelId?.startsWith('opendesign:')) return true;
+  if (modelsStatus === 'error') {
+    return !providerSatisfiesNodeWithoutAccount(node, effectiveModelId, currentModel, providers);
+  }
+  return false;
+}
+
 function isLocalVideoModelId(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase();
   return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local';
@@ -308,19 +365,51 @@ export function evaluateNodeModelAvailability(
       audioTrackKind: node.data.audioTrackKind,
     });
     if (odPicked) return odPicked;
-    if (!opts?.requireModeMatch && odPool.length > 0) return odPool[0];
+    const hasModeConstraint = Boolean(node.data.mode || node.data.audioTrackKind);
+    const odFallback = odPool[0];
+    if (
+      odFallback &&
+      (!hasModeConstraint ||
+        openDesignModelSupportsRequest(odFallback, nodeModality, {
+          mode: node.data.mode,
+          audioTrackKind: node.data.audioTrackKind,
+        }))
+    ) {
+      return odFallback;
+    }
     if (opts?.includeByokFallback) {
       return pickAvailableByokModel(models, node, nodeModality, {
         excludeModelId: modelId,
-        requireModeMatch: opts.requireModeMatch,
+        requireModeMatch: opts.requireModeMatch || hasModeConstraint,
       });
     }
     return undefined;
   };
 
   // 1. Confirmed workspace/account modality or specialized-mode gap (HTTP 200 catalog only).
-  if (odEnabled && catalogState === 'ready' && !(atlasHasApiKey && !node.data.model?.startsWith('opendesign:'))) {
-    const acctModality = accountModality(node.type, node.data);
+  const acctModality = accountModality(node.type, node.data);
+  const currentModelProvider = currentModel
+    ? providers.find((p) => p.id === currentModel.providerId)
+    : undefined;
+  const currentModelUsesConfiguredByok = Boolean(
+    currentModel &&
+      currentModel.providerKind !== 'opendesign-account' &&
+      currentModelProvider?.enabled &&
+      (isModelAvailable(currentModel) ||
+        (currentModelProvider.kind === 'openai-compatible' &&
+          hasConfiguredCompatibleTextProvider([currentModelProvider]))),
+  );
+  const hasConfiguredCompatibleText =
+    acctModality === 'text' && hasConfiguredCompatibleTextProvider(providers);
+  const skipOpenDesignModalityForByok =
+    !node.data.model?.startsWith('opendesign:') &&
+    (currentModelUsesConfiguredByok || hasConfiguredCompatibleText);
+  if (
+    odEnabled &&
+    catalogState === 'ready' &&
+    !skipOpenDesignModalityForByok &&
+    !(atlasHasApiKey && !node.data.model?.startsWith('opendesign:'))
+  ) {
     if (acctModality) {
       const missing = missingAccountRequirement(
         acctModality,
@@ -478,16 +567,12 @@ export function evaluateNodeModelAvailability(
     return { ready: true, catalogState };
   }
   if (odEnabled) {
-    // Do not falsely lock normal preset nodes while workspace catalog is loading or failed.
-    if (catalogState !== 'ready') {
-      return { ready: true, catalogState };
-    }
     const modelLabel = currentModel?.displayName ?? modelId;
     // Fal / Wavespeed models never fall back to OpenDesign; require their API key or switching model.
     if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
       return {
         ready: false,
-        catalogState: 'ready',
+        catalogState,
         kind: 'byok_model_unavailable',
         suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
         canSwitchWorkspace,
@@ -495,6 +580,10 @@ export function evaluateNodeModelAvailability(
           ? `当前模型「${modelLabel}」尚未配置 ${provider.name} API Key，请配置自带 Key 或换一个可用模型。`
           : `Model "${modelLabel}" requires a ${provider.name} API key. Configure your own API key in Settings or switch to an available model.`,
       };
+    }
+    // Do not falsely lock normal preset AtlasCloud nodes while workspace catalog is loading or failed.
+    if (catalogState !== 'ready') {
+      return { ready: true, catalogState };
     }
     if (
       !odModelsForModality.length &&
