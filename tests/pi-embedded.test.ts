@@ -157,6 +157,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const post = (route: string, body: object = {}, signal?: AbortSignal) => fetch(base + route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
+  const selectModel = async (modelId: string) => {
+    const response = await fetch(base.slice(0, -1), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }),
+    });
+    assert.equal(response.status, 200);
+  };
   const events: AppEvent[] = [];
   t.after(eventBus.subscribe((event) => events.push(event)));
   const next = (type: string, projectId = project.id, timeoutMs = 8000) => new Promise<AppEvent>((resolve, reject) => {
@@ -293,6 +299,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
+    await selectModel('gpt-4o');
     await post('messages?wait=0', { content: 'delete', modelId: 'gpt-4o' });
     const requestId = (await confirmation).payload?.requestId;
     assert.equal(requests.at(-1)?.model, 'gpt-4o');
@@ -478,7 +485,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const data = { previewAsset: { relativePath } };
     t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_get_node')!, 'handler', async () => data);
-    const response = await post('messages?wait=1', { content: 'show preview', modelId: 'director' });
+    const response = await post('messages?wait=1', { content: 'show preview', modelId: 'opendesign:director' });
     assert.equal(response.status, 200);
     const call = (await response.json()).session.messages.at(-1).toolCalls[0];
     assert.equal(call.status, 'completed');
@@ -624,6 +631,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     }
 
     const send = async (modelId: string, expected: string) => {
+      await selectModel(modelId || 'default');
       const response = await post('messages?wait=1', { content: 'hello', modelId });
       assert.equal(response.status, 200);
       assert.equal((await response.json()).session.messages.at(-1).content, expected);
@@ -648,9 +656,52 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     await send(localModel, 'openai-compatible');
     assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
     await post('messages?wait=1', { content: 'continue' });
-    await send(agentProviderModelId('other', 'gpt-4o'), 'openai-compatible');
+    await t.test('a provider PATCH in progress rejects stale messages before queuing them', async t => {
+      const runtime = handle.agentRuntime;
+      const save = runtime.saveSession.bind(runtime);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      t.mock.method(runtime, 'saveSession', async (value: Parameters<typeof save>[0]) => {
+        entered.resolve();
+        await release.promise;
+        return save(value);
+      });
+      const patch = selectModel(agentProviderModelId('other', 'gpt-4o'));
+      try {
+        await entered.promise;
+        for (const route of ['messages', 'turn']) {
+          assert.equal((await post(route, { content: 'stale', modelId: localModel })).status, 409);
+        }
+      } finally {
+        release.resolve();
+        await patch;
+      }
+      await selectModel(localModel);
+    });
+    await t.test('messages require a selection before handing history to another provider', async () => {
+      const modelId = agentProviderModelId('other', 'gpt-4o');
+      for (const route of ['messages', 'messages?wait=1', 'messages?wait=0', 'messages?async=1']) {
+        for (const body of [
+          { content: 'do not send', modelId },
+          { content: 'do not send @model:' + modelId },
+          { content: 'do not send', mentions: [{ kind: 'model', value: modelId, modality: 'text' }] },
+        ]) {
+          const response = await post(route, body);
+          assert.equal(response.status, 409);
+          assert.equal((await response.json()).code, 'session_provider_mismatch');
+        }
+      }
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'blocked', modelId }),
+        /Select the new model/);
+      await assert.rejects(handle.agentRuntime.startMessage(project.id, session.id, { content: '@model:' + modelId }),
+        /Select the new model/);
+      assert.deepEqual(other.models, []);
+      assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
+      await send(modelId, 'openai-compatible');
+    });
     await send('opendesign:gpt-4o', 'finished');
     for (const modelId of ['gpt-4o', agentProviderModelId('missing', 'gpt-4o'), agentProviderModelId('local:one', 'no-credit')]) {
+      await selectModel(modelId);
       const error = next('agent:error');
       await post('messages?wait=0', { content: 'hello', modelId });
       const payload = (await error).payload;
@@ -661,6 +712,15 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.deepEqual(other.models, ['gpt-4o']);
     assert.ok(local.authorized() && other.authorized());
     await handle.providers.upsertProvider({ id: 'local:one', enabled: false });
+    await t.test('compaction stays local when only another provider offers the pinned model', async () => {
+      await selectModel(localModel);
+      const before = other.models.length;
+      const compacted = await handle.agentRuntime.compactSession(project.id, session.id);
+      assert.equal(compacted?.modelId, localModel);
+      assert.match(compacted?.compactedSummary ?? '', /hello/);
+      assert.equal(other.models.length, before);
+    });
+    await selectModel('opendesign:director');
     await handle.providers.upsertProvider({ id: 'other', enabled: false });
     const { selectAgentModel } = await import('../server/agents/pi-models.ts');
     const original = handle.providers.listModels.bind(handle.providers);
@@ -705,7 +765,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
     const run = t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!, 'handler', async () => ({ ok: true }));
     const offset = events.length;
-    const created = await post('messages?wait=1', { content: 'host graph', mode: 'auto', modelId: 'director' });
+    const created = await post('messages?wait=1', { content: 'host graph', mode: 'auto', modelId: 'opendesign:director' });
     assert.equal(created.status, 200);
     const host = (await handle.store.getCanvas(project.id, canvas.id)).nodes.find(n => n.data.label === 'Host');
     assert.ok(host?.data.model);
@@ -750,7 +810,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   await t.test('server shutdown aborts active turns and dismisses pending confirmations', async () => {
     const confirmation = next('agent:confirm');
     const rejected = next('agent:error');
-    await post('messages?wait=0', { content: 'delete', modelId: 'director', mode: 'auto' });
+    await post('messages?wait=0', { content: 'delete', modelId: 'opendesign:director', mode: 'auto' });
     const requestId = (await confirmation).payload?.requestId;
     await handle.close();
     assert.equal((await rejected).payload?.code, 'aborted');

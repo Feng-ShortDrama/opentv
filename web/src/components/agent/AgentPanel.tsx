@@ -37,7 +37,7 @@ import {
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { canvasKey, useAppStore } from '@/store/useAppStore';
+import { canvasKey, hasPendingSelection, saveAgentSelection, resolveAgentSend, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -314,40 +314,15 @@ export const AgentPanel: React.FC = () => {
     });
   };
 
-  // The picker closes before React renders the PATCH result. A ref makes the
-  // selection visible even to Enter dispatched in the same event loop tick.
-  const pendingSelections = useRef(new Map<string, {
-    sessionId?: string;
-    target: { agentId: string; modelId: string; reasoning?: string };
-    result: Promise<AgentSession | null>;
-    sending?: boolean;
-  }>());
-
   const handleModelPickerSelect = async (next: {
     agentId: string;
     modelId: string;
     reasoning?: string;
   }) => {
     if (!activeProjectId || !activeCanvasId) return;
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const previous = pendingSelections.current.get(key);
-    const sessionId = activeSession?.id;
-    const save = async () => {
-      // Serialize quick successive selections, including creation of the first session.
-      const last = await previous?.result;
-      const id = sessionId ?? last?.id;
-      return id
-        ? updateAgentSession(activeProjectId, id, { ...next, reasoning: next.reasoning ?? '' })
-        : createSession(activeProjectId, { ...next, mode: currentMode, permissionMode: currentPermissionMode, canvasId: activeCanvasId });
-    };
-    const result = save().catch(error => {
-      pushToast(error instanceof Error ? error.message : feedback.failed, 'error');
-      return null;
-    });
-    const pending = { sessionId, target: next, result };
-    pendingSelections.current.set(key, pending);
-    await result;
-    if (pendingSelections.current.get(key) === pending) pendingSelections.current.delete(key);
+    await saveAgentSelection(activeProjectId, activeCanvasId, activeSession?.id, next, id => id
+      ? updateAgentSession(activeProjectId, id, { ...next, reasoning: next.reasoning ?? '' })
+      : createSession(activeProjectId, { ...next, mode: currentMode, permissionMode: currentPermissionMode, canvasId: activeCanvasId }));
   };
 
   const handleSendText = async (
@@ -361,8 +336,7 @@ export const AgentPanel: React.FC = () => {
     if (!trimmed || !activeProjectId || !activeCanvasId) return;
     const targetCanvasId = activeCanvasId;
     const key = canvasKey(activeProjectId, targetCanvasId);
-    const pending = pendingSelections.current.get(key);
-    if (pending?.sending) return;
+    const pending = hasPendingSelection(key);
     if (!pending && !currentModelId) {
       const signIn = signedIn === false && activeSession?.modelId?.startsWith('opendesign:');
       pushToast(signIn ? feedback.auth : needsSelection ? feedback.model :
@@ -370,23 +344,11 @@ export const AgentPanel: React.FC = () => {
       return;
     }
     if (!pending && !selection.canUseModel()) return;
-    if (pending) pending.sending = true;
-    const sess = await (pending?.result ?? ensureSession(targetCanvasId));
-    const latest = pendingSelections.current.get(key);
-    if (!sess || (latest && latest !== pending)) return;
-    const state = useAppStore.getState();
-    if (state.activeProjectId !== activeProjectId || state.activeCanvasId !== targetCanvasId) return;
-    const sessions = (state.sessions[activeProjectId] ?? []).filter(item =>
-      sessionBelongsToCanvas(item, targetCanvasId, legacyCanvasId),
+    const target = await resolveAgentSend(
+      activeProjectId, targetCanvasId, activeSession, () => ensureSession(targetCanvasId), currentModelId,
     );
-    const live = sessions.find(item => item.id === state.activeSessionId[key]) ?? sessions[0];
-    if (live?.id !== sess.id) return;
-    if (pending) {
-      if ((pending.sessionId && pending.sessionId !== sess.id) ||
-          live.agentId !== pending.target.agentId || live.modelId !== pending.target.modelId) return;
-    } else if (activeSession && (live.modelId !== activeSession.modelId || live.agentId !== activeSession.agentId)) {
-      return;
-    }
+    if (!target) return;
+    const { session: sess, modelId } = target;
 
     const currentMentions = extra?.clearInput !== false ? mentions : [];
     if (extra?.clearInput !== false) {
@@ -398,9 +360,9 @@ export const AgentPanel: React.FC = () => {
 
     const accepted = await startAgentTurn(activeProjectId, sess.id, {
       content: trimmed,
-      agentId: pending?.target.agentId ?? currentAgentId,
-      modelId: pending?.target.modelId ?? currentModelId,
-      reasoning: pending ? pending.target.reasoning : currentReasoning,
+      agentId: sess.agentId,
+      modelId: modelId || currentModelId,
+      reasoning: pending ? sess.reasoning : currentReasoning,
       mode: currentMode,
       permissionMode: currentPermissionMode,
       followUpMode,

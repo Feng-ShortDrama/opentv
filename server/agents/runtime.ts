@@ -1020,6 +1020,7 @@ export class AgentRuntime {
   private defaultMcpUrl?: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
+  private readonly selecting = new Set<string>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
@@ -1268,6 +1269,18 @@ export class AgentRuntime {
     sessionId: string,
     patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession | null> {
+    if (!patch.modelId && !patch.agentId) return this.applySessionPatch(projectId, sessionId, patch);
+    const key = runKey(projectId, sessionId);
+    if (this.selecting.has(key) || this.starting.has(key)) throw new SessionProviderMismatchError();
+    this.selecting.add(key);
+    try {
+      return await this.applySessionPatch(projectId, sessionId, patch);
+    } finally {
+      this.selecting.delete(key);
+    }
+  }
+
+  private async applySessionPatch(projectId: string, sessionId: string, patch: UpdateAgentSessionPatch) {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
@@ -1382,7 +1395,7 @@ export class AgentRuntime {
         allModels.find((m) => m.aliases?.some((a) => a.toLowerCase() === clean.toLowerCase()));
       const mod = modalityHint || found?.modality || 'unknown';
       const targetId = found?.id ?? resolved;
-      if (mod === 'text') {
+      if (mod === 'text' || (mod === 'unknown' && targetId.startsWith('byok:'))) {
         textModelOverride = targetId;
       } else {
         preferredMediaModels.push(targetId);
@@ -3288,10 +3301,24 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     });
   }
 
-  async validateSessionCanvas(projectId: string, sessionId: string, canvasId?: string): Promise<void> {
-    // Check a snapshot before accepting the job. startTurn rechecks and binds the live session when the job runs.
+  async validateMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
+    // Pin the accepted endpoint before queueing. startTurn checks again against the live session.
+    if (this.selecting.has(runKey(projectId, sessionId))) throw new SessionProviderMismatchError();
     const session = await this.getMutableSession(projectId, sessionId);
-    if (session) await this.assertAndBindSessionCanvas(projectId, { ...session }, canvasId);
+    if (!session) throw new Error(`Agent session ${sessionId} not found`);
+    await this.assertAndBindSessionCanvas(projectId, { ...session }, input.canvasId);
+    return this.checkedInput(session, input);
+  }
+
+  private async checkedInput(session: AgentSession, input: SendAgentMessageInput) {
+    const checked = checkSessionProvider(session, input);
+    if (session.agentId === NATIVE_AGENT_ID && (/@model:/i.test(input.content) || input.mentions?.some(m => m.kind === 'model'))) {
+      const { textModelOverride } = await this.resolveMentions(
+        session.projectId, session.canvasId, input.content, input.mentions,
+      );
+      if (textModelOverride) checkSessionProvider(session, { ...checked, modelId: textModelOverride });
+    }
+    return checked;
   }
 
   private async assertAndBindSessionCanvas(
@@ -3337,7 +3364,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
-    input = checkSessionProvider(session, input);
+    input = await this.checkedInput(session, input);
     const now = Date.now();
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
@@ -3422,7 +3449,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
     const messageId = 'msg-' + randomUUID();
-    const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId }, 'message');
+    const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
     const run = this.activeRuns.get(runKey(projectId, sessionId));
     const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
     return { sessionId, messageId, completion };
@@ -3430,17 +3457,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
   async startTurn(
     projectId: string, sessionId: string, input: SendAgentMessageInput,
-    source: 'composer' | 'message' = 'composer',
   ) {
     const key = runKey(projectId, sessionId);
     while (this.starting.has(key)) await this.starting.get(key);
+    if (this.selecting.has(key)) throw new SessionProviderMismatchError();
     if (this.closing || this.deleting.has(key) || (input.receiptId && this.activeRuns.has(key))) {
       throw new TurnInProgressError('Agent session is busy or closing');
     }
     const gate = Promise.withResolvers<void>();
     this.starting.set(key, gate.promise);
     try {
-      return await this.beginTurn(projectId, sessionId, input, source);
+      return await this.beginTurn(projectId, sessionId, input);
     } finally {
       this.starting.delete(key);
       gate.resolve();
@@ -3451,7 +3478,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     projectId: string,
     sessionId: string,
     input: SendAgentMessageInput,
-    source: 'composer' | 'message',
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     const session =
@@ -3461,10 +3487,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
-    if (source === 'composer') input = checkSessionProvider(session, input);
+    input = checkSessionProvider(session, input);
 
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {
+        await this.checkedInput(session, input);
         try {
           await existingRun.liveHandle.steer(input.content);
           const userMsg: AgentMessage = {
@@ -3519,8 +3546,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       input.content,
       input.mentions,
       input.selectedNodeIds,
-      pi && !input.mentions?.some(m => m.kind === 'model') && !input.content.includes('@model:'),
+      pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content),
     );
+    if (resolvedMentions.textModelOverride) {
+      checkSessionProvider(session, { ...input, modelId: resolvedMentions.textModelOverride });
+    }
     const chosenModel =
       input.modelId ?? (resolvedMentions.textModelOverride || session.modelId || (pi ? '' : DEFAULT_MODEL_BY_MODALITY.text));
     session.modelId = chosenModel;
@@ -4018,7 +4048,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<AgentSession> {
-    const startRes = await this.startTurn(projectId, sessionId, input, 'message');
+    const startRes = await this.startTurn(projectId, sessionId, input);
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (active) {
       await active.promise;
@@ -4083,6 +4113,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
       const summaryRes = await this.providers.generateText({
         ...agentModelRequest(targetModel),
+        requireExactProvider: true,
         conversationKey: conversationKey(session),
         temperature: 0.2,
         maxTokens: 900,

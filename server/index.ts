@@ -2360,8 +2360,7 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    await agentRuntime.validateSessionCanvas(projectId, sessionId, body.canvasId);
-    const input = {
+    const input = await agentRuntime.validateMessage(projectId, sessionId, {
       content: body.content,
       agentId: body.agentId,
       modelId: body.modelId,
@@ -2375,7 +2374,7 @@ export async function createServer(
       choiceCardResponse: body.choiceCardResponse,
       canvasId: body.canvasId,
       mcpUrl: `${origin}/mcp`,
-    };
+    });
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
     const finished = (outcome: 'success' | 'failure', error?: unknown) => {

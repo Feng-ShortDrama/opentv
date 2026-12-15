@@ -19,6 +19,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const projectId = 'project-test';
   const sessionId = 'session-test';
   const canvas = { id: 'canvas-test', projectId, name: 'Test', nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+  const second = { ...canvas, id: 'canvas-two', name: 'Second' };
   const project = { id: projectId, name: 'Test', activeCanvasId: canvas.id, canvases: [canvas], aspectRatio: '9:16' };
   const models = ['First', 'Second'].map((name) => ({
     name, id: 'opendesign:' + name, displayName: name, modality: 'text', isDefault: name === 'Second',
@@ -33,6 +34,11 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
   };
   const otherSession = { ...session, id: 'other', title: 'Other session', messages: [] };
+  const secondSession = { ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o' };
+  const stagePosts: { session: string; canvasId: string; modelId: string }[] = [];
+  let stageMode = false;
+  let secondCreated = false;
+  let holdSelection: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const sessions = '/api/projects/' + projectId + '/agent/sessions';
   let stream: ServerResponse | undefined;
   let accepts = 0;
@@ -77,23 +83,42 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             case '/api/settings': return json({ telemetryEnabled: false });
             case '/api/account/status': return json({ signedIn: true });
             case '/api/models': return json([...models, ...compatible]);
-            case '/api/projects': return json(req.method === 'POST' ? { project, canvas } : []);
+            case '/api/projects': return json(req.method === 'POST' ? { project, canvas } : stageMode ? [project] : []);
             case '/api/projects/' + projectId: return json({ project, activeCanvas: canvas });
             case '/api/projects/' + projectId + '/canvases/' + canvas.id: return json({ canvas });
+            case '/api/projects/' + projectId + '/canvases/' + second.id: return json({ canvas: second });
             case sessions:
-              if (req.method === 'POST') return json({ session });
+              if (req.method === 'POST') {
+                if (body.canvasId === second.id) secondCreated = true;
+                return json({ session: body.canvasId === second.id ? secondSession : session });
+              }
               reads++;
+              if (req.url?.includes(second.id)) return json({ sessions: secondCreated ? [secondSession] : [] });
               return json({ sessions: [session, otherSession] });
             case sessions + '/' + sessionId: {
               if (req.method === 'PATCH') {
+                patchStarted = true;
+                if (holdSelection) await holdSelection.promise;
                 if (failPatch) return json({ error: 'Selection failed' }, 409);
                 Object.assign(session, body, { updatedAt: new Date().toISOString() });
                 const snapshot = structuredClone(session);
-                patchStarted = true;
                 if (slowPatch) await slowPatch.promise;
                 return json({ session: snapshot });
               }
               return json({ session });
+            }
+            case sessions + '/' + sessionId + '/messages':
+            case sessions + '/' + secondSession.id + '/messages': {
+              const selected = url.endsWith('/' + secondSession.id + '/messages') ? secondSession : session;
+              stagePosts.push({ session: selected.id, canvasId: body.canvasId, modelId: body.modelId });
+              const job = { id: selected.id, projectId, kind: 'agent-message', status: 'queued', progress: 0 };
+              return json({ jobId: job.id, job }, 202);
+            }
+            case '/api/jobs/' + sessionId:
+            case '/api/jobs/' + secondSession.id: {
+              const selected = url.endsWith('/' + secondSession.id) ? secondSession : session;
+              const job = { id: selected.id, projectId, kind: 'agent-message', status: 'completed', progress: 100 };
+              return json({ job, result: { session: selected } });
             }
             case sessions + '/' + sessionId + '/turn': {
               sent.push(body.modelId);
@@ -317,5 +342,60 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await visible('Selection failed');
   assert.equal(sent.length, beforeFailure);
   assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), 'Rapid switch');
+  // The inline stage must wait for the same selection as the sidebar, even
+  // before the PATCH reaches the server or a session exists for this canvas.
+  stageMode = true;
+  project.canvases.push(second);
+  for (const item of project.canvases) {
+    Object.assign(item, { nodes: [{
+      id: 'stage-' + item.id, type: 'stage3d', position: { x: 120, y: 120 },
+      data: { label: 'Stage', status: 'idle' },
+    }] });
+  }
+  const input = '[data-testid="stage3d-ai-prompt-input"]';
+  const button = '[data-testid="stage3d-ai-build-btn"]';
+  const openStage = async (id: string) => {
+    await page.goto(origin + '/projects/' + projectId + '/canvas/' + id, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(input + ':enabled');
+  };
+  await openStage(canvas.id);
+  for (const [target, held, fail] of [
+    ['byok:Mini-B:gpt-4o', true, false],
+    ['byok:Mini-A:gpt-4o', false, false],
+    ['byok:Mini-B:gpt-4o', true, true],
+  ] as const) {
+    failPatch = fail;
+    patchStarted = false;
+    holdSelection = held ? Promise.withResolvers<void>() : undefined;
+    const before = stagePosts.length;
+    await page.type(input, 'Build a stage');
+    await page.click('.otv-agent-composer .otv-picker-trigger');
+    const selector = '.otv-picker-model-select[data-model="' + target + '"]';
+    await page.waitForSelector(selector);
+    try {
+      await page.evaluate(({ selector, input, button, held }) => {
+        document.querySelector<HTMLButtonElement>(selector)!.click();
+        if (held) document.querySelector<HTMLButtonElement>(button)!.click();
+        else document.querySelector(input)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }, { selector, input, button, held });
+      await until(() => patchStarted);
+      if (held) {
+        await delay(150);
+        assert.equal(stagePosts.length, before);
+      }
+    } finally {
+      holdSelection?.resolve();
+    }
+    await page.waitForSelector(input + ':enabled');
+    if (fail) await visible('Selection failed');
+    assert.deepEqual(stagePosts.slice(before), fail ? [] : [{ session: sessionId, canvasId: canvas.id, modelId: target }]);
+    assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), fail ? 'Build a stage' : '');
+  }
+  await openStage(second.id);
+  await page.type(input, 'Different stage');
+  await page.keyboard.press('Enter');
+  await until(() => stagePosts.length === 3);
+  assert.ok(secondCreated);
+  assert.deepEqual(stagePosts.at(-1), { session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId });
   assert.deepEqual(errors, []);
 });

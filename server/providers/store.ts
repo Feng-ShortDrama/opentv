@@ -106,6 +106,7 @@ export interface OpenTvConfigFile {
 }
 
 export interface TextGenerationRequest {
+  requireExactProvider?: boolean;
   model?: string;
   providerId?: string;
   conversationKey?: string;
@@ -2005,6 +2006,9 @@ export class ProviderService {
       }
     }
     const { model, provider } = resolved;
+    if (req.requireExactProvider && req.providerId && provider.id !== req.providerId) {
+      throw new MissingProviderCredentialsError('The selected provider is unavailable.');
+    }
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');

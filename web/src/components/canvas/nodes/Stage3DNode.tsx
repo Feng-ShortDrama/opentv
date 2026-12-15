@@ -460,7 +460,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const pushToast = useAppStore((s) => s.pushToast);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const createSession = useAppStore((s) => s.createSession);
   const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
 
   const isZh = locale === 'zh-CN';
@@ -1206,18 +1205,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       }
 
       setAgentDock('sidebar');
-      let sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)];
-      if (!sessionId) {
-        const created = await createSession(project.id, { canvasId: activeCanvasId });
-        sessionId = created?.id;
-      }
-      if (sessionId) {
+      const sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)];
+      if (await sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId })) {
         setAiPrompt('');
         pushToast(
           isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
           'success',
         );
-        void sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId });
       }
     } catch (err) {
       pushToast(
