@@ -1,9 +1,4 @@
 {
-  "desktop/scripts/licenses.mjs": {
-    "od/no-cjk-literal": {
-      "count": 1
-    }
-  },
   "desktop/src/main.ts": {
     "od/no-cjk-literal": {
       "count": 11
@@ -674,9 +669,6 @@
     }
   },
   "tests/agent-composer-layout.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-process-env": {
       "count": 1
     },
@@ -688,9 +680,6 @@
     }
   },
   "tests/agent-models/account-text.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 2
-    },
     "od/no-process-env": {
       "count": 10
     },
@@ -713,20 +702,9 @@
       "count": 4
     }
   },
-  "tests/agent-models/fake-link.test.ts": {
-    "od/no-raw-fetch": {
-      "count": 3
-    }
-  },
   "tests/agent-models/integration.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-process-env": {
       "count": 4
-    },
-    "od/no-raw-fetch": {
-      "count": 1
     }
   },
   "tests/agent-models/opencode-hermes.test.ts": {
@@ -735,36 +713,15 @@
     }
   },
   "tests/agent-models/service.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-process-env": {
       "count": 9
     }
   },
   "tests/agent-models/ui.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 15
-    },
     "od/no-process-env": {
       "count": 2
     },
     "od/no-raw-storage": {
-      "count": 2
-    }
-  },
-  "tests/agent-parity.test.ts": {
-    "od/no-raw-fetch": {
-      "count": 10
-    }
-  },
-  "tests/asset-urls.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 7
-    }
-  },
-  "tests/canvas-ports-graph.test.ts": {
-    "od/no-api-path-literal": {
       "count": 2
     }
   },
@@ -774,24 +731,8 @@
     }
   },
   "tests/mcp-agent.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-process-env": {
       "count": 15
-    },
-    "od/no-raw-fetch": {
-      "count": 27
-    }
-  },
-  "tests/monetization-touchpoints.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    }
-  },
-  "tests/multimodal-node-validation.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 6
     }
   },
   "tests/node-param-dock-popovers.test.ts": {
@@ -803,27 +744,13 @@
     }
   },
   "tests/opendesign-catalog-availability.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-process-env": {
       "count": 5
-    },
-    "od/no-raw-fetch": {
-      "count": 4
     }
   },
   "tests/plane-qa-regressions.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 12
-    },
     "od/no-process-env": {
       "count": 12
-    }
-  },
-  "tests/project-schema.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 4
     }
   },
   "tests/provider-live.test.ts": {
@@ -834,20 +761,11 @@
   "tests/reference-scenarios.test.ts": {
     "no-unused-vars": {
       "count": 1
-    },
-    "od/no-raw-fetch": {
-      "count": 10
     }
   },
   "tests/router-spa.test.ts": {
-    "od/no-api-path-literal": {
-      "count": 2
-    },
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-raw-fetch": {
-      "count": 6
     },
     "od/no-raw-storage": {
       "count": 1
@@ -856,9 +774,6 @@
   "tests/seo-brand.test.ts": {
     "od/no-process-env": {
       "count": 5
-    },
-    "od/no-raw-fetch": {
-      "count": 2
     }
   },
   "tests/templates-cms.test.ts": {
@@ -870,18 +785,12 @@
     "od/no-process-env": {
       "count": 11
     },
-    "od/no-raw-fetch": {
-      "count": 12
-    },
     "od/no-raw-storage": {
       "count": 10
     }
   },
   "tests/unit.test.ts": {
     "no-unused-vars": {
-      "count": 1
-    },
-    "od/no-api-path-literal": {
       "count": 1
     },
     "od/no-process-env": {

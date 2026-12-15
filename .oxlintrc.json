@@ -33,6 +33,19 @@
         "od/no-api-path-literal": "off",
         "od/no-process-env": "off"
       }
+    },
+    {
+      "files": ["tests/**"],
+      "rules": {
+        "od/no-raw-fetch": "off",
+        "od/no-api-path-literal": "off"
+      }
+    },
+    {
+      "files": ["desktop/scripts/licenses.mjs"],
+      "rules": {
+        "od/no-cjk-literal": "off"
+      }
     }
   ]
 }
