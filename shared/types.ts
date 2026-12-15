@@ -356,6 +356,7 @@ export interface ModelDescriptor {
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
+  isDefault?: boolean;
   featured?: boolean;
 }
 
@@ -419,7 +420,8 @@ export interface AgentToolCall {
 
 export interface AgentTurnError {
   code?: string;
-  details?: { resetAt?: string | number; rechargeUrl?: string };
+  message?: string;
+  details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
 export interface AgentConfirmation {

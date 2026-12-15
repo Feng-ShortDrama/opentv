@@ -31,7 +31,7 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { api, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -275,25 +275,46 @@ function mergeSessions(before: AgentSession[], current: AgentSession[], remote: 
     const incoming = session.messages.at(-1);
     const changed = snapshot.get(session.id) !== previous;
     if (changed && (last?.id !== incoming?.id || !last?.streaming)) return previous;
-    if (last?.streaming && (last.id !== incoming?.id || incoming.streaming)) return previous;
-    const messages = new Map(previous.messages.map((message) => [message.id, message]));
-    return {
-      ...session,
-      messages: session.messages.map((message) => {
-        const cached = messages.get(message.id);
-        if (!cached?.thinking && !cached?.turnError) return message;
-        return {
-          ...message,
-          thinking: cached.thinking ?? message.thinking,
-          turnError: cached.turnError ?? message.turnError,
-          content: cached.turnError ? cached.content : message.content,
+    if (last?.streaming) {
+      if (last.id !== incoming?.id) return previous;
+      if (incoming.streaming) {
+        // Fill gaps without rewinding live events or losing the optimistic user's id.
+        const tools = new Map(last.toolCalls?.map((tool) => [tool.id, tool]));
+        for (const tool of incoming.toolCalls ?? []) {
+          const current = tools.get(tool.id);
+          if (!current || current.status === 'running') tools.set(tool.id, tool);
+        }
+        const messages = [...previous.messages];
+        messages[messages.length - 1] = {
+          ...last,
+          content: incoming.content.length > last.content.length ? incoming.content : last.content,
+          toolCalls: [...tools.values()],
         };
-      }),
-    };
+        return { ...previous, messages };
+      }
+    }
+    return mergeAgentMessages(previous, session);
   });
   const pending = [...local.values()].filter((item) =>
     snapshot.get(item.id) !== item || item.messages.at(-1)?.streaming);
   return [...pending, ...result];
+}
+
+function mergeAgentMessages(previous: AgentSession, session: AgentSession): AgentSession {
+  const local = new Map(previous.messages.map((message) => [message.id, message]));
+  return {
+    ...session,
+    messages: session.messages.map((message) => {
+      const cached = local.get(message.id);
+      if (!cached?.thinking && !cached?.turnError) return message;
+      return {
+        ...message,
+        thinking: cached.thinking ?? message.thinking,
+        turnError: cached.turnError ?? message.turnError,
+        content: cached.turnError ? cached.content : message.content,
+      };
+    }),
+  };
 }
 
 export interface AppState {
@@ -326,7 +347,7 @@ export interface AppState {
   localAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   confirmations: PendingConfirmation[];
-  answerConfirmation: (request: PendingConfirmation, approved: boolean) => void;
+  answerConfirmation: (request: PendingConfirmation, approved: boolean | undefined) => void;
   activeSessionId: Record<string, string>;
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
@@ -2069,9 +2090,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   answerConfirmation: (request, approved) => {
     if (!get().confirmations.includes(request)) return;
-    const accept = approved && visibleSession(get(), request) && Date.now() < request.expiresAt;
+    const accept = approved === true && visibleSession(get(), request);
     set((state) => ({ confirmations: state.confirmations.filter((item) => item !== request) }));
-    void api.confirmAgentTool(request.projectId, request.sessionId, request.requestId, accept).catch(() => {
+    // The server denies unanswered requests after 120 seconds.
+    if (approved === undefined || Date.now() >= request.expiresAt) return;
+    void api.confirmAgentTool(request.projectId, request.sessionId, request.requestId, accept).catch((error) => {
+      if (error instanceof ApiError && [404, 409, 410].includes(error.status)) return;
       get().pushToast(get().locale === 'zh-CN' ? '未能提交确认结果' : 'Could not send your decision', 'error');
     });
   },
@@ -2171,17 +2195,33 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...payload,
         canvasId: targetCanvasId,
       });
-      // The first SSE frame may already have bound the server id, or even finished.
-      set((state) => ({
-        sessions: {
-          ...state.sessions,
-          [projectId]: (state.sessions[projectId] ?? []).map((session) =>
-            session.id !== sessionId || session.messages.at(-1)?.id !== tempAssistantId ? session : {
-              ...session,
-              messages: session.messages.map((m) => m.id === tempAssistantId ? { ...m, id: res.messageId } : m),
-            }),
-        },
-      }));
+      // A synchronous turn may finish without SSE. Ignore a late receipt for an older turn.
+      set((state) => {
+        const list = state.sessions[projectId] ?? [];
+        const current = list.find((item) => item.id === sessionId);
+        if (!current || current.messages.at(-2)?.id !== tempUserId) return state;
+        let updated: AgentSession;
+        if ('session' in res) {
+          updated = mergeAgentMessages(current, res.session);
+          const last = updated.messages.at(-1);
+          if (last?.role === 'assistant' && last.streaming) {
+            updated.messages[updated.messages.length - 1] = { ...last, streaming: false };
+          }
+        } else {
+          // An early SSE frame may already have bound the server id.
+          if (current.messages.at(-1)?.id !== tempAssistantId ||
+              typeof res.messageId !== 'string' || !res.messageId.trim()) return state;
+          updated = {
+            ...current,
+            messages: current.messages.map((m) => m.id === tempAssistantId ? { ...m, id: res.messageId } : m),
+          };
+        }
+        return {
+          sessions: { ...state.sessions, [projectId]: list.map((item) => item === current ? updated : item) },
+          confirmations: 'session' in res ? state.confirmations.filter((item) =>
+            item.projectId !== projectId || item.sessionId !== sessionId) : state.confirmations,
+        };
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error');
@@ -2353,15 +2393,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (state.confirmations.some((item) => item.requestId === requestId && item.sessionId === sessionId)) return;
         const request = { projectId, sessionId, requestId, toolName, title, detail, expiresAt: Date.now() + 120_000 };
         // SSE broadcasts to every tab. An unrelated tab must not deny another tab's request.
-        const localTurn = messages?.at(-2)?.id.startsWith('msg-u-') && last?.streaming;
+        const localTurn = messages?.at(-2)?.id?.startsWith('msg-u-') && last?.streaming;
         if (!visibleSession(state, request) && !localTurn) return;
         set({ confirmations: [...state.confirmations, request] });
         if (!visibleSession(state, request)) state.answerConfirmation(request, false);
         return;
       }
-      const { messageId, delta, error, code } = payload;
+      const { delta, error, code } = payload;
+      const messageId = typeof payload.messageId === 'string' && payload.messageId.trim() ? payload.messageId : undefined;
       // A late terminal frame must not clear confirmations for a newer turn.
-      if (last?.streaming && typeof messageId === 'string' && messageId !== last.id &&
+      if (last?.streaming && messageId && last.id && messageId !== last.id &&
           (!last.id.startsWith('msg-a-') || messages?.some((m) => m.id === messageId))) return;
       const toolCall = payload.toolCall as AgentToolCall | undefined;
       const terminal = event.type === 'agent:done' || event.type === 'agent:error';
@@ -2372,7 +2413,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const msgs = [...sess.messages];
           const lastIdx = msgs.length - 1;
           if (!last?.streaming || last.role !== 'assistant') return sess;
-          const target = { ...last, id: typeof messageId === 'string' ? messageId : last.id };
+          const target = { ...last, id: messageId ?? last.id };
 
           if (event.type === 'agent:delta' && typeof delta === 'string') {
             target.content += delta;
@@ -2391,11 +2432,11 @@ export const useAppStore = create<AppState>((set, get) => ({
               target.content = message.content;
             }
             if (event.type === 'agent:error') {
-              if (code === 'insufficient_balance' || code === 'not_signed_in' || code === 'rate_limited' || code === 'aborted') {
-                target.turnError = { code, details: payload.details as AgentTurnError['details'] };
-              } else if (typeof error === 'string') {
-                target.content ||= error;
-              }
+              target.turnError = {
+                code: typeof code === 'string' ? code : undefined,
+                message: typeof error === 'string' ? error : undefined,
+                details: payload.details as AgentTurnError['details'],
+              };
             }
           }
           msgs[lastIdx] = target;
@@ -2469,13 +2510,20 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account');
+  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = account && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const defaultModel = textModels.find((m) => m.id === preferred)
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const findModel = (id?: string) => {
+    if (!id) return;
+    const bareId = id.replace(/^opendesign:/, '');
+    return textModels.find((m) => m.id === id)
+      ?? textModels.find((m) => m.providerKind === 'opendesign-account' && m.id.replace(/^opendesign:/, '') === bareId);
+  };
+  const defaultModel = findModel(preferred)
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
     ?? account ?? textModels[0];
-  const model = textModels.find((m) => m.id === selected) ?? defaultModel;
+  const model = findModel(selected) ?? defaultModel;
   return { textModels, selectedModelId: model?.id ?? '', defaultModelId: defaultModel?.id };
 }
 
