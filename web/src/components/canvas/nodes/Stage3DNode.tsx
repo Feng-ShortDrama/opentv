@@ -38,7 +38,7 @@ import {
   type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
-import { useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { NodeFrame } from './NodeFrame';
 
@@ -460,8 +460,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const pushToast = useAppStore((s) => s.pushToast);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const createSession = useAppStore((s) => s.createSession);
-  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
+  const startAgentTurn = useAppStore((s) => s.startAgentTurn);
 
   const isZh = locale === 'zh-CN';
   const [aiPrompt, setAiPrompt] = useState('');
@@ -1205,19 +1204,16 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       }
 
       setAgentDock('sidebar');
-      let sessionId = activeSessionId[project.id];
-      if (!sessionId) {
-        const created = await createSession(project.id);
-        sessionId = created?.id;
-      }
-      if (sessionId) {
-        setAiPrompt('');
-        pushToast(
-          isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
-          'success',
-        );
-        void sendAgentMessage(project.id, sessionId, { content: fullPrompt });
-      }
+      const sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)] || undefined;
+      const accepted = await startAgentTurn(project.id, sessionId, {
+        canvasId: activeCanvasId, selectedNodeIds: [id], content: fullPrompt,
+      });
+      if (!accepted || useAppStore.getState().modal?.kind === 'provider-setup') return;
+      setAiPrompt('');
+      pushToast(
+        isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
+        'success',
+      );
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : isZh ? '发送给 Agent 失败' : 'Failed to dispatch to Agent',

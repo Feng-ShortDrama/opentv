@@ -393,6 +393,10 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     const { url: baseUrl } = await handle.listen(0);
 
     // Deterministic offline mocks so native turns never wait on external model catalog fetches
+    // The composer also checks configured providers before submitting the first turn.
+    await handle.providers.upsertProvider({
+      id: 'mock', kind: 'openai-compatible', enabled: true, baseUrl: 'http://127.0.0.1:1/v1',
+    });
     // Include a non-atlascloud text model so signed-in dev environments without an AtlasCloud key also stay enabled offline.
     const offlineTextFallback = {
       ...CURATED_MODELS.find((m) => m.modality === 'text')!,
