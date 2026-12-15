@@ -14,6 +14,7 @@ import type {
   AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
+import type { LinkBilling } from './link-billing.ts';
 
 export * from './agent-types.ts';
 
@@ -626,6 +627,7 @@ export interface AgentSession {
   lastTurnId?: string;
   error?: string;
   errorCode?: AgentErrorCode;
+  billing?: LinkBilling;
   messages: AgentMessage[];
   createdAt: string;
   updatedAt: string;
