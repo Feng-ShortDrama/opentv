@@ -2476,7 +2476,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -2497,7 +2497,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
-    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
         modal: {
@@ -2556,7 +2556,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         return;
       }
-      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const detail =
+        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
+          ? (err.body as { code?: string; modality?: ModelModality })
+          : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
       const msg = missing
@@ -2581,6 +2584,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const errorCode = classifyNodeError(err);
       get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
+      if (detail?.code === 'missing_provider_credentials') {
+        trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
+        set({
+          modal: {
+            kind: 'provider-setup',
+            pendingAction: {
+              kind: 'run-node',
+              nodeId,
+              overrides,
+              nodeType: targetNode?.type,
+              nodeTitle:
+                typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
+                  ? targetNode.data.title
+                  : targetNode?.data.label,
+              forceSetup: true,
+            },
+          },
+        });
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
@@ -2589,7 +2613,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
     const activeEntities = get().getActiveProject()?.entities;
@@ -2599,7 +2623,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     const activeNodes = activeCanvas?.nodes ?? [];
-    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({
         modal: {
@@ -2627,8 +2651,31 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjects();
     } catch (err) {
       if (err instanceof JobCancelledError) return;
+      const msg = err instanceof Error ? err.message : 'Workflow failed';
       if (err instanceof ApiError && err.status === 409) void get().refreshAccount(true);
-      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
+      const errCode =
+        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
+          ? (err.body as { code?: unknown }).code
+          : undefined;
+      if (errCode === 'missing_provider_credentials') {
+        trackUiClick('overlay', 'open_modal', {
+          modal_kind: 'provider-setup',
+          trigger: 'run_workflow',
+        });
+        set({
+          modal: {
+            kind: 'provider-setup',
+            pendingAction: {
+              kind: 'run-workflow',
+              nodeIds,
+              forceSetup: true,
+            },
+          },
+        });
+        get().pushToast(msg, 'warning');
+        return;
+      }
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -4162,6 +4209,18 @@ function selectTextModels(
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const available = scoped.filter(isModelAvailable);
   const unavailable = scoped.filter((m) => !isModelAvailable(m));
+
+  // Signed-out first-run preview: retain native text presets in Home/Agent pickers until the user
+  // signs in or configures a BYOK key (the pre-run / send check still prompts for credentials).
+  if (!signedIn && available.length === 0 && unavailable.length > 0) {
+    const previewModels = unavailable.map((m) => ({ ...m, available: true }));
+    const model = previewModels.find((m) => m.id === selected)
+      ?? previewModels.find((m) => m.id === preferred)
+      ?? previewModels.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY.text)
+      ?? previewModels[0];
+    return { textModels: previewModels, selectedModelId: model?.id ?? '' };
+  }
+
   const textModels = [...available, ...unavailable];
   const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find((m) => m.providerKind === 'opendesign-account');

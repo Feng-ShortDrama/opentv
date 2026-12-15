@@ -441,6 +441,7 @@ export interface ModelDescriptor {
   featured?: boolean;
   available?: boolean;
   disabledReason?: string;
+  unavailableReason?: string;
 }
 
 export interface ModelCatalogWarning {

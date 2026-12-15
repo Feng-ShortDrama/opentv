@@ -7,9 +7,14 @@ description: End-to-end AI motion comic (漫剧 / 动态漫画) production playb
 
 Use this playbook when producing stylized anime, guofeng cyber, or webtoon motion comics (`kind: 'comic-drama'`, `9:16` vertical or `16:9` horizontal).
 
-## 1. Recommended Model Stack for Motion Comics
+## 1. Channel-First Model Selection (OpenDesign vs BYOK)
 
-| Stage | Recommended Model | Alternative | Why |
+**Always call `opentv_list_models` first and pick ONLY models with `available: true`.**
+
+- **OpenDesign Account (signed in, no BYOK API keys)**: use `available: true` `opendesign:*` models (e.g. `opendesign:nano-banana-3`, `opendesign:happywan`, `opendesign:magi-2`, OpenDesign TTS), or **omit `model`** when adding nodes so OpenTV automatically binds the signed-in OpenDesign channel per modality/mode. Do NOT hardcode unconfigured AtlasCloud model IDs.
+- **AtlasCloud BYOK (configured, `available: true`)**: use the motion-comic model stack below:
+
+| Stage | Recommended BYOK Model | Alternative | Why |
 | --- | --- | --- | --- |
 | Story & Entity Extraction (`text` / `director`) | `deepseek-ai/deepseek-v4.1-flash` or `xiaomi/mimo-v2.6-pro` | `openai/gpt-6.3-astra-codex` | Crisp Chinese novel adaptation & `StoryEntity` character/prop extraction |
 | Panel Prototyping (`image`) | `openai/gpt-image-2.5-flare/text-to-image` ($0.003/img) | `qwen-image-3.0/text-to-image` ($0.015/img) | Ultra-low-cost layout & composition drafts |
