@@ -623,10 +623,24 @@ export const api = {
       selectedNodeIds?: string[];
       canvasId?: string;
     },
-  ): Promise<{ session: AgentSession }> {
+  ): Promise<{ sessionId: string; messageId: string }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  abortAgentTurn(projectId: string, sessionId: string) {
+    return request<void>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/abort`, {
+      method: 'POST',
+    });
+  },
+
+  confirmAgentTool(projectId: string, sessionId: string, requestId: string, approved: boolean) {
+    return request<void>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, approved }),
+      keepalive: !approved,
     });
   },
 

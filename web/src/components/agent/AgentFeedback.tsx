@@ -1,0 +1,104 @@
+import { useEffect } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
+import { Button } from 'open-design-ui/button';
+import type { AgentTurnError } from '@shared/types';
+import { useAppStore } from '@/store/useAppStore';
+
+export function AgentConfirmDialog() {
+  const request = useAppStore((s) => s.confirmations[0]);
+  const answer = useAppStore((s) => s.answerConfirmation);
+  const zh = useAppStore((s) => s.locale === 'zh-CN');
+  useEffect(() => {
+    if (!request) return;
+    const timer = window.setTimeout(() => answer(request, false), Math.max(0, request.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [request, answer]);
+
+  if (!request) return null;
+  return (
+    <Dialog.Root key={request.requestId} open onOpenChange={(open) => {
+      if (!open) answer(request, false);
+    }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="otv-modal-backdrop" />
+        <Dialog.Popup className="otv-modal otv-modal-sm" style={{
+          position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 101,
+        }}>
+          <div className="otv-modal-header">
+            <Dialog.Title className="otv-modal-title">{request.title}</Dialog.Title>
+          </div>
+          <Dialog.Description className="otv-modal-body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {request.detail}
+          </Dialog.Description>
+          <div className="otv-modal-footer">
+            <Button type="button" variant="secondary" onClick={() => answer(request, false)}>
+              {zh ? '取消' : 'Cancel'}
+            </Button>
+            <Button type="button" variant="primary" onClick={() => answer(request, true)}>
+              {zh ? '确认' : 'Confirm'}
+            </Button>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function rechargeLink(value?: string) {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+}
+
+async function openRecharge(url: string) {
+  const desktop = window.__OPENTV_DESKTOP__ as {
+    openExternal?: (url: string) => Promise<{ ok: boolean }>;
+  } | undefined;
+  if (!desktop?.openExternal) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const result = await desktop.openExternal(url).catch(() => null);
+  if (!result?.ok) {
+    const state = useAppStore.getState();
+    state.pushToast(state.locale === 'zh-CN' ? '无法打开充值页面' : 'Could not open the top-up page', 'error');
+  }
+}
+
+export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
+  const locale = useAppStore((s) => s.locale);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const zh = locale === 'zh-CN';
+  if (error.code === 'aborted') {
+    return <div className="otv-muted">{zh ? '已停止生成。' : 'Generation stopped.'}</div>;
+  }
+  if (error.code === 'not_signed_in') {
+    return (
+      <div role="alert">
+        <Button type="button" size="sm" onClick={() => openSettings('account')}>
+          {zh ? '登录 OpenDesign' : 'Sign in to OpenDesign'}
+        </Button>
+      </div>
+    );
+  }
+  if (error.code === 'rate_limited') {
+    return <div role="alert">{zh ? '请求过于频繁，请稍后重试。' : 'Too many requests. Please try again later.'}</div>;
+  }
+  if (error.code !== 'insufficient_balance') return null;
+  const { resetAt, rechargeUrl } = error.details ?? {};
+  const url = rechargeLink(rechargeUrl);
+  const reset = resetAt == null ? null : new Date(typeof resetAt === 'number' && resetAt < 1e12 ? resetAt * 1000 : resetAt);
+  return (
+    <div role="alert">
+      <div>{zh ? '套餐额度或余额不足。' : 'Insufficient plan allowance or account balance.'}</div>
+      {reset && Number.isFinite(reset.getTime()) && (
+        <div>{zh ? '额度恢复时间：' : 'Allowance resets at '}{reset.toLocaleString(locale)}</div>
+      )}
+      {url && (
+        <Button type="button" size="sm" onClick={() => void openRecharge(url)}>
+          {zh ? '去充值' : 'Top up'}
+        </Button>
+      )}
+    </div>
+  );
+}

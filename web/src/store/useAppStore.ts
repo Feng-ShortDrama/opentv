@@ -1,7 +1,10 @@
+import { useMemo } from 'react';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
   AccountStatus,
+  AgentConfirmation,
+  AgentTurnError,
   AgentExecutionMode,
   AgentSession,
   AgentToolCall,
@@ -251,6 +254,48 @@ let saveCanvasTimer: number | null = null;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
+type PendingConfirmation = AgentConfirmation & { expiresAt: number };
+
+function visibleSession(state: AppState, request: AgentConfirmation) {
+  return state.route === 'workspace' && state.agentDock !== 'closed' &&
+    state.activeProjectId === request.projectId &&
+    state.activeSessionId[request.projectId] === request.sessionId;
+}
+
+// A session read may overlap a new turn, a stream update, or a terminal event.
+// Preserve live text (the on-disk placeholder may still be empty) and UI-only metadata.
+function mergeSessions(before: AgentSession[], current: AgentSession[], remote: AgentSession[]) {
+  const snapshot = new Map(before.map((session) => [session.id, session]));
+  const local = new Map(current.map((session) => [session.id, session]));
+  const result = remote.map((session) => {
+    const previous = local.get(session.id);
+    if (!previous) return session;
+    local.delete(session.id);
+    const last = previous.messages.at(-1);
+    const incoming = session.messages.at(-1);
+    const changed = snapshot.get(session.id) !== previous;
+    if (changed && (last?.id !== incoming?.id || !last?.streaming)) return previous;
+    if (last?.streaming && (last.id !== incoming?.id || incoming.streaming)) return previous;
+    const messages = new Map(previous.messages.map((message) => [message.id, message]));
+    return {
+      ...session,
+      messages: session.messages.map((message) => {
+        const cached = messages.get(message.id);
+        if (!cached?.thinking && !cached?.turnError) return message;
+        return {
+          ...message,
+          thinking: cached.thinking ?? message.thinking,
+          turnError: cached.turnError ?? message.turnError,
+          content: cached.turnError ? cached.content : message.content,
+        };
+      }),
+    };
+  });
+  const pending = [...local.values()].filter((item) =>
+    snapshot.get(item.id) !== item || item.messages.at(-1)?.streaming);
+  return [...pending, ...result];
+}
+
 export interface AppState {
   theme: ThemeMode;
   locale: Locale;
@@ -280,6 +325,8 @@ export interface AppState {
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
+  confirmations: PendingConfirmation[];
+  answerConfirmation: (request: PendingConfirmation, approved: boolean) => void;
   activeSessionId: Record<string, string>;
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
@@ -529,6 +576,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   accountStatus: null,
   localAgents: [],
   sessions: {},
+  confirmations: [],
   activeSessionId: {},
   jobs: [],
   mcpConfig: null,
@@ -2019,18 +2067,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  answerConfirmation: (request, approved) => {
+    if (!get().confirmations.includes(request)) return;
+    const accept = approved && visibleSession(get(), request) && Date.now() < request.expiresAt;
+    set((state) => ({ confirmations: state.confirmations.filter((item) => item !== request) }));
+    void api.confirmAgentTool(request.projectId, request.sessionId, request.requestId, accept).catch(() => {
+      get().pushToast(get().locale === 'zh-CN' ? '未能提交确认结果' : 'Could not send your decision', 'error');
+    });
+  },
+
   loadSessions: async (projectId) => {
+    const before = get().sessions[projectId] ?? [];
     try {
-      const list = await api.listAgentSessions(projectId);
-      set((state) => ({
-        sessions: { ...state.sessions, [projectId]: list },
-        activeSessionId: {
-          ...state.activeSessionId,
-          [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
-        },
-      }));
+      const remote = await api.listAgentSessions(projectId);
+      set((state) => {
+        const list = mergeSessions(before, state.sessions[projectId] ?? [], remote);
+        const active = state.activeSessionId[projectId];
+        return {
+          sessions: { ...state.sessions, [projectId]: list },
+          activeSessionId: {
+            ...state.activeSessionId,
+            [projectId]: list.some((s) => s.id === active) ? active : list[0]?.id ?? '',
+          },
+          confirmations: state.confirmations.filter((item) =>
+            item.projectId !== projectId || list.some((s) => s.id === item.sessionId && s.messages.at(-1)?.streaming)),
+        };
+      });
     } catch {
-      // ignore
+      // Retain local messages while offline.
     }
   },
 
@@ -2057,6 +2121,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   sendAgentMessage: async (projectId, sessionId, payload) => {
     const now = new Date().toISOString();
+    if (get().sessions[projectId]?.find((s) => s.id === sessionId)?.messages.at(-1)?.streaming) return;
     const tempUserId = `msg-u-${Date.now()}`;
     const tempAssistantId = `msg-a-${Date.now() + 1}`;
 
@@ -2106,30 +2171,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...payload,
         canvasId: targetCanvasId,
       });
-      if (res.session) {
-        set((state) => ({
-          sessions: {
-            ...state.sessions,
-            [projectId]: (state.sessions[projectId] ?? []).map((s) =>
-              s.id === sessionId ? res.session : s,
-            ),
-          },
-        }));
-      }
-      if (targetCanvasId) {
-        void api
-          .getCanvas(projectId, targetCanvasId)
-          .then((c) => {
-            set((state) => ({
-              canvases: {
-                ...state.canvases,
-                [canvasKey(projectId, targetCanvasId)]: c,
-              },
-            }));
-          })
-          .catch(() => {});
-      }
-      void get().refreshProjectAssets(projectId);
+      // The first SSE frame may already have bound the server id, or even finished.
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((session) =>
+            session.id !== sessionId || session.messages.at(-1)?.id !== tempAssistantId ? session : {
+              ...session,
+              messages: session.messages.map((m) => m.id === tempAssistantId ? { ...m, id: res.messageId } : m),
+            }),
+        },
+      }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error');
@@ -2279,70 +2331,153 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
-    if (
-      (event.type === 'agent:delta' || event.type === 'agent:tool' || event.type === 'agent:done' || event.type === 'agent:error') &&
-      event.projectId &&
-      event.sessionId
-    ) {
-      const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
-      const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
-      const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
+    if (event.type === 'connected') {
+      const projects = new Set(Object.keys(state.sessions).filter((id) =>
+        state.sessions[id].some((session) => session.messages.at(-1)?.streaming)));
+      if (state.activeProjectId) projects.add(state.activeProjectId);
+      for (const id of projects) void state.loadSessions(id);
+      return;
+    }
 
+    if (event.type.startsWith('agent:')) {
+      const payload = event.payload ?? {};
+      const projectId = event.projectId ?? payload.projectId;
+      const sessionId = event.sessionId ?? payload.sessionId;
+      if (typeof projectId !== 'string' || typeof sessionId !== 'string') return;
+      const messages = state.sessions[projectId]?.find((session) => session.id === sessionId)?.messages;
+      const last = messages?.at(-1);
+      if (event.type === 'agent:confirm') {
+        const { requestId, toolName, title, detail } = payload;
+        if (typeof requestId !== 'string' || typeof toolName !== 'string' ||
+            typeof title !== 'string' || typeof detail !== 'string') return;
+        if (state.confirmations.some((item) => item.requestId === requestId && item.sessionId === sessionId)) return;
+        const request = { projectId, sessionId, requestId, toolName, title, detail, expiresAt: Date.now() + 120_000 };
+        // SSE broadcasts to every tab. An unrelated tab must not deny another tab's request.
+        const localTurn = messages?.at(-2)?.id.startsWith('msg-u-') && last?.streaming;
+        if (!visibleSession(state, request) && !localTurn) return;
+        set({ confirmations: [...state.confirmations, request] });
+        if (!visibleSession(state, request)) state.answerConfirmation(request, false);
+        return;
+      }
+      const { messageId, delta, error, code } = payload;
+      // A late terminal frame must not clear confirmations for a newer turn.
+      if (last?.streaming && typeof messageId === 'string' && messageId !== last.id &&
+          (!last.id.startsWith('msg-a-') || messages?.some((m) => m.id === messageId))) return;
+      const toolCall = payload.toolCall as AgentToolCall | undefined;
+      const terminal = event.type === 'agent:done' || event.type === 'agent:error';
       set((s) => {
-        const list = s.sessions[event.projectId!] ?? [];
+        const list = s.sessions[projectId] ?? [];
         const updated = list.map((sess) => {
-          if (sess.id !== event.sessionId) return sess;
+          if (sess.id !== sessionId) return sess;
           const msgs = [...sess.messages];
           const lastIdx = msgs.length - 1;
-          if (lastIdx < 0 || msgs[lastIdx].role !== 'assistant') return sess;
-          const target = { ...msgs[lastIdx] };
+          if (!last?.streaming || last.role !== 'assistant') return sess;
+          const target = { ...last, id: typeof messageId === 'string' ? messageId : last.id };
 
-          if (event.type === 'agent:delta' && delta) {
-            target.content = (target.content ?? '') + delta;
+          if (event.type === 'agent:delta' && typeof delta === 'string') {
+            target.content += delta;
+          } else if (event.type === 'agent:thinking' && typeof delta === 'string') {
+            target.thinking = (target.thinking ?? '') + delta;
           } else if (event.type === 'agent:tool' && toolCall) {
             const existingTools = target.toolCalls ?? [];
             const exists = existingTools.some((tc) => tc.id === toolCall.id);
             target.toolCalls = exists
               ? existingTools.map((tc) => (tc.id === toolCall.id ? toolCall : tc))
               : [...existingTools, toolCall];
-          } else if (event.type === 'agent:done') {
+          } else if (terminal) {
             target.streaming = false;
-          } else if (event.type === 'agent:error') {
-            target.streaming = false;
-            if (errMsg) target.content = target.content || errMsg;
+            const message = payload.message as { content?: unknown } | undefined;
+            if (event.type === 'agent:done' && typeof message?.content === 'string') {
+              target.content = message.content;
+            }
+            if (event.type === 'agent:error') {
+              if (code === 'insufficient_balance' || code === 'not_signed_in' || code === 'rate_limited' || code === 'aborted') {
+                target.turnError = { code, details: payload.details as AgentTurnError['details'] };
+              } else if (typeof error === 'string') {
+                target.content ||= error;
+              }
+            }
           }
-
           msgs[lastIdx] = target;
           return { ...sess, messages: msgs };
         });
-        return { sessions: { ...s.sessions, [event.projectId!]: updated } };
+        return {
+          sessions: { ...s.sessions, [projectId]: updated },
+          confirmations: terminal ? s.confirmations.filter((item) =>
+            item.projectId !== projectId || item.sessionId !== sessionId) : s.confirmations,
+        };
       });
 
-      if (event.type === 'agent:done') {
-        void state.loadSessions(event.projectId);
+      if (terminal) {
+        void state.loadSessions(projectId);
         const sessCanvasId =
           event.canvasId ??
-          state.sessions[event.projectId]?.find((s) => s.id === event.sessionId)?.canvasId ??
-          (state.activeProjectId === event.projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === event.projectId)?.activeCanvasId;
+          state.sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
+          (state.activeProjectId === projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === projectId)?.activeCanvasId;
         if (sessCanvasId) {
           void api
-            .getCanvas(event.projectId, sessCanvasId)
+            .getCanvas(projectId, sessCanvasId)
             .then((c) => {
               set((s) => ({
                 canvases: {
                   ...s.canvases,
-                  [canvasKey(event.projectId!, sessCanvasId)]: c,
+                  [canvasKey(projectId, sessCanvasId)]: c,
                 },
               }));
             })
             .catch(() => {});
         }
-        void state.refreshProjectAssets(event.projectId);
+        void state.refreshProjectAssets(projectId);
       }
     }
   },
 }));
+
+// Also cover navigation and closing the dock while the panel is lazy-loading.
+useAppStore.subscribe((state, previous) => {
+  for (const request of state.confirmations) {
+    if (visibleSession(previous, request) && !visibleSession(state, request)) {
+      state.answerConfirmation(request, false);
+    }
+  }
+});
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    const state = useAppStore.getState();
+    for (const request of state.confirmations) state.answerConfirmation(request, false);
+  });
+}
+
+export function useAgentTextModels(agentId: string, selected?: string) {
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
+  const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
+  return useMemo(
+    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
+    [models, providers, signedIn, preferred, selected, agentId],
+  );
+}
+
+function selectTextModels(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn?: boolean,
+  preferred?: string,
+  selected?: string,
+) {
+  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
+  const account = text.find((m) => m.providerKind === 'opendesign-account');
+  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const textModels = account && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const defaultModel = textModels.find((m) => m.id === preferred)
+    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+    ?? account ?? textModels[0];
+  const model = textModels.find((m) => m.id === selected) ?? defaultModel;
+  return { textModels, selectedModelId: model?.id ?? '', defaultModelId: defaultModel?.id };
+}
 
 export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);
