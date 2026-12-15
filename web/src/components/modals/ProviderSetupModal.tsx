@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { NodeType } from '@shared/types';
+import type { AgentExecutionMode, NodeType } from '@shared/types';
+import { navigateApp } from '../../router/navigation';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 export type ProviderSetupPendingAction =
@@ -26,6 +28,21 @@ export type ProviderSetupPendingAction =
   | {
       kind: 'run-workflow';
       nodeIds?: string[];
+    }
+  | {
+      kind: 'home-launch';
+      prompt: string;
+      agentId: string;
+      modelId?: string;
+    }
+  | {
+      kind: 'agent-message';
+      projectId: string;
+      sessionId: string;
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      mode?: AgentExecutionMode;
     };
 
 interface ProviderSetupModalProps {
@@ -42,6 +59,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const closeModal = useAppStore((s) => s.closeModal);
   const runNode = useAppStore((s) => s.runNode);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
+  const createProject = useAppStore((s) => s.createProject);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [signingIn, setSigningIn] = useState(false);
@@ -52,7 +71,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
-    pendingAction.nodeType === 'video';
+    (pendingAction.kind === 'run-node' && pendingAction.nodeType === 'video');
 
   const handleOpenDesignSignIn = async () => {
     setWaitingOAuth(false);
@@ -95,6 +114,27 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         await runNode(pendingAction.nodeId, pendingAction.overrides);
       } else if (pendingAction.kind === 'run-workflow') {
         await runWorkflow(pendingAction.nodeIds);
+      } else if (pendingAction.kind === 'home-launch') {
+        const shortTitle = pendingAction.prompt.replace(/\s+/g, ' ').slice(0, 18);
+        const created = await createProject({
+          name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
+          kind: 'short-drama',
+          aspectRatio: '9:16',
+          description: pendingAction.prompt,
+          initialPrompt: pendingAction.prompt,
+          launchAgent: true,
+          agentId: pendingAction.agentId,
+          modelId: pendingAction.modelId,
+        });
+        const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+        navigateApp(buildWorkspacePath(created.id, 'canvas', cid));
+      } else if (pendingAction.kind === 'agent-message') {
+        await sendAgentMessage(pendingAction.projectId, pendingAction.sessionId, {
+          content: pendingAction.content,
+          agentId: pendingAction.agentId,
+          modelId: pendingAction.modelId,
+          mode: pendingAction.mode,
+        });
       }
     } finally {
       setResuming(false);
@@ -106,11 +146,15 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       ? isZh
         ? '当前整集工作流'
         : 'Current workflow'
-      : pendingAction?.nodeTitle
-        ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
-        : isZh
-          ? '当前节点'
-          : 'Current node';
+      : pendingAction?.kind === 'home-launch' || pendingAction?.kind === 'agent-message'
+        ? isZh
+          ? '你的创作指令'
+          : 'Your creative prompt'
+        : pendingAction?.nodeTitle
+          ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
+          : isZh
+            ? '当前节点'
+            : 'Current node';
 
   return (
     <div

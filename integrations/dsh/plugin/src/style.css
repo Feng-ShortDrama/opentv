@@ -733,6 +733,13 @@ html[data-opentv-split='1'] [class*='centerCol'] {
   pointer-events: auto;
 }
 
+.opentv-dsh-split-dock[data-expanded='true'] {
+  left: 0;
+  width: 100vw;
+  border-left: none;
+  z-index: 60;
+}
+
 .opentv-dsh-split-dock[data-dragging='true'] {
   user-select: none;
 }

@@ -16,6 +16,7 @@ import {
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
+import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import {
@@ -75,6 +76,7 @@ import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { classifyNodeError } from '../utils/monetization';
 import {
+  needsProviderSetupForAgent,
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
 } from '../utils/providerReadiness';
@@ -439,6 +441,7 @@ export interface AppState {
 
   providers: ProviderConfig[];
   models: ModelDescriptor[];
+  modelsLoaded: boolean;
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
@@ -808,6 +811,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
   localAgents: [],
@@ -2227,12 +2231,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Node execution failed';
-      const isValidationError =
-        err instanceof ApiError &&
-        typeof err.body === 'object' &&
-        err.body !== null &&
-        (err.body as { code?: unknown }).code === 'node_validation_error';
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
+      if (missing) void get().refreshModels({ refresh: true });
+      const msg = missing
+        ? missingAccountModelMessage(missing, locale === 'zh-CN')
+        : err instanceof Error ? err.message : 'Node execution failed';
+      const isValidationError = detail?.code === 'node_validation_error';
       if (isValidationError) {
         get().updateNode(
           nodeId,
@@ -2664,7 +2669,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { models, warnings } = await api.listModelsWithWarnings(opts);
       if (request === modelRequest && Array.isArray(models)) {
-        set({ models, modelWarnings: warnings });
+        set({ models, modelsLoaded: true, modelWarnings: warnings });
       }
       return true;
     } catch {
@@ -3214,6 +3219,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeFilePreview: () => set({ filePreview: null }),
 
   sendAgentMessage: async (projectId, sessionId, payload) => {
+    const currentSession = (get().sessions[projectId] ?? []).find((s) => s.id === sessionId);
+    const effectiveAgentId = payload.agentId ?? currentSession?.agentId;
+    if (
+      needsProviderSetupForAgent(
+        effectiveAgentId,
+        get().accountStatus,
+        get().providers,
+        get().bootstrapped,
+      )
+    ) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'agent-message',
+            projectId,
+            sessionId,
+            content: payload.content,
+            agentId: effectiveAgentId,
+            modelId: payload.modelId ?? currentSession?.modelId,
+            mode: payload.mode ?? currentSession?.mode,
+          },
+        },
+      });
+      return;
+    }
     const now = new Date().toISOString();
     const tempUserId = `msg-u-${Date.now()}`;
     const tempAssistantId = `msg-a-${Date.now() + 1}`;
