@@ -328,6 +328,10 @@ export async function createServer(
   });
 
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
+  app.use('/api/projects/:id/*', async (c, next) => {
+    if (!allowed(c, c.req.param('id'))) return c.notFound();
+    await next();
+  });
   app.get('/api/events', (c) => {
     const scope = c.req.query('projectId');
     if (scope && !allowed(c, scope)) return c.notFound();
@@ -825,6 +829,7 @@ export async function createServer(
     if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
       return c.json({ error: 'A source project and a relative asset path are required' }, 400);
     }
+    if (!allowed(c, sourceProjectId)) return c.notFound();
     const source = (await store.listProjectAssets(sourceProjectId))
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);

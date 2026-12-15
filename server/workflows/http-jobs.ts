@@ -77,6 +77,7 @@ export class HttpJobs {
   private results = new Map<string, { result: unknown; size: number }>();
   private archives = new Map<string, Archive>();
   private active = new Set<AbortController>();
+  private archiveBytes = 0;
   private deleting = new Set<Promise<void>>();
   private closed = false;
 
@@ -88,6 +89,7 @@ export class HttpJobs {
       const archive = this.archives.get(id);
       if (!archive) return;
       this.archives.delete(id);
+      this.archiveBytes -= archive.size;
       const deletion = discard(archive.directory).catch(() => {}).finally(() => this.deleting.delete(deletion));
       this.deleting.add(deletion);
     };
@@ -97,10 +99,13 @@ export class HttpJobs {
     return this.results.get(job.id)?.result;
   }
 
-  private save(job: WorkflowJob, result: unknown) {
+  private save(job: WorkflowJob, result: unknown, optional = false) {
     const limit = this.limits.resultBytes ?? 64 * 1024 * 1024;
     const size = Buffer.byteLength(JSON.stringify(result));
-    if (size > limit) throw new Error('Job result exceeds storage limit');
+    if (size > limit) {
+      if (optional) return;
+      throw new Error('Job result exceeds storage limit');
+    }
     let used = size;
     for (const entry of this.results.values()) used += entry.size;
     for (const [id, entry] of this.results) {
@@ -161,7 +166,7 @@ export class HttpJobs {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (error instanceof LinkError && error.billing) {
-        this.results.set(id, { result: { billing: error.billing }, size: 1024 });
+        this.save(queued, { billing: error.billing }, true);
       }
       this.executor.finishJob({
         ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : 'error',
@@ -177,24 +182,31 @@ export class HttpJobs {
     const directory = await mkdtemp(path.join(this.limits.tempRoot ?? tmpdir(), `opentv-export-${process.pid}-`));
     const limit = this.limits.archiveBytes ?? 2 * 1024 ** 3;
     let size = 0;
+    // Charge chunks before writing so concurrent exports also share the quota.
+    const reserve = (bytes: number) => {
+      for (const oldId of this.archives.keys()) {
+        if (this.archiveBytes + bytes <= limit) break;
+        this.executor.forgetJob(oldId);
+      }
+      if (this.archiveBytes + bytes > limit) return false;
+      size += bytes;
+      this.archiveBytes += bytes;
+      return true;
+    };
     try {
       await pipeline(stream, new Transform({
         transform(chunk, _encoding, done) {
-          size += chunk.length;
-          done(size > limit ? new Error('Archive exceeds storage limit') : null, chunk);
+          done(reserve(chunk.length) ? null : new Error('Archive exceeds storage limit'), chunk);
         },
       }), createWriteStream(filePath(directory), { flags: 'wx', mode: 0o600 }), { signal });
       signal.throwIfAborted();
-      let used = size;
-      for (const archive of this.archives.values()) used += archive.size;
-      for (const [oldId, archive] of this.archives) {
-        if (used <= limit && this.archives.size < (this.limits.archiveCount ?? 8)) break;
-        used -= archive.size;
-        this.executor.forgetJob(oldId);
+      while (this.archives.size >= Math.max(1, this.limits.archiveCount ?? 8)) {
+        this.executor.forgetJob(this.archives.keys().next().value!);
       }
       this.archives.set(id, { directory, filename, projectId, size });
       return { filename, downloadUrl: downloadUrl(prefix, projectId, id) };
     } catch (error) {
+      this.archiveBytes -= size;
       await discard(directory).catch(() => {});
       throw error;
     }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Archive, Download } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { api } from '../api/client';
+import { api, JobCancelledError } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
 export function ProjectDownload({ projectId, compact }: { projectId: string; compact?: boolean }) {
@@ -26,7 +26,7 @@ export function ProjectDownload({ projectId, compact }: { projectId: string; com
       link.download = filename;
       link.click();
     } catch (error) {
-      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+      if (controller.signal.aborted || error instanceof JobCancelledError || (error instanceof Error && error.name === 'AbortError')) return;
       pushToast(error instanceof Error ? error.message : 'Export failed', 'error');
     } finally {
       if (!controller.signal.aborted) setBusy(false);

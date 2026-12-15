@@ -453,6 +453,35 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     }
   });
 
+  it('filters job events by project and applies the same access policy to reads and writes', async () => {
+    const root = await makeTempDir('opentv-scoped-events-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+      canAccessProject: (_, id) => id !== 'private',
+    });
+    try {
+      for (const route of ['/api/events?projectId=private', '/api/jobs?projectId=private']) {
+        assert.equal((await handle.app.request(route)).status, 404);
+      }
+      assert.equal((await handle.app.request('/api/projects/private/export', { method: 'POST' })).status, 404);
+      for (const scope of ['', '?projectId=mine']) {
+        const stream = await handle.app.request('/api/events' + scope);
+        const reader = stream.body!.getReader();
+        await reader.read(); // connected
+        for (const projectId of ['other', 'mine']) {
+          eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
+        }
+        eventBus.emitType('project:updated', { projectId: 'mine' });
+        const first = new TextDecoder().decode((await reader.read()).value);
+        assert.ok(first.includes(scope ? 'mine-job' : 'project:updated'));
+        assert.ok(!first.includes('other-job'));
+        await reader.cancel();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('bounds active jobs and reclaims all terminal jobs and abandoned or expired ZIPs', async () => {
     const root = await makeTempDir('opentv-retention-');
     const stale = path.join(root, 'opentv-export-2147483647-ABCDEF');
