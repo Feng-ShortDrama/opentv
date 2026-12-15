@@ -2749,6 +2749,41 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     });
   }
 
+  private async assertAndBindSessionCanvas(
+    projectId: string,
+    session: AgentSession,
+    requestedCanvasIdRaw?: string,
+  ): Promise<void> {
+    const requestedCanvasId = requestedCanvasIdRaw?.trim() || undefined;
+    if (session.canvasId) {
+      if (requestedCanvasId && session.canvasId !== requestedCanvasId) {
+        throw new SessionCanvasMismatchError(session.id, session.canvasId, requestedCanvasId);
+      }
+      return;
+    }
+
+    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const legacyCanvasId = resolveLegacyCanvasId(project?.canvases);
+    if (requestedCanvasId) {
+      if (!sessionBelongsToCanvas(session, requestedCanvasId, legacyCanvasId)) {
+        throw new SessionCanvasMismatchError(
+          session.id,
+          legacyCanvasId ?? 'canvas-1',
+          requestedCanvasId,
+        );
+      }
+      session.canvasId = requestedCanvasId;
+    } else if (legacyCanvasId) {
+      session.canvasId = legacyCanvasId;
+    } else {
+      throw new SessionCanvasMismatchError(
+        session.id,
+        'canvas-1',
+        project?.activeCanvasId || 'deleted',
+      );
+    }
+  }
+
   async enqueueMessage(
     projectId: string,
     sessionId: string,
@@ -2756,6 +2791,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   ): Promise<AgentSession> {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
+    await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
     const now = Date.now();
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
@@ -2850,19 +2886,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         : await this.getSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
-    const requestedCanvasId = input.canvasId?.trim() || undefined;
-    if (session.canvasId && requestedCanvasId && session.canvasId !== requestedCanvasId) {
-      throw new SessionCanvasMismatchError(session.id, session.canvasId, requestedCanvasId);
-    }
-    if (!session.canvasId) {
-      if (requestedCanvasId) {
-        session.canvasId = requestedCanvasId;
-      } else {
-        const project = await this.projectStore.getProject(projectId).catch(() => null);
-        const fallbackCanvasId = project?.activeCanvasId || project?.canvases?.[0]?.id || undefined;
-        if (fallbackCanvasId) session.canvasId = fallbackCanvasId;
-      }
-    }
+    await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
 
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {

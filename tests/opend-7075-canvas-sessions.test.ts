@@ -150,6 +150,21 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       assert.equal(listC1WithLegacy.sessions.length, 2);
       assert.equal(listC2WithLegacy.sessions.length, 0);
 
+      // 4b. Legacy unbound session MUST reject targeting canvas2 via /turn, /messages, and /queue (even when activeCanvasId === canvas2.id)
+      for (const endpoint of ['turn', 'messages', 'queue']) {
+        const legacyMismatchRes = await fetch(
+          `${baseUrl}/api/projects/${project.id}/agent/sessions/${legacySession.id}/${endpoint}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: `wrong canvas ${endpoint}`, canvasId: canvas2.id }),
+          },
+        );
+        assert.equal(legacyMismatchRes.status, 409, `Expected 409 on legacy /${endpoint} targeting canvas2`);
+      }
+      const stillUnbound = await handle.agentRuntime.getSession(project.id, legacySession.id);
+      assert.equal(stillUnbound?.canvasId, undefined);
+
       // 5. Cross-canvas mismatch returns HTTP 409 on both /turn and /messages when idle
       const mismatchTurnRes = await fetch(
         `${baseUrl}/api/projects/${project.id}/agent/sessions/${c1Session.id}/turn`,
@@ -230,13 +245,24 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       const stoppedC1 = await handle.agentRuntime.getSession(project.id, c1Session.id);
       assert.equal(stoppedC1?.state, 'cancelled');
 
-      // After canvas-1 is deleted, canvas-2 MUST still NOT adopt sess-legacy01!
+      // After canvas-1 is deleted, canvas-2 MUST still NOT adopt sess-legacy01,
+      // and orphaned legacy sessions MUST reject turns even if canvasId is omitted!
       const listC2AfterDeleteC1 = (await (
         await fetch(
           `${baseUrl}/api/projects/${project.id}/agent/sessions?canvasId=${encodeURIComponent(canvas2.id)}`,
         )
       ).json()) as { sessions: AgentSession[] };
       assert.equal(listC2AfterDeleteC1.sessions.length, 0);
+
+      const orphanLegacyRes = await fetch(
+        `${baseUrl}/api/projects/${project.id}/agent/sessions/${legacySession.id}/turn`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: 'orphan turn without canvasId' }),
+        },
+      );
+      assert.equal(orphanLegacyRes.status, 409);
 
       // 8. Failed deleteCanvas (only remaining canvas -> 400) MUST NOT stop an active run on canvas-2
       const c2Sess = await handle.agentRuntime.createSession(project.id, {
@@ -568,6 +594,25 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       );
       const c1BackText = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
       assert.ok(!c1BackText.includes('node-c2-shot01'), 'Canvas 1 must not show Canvas 2 reply');
+
+      // 5b. Stale SSE snapshot for Canvas 1 MUST NOT overwrite newer Canvas 1 state
+      const staleC1: AgentSession = {
+        ...c1Session,
+        messages: c1Session.messages.slice(0, 1),
+        updatedAt: new Date(Date.now() - 60_000).toISOString(),
+      };
+      emitEvent({
+        type: 'agent:session',
+        projectId: project.id,
+        canvasId: 'canvas-1',
+        payload: { session: staleC1 },
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      const c1AfterStale = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
+      assert.ok(
+        c1AfterStale.includes('CANVAS_1_ASYNC_RECEIPT_999'),
+        'Stale SSE snapshot must not overwrite newer Canvas 1 messages',
+      );
 
       // 6. Hard reload on Canvas 2 -> restores ONLY Canvas 2 session; SessionDrawer defaults to 本画布 and hydrates 本项目
       await page.goto(`${baseUrl}/projects/${project.id}/canvas/${encodeURIComponent(canvas2Id)}`, {

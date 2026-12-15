@@ -3842,34 +3842,50 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const incoming = event.payload?.session as AgentSession | undefined;
       if (!incoming) return;
-      const incomingCanvasId = incoming.canvasId?.trim() || event.canvasId?.trim() || undefined;
-      if (incomingCanvasId) bumpSessionLoadSeq(canvasKey(incoming.projectId, incomingCanvasId));
+      const existingPre = state.sessions[incoming.projectId]?.find((item) => item.id === incoming.id);
+      if (isSessionSnapshotStale(existingPre, incoming)) return;
+
+      const incomingProj = state.projects.find((p) => p.id === incoming.projectId);
+      const effectiveCanvasId =
+        incoming.canvasId?.trim() ||
+        event.canvasId?.trim() ||
+        resolveLegacyCanvasId(incomingProj?.canvases);
+      if (effectiveCanvasId) bumpSessionLoadSeq(canvasKey(incoming.projectId, effectiveCanvasId));
       bumpSessionLoadSeq(`project:${incoming.projectId}`);
-      const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
+      const projectName = incomingProj?.name;
       const summary = summarizeAgentSession(incoming, projectName);
 
-      set((s) => ({
-        sessions: {
-          ...s.sessions,
-          [incoming.projectId]: upsertSessionInList(s.sessions[incoming.projectId] ?? [], incoming),
-        },
-        agentTasks: sortTasksDesc([summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)]),
-      }));
+      let applied = false;
+      set((s) => {
+        const currentList = s.sessions[incoming.projectId] ?? [];
+        const existing = currentList.find((item) => item.id === incoming.id);
+        if (isSessionSnapshotStale(existing, incoming)) {
+          return s;
+        }
+        applied = true;
+        return {
+          sessions: {
+            ...s.sessions,
+            [incoming.projectId]: upsertSessionInList(currentList, incoming),
+          },
+          agentTasks: sortTasksDesc([summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)]),
+        };
+      });
+      if (!applied) return;
 
       if (incoming.state === 'failed' && incoming.agentId !== 'opentv-native') {
-        const previous = state.sessions[incoming.projectId]?.find(s => s.id === incoming.id);
-        if (previous?.state !== 'failed') void state.refreshAgents();
+        if (existingPre?.state !== 'failed') void state.refreshAgents();
       }
 
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
-        if (incomingCanvasId) {
+        if (effectiveCanvasId) {
           void api
-            .getCanvas(incoming.projectId, incomingCanvasId)
+            .getCanvas(incoming.projectId, effectiveCanvasId)
             .then((c) => {
               set((s) => ({
                 canvases: {
                   ...s.canvases,
-                  [canvasKey(incoming.projectId, incomingCanvasId)]: c,
+                  [canvasKey(incoming.projectId, effectiveCanvasId)]: c,
                 },
               }));
             })

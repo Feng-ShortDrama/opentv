@@ -2144,6 +2144,7 @@ export async function createServer(
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       requestId?: string;
+      canvasId?: string;
     };
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
