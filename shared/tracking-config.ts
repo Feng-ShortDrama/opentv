@@ -50,6 +50,7 @@ export const OPENTV_HOOK_IDS = [
   'pricing_modal_recharge',
   'pricing_modal_signin',
   'settings_account_signin',
+  'mcp_account_signin',
   'settings_account_console',
   'settings_subscription_manage',
   'settings_subscription_recharge',

@@ -1,3 +1,4 @@
+import { projectShortcut } from '../../utils/projectShortcuts';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
@@ -59,10 +60,25 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const desktop = (window as Window & {
       __OPENTV_DESKTOP__?: {
+        platform?: string;
         subscribeMenuActions?: (callback: (action: string) => void) => () => void;
       };
     }).__OPENTV_DESKTOP__;
-    return desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
+    const unsubscribe = desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
+    if (desktop?.platform !== 'win32' && desktop?.platform !== 'linux') return unsubscribe;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey) return;
+      const action = projectShortcut(event, event.target as HTMLElement | null, useAppStore.getState(), document);
+      if (!action) return;
+      event.preventDefault();
+      onMenuAction(action);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      unsubscribe?.();
+    };
   }, []);
 
   return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;

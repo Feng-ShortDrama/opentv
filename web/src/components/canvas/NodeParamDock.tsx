@@ -1,6 +1,6 @@
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
-import { compatibleMediaFallback } from '@shared/compatible-provider';
+import { compatibleMediaFallback, isArkVideoModel } from '@shared/compatible-provider';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -38,6 +38,7 @@ import {
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
+  resolveCanvasVideoMode,
 } from '@shared/node-validation';
 import {
   getAllowedAspectRatios,
@@ -66,7 +67,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -280,6 +281,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   popoverDirection,
 }) => {
   const locale = useAppStore((s) => s.locale);
+  const translations = useI18n();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
@@ -404,10 +406,13 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         ? node.data.model
         : selectedModelId
       : node.data.model;
-  const currentModel = useMemo(
-    () => models.find((m) => m.id === modelId),
-    [models, modelId],
-  );
+  const currentModel = useMemo(() => {
+    const candidates = models.filter(model => model.modality === nodeModality &&
+      (!node.data.providerId || model.providerId === node.data.providerId));
+    return candidates.find(model => model.id === modelId) ??
+      candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase())) ??
+      models.find(model => model.id === modelId && model.modality === nodeModality);
+  }, [models, modelId, nodeModality, node.data.providerId]);
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
     [providers],
@@ -421,6 +426,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   );
   const mappedOpenDesignModel = useMemo(() => {
     if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
+    if (currentModel?.providerKind === 'openai-compatible') return undefined;
     if (modelId.startsWith('opendesign:')) return currentModel;
     return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
   }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
@@ -441,6 +447,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   useEffect(() => {
     if (node.type !== 'image' && node.type !== 'video') return;
+    if (node.type === 'video' && modelId && !effectiveModel) return;
     const patch = reconcileNodeParamsForModel(node.type, node.data, effectiveModel);
     if (Object.keys(patch).length > 0) {
       updateNode(node.id, patch);
@@ -448,7 +455,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   }, [
     node.id,
     node.type,
-    node.data.model,
+    modelId,
     node.data.mode,
     node.data.aspectRatio,
     node.data.resolution,
@@ -643,9 +650,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode(node.id, patch);
     setOpenPop(null);
   };
-
-  const currentModeLabel =
-    modeOptions.find((m) => m.id === node.data.mode)?.label ?? modeOptions[0]?.label ?? '';
 
   const estimatedCost = useMemo(() => {
     if (!modelId) return 0;
@@ -842,6 +846,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       new Set((canvas?.edges ?? []).filter((e) => e.target === node.id).map((e) => e.source)),
     [canvas?.edges, node.id],
   );
+  const videoProvider = node.type === 'video'
+    ? providers.find((provider) => provider.id === (node.data.providerId || currentModel?.providerId))
+    : undefined;
+  const arkMode = videoProvider?.kind === 'openai-compatible' && modelId &&
+    isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
+    ? resolveCanvasVideoMode(canvas, node)
+    : undefined;
+  const selectedMode = arkMode ?? node.data.mode;
+  const currentModeLabel = modeOptions.find((mode) => mode.id === selectedMode)?.label ?? modeOptions[0]?.label ?? '';
+  const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
+  const aspectLabel = followsFirstFrame ? translations.workspace.matchFirstFrame : node.data.aspectRatio ?? '9:16';
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
@@ -1858,10 +1873,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       filteredModels.map((m: ModelDescriptor) => {
                         const available = isModelAvailable(m);
                         const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                        const active = available && m.id === modelId;
+                        const active = available && m.id === currentModel?.id && m.providerId === currentModel?.providerId;
                         return (
                           <Button
-                            key={m.id}
+                            key={`${m.providerId}:${m.id}`}
                             type="button"
                             variant="plain"
                             disabled={!available}
@@ -2020,11 +2035,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                         key={m.id}
                         type="button"
                         variant="plain"
-                        className={cn('otv-mention-item', node.data.mode === m.id && 'active')}
+                        className={cn('otv-mention-item', selectedMode === m.id && 'active')}
                         onClick={() => handleSelectMode(m.id)}
                       >
                         <span>{m.label}</span>
-                        {node.data.mode === m.id && <Check size={13} aria-hidden="true" />}
+                        {selectedMode === m.id && <Check size={13} aria-hidden="true" />}
                       </Button>
                     ))
                   ) : (
@@ -2057,7 +2072,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     ? supportsTtsVoice
                       ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
-                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
+                    : `${aspectLabel}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
                 </span>
               </Button>
 
@@ -2104,7 +2119,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {allowedAspectRatios.map((ar) => (
+                          {followsFirstFrame ? (
+                            <span>{translations.workspace.firstFrameRatioHint}</span>
+                          ) : allowedAspectRatios.map((ar) => (
                             <Button
                               key={ar}
                               type="button"

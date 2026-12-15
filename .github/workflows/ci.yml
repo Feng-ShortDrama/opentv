@@ -2,6 +2,7 @@ name: OpenTV CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,14 +11,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: opentv-ci-${{ github.event.pull_request.number || github.ref }}
+  group: opentv-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# One job on purpose: the org shares a small hosted-runner pool, so every extra
+# job pays its own queue wait. Step order:
+#   1. Secret scan and storage gates on the pristine checkout, before any PR code
+#      (npm install scripts, build, tests) can touch the workspace.
+#   2. Install, then template validation.
+#   3. The core chain (typecheck -> lint -> build -> tests) stays fail-fast.
+#   4. Advisory harness advice, then a final step that fails the job if any gate
+#      failed. Gates use continue-on-error so they never skip the core chain,
+#      matching the old separate jobs/workflows.
 jobs:
-  ci:
-    name: Typecheck, build & tests
+  checks:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    name: OpenTV checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,19 +40,19 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "run_core=true" >> "$GITHUB_OUTPUT"
-            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
-            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
-            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
-            exit 0
+          # Harness advice is advisory and only ever ran on PRs into main.
+          run_harness=false
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_BASE_REF" = "main" ]; then
+            run_harness=true
           fi
+          echo "run_harness=$run_harness" >> "$GITHUB_OUTPUT"
 
           BASE_SHA=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -50,75 +61,155 @@ jobs:
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
 
-          if [ -z "$BASE_SHA" ] || ! git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
-            echo "run_core=true" >> "$GITHUB_OUTPUT"
-            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
-            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
-            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
+          # Only skip work on a successful diff with an explicit false output.
+          if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
+            echo "::warning::No usable diff. Running all checks."
+            printf '%s\n' run_core=true run_desktop=true run_ui_lint=true run_templates=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
-          changed=$(git diff --name-only "$BASE_SHA" HEAD || true)
-          echo "Changed files:"
-          echo "$changed"
 
-          run_core=false
-          run_desktop=false
-          run_ui_lint=false
+          detect_scope() {
+            run_core=false
+            run_desktop=false
+            run_ui_lint=false
+            # Template index validation skips only Markdown/docs-only diffs.
+            run_templates=false
 
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              *.md|docs/*|.github/CODEOWNERS|.github/pull_request_template.md|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
-                ;;
-              *)
-                run_core=true
-                ;;
-            esac
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
+                  run_core=true
+                  ;;
+                *.md|docs/*) continue ;;
+                .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+                  run_templates=true
+                  ;;
+                *)
+                  run_core=true
+                  run_templates=true
+                  ;;
+              esac
 
-            case "$file" in
-              desktop/*|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_desktop=true
-                ;;
-            esac
+              case "$file" in
+                desktop/*|shared/*|server/media/*|server/executables.ts|server/providers/opendesign.ts|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_desktop=true
+                  ;;
+              esac
 
-            case "$file" in
-              web/*|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_ui_lint=true
-                ;;
-            esac
-          done <<< "$changed"
+              case "$file" in
+                web/*|odui-lint.config.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_ui_lint=true
+                  ;;
+              esac
+            done <<< "$1"
+          }
 
-          echo "run_core=$run_core" >> "$GITHUB_OUTPUT"
-          echo "run_desktop=$run_desktop" >> "$GITHUB_OUTPUT"
-          echo "run_ui_lint=$run_ui_lint" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint"
+          # Guard README-only PRs even when this workflow changes alongside code.
+          for doc in README.md README.zh-CN.md README.ja.md README.ko.md install.md; do
+            detect_scope "$doc"
+            echo "$doc alone: run_core=$run_core"
+            [[ "$run_core" == true ]]
+          done
 
-      - name: Setup Node.js
-        if: steps.scope.outputs.run_core == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          detect_scope "$changed"
+          # Pushes to main always validated templates before the merge; keep that.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            run_templates=true
+          fi
+          printf '%s\n' "run_core=$run_core" "run_desktop=$run_desktop" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+
+      # Always set up Node: the storage gate runs on docs-only diffs too and
+      # needs --experimental-strip-types, which the runner's default Node lacks.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+            packages/opentv/package-lock.json
+      # ---- Gates on the pristine checkout (before any PR code runs) ----
+      # continue-on-error keeps the core chain running; the final
+      # "Fail on gate errors" step turns any gate failure into a red job.
+      - name: Install pinned gitleaks binary
+        id: gitleaks_install
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          GITLEAKS_VERSION: '8.30.1'
+          GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$install_dir"
+          archive="$install_dir/gitleaks.tar.gz"
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o "$archive"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$install_dir" gitleaks
+          chmod +x "$install_dir/gitleaks"
+          echo "$install_dir" >> "$GITHUB_PATH"
 
-      - name: Install locked root dependencies
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm ci --include=optional
+      - name: Secret scan (working tree)
+        id: scan_tree
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          gitleaks dir . \
+            --config .github/gitleaks.toml \
+            --redact \
+            --no-banner \
+            --verbose
 
-      - name: Typecheck server and web
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm run typecheck
+      - name: Secret scan (pull request commits)
+        id: scan_range
+        continue-on-error: true
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        timeout-minutes: 5
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gitleaks git . \
+            --log-opts="${BASE_SHA}..${HEAD_SHA}" \
+            --config .github/gitleaks.toml \
+            --redact \
+            --no-banner \
+            --verbose
 
-      - name: Build web frontend
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm run build
+      # Storage must inspect even documentation blobs and deleted history, so it
+      # is never gated by the changed scope. It only needs Node built-ins.
+      - name: Repository storage guardrails
+        id: storage
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: npm run storage:check
 
+      - id: install
+        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
+        continue-on-error: ${{ steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_templates == 'false' }}
+        run: npm ci --include=optional --no-audit --no-fund
+
+      - name: Validate OpenTV templates index
+        id: templates
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_templates != 'false' }}
+        run: npm run templates:check
+
+      # ---- Core chain (fail-fast) ----
+      - run: npm run typecheck
+        if: steps.scope.outputs.run_core != 'false'
       - name: Run OpenDesign UI lint (diff)
-        if: steps.scope.outputs.run_ui_lint == 'true'
+        if: steps.scope.outputs.run_ui_lint != 'false'
         env:
           BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
@@ -137,119 +228,112 @@ jobs:
           fi
           exit "$lint_exit"
 
-      - name: Ensure FFmpeg is available
-        if: steps.scope.outputs.run_core == 'true'
+      - name: Build web app
+        if: steps.scope.outputs.run_core != 'false'
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+          npm run build
+          test -s web/dist/index.html
+      - name: Ensure FFmpeg is available
+        if: steps.scope.outputs.run_core != 'false'
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           fi
-
-      - name: Run offline unit, MCP, router, tracking, SEO, and feature tests
-        if: steps.scope.outputs.run_core == 'true'
+      - uses: ./.github/actions/setup-test-browser
+        if: steps.scope.outputs.run_core != 'false'
+      - name: Run offline core tests
+        if: steps.scope.outputs.run_core != 'false'
+        env:
+          OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
+        run: npm run test:offline
+      - name: Desktop checks
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_desktop != 'false' }}
         run: |
-          export CHROME_PATH="$(command -v google-chrome)"
-          test -x "$CHROME_PATH"
-          node --experimental-strip-types --test \
-            tests/example-previews.test.ts \
-            tests/mounted-css.test.ts \
-            tests/mounted-ui.test.ts \
-            tests/provider-setup-gate.test.ts \
-            tests/multimodal-node-validation.test.ts \
-            tests/unit.test.ts \
-            tests/templates-cms.test.ts \
-            tests/opendesign-media-contract.test.ts \
-            tests/tracert-tracking.test.ts \
-            tests/product-preferences.test.ts \
-            tests/router-spa.test.ts \
-            tests/node-param-dock-popovers.test.ts \
-            tests/agent-composer-layout.test.ts \
-            tests/mcp-agent.test.ts \
-            tests/seo-brand.test.ts \
-            tests/asset-urls.test.ts \
-            tests/project-schema.test.ts \
-            tests/sculta.test.ts \
-            tests/local-h3.test.ts \
-            tests/dsh-integration.test.ts
-
-      - name: Install and check desktop package (only when desktop or root lockfiles changed)
-        if: steps.scope.outputs.run_desktop == 'true'
-        run: |
-          npm --prefix desktop ci
+          npm --prefix desktop ci --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
 
-  product:
-    name: OpenDesign product contract
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            packages/opentv/package-lock.json
-      - name: Build isolated product
+      - name: Build and check the OpenDesign product
+        if: steps.scope.outputs.run_core != 'false'
         run: |
-          npm ci --include=optional
-          npm --prefix packages/opentv ci --include=optional
+          npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
           npm --prefix packages/opentv run build
-      - name: Run checkProduct against the built entry
-        run: npm --prefix packages/opentv test
-      - name: Check the original artifact and enforce all remaining L2 gates
-        run: bash packages/opentv/check-ci.sh
+          npm --prefix packages/opentv test
+          bash packages/opentv/check-ci.sh
 
-  secret-scan:
-    name: Secret scan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ---- Advisory (never fails the job) ----
+      - name: Harness unavailable
+        if: ${{ !cancelled() && steps.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
+        run: |
+          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
+          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
+
+      # Advisory only: never fails the job.
+      - name: Harness advice (advisory)
+        if: ${{ !cancelled() && steps.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          report="$RUNNER_TEMP/harness-advice.json"
+          status=0
+          node_modules/.bin/od-harness verify --ci --base "$BASE" --format json > "$report" 2> "$report.stderr" || status=$?
+
+          # Keep both output streams inert, even if the last line lacks a newline.
+          token=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$token"
+          cat "$report" "$report.stderr" || true
+          printf '\n::%s::\n' "$token"
+
+          if (( status != 0 )); then
+            echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
+            if summary="$(jq -er '
+              def nonempty: strings | select(length > 0);
+              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
+              .diagnostics | select(length > 0)
+              | map({
+                  rule: ((.rule | nonempty) // (.kind | nonempty) // "unknown"),
+                  file: ((.file | nonempty) // "(repository)")
+                })
+              | (group_by(.rule, .file) | sort_by(-length)) as $groups
+              | "### Harness advice (\(length) findings)\n",
+                "| Rule | File | Count |", "| --- | --- | ---: |",
+                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
+                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
+            ' "$report")"; then
+              printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
+            else
+              echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+          fi
+          exit 0
+
+      - name: Upload test log and browser screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          name: diagnostics-ubuntu-24.04-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
-      - name: Install pinned gitleaks binary
+      - name: Fail on gate errors
+        if: ${{ !cancelled() }}
         env:
-          GITLEAKS_VERSION: '8.30.1'
-          GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+          GITLEAKS_INSTALL: ${{ steps.gitleaks_install.outcome }}
+          SCAN_TREE: ${{ steps.scan_tree.outcome }}
+          SCAN_RANGE: ${{ steps.scan_range.outcome }}
+          STORAGE: ${{ steps.storage.outcome }}
+          TEMPLATES: ${{ steps.templates.outcome }}
         run: |
-          set -euo pipefail
-          install_dir="$RUNNER_TEMP/gitleaks"
-          mkdir -p "$install_dir"
-          archive="$install_dir/gitleaks.tar.gz"
-          curl -sSfL \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            -o "$archive"
-          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
-          tar -xzf "$archive" -C "$install_dir" gitleaks
-          chmod +x "$install_dir/gitleaks"
-          echo "$install_dir" >> "$GITHUB_PATH"
-
-      - name: Scan working tree for leaked secrets
-        run: |
-          gitleaks dir . \
-            --config .github/gitleaks.toml \
-            --redact \
-            --no-banner \
-            --verbose
-
-      - name: Scan pull request commit range for leaked secrets
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          gitleaks git . \
-            --log-opts="${BASE_SHA}..${HEAD_SHA}" \
-            --config .github/gitleaks.toml \
-            --redact \
-            --no-banner \
-            --verbose
+          failed=0
+          for gate in GITLEAKS_INSTALL SCAN_TREE SCAN_RANGE STORAGE TEMPLATES; do
+            if [ "${!gate}" = "failure" ]; then
+              echo "::error::Gate failed: $gate. See that step's log above."
+              failed=1
+            fi
+          done
+          exit "$failed"

@@ -9,7 +9,7 @@ const storeReact = (id: string, importer?: string) =>
 export default defineConfig({
   base: './',
   publicDir: false,
-  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  define: { __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: {
     alias: {
       '@shared': resolve(import.meta.dirname, '../../shared'),

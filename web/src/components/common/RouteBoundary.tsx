@@ -1,11 +1,18 @@
 import { animateSpinner } from '@/utils/animateSpinner';
-import React, { Component, Suspense, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, Fragment, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, Home, Loader2, RefreshCw, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
 import { navigateApp } from '../../router/navigation';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  allocateLazyBoundaryEpoch,
+  isChunkLoadError,
+  LazyBoundaryEpochContext,
+  resetFailedLazyModuleForError,
+  resetFailedLazyModules,
+} from '../../utils/lazyWithRetry';
 
 export type BoundaryVariant = 'page' | 'panel' | 'modal';
 
@@ -60,40 +67,61 @@ interface RouteErrorBoundaryProps {
 
 interface RouteErrorBoundaryState {
   error: Error | null;
-}
-
-function isChunkLoadError(error: Error): boolean {
-  const msg = error.message || '';
-  return (
-    error.name === 'ChunkLoadError' ||
-    msg.includes('Failed to fetch dynamically imported module') ||
-    msg.includes('Importing a module script failed') ||
-    msg.includes('Loading chunk')
-  );
+  prevResetKey: string | undefined;
+  retryNonce: number;
+  boundaryEpoch: number;
 }
 
 export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
   static contextType = PortalContainer;
   declare context: React.ContextType<typeof PortalContainer>;
 
-  state: RouteErrorBoundaryState = { error: null };
+  constructor(props: RouteErrorBoundaryProps) {
+    super(props);
+    this.state = {
+      error: null,
+      prevResetKey: props.resetKey,
+      retryNonce: 0,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    };
+  }
 
-  static getDerivedStateFromError(error: Error): RouteErrorBoundaryState {
+  static getDerivedStateFromProps(
+    props: RouteErrorBoundaryProps,
+    state: RouteErrorBoundaryState,
+  ): Partial<RouteErrorBoundaryState> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return {
+        prevResetKey: props.resetKey,
+        error: null,
+        boundaryEpoch: allocateLazyBoundaryEpoch(),
+      };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError(error: Error): Partial<RouteErrorBoundaryState> {
     return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    resetFailedLazyModuleForError(error);
     console.error('[OpenTV RouteErrorBoundary]', error, info.componentStack);
   }
 
-  componentDidUpdate(prevProps: RouteErrorBoundaryProps): void {
-    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ error: null });
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps, prevState: RouteErrorBoundaryState): void {
+    if (prevState.error && prevProps.resetKey !== this.props.resetKey) {
+      resetFailedLazyModuleForError(prevState.error);
     }
   }
 
   private handleRetry = () => {
-    this.setState({ error: null });
+    resetFailedLazyModules();
+    this.setState((prev) => ({
+      error: null,
+      retryNonce: prev.retryNonce + 1,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    }));
   };
 
   private handleReload = () => {
@@ -101,12 +129,20 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   };
 
   private handleClose = () => {
-    this.setState({ error: null });
+    resetFailedLazyModuleForError(this.state.error);
+    this.setState({
+      error: null,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    });
     this.props.onClose?.();
   };
 
   private handleGoHome = () => {
-    this.setState({ error: null });
+    resetFailedLazyModuleForError(this.state.error);
+    this.setState({
+      error: null,
+      boundaryEpoch: allocateLazyBoundaryEpoch(),
+    });
     if (this.props.onGoHome) {
       this.props.onGoHome();
     } else if (this.context) {
@@ -117,22 +153,22 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   };
 
   render(): ReactNode {
-    const { error } = this.state;
+    const { error, retryNonce, boundaryEpoch } = this.state;
     if (!error) {
-      return this.props.children;
+      return (
+        <LazyBoundaryEpochContext.Provider value={boundaryEpoch}>
+          <Fragment key={retryNonce}>{this.props.children}</Fragment>
+        </LazyBoundaryEpochContext.Provider>
+      );
     }
 
     const { variant = 'page', onClose } = this.props;
     const isZh = useAppStore.getState().locale === 'zh-CN';
     const chunkError = isChunkLoadError(error);
 
-    const chunkHint = this.context
-      ? onClose
-        ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
-        : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.')
-      : isZh
-        ? '可能是前端资源已更新或网络连接中断，请刷新页面以获取最新资源。'
-        : 'A lazy-loaded bundle could not be fetched. Reload the page to fetch the latest assets.';
+    const chunkHint = onClose
+      ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
+      : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.');
 
     const card = (
       <div
@@ -165,19 +201,30 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
         </div>
         <p className="otv-muted" style={{ margin: 0, fontSize: 12.5 }}>
           {chunkError
-            ? chunkHint
+            ? this.context ? chunkHint : isZh
+              ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
+              : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
             : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
         </p>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {!chunkError && (
-            <Button type="button" variant="primary" size="lg" onClick={this.handleRetry}>
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{isZh ? '重试' : 'Retry'}</span>
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            onClick={this.handleRetry}
+            data-testid="route-error-retry"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{isZh ? '重试' : 'Retry'}</span>
+          </Button>
           {!this.context && (
-            <Button type="button" variant={chunkError ? 'primary' : 'secondary'} size="lg" onClick={this.handleReload}>
-              {chunkError && <RefreshCw size={13} aria-hidden="true" />}
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={this.handleReload}
+              data-testid="route-error-reload"
+            >
               <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
             </Button>
           )}

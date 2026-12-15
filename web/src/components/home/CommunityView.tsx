@@ -262,7 +262,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
   if (mode === 'challenge') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="challenge-view">
         <h1 className="otv-page-title">{t.community.challengeTitle}</h1>
         <div
           className="otv-card otv-card-pad"
@@ -326,7 +326,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     ];
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="academy-view">
         <h1 className="otv-page-title">{t.community.academyTitle}</h1>
         <div className="otv-grid-3">
           {lessons.map((l) => (

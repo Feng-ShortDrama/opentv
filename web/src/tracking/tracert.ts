@@ -21,6 +21,7 @@ import {
   type UtmTouch,
 } from '@shared/tracking-config';
 import type { WebLensClient } from '@powerformer/lens/web';
+import { runOptionalImport } from '../utils/lazyWithRetry.ts';
 
 export type ClientSurface = 'web' | 'desktop';
 
@@ -426,7 +427,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      const { createWebLens, syncTracertPlugin } = await load();
+      const { createWebLens, syncTracertPlugin } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;

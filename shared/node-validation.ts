@@ -1,4 +1,6 @@
+import { getNodeOutputPorts } from './canvas-ports.ts';
 import { getFrameReferenceConflictModel } from './model-capabilities.ts';
+import { isSeedanceModel } from './compatible-provider.ts';
 import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
 import type {
   AssetRef,
@@ -65,6 +67,7 @@ export interface NodeValidationIssue {
 
 export interface ResolvedNodeValidationInput {
   node: CanvasNode;
+  videoMode?: NormalizedVideoMode;
   combinedPrompt: string;
   directImageCount: number;
   hasDirectFirstFrame: boolean;
@@ -549,7 +552,7 @@ export function validateResolvedNodeInputs(
       return null;
     }
     case 'video': {
-      const videoMode = normalizeVideoMode(
+      const videoMode = input.videoMode ?? normalizeVideoMode(
         node.data.mode,
         node.data.model,
         input.directImageCount > 0,
@@ -724,6 +727,37 @@ function assetEntryKey(ref: AssetRef): string {
   return ref.relativePath?.trim() || '';
 }
 
+function isFramePort(handle?: string | null): boolean {
+  return handle === 'first_frame' || handle === 'last_frame';
+}
+
+export function connectedImageAssets(source: CanvasNode, targetType: NodeType, handle?: string): AssetRef[] | undefined {
+  const { outputAssets, inputAssets, stage3d } = source.data;
+  if (source.type === 'image') {
+    if (outputAssets?.length) return outputAssets;
+    const inputs = inputAssets ?? [];
+    return targetType === 'video' && isFramePort(handle) ? inputs.filter(ref => ref.role !== 'reference') : inputs;
+  }
+  if (source.type !== 'stage3d' || targetType !== 'video') return;
+  if (outputAssets?.length) return outputAssets;
+  const cameras = stage3d?.cameras ?? [];
+  const camera = cameras.find(pin => pin.id === stage3d?.activeCameraId) ?? cameras[0];
+  if (camera?.lastCapturePath) {
+    return [{ id: camera.id, kind: 'image', name: camera.label, relativePath: camera.lastCapturePath, createdAt: '' }];
+  }
+}
+
+export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false) {
+  const { mode, model, inputAssets } = node.data;
+  const seedance = isSeedanceModel(model ?? '');
+  const expectsFrame = !hasImage && !parseExplicitVideoMode(mode) && (
+    (seedance && inputAssets?.some(asset => asset.kind === 'image')) ||
+    getOrderedIncomingEntries(canvas, node.id).some(({ source, edge }) =>
+      isFramePort(edge.targetHandle) || (seedance && getNodeOutputPorts(source.type).some(port => port.channel === 'image')))
+  );
+  return normalizeVideoMode(mode, model, hasImage || expectsFrame);
+}
+
 export function validateCanvasNodeInputs(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
@@ -765,16 +799,13 @@ export function validateCanvasNodeInputs(
         }
       }
     }
-    if (up.type === 'image') {
+    const imageAssets = connectedImageAssets(up, effectiveNode.type, targetHandle);
+    if (imageAssets) {
       if (willRunUpstream) {
         imageEntries.push({ key: `__planned_image__:${up.id}`, targetHandle });
       } else {
-        const refs = (
-          up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? []
-        ).filter((r) => r.kind === 'image' && Boolean(assetEntryKey(r)));
-        for (const ref of refs) {
+        for (const ref of imageAssets) {
+          if (ref.kind !== 'image' || !assetEntryKey(ref)) continue;
           imageEntries.push({ key: assetEntryKey(ref), role: ref.role, targetHandle });
         }
       }
@@ -845,18 +876,19 @@ export function validateCanvasNodeInputs(
   }
 
   const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
-  const isFramePair = effectiveNode.type === 'video' &&
-    normalizeVideoMode(effectiveNode.data.mode, effectiveNode.data.model, imageEntries.length > 0) === 'first-last-frame';
+  const videoMode = effectiveNode.type === 'video'
+    ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
 
   return validateResolvedNodeInputs(
     {
       node: effectiveNode,
+      videoMode,
       combinedPrompt: promptParts.join('\n\n'),
       directImageCount: imageEntries.length,
       hasDirectFirstFrame: Boolean(firstFrame),
       hasDirectLastFrame: Boolean(lastFrame),
       hasExtraReference: imageEntries.some(({ key }) =>
-        key !== firstFrame?.key && (!isFramePair || key !== lastFrame?.key)),
+        key !== firstFrame?.key && (videoMode !== 'first-last-frame' || key !== lastFrame?.key)),
       directVideoCount,
       directAudioCount,
     },
