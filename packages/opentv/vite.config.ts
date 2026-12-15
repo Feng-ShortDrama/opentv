@@ -27,10 +27,12 @@ export default defineConfig({
     esmExternalRequirePlugin({ external: peers }),
   ],
   build: {
+    // Keep lazy import specifiers as string literals for the remote module checker.
+    minify: 'terser',
+    terserOptions: { maxWorkers: 4 },
     lib: { entry: 'src/App.tsx', formats: ['es'], fileName: 'App', cssFileName: 'opentv' },
     rolldownOptions: {
-      // This ES build ships directly to browsers. Compact whitespace as well as identifiers.
-      output: { minify: true, assetFileNames: '[name]-[hash][extname]' },
+      output: { assetFileNames: '[name]-[hash][extname]' },
       external: (id, importer) => peers.some((peer) => peer.test(id)) && !storeReact(id, importer),
     },
   },

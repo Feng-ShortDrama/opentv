@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { storagePrefix } from '../web/src/store/preferences.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -235,10 +236,10 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         void req.continue();
       });
 
-      await page.evaluateOnNewDocument(() => {
-        localStorage.setItem('opentv.locale', 'zh-CN');
-        localStorage.setItem('opentv.theme', 'dark');
-      });
+      await page.evaluateOnNewDocument((prefix) => {
+        localStorage.setItem(prefix + 'locale', 'zh-CN');
+        localStorage.setItem(prefix + 'theme', 'dark');
+      }, storagePrefix);
 
       await page.goto(`${baseUrl}/projects/${project.id}/canvas/${c1.id}`, {
         waitUntil: 'domcontentloaded',
@@ -493,10 +494,10 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         }
         void req.continue();
       });
-      await enPage.evaluateOnNewDocument(() => {
-        localStorage.setItem('opentv.locale', 'en-US');
-        localStorage.setItem('opentv.theme', 'dark');
-      });
+      await enPage.evaluateOnNewDocument((prefix) => {
+        localStorage.setItem(prefix + 'locale', 'en-US');
+        localStorage.setItem(prefix + 'theme', 'dark');
+      }, storagePrefix);
       await enPage.goto(`${baseUrl}/projects/${project.id}/canvas/${c2WithNodes.id}`, {
         waitUntil: 'domcontentloaded',
         timeout: 20_000,
