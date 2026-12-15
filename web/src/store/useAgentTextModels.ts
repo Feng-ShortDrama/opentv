@@ -34,25 +34,25 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
     providerKind: ModelDescriptor['providerKind'];
     preferred?: string;
   }>();
-  const retain = ready && native && !selected && !choice;
+  const implicitAllowed = native && !selected && !choice;
   // Keyless AtlasCloud presets remain selectable for setup, but aren't a billing source.
   const candidate = initial.textModels.find(m => modelKey(m) === initial.selectedKey);
   const configured = candidate?.providerKind !== 'atlascloud' ||
     providers.some(p => p.id === candidate.providerId && p.enabled && p.hasApiKey);
-  // A cloud default belongs to the current account catalog. Release it as soon
-  // as it disappears. A missing BYOK provider must not silently bill the account.
-  const held = retain && implicit && implicit.preferred === preferred && (
+  // An account transition invalidates the catalog until the new workspace loads.
+  // Keep an existing BYOK selection across that gap, never a stale cloud model.
+  const held = implicitAllowed && implicit && implicit.preferred === preferred && (
     (signedIn && implicit.providerKind !== 'opendesign-account') ||
-    initial.textModels.some(m => modelKey(m) === implicit.key && isModelAvailable(m))
+    (ready && initial.textModels.some(m => modelKey(m) === implicit.key && isModelAvailable(m)))
   ) ? implicit : undefined;
   useEffect(() => {
     if (held) return;
-    if (retain && configured && candidate && !initial.unavailable) {
+    if (implicitAllowed && ready && configured && candidate && !initial.unavailable) {
       setImplicit({ key: modelKey(candidate), id: candidate.id, providerKind: candidate.providerKind, preferred });
     } else {
       setImplicit(undefined);
     }
-  }, [retain, held, configured, candidate, initial.unavailable, preferred]);
+  }, [implicitAllowed, ready, held, configured, candidate, initial.unavailable, preferred]);
   const selection = choice || held
     ? agentSelection(initial.textModels, choice ?? held?.key, held?.id ?? initial.selectedModelId)
     : initial;

@@ -154,6 +154,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   const { useAppStore } = store;
   const state = useAppStore.getState;
   await state().loginOpenDesign();
+  assert.ok(storage.get(store.ACCOUNT_CHANGE_KEY));
   assert.equal(state().billing.plan, 'pro');
   assert.equal(store.planLabel(state()), 'Pro');
   assert.equal(state().models[1].id, cloud.id);
@@ -211,6 +212,27 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(await state().loginOpenDesign(), false);
 });
 
+test('standalone account changes discard the previous cloud catalog even when the new request fails', async t => {
+  const { store, apiUrl } = await storeFixture(t);
+  const { useAppStore } = store;
+  useAppStore.setState({ accountStatus: signedIn, models: [cloud, byok], modelsLoaded: true });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url === apiUrl('/account/status?refresh=true')) {
+      return Response.json({ account: { ...signedIn, workspaceId: 'new', plan: 'Go' } });
+    }
+    return Response.json({ error: 'offline' }, { status: 503 });
+  });
+  await useAppStore.getState().syncAccountOnReturn(true);
+  const state = useAppStore.getState();
+  assert.equal(state.accountStatus.workspaceId, 'new');
+  assert.equal(state.billing.plan, 'go');
+  assert.deepEqual(state.models, [byok]);
+  assert.equal(state.modelsLoaded, false);
+  assert.deepEqual(calls, [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
+});
+
 test('account and catalog requests use the mounted product transport exactly once', async t => {
   const { store, mountApi } = await storeFixture(t);
   const calls: string[] = [];
@@ -221,11 +243,14 @@ test('account and catalog requests use the mounted product transport exactly onc
       fetch: async (url: string, init: RequestInit) => {
         calls.push(url);
         assert.equal(init.mode, 'same-origin');
-        if (url.endsWith('/account/balance')) return Response.json({ availableUsd: 3 });
+        if (url.endsWith('/account/balance')) {
+          assert.equal(new Headers(init.headers).get('X-OpenTV-Account-Scope'), 'personal');
+          return Response.json({ availableUsd: 3 });
+        }
         if (url.endsWith('/account/workspace')) {
           return Response.json({ account: { ...signedIn, workspaceId: 'team' } });
         }
-        if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: signedIn });
+        if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: { ...signedIn, accountScope: 'personal' } });
         if (url.endsWith('/models?refresh=true')) return Response.json({ models: [byok] });
         throw new Error('Unexpected request');
       },
@@ -236,12 +261,13 @@ test('account and catalog requests use the mounted product transport exactly onc
   await state().refreshAccount(true);
   assert.equal(state().accountStatus.signedIn, true);
   assert.equal(state().models[0].providerId, byok.providerId);
+  assert.equal(state().billing.balance, '3');
   await state().selectOpenDesignWorkspace('team');
   assert.equal(state().accountStatus.workspaceId, 'team');
-  assert.equal(await store.getSidebarBalance(new AbortController().signal), 3);
+  assert.equal(state().billing.balance, null);
   assert.deepEqual(calls, [
-    '/account/status?refresh=true', '/models?refresh=true',
-    '/account/workspace', '/models?refresh=true', '/account/balance',
+    '/account/status?refresh=true', '/account/balance', '/models?refresh=true',
+    '/account/workspace', '/models?refresh=true',
   ].map(path => hostedApiPrefix + path));
 });
 
@@ -337,6 +363,9 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   summaryChanged({ available: true, balance: '7', plan: 'pro' });
   await Promise.resolve();
   assert.equal(state().billing.balance, '7');
+  await state().syncAccountOnReturn(true);
+  await state().syncAccountOnReturn();
+  assert.equal(storage.has(store.ACCOUNT_CHANGE_KEY), false);
   assert.equal(state().accountStatus.workspaceId, 'studio');
   assert.equal(state().accountStatus.workspaceRole, 'editor');
   assert.equal(store.planLabel(state()), 'pro');
