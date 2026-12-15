@@ -12,13 +12,15 @@ async function openRecharge(url: string) {
     window.open(url, '_blank', 'noopener,noreferrer');
     return;
   }
+  const showFailure = () => {
+    const state = useAppStore.getState();
+    state.pushToast(getTranslations(state.locale).agentFeedback.openFailed, 'error');
+  };
   try {
-    if ((await desktop.openExternal(url)).ok) return;
+    if (!(await desktop.openExternal(url)).ok) showFailure();
   } catch {
-    // The same localized notice handles a rejected IPC call and an explicit failure.
+    showFailure();
   }
-  const state = useAppStore.getState();
-  state.pushToast(getTranslations(state.locale).agentFeedback.openFailed, 'error');
 }
 
 export function AgentErrorNotice({ error }: { error: AgentTurnError }) {

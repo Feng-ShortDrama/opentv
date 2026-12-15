@@ -471,6 +471,9 @@ const ApprovalCard: React.FC<{
   isZh: boolean;
 }> = ({ approval, projectId, sessionId, isZh }) => {
   const copy = useAppStore(s => getTranslations(s.locale).agentFeedback);
+  const titles = copy.toolTitles;
+  const title = approval.kind === 'tool' && approval.target && Object.hasOwn(titles, approval.target)
+    ? titles[approval.target as keyof typeof titles] : approval.title;
   const paid = approval.target === 'opentv_run_node' || approval.target === 'opentv_run_workflow' ||
     approval.target === 'opentv_extract_entities';
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
@@ -489,7 +492,7 @@ const ApprovalCard: React.FC<{
     <div className="otv-approval-card">
       <div className="otv-approval-header">
         <ShieldAlert size={15} />
-        <span>{approval.title}</span>
+        <span>{title}</span>
       </div>
       {paid && <strong>{copy.charge}</strong>}
       {approval.detail && <pre className="otv-approval-detail">{approval.detail}</pre>}

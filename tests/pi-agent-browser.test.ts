@@ -124,6 +124,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'generate');
   await page.keyboard.press('Enter');
+  await visible('运行画布节点');
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
   await visible('此操作未获批准，已跳过。');

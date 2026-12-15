@@ -68,9 +68,9 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
         ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
-      toolName, title: '确认执行「' + title + '」？',
-      detail: (typeof input.nodeId === 'string' ? '节点 ' + input.nodeId.slice(0, 80) + ' · ' : '') +
-        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' 个节点 · ' : '') + tool.description,
+      toolName, title,
+      detail: (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
+        (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
     });
     if (!approved) return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
   };
