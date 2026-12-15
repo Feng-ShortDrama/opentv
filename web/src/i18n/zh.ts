@@ -159,6 +159,7 @@ export const zh = {
   },
   community: {
     featuredTitle: '精选模板',
+    featuredSubtitle: '精选短剧、漫剧与工作流画布模板，一键复用并自定义。',
     allTemplates: '全部模板',
     categories: '模板分类',
     oneClickUse: '使用模板',

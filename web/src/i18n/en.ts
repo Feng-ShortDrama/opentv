@@ -159,6 +159,7 @@ export const en = {
   },
   community: {
     featuredTitle: 'Featured templates',
+    featuredSubtitle: 'Curated short drama, motion comic, and workflow templates ready to remix.',
     allTemplates: 'All templates',
     categories: 'Template categories',
     oneClickUse: 'Use template',

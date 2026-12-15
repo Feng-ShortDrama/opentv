@@ -39,7 +39,7 @@ export function ProjectCover({ project }: { project: ProjectMetadata }) {
   const template = FEATURED_CANVAS_CASES.find((item) =>
     item.titleZh === title || item.titleEn === title || project.description?.includes(`《${item.titleZh}》`),
   );
-  const src = asset ? api.getAssetFileUrl(project.id, asset) : template?.cover;
-  const fallback = asset && template ? template.cover : defaultCover(project.id);
+  const src = asset ? api.getAssetFileUrl(project.id, asset) : template?.coverImage;
+  const fallback = asset && template?.coverImage ? template.coverImage : defaultCover(project.id);
   return <CardCover src={src} fallback={fallback} />;
 }
