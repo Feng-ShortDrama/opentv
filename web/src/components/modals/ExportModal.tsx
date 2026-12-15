@@ -16,7 +16,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem, AssetRef } from '@shared/types';
 import { api } from '../../api/client';
-import { useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
+import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -44,7 +44,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const canvas = useAppStore(s => s.getActiveCanvas());
   const projectAssets = useAppStore(s => s.projectAssets);
   const refreshProjectAssets = useAppStore(s => s.refreshProjectAssets);
-  const accountStatus = useAppStore(s => s.accountStatus);
+  const plan = useAppStore(planLabel);
   const stitchCanvas = useAppStore(s => s.stitchCanvas);
   const saveStatus = useCanvasSaveStatus();
   const projectSync = useAppStore(s => s.syncState);
@@ -66,7 +66,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     }
   });
   const showFirstExportUpgrade =
-    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(accountStatus?.plan);
+    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(plan);
   const dismissFirstExportUpgrade = () => {
     setUpgradeDismissed(true);
     try {

@@ -55,11 +55,11 @@ export const mount: ProductMount = async (el, ctx) => {
 
     const store = initializeStore(preferences, {
       root,
+      capabilities: sdk,
       locale: ctx.locale,
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });
     cleanup.push(store.dispose);
-    cleanup.push(sdk.session.on('accountChanged', store.accountChanged));
     cleanup.push(sdk.i18n.on('localeChanged', ({ locale }) => store.setLocale(locale)));
     const reflectTheme = () => {
       const theme = (el.closest('[data-theme]') ?? doc.documentElement).getAttribute('data-theme');

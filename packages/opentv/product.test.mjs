@@ -110,19 +110,28 @@ test('the built product mounts twice below the supplied basename and releases it
   const handle = await mount(el, context);
   assert.equal(el.firstElementChild.dataset.theme, 'light');
   window.document.body.append(el);
-  const refreshes = () => requests.filter(r => r.url === prefix + '/account/status?refresh=true').length;
-  const before = refreshes();
-  shell.emit('session@1', 'accountChanged', { state: 'signed-out', guestMode: true });
-  await waitFor(() => refreshes() > before);
+  await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]'));
+  const calls = method => shell.calls.filter(call => call.kind === 'invoke' && call.method === method).length;
+  await waitFor(() => calls('getSummary') && calls('listModels'));
+  const summaries = calls('getSummary');
+  const catalogs = calls('listModels');
+  shell.emit('session@1', 'accountChanged', { state: 'signed-in', user: { id: 'fixture', name: 'Test member' } });
+  shell.emit('billing@1', 'summaryChanged', { available: true, plan: 'studio', balance: '42 credits' });
+  await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test member'));
+  assert.match(el.querySelector('[data-testid="account-usage"]').textContent, /42 credits/);
+  assert.match(el.querySelector('[data-testid="sidebar-pricing-btn"]').textContent, /studio/);
+  assert.ok(calls('getSummary') > summaries);
+  assert.ok(calls('listModels') > catalogs);
+  const refreshed = calls('listModels');
+  shell.emit('models@1', 'catalogChanged', null);
+  await waitFor(() => calls('listModels') > refreshed);
+  assert.ok(!requests.some(r => /^\/(account|models)(?:[/?]|$)/.test(r.url.slice(prefix.length))));
   window.document.documentElement.dataset.theme = 'dark';
   await delay(30);
   assert.equal(el.firstElementChild.dataset.theme, 'dark');
   await Promise.all([handle.unmount(), handle.unmount()]);
   assert.equal(el.childNodes.length, 0);
-  const after = refreshes();
-  shell.emit('session@1', 'accountChanged', { state: 'signed-out', guestMode: true });
-  await delay(0);
-  assert.equal(refreshes(), after);
+  assert.equal(shell.activeSubscriptions(), 0);
 
   // A rejected lazy chunk must leave shell navigation and reload under host control.
   const log = console.error;
