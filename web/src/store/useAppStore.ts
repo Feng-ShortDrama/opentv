@@ -3889,6 +3889,7 @@ function createAppStore(
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
       ...opts,
+      permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     });
     const finalCanvasId = session.canvasId?.trim() || resolvedCanvasId;

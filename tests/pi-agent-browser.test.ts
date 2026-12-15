@@ -227,6 +227,17 @@ test('settings preserve valid permission defaults across patches', async t => {
   await settings({ permissionMode: 'invalid' });
   await settings({ followUpBehavior: 'queue' });
   assert.equal((await settings()).permissionMode, 'on-request');
+  const { project } = await handle.store.createProject({ name: 'New conversation' });
+  const create = async (permissionMode?: 'auto') => {
+    const res = await handle.app.request(`/api/projects/${project.id}/agent/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'codex', permissionMode }),
+    });
+    assert.equal(res.status, 201);
+    return (await res.json()).session.permissionMode;
+  };
+  assert.equal(await create(), 'on-request');
+  assert.equal(await create('auto'), 'auto');
   await settings({ permissionMode: 'auto' });
   assert.equal((await settings()).permissionMode, 'auto');
 });
@@ -513,6 +524,13 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector(expected === 'auto' ? '.otv-perm-toggle.is-ask' : '.otv-perm-toggle:not(.is-ask)');
           assert.equal((await sessions())[0].permissionMode, expected === 'auto' ? 'on-request' : 'auto');
           assert.equal((await settings()).permissionMode, expected);
+
+          await page.click('[data-testid="agent-session-trigger"]');
+          await page.locator('.otv-session-drawer button[title="New session"]').click();
+          await page.waitForSelector('.otv-session-drawer', { hidden: true });
+          const after = await sessions();
+          assert.equal(after.length, 2);
+          assert.equal(after.find(s => s.id !== saved[0].id)?.permissionMode, expected);
         }
         if (panel || scenario === 'setup-retry') {
           assert.equal(saved[0].permissionMode, 'on-request');
