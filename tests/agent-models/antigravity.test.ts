@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
+import { dirname, posix } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { antigravityAdapter as adapter } from '../../server/agent-models/adapters/antigravity.ts';
+import { ADAPTERS } from '../../server/agent-models/adapters/index.ts';
+import type { AgentContext, SwitchTarget } from '../../server/agent-models/types.ts';
+
+const { join } = posix;
+const target: SwitchTarget = {
+  linkBaseUrl: 'https://link.invalid/', apiKey: randomUUID(), model: 'b', models: ['a', 'b', 'a'],
+};
+const current = '.gemini/config/config.json';
+const legacy = '.antigravity/settings.json';
+const settings = '.gemini/antigravity-cli/settings.json';
+
+async function fixture(t: TestContext, platform: AgentContext['platform'] = 'linux') {
+  const root = await mkdtemp(join(tmpdir(), 'opentv-agy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = platform === 'win32' ? 'C:\\Users\\Tester' : root;
+  // Keep all system locations virtual, even on a host with Antigravity installed.
+  const system = new Map<string, string>();
+  const local = (file: string) => file.startsWith(root + '/');
+  const ctx: AgentContext = {
+    platform, home, env: { HOME: home, PATH: '' },
+    exists: async file => system.has(file) || (local(file) && await access(file).then(() => true, () => false)),
+    readText: async file => system.get(file) ?? (local(file) ? readFile(file, 'utf8').catch(() => null) : null),
+  };
+  async function put(name: string, content: string) {
+    const file = join(root, name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content);
+  }
+  return { ctx, put, system };
+}
+
+test('registered once, no install, required user guidance', async t => {
+  assert.equal(ADAPTERS.filter(a => a.id === adapter.id).length, 1);
+  const { ctx } = await fixture(t);
+  const result = await adapter.detect(ctx);
+  assert.equal(result.installed, false);
+  assert.deepEqual(result.configFiles, [join(ctx.home, current), join(ctx.home, legacy)]);
+  for (const phrase of ['200K', 'Google', '重启', '新终端']) assert.ok(result.notes.join('').includes(phrase));
+});
+
+for (const [release, active] of [['2.15.0', legacy], ['2.29.9', legacy], ['2.30.0', current], ['3.0.0', current]]) {
+  test(`macOS ${release} selects ${active} even with both files present`, async t => {
+    const { ctx, put, system } = await fixture(t, 'darwin');
+    system.set('/Applications/Antigravity.app/Contents/Info.plist',
+      `<key>CFBundleShortVersionString</key>\n<string>${release}</string>`);
+    await put(current, '{}');
+    await put(legacy, '{}');
+    const result = await adapter.detect(ctx);
+    assert.equal(result.version, release);
+    assert.equal(result.unsupportedReason, undefined);
+    assert.equal(result.configFiles[0], join(ctx.home, active));
+    const plan = await adapter.planEnable(ctx, target);
+    assert.equal(plan.length, 1);
+    assert.equal(plan[0].file, join(ctx.home, active));
+  });
+}
+
+test('Windows paths, per-user desktop, bundled agy, policy and environment overrides', async t => {
+  const { ctx, system } = await fixture(t, 'win32');
+  ctx.env.LocalAppData = 'D:\\Local';
+  ctx.env.ProgramData = 'D:\\Data';
+  system.set('D:\\Local\\Programs\\Antigravity\\Antigravity.exe', '');
+  system.set('D:\\Local\\Programs\\Antigravity\\resources\\app\\package.json', '{"version":"2.29.1"}');
+  system.set('D:\\Local\\agy\\bin\\agy.exe', '');
+  const result = await adapter.detect(ctx);
+  assert.equal(result.installed, true);
+  assert.equal(result.version, '2.29.1');
+  assert.match(result.notes.join(''), /agy：已检测/);
+  assert.equal(result.configFiles[0], 'C:\\Users\\Tester\\.antigravity\\settings.json');
+  system.set('D:\\Data\\Antigravity\\admin_settings.json', '{}');
+  ctx.env.agy_llm_gateway_api_key = target.apiKey;
+  const blocked = await adapter.detect(ctx);
+  assert.match(blocked.unsupportedReason!, /admin_settings.*AGY_LLM_GATEWAY/);
+  assert.ok(!JSON.stringify(blocked).includes(target.apiKey));
+  await assert.rejects(adapter.planEnable(ctx, target), /admin_settings/);
+});
+
+test('Linux ignores the IDE and rejects a pre-2.15 desktop', async t => {
+  const { ctx, system } = await fixture(t);
+  system.set('/opt/Antigravity/antigravity', '');
+  system.set('/opt/Antigravity/resources/app/package.json', '{"version":"2.9.0"}');
+  system.set('/opt/Antigravity/resources/app/product.json', '{}');
+  assert.equal((await adapter.detect(ctx)).installed, false);
+  system.delete('/opt/Antigravity/resources/app/product.json');
+  assert.match((await adapter.detect(ctx)).unsupportedReason!, /2\.15/);
+  await assert.rejects(adapter.planEnable(ctx, target), /2\.15/);
+});
+
+test('agy version is independent of desktop cutoffs and Gemini mode is never overwritten', async t => {
+  const { ctx, put } = await fixture(t);
+  const bin = join(ctx.home, 'bin');
+  ctx.env.PATH = bin;
+  await mkdir(bin);
+  if (process.platform === 'linux') {
+    await symlink(process.execPath, join(bin, 'agy'));
+    assert.equal((await adapter.detect(ctx)).version, process.versions.node);
+  }
+  await put(settings, '{"modelProvider":"gemini"}');
+  assert.match((await adapter.detect(ctx)).unsupportedReason!, /Gemini/);
+  await put('.gemini/antigravity/state', '');
+  const result = await adapter.detect(ctx);
+  assert.equal(result.unsupportedReason, undefined);
+  assert.match(result.notes.join(''), /Gemini/);
+  assert.deepEqual((await adapter.planEnable(ctx, target)).map(p => p.file), [join(ctx.home, current)]);
+});
+
+for (const file of [legacy, current]) {
+  test(`unknown version uses ${file}, plans privately and verifies every field without leaking values`, async t => {
+    const { ctx, put } = await fixture(t);
+    const original = '{"gateway":{"customHeaders":{"x-goog-api-key":"placeholder"}},"theme":"dark"}';
+    await put(file, original);
+    const [plan] = await adapter.planEnable(ctx, target);
+    assert.equal(plan.file, join(ctx.home, file));
+    assert.equal(plan.private, true);
+    assert.equal(plan.format, 'json');
+    assert.equal(await ctx.readText(plan.file), original);
+    const config = JSON.parse(original);
+    for (const { path: [section, field], value, secret } of plan.edits) {
+      assert.equal(!!secret, field === 'apiKey' || field === 'customHeaders');
+      config[section] ??= {};
+      if (value === undefined) delete config[section][field];
+      else config[section][field] = value;
+    }
+    assert.ok(config.gateway.apiKey === target.apiKey);
+    const { apiKey, ...gateway } = config.gateway;
+    assert.deepEqual(gateway, { enabled: true, url: 'https://link.invalid', wireProtocol: 'openai' });
+    assert.deepEqual(config.models, { defaultModelId: 'b', list: [{ modelId: 'a' }, { modelId: 'b' }] });
+    await put(file, JSON.stringify(config));
+    assert.deepEqual(await adapter.verify(ctx, target), { ok: true, problems: [] });
+    for (const { path: [section, field] } of plan.edits) {
+      const drifted = structuredClone(config);
+      drifted[section][field] = 'changed';
+      await put(file, JSON.stringify(drifted));
+      const check = await adapter.verify(ctx, target);
+      assert.equal(check.ok, false);
+      assert.ok(check.problems.some(p => p.includes(`${section}.${field}`)));
+      assert.ok(!JSON.stringify(check).includes(apiKey));
+    }
+  });
+}
+
+test('missing, malformed and incompatible configs fail verification without exposing source text', async t => {
+  const { ctx, put } = await fixture(t);
+  assert.equal((await adapter.verify(ctx, target)).ok, false);
+  for (const text of ['null', '[]', '{"gateway":false}', '{"models":[]}', target.apiKey + '{']) {
+    await put(current, text);
+    await assert.rejects(adapter.planEnable(ctx, target), (err: Error) => !err.message.includes(target.apiKey));
+    const result = await adapter.verify(ctx, target);
+    assert.equal(result.ok, false);
+    assert.ok(!JSON.stringify(result).includes(target.apiKey));
+  }
+});
+
+// The engine is delivered independently. Once present, import failures must fail the test.
+const engine = new URL('../../server/agent-models/engine/index.ts', import.meta.url);
+for (const file of [current, legacy]) {
+  test(`engine round-trip for ${file} preserves unrelated fields and redacts secrets`, async t => {
+    if (!await access(engine).then(() => true, () => false)) return t.skip('Pending agent-models engine');
+    const { preview, enable, restore } = await import(engine.href);
+    const { ctx, put } = await fixture(t);
+    const old = randomUUID();
+    const original = {
+      gateway: { enabled: false, apiKey: old, customHeaders: { 'x-goog-api-key': old } },
+      models: { defaultModelId: 'old', list: [{ modelId: 'old' }] },
+      plugins: ['keep'],
+    };
+    await put(file, JSON.stringify(original));
+    const plan = () => adapter.planEnable(ctx, target);
+    const result = await preview(ctx.home, adapter.id, plan, target.apiKey);
+    assert.ok(![target.apiKey, old].some(value => JSON.stringify(result).includes(value)));
+    await enable(ctx.home, adapter.id, target.model, plan, target.apiKey, result.signature,
+      async () => (await adapter.verify(ctx, target)).ok);
+    const active = join(ctx.home, file);
+    assert.deepEqual(JSON.parse(await readFile(active, 'utf8')).plugins, original.plugins);
+    const state = await readFile(join(ctx.home, '.opentv/agent-models/state.json'), 'utf8');
+    assert.ok(![target.apiKey, old].some(value => state.includes(value)));
+    assert.equal((await restore(ctx.home, adapter.id)).length, 0);
+    assert.ok(isDeepStrictEqual(JSON.parse(await readFile(active, 'utf8')), original));
+  });
+}
+
+test('a binary user-local macOS plist still identifies the desktop and respects administrator policy', async t => {
+  const { ctx, system, put } = await fixture(t, 'darwin');
+  await put('Applications/Antigravity.app/Contents/Info.plist', 'bplist');
+  const read = ctx.readText;
+  ctx.readText = file => file.endsWith('Info.plist') ? Promise.reject(new Error('binary plist')) : read(file);
+  const found = await adapter.detect(ctx);
+  assert.equal(found.installed, true);
+  assert.equal(found.version, undefined);
+  system.set('/Library/Application Support/Antigravity/admin_settings.json', '{}');
+  assert.match((await adapter.detect(ctx)).unsupportedReason!, /admin_settings/);
+});
