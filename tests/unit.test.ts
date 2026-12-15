@@ -259,6 +259,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       ['来源（/Users/other/a.mp4）', '来源（[local]）'],
       ['[c:/Users/John Doe/clip.mp4]', '[[local]]'],
       ['</Volumes/Alice SSD/a.mp4>', '<[local]>'],
+      ['来源：/Volumes/Alice Shared SSD/a.mp4', '来源：[local]'],
       ['see,\\\\server\\Alice Share\\a.mp4', 'see,[local]'],
       ['「/mnt/external/test.png」', '「[local]」'],
     ];

@@ -42,9 +42,10 @@ const pathField = /(?:path|dir|file|url|cwd|src|dest|source|target|input|output|
 // for UNC paths. Keep spaces within directory names such as "Alice SSD".
 const unixRoot = /\/(?:Users|home|Volumes|private|var|tmp|opt|etc|mnt|media|root|srv|Applications|Library|System|usr)\//;
 const windowsRoot = /(?:[a-z]:[\\/]+|\\{2,4}[\w.-]+\\+(?=[^\s\\]))/;
-const pathTail = /(?:[^\s"'<>()[\]{},，。；：（）【】「」、]| (?=[^\s"'<>()[\]{},，。；：（）【】「」、]*[\\/]))*/;
+const pathWord = /[^\s\\/"'<>()[\]{},，。；：（）【】「」、]+/.source;
+const pathTail = String.raw`(?:${pathWord}(?: +${pathWord})*[\\/]+)*(?:${pathWord})?`;
 const localPath = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail.source}`,
+  String.raw`(?<![\p{L}\p{N}_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
   'giu',
 );
 
