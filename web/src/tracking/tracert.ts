@@ -1,3 +1,5 @@
+import { getHost } from '../host.ts';
+import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
 import {
   buildOpenDesignOutboundUrl,
@@ -21,6 +23,7 @@ import {
   type UtmTouch,
 } from '@shared/tracking-config';
 import type { WebLensClient } from '@powerformer/lens/web';
+import { runOptionalImport } from '../utils/lazyWithRetry.ts';
 
 export type ClientSurface = 'web' | 'desktop';
 
@@ -272,14 +275,7 @@ export function subscribeTrackingStatus(listener: () => void): () => void {
 }
 
 export function detectClientSurface(): ClientSurface {
-  try {
-    if (typeof window !== 'undefined' && '__OPENTV_DESKTOP__' in window) {
-      return 'desktop';
-    }
-  } catch {
-    // Ignore restricted global access.
-  }
-  return 'web';
+  return getHost().surface;
 }
 
 export function isBrowserDntEnabled(): boolean {
@@ -306,7 +302,7 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
       try {
-        const res = await fetch('/api/tracking/config', {
+        const res = await apiFetch('/tracking/config', {
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) return null;
@@ -419,10 +415,12 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
       // Load Lens web facade and its synchronous Tracert plugin together inside the lazy
       // vendor-tracking chunk so Tracert + httpPropagation initialize synchronously with
       // zero background import race or pendingQueue consent replay.
-      const [{ createWebLens }, { syncTracertPlugin }] = await Promise.all([
-        import('@powerformer/lens/web'),
-        import('@powerformer/lens/plugins/tracert/sync'),
-      ]);
+      const [{ createWebLens }, { syncTracertPlugin }] = await runOptionalImport(() =>
+        Promise.all([
+          import('@powerformer/lens/web'),
+          import('@powerformer/lens/plugins/tracert/sync'),
+        ]),
+      );
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -466,7 +464,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             httpPropagation: origin
               ? {
                   targets: [origin],
-                  exclude: ['/api/events', '/api/tracking/config'],
+                  exclude: [apiUrl('/events'), apiUrl('/tracking/config')],
                 }
               : false,
             // Keep privacy-first curated events; disable wildcard DOM auto-capture so local project titles never leak.

@@ -1,21 +1,11 @@
+import { folder, getHost } from '../../host';
 import { useState } from 'react';
 import { FolderOpen, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
-
-declare global {
-  interface Window {
-    __OPENTV_DESKTOP__?: {
-      selectFolder?: () => Promise<string | null>;
-    };
-    opentvDesktop?: {
-      selectFolder?: () => Promise<string | null>;
-    };
-  }
-}
+import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
 
 export function LinkFolderModal() {
   const t = useI18n();
@@ -29,10 +19,15 @@ export function LinkFolderModal() {
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const selectFolderFn = window.__OPENTV_DESKTOP__?.selectFolder ?? window.opentvDesktop?.selectFolder;
+  const host = getHost();
 
   const handleBrowse = async () => {
-    const picked = await selectFolderFn?.();
+    const result = await host.invoke<string | null>(folder, 'selectFolder');
+    if (!result.ok) {
+      pushToast(t.modals.selectFolderFailed, 'error');
+      return;
+    }
+    const picked = result.data;
     if (picked) {
       setRootDir(picked);
       if (!name) {
@@ -44,7 +39,7 @@ export function LinkFolderModal() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rootDir.trim()) return;
+    if (!rootDir.trim() || !await confirmCanvasLeave()) return;
     setLoading(true);
     try {
       const linked = await linkLocalFolder(rootDir.trim(), name.trim() || undefined);
@@ -93,7 +88,7 @@ export function LinkFolderModal() {
                   placeholder="/Users/you/Projects/my-short-drama"
                   required
                 />
-                {typeof selectFolderFn === 'function' && (
+                {host.available(folder) && (
                   <Button type="button" variant="secondary" size="sm" onClick={() => void handleBrowse()}>
                     {locale === 'zh-CN' ? '选择...' : 'Browse...'}
                   </Button>

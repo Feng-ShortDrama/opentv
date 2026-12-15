@@ -45,8 +45,9 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
     // A corrupt session cannot be safely normalized or redacted.
     return undefined;
   }
-  if (!Array.isArray(session?.messages)) return session;
-  for (const message of session.messages) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
+  delete session.billing;
+  for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));
     }
@@ -141,10 +142,15 @@ export async function exportProjectZip(
   projectId: string,
 ): Promise<{ buffer: Buffer; filename: string }> {
   const project = await store.getProject(projectId);
-  const slug = sanitizeFilename(project.name || project.id)
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .slice(0, 48) || project.id;
+  const slug =
+    Array.from(
+      sanitizeFilename(project.name || project.id)
+        .toWellFormed()
+        .toLowerCase()
+        .replace(/\s+/g, '-'),
+    )
+      .slice(0, 48)
+      .join('') || project.id;
 
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;

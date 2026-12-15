@@ -1,28 +1,27 @@
-import { lazy } from 'react';
 import {
   Navigate,
   createBrowserRouter,
   useParams,
   type RouteObject,
 } from 'react-router';
-import { HomeShell } from '../components/home/HomeShell';
 import { RootLayout } from '../layouts/RootLayout';
 import { useAppStore } from '../store/useAppStore';
+import {
+  AssetsPage,
+  CanvasPage,
+  CommunityPage,
+  HomePage,
+  HomeShell,
+  McpPage,
+  NotFoundPage,
+  PluginsPage,
+  ProjectsPage,
+  SettingsPage,
+  StoryboardPage,
+  UsagePage,
+  WorkspaceLayout,
+} from './lazyPages';
 import { buildWorkspacePath } from './paths';
-
-const HomePage = lazy(() => import('../pages/HomePage'));
-const ProjectsPage = lazy(() => import('../pages/ProjectsPage'));
-const AssetsPage = lazy(() => import('../pages/AssetsPage'));
-const McpPage = lazy(() => import('../pages/McpPage'));
-const PluginsPage = lazy(() => import('../pages/PluginsPage'));
-const UsagePage = lazy(() => import('../pages/UsagePage'));
-const CommunityPage = lazy(() => import('../pages/CommunityPage'));
-const SettingsPage = lazy(() => import('../pages/SettingsPage'));
-const NotFoundPage = lazy(() => import('../pages/NotFoundPage'));
-
-const WorkspaceLayout = lazy(() => import('../layouts/WorkspaceLayout'));
-const CanvasPage = lazy(() => import('../pages/CanvasPage'));
-const StoryboardPage = lazy(() => import('../pages/StoryboardPage'));
 
 function ProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();

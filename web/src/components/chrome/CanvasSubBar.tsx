@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -35,9 +35,11 @@ import {
 } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
-import { useNavigate } from 'react-router';
-import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useLocation, useNavigate } from 'react-router';
+import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
+import { flushCanvasSaves } from '../../store/canvasSaves';
+import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus, useI18n } from '../../store/useAppStore';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatCompactUsd,
@@ -46,19 +48,33 @@ import {
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
+import './canvas-subbar.css';
+
+interface PendingCanvasDelete {
+  projectId: string;
+  canvasId: string;
+  name: string;
+  positionIndex: number;
+  nodeCount: number;
+  isActive: boolean;
+  hasDuplicateName: boolean;
+}
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
+  const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
-  const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
-  const syncState = useAppStore((s) => s.syncState);
+  const saveStatus = useCanvasSaveStatus();
+  const projectSync = useAppStore((s) => s.syncState);
+  const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
+  const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
   const jobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
@@ -92,14 +108,75 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingCanvasDelete | null>(null);
+  const [deletingCanvas, setDeletingCanvas] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingRef = useRef(false);
+  const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setTitleDraft(project?.name ?? '');
   }, [project?.id, project?.name]);
 
+  useEffect(() => {
+    if (!pendingDelete || deletingCanvas) return;
+    const targetStillExists = Boolean(
+      project &&
+        project.id === pendingDelete.projectId &&
+        (project.canvases ?? []).some((c) => c.id === pendingDelete.canvasId),
+    );
+    if (!targetStillExists) {
+      setPendingDelete(null);
+      setDeleteError(null);
+    }
+  }, [pendingDelete, deletingCanvas, project]);
+
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
+  const canvasNameCounts = new Map<string, number>();
+  for (const c of canvases) {
+    canvasNameCounts.set(c.name, (canvasNameCounts.get(c.name) ?? 0) + 1);
+  }
+  const cd = t.modals.canvasDelete;
+
+  const handleCancelDelete = () => {
+    if (deletingRef.current) return;
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeletingCanvas(true);
+    setDeleteError(null);
+    const target = pendingDelete;
+    try {
+      const result = await deleteCanvas(target.projectId, target.canvasId, {
+        silentError: true,
+      });
+      if (result.cancelled) {
+        setPendingDelete(null);
+        return;
+      }
+      if (!result.ok) {
+        setDeleteError(result.error || cd.deleteErrorFallback);
+        return;
+      }
+      setPendingDelete(null);
+      setDeleteError(null);
+      if (target.canvasId === activeCanvasId && result.activeCanvasId) {
+        void navigate(buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId), {
+          replace: true,
+        });
+      }
+    } finally {
+      deletingRef.current = false;
+      setDeletingCanvas(false);
+    }
+  };
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeAgentTasks = agentTasks.filter((t) => t.state === 'running' || t.state === 'waiting');
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
@@ -113,23 +190,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     }
   };
 
-  const handlePublishShare = async () => {
-    const shareText = `OpenTV Project: ${project.name}\nFolder: ${project.rootDir}\nCanvases: ${canvases.length}`;
-    try {
-      await navigator.clipboard.writeText(shareText);
-      pushToast(
-        locale === 'zh-CN' ? '已复制项目分享信息，可前往导出打包 .opentv.zip' : 'Project info copied — open Export to download .opentv.zip',
-        'success',
-      );
-    } catch {
-      openModal('export');
-    }
-  };
-
   const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
+  const syncLabel = syncState === 'error' ? t.workspace.syncFailed
+    : syncState === 'syncing' ? t.workspace.syncing : t.workspace.synced;
+  const jobsLabel = isZh ? '任务队列' : 'Jobs';
+  const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
   const cloudBilling = accountStatus?.billing;
@@ -191,9 +259,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               value={project.id}
               ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
               onValueChange={(nextId) => {
-                void openProject(nextId).then((res) => {
-                  void navigate(buildWorkspacePath(nextId, viewMode, res?.canvasId));
-                });
+                void navigate(buildWorkspacePath(nextId, viewMode));
               }}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
@@ -205,6 +271,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
               icon={<Plus size={13} aria-hidden="true" />}
               onClick={async () => {
+                if (!await confirmCanvasLeave()) return;
                 const created = await createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
                   kind: 'short-drama',
@@ -276,12 +343,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           <PopoverTrigger
             render={
               <IconButton
+                ref={switcherBtnRef}
                 type="button"
                 variant="ghost"
                 size="sm"
                 title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
                 icon={<ChevronDown size={14} aria-hidden="true" />}
+                data-testid="canvas-switcher-btn"
               />
             }
           />
@@ -291,50 +360,74 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             sideOffset={6}
             container={row2El}
             positionerClassName="otv-od-positioner"
-            className="otv-popover"
-            style={{
-              width: 'min(240px, calc(100vw - 24px))',
-              padding: 'var(--od-space-8)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 'var(--od-space-4)',
-            }}
+            className="otv-popover otv-canvas-switcher-popover"
+            data-testid="canvas-switcher-popover"
           >
-            {canvases.map((c) => (
-              <div key={c.id} className="otv-form-row" style={{ gap: 'var(--od-space-4)' }}>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    setCanvasMenuOpen(false);
-                    void navigate(buildWorkspacePath(project.id, viewMode, c.id));
-                  }}
-                >
-                  <span className="otv-tab-label">{c.name}</span>
-                </Button>
-                {canvases.length > 1 && (
-                  <IconButton
+            {canvases.map((c, idx) => {
+              const isActive = c.id === activeCanvasId;
+              const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
+              const displayNodeCount = liveDoc ? liveDoc.nodes.length : (c.nodeCount ?? 0);
+              const hasDuplicateName = (canvasNameCounts.get(c.name) ?? 0) > 1;
+              const positionIndex = idx + 1;
+              const deleteAria = hasDuplicateName
+                ? cd.deleteButtonDuplicateAria
+                    .replace('{n}', String(positionIndex))
+                    .replace('{name}', c.name)
+                : cd.deleteButtonAria.replace('{name}', c.name);
+              return (
+                <div key={c.id} className="otv-form-row otv-canvas-switcher-row">
+                  <Button
                     type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={async () => {
+                    variant="plain"
+                    className={cn('otv-nav-item otv-canvas-switcher-item', isActive && 'active')}
+                    data-testid={`canvas-menu-item-${c.id}`}
+                    onClick={() => {
                       setCanvasMenuOpen(false);
-                      const nextCid = await deleteCanvas(project.id, c.id);
-                      if (c.id === activeCanvasId && nextCid) {
-                        void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
-                          replace: true,
-                        });
-                      }
+                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
                     }}
-                    title={t.app.delete}
-                    aria-label={t.app.delete}
-                    icon={<Trash2 size={13} aria-hidden="true" />}
-                  />
-                )}
-              </div>
-            ))}
+                  >
+                    <span className="otv-canvas-switcher-name-group">
+                      <span className="otv-tab-label">{c.name}</span>
+                      {hasDuplicateName && (
+                        <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
+                      )}
+                    </span>
+                    <span className="otv-canvas-switcher-meta">
+                      {isActive && (
+                        <span className="otv-canvas-switcher-active-pill">
+                          {cd.activeRowBadge}
+                        </span>
+                      )}
+                      <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
+                    </span>
+                  </Button>
+                  {canvases.length > 1 && (
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setCanvasMenuOpen(false);
+                        setDeleteError(null);
+                        setPendingDelete({
+                          projectId: project.id,
+                          canvasId: c.id,
+                          name: c.name,
+                          positionIndex,
+                          nodeCount: displayNodeCount,
+                          isActive,
+                          hasDuplicateName,
+                        });
+                      }}
+                      title={deleteAria}
+                      aria-label={deleteAria}
+                      data-testid={`delete-canvas-btn-${c.id}`}
+                      icon={<Trash2 size={13} aria-hidden="true" />}
+                    />
+                  )}
+                </div>
+              );
+            })}
             <Divider hairline="subtle" className="my-1" />
             <Button
               type="button"
@@ -380,19 +473,32 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           data-testid="redo-btn"
         />
 
-        <span
-          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
-          title={project.rootDir}
-        >
-          <Badge
-            dot
-            size="sm"
-            variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
-          />
-          <span className="otv-hide-label-md">
-            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+        {saveStatus === 'error' ? (
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-badge otv-badge-danger otv-subbar-sync-pill"
+            data-testid="retry-canvas-save"
+            onClick={() => void flushCanvasSaves()}
+          >
+            {saveFailed} · {locale === 'zh-CN' ? '重试' : 'Retry'}
+          </Button>
+        ) : (
+          <span
+            className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+            role="status"
+            aria-label={syncLabel}
+            data-icon-tooltip={syncLabel}
+            title={project.rootDir}
+          >
+            <Badge
+              dot
+              size="sm"
+              variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+            />
+            <span className="otv-hide-label-md">{syncLabel}</span>
           </span>
-        </span>
+        )}
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
           <PopoverTrigger
@@ -402,16 +508,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="plain"
                 className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
                 style={{ cursor: 'pointer', height: 28 }}
-                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
-                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                title={jobsTitle}
+                aria-label={jobsTitle}
               >
                 <Activity size={12} aria-hidden="true" />
                 <span className="otv-hide-label-md">
-                  {totalRunningCount > 0
-                    ? t.workspace.runningJobs
-                    : locale === 'zh-CN'
-                      ? '任务队列'
-                      : 'Jobs'}
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
                 </span>
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
@@ -573,8 +675,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
           style={{ height: 28, cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
-          title={t.workspace.budgetBadge}
-          aria-label={t.workspace.budgetBadge}
+          title={t.settings.modelManager}
+          aria-label={t.settings.modelManager}
         >
           <Sparkles size={12} aria-hidden="true" />
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
@@ -844,6 +946,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="md"
             icon={<LogIn size={13} aria-hidden="true" />}
+            aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
           >
@@ -861,7 +964,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="accent"
                 fallback={avatarInitial}
                 title={avatarTitle}
-                aria-label={avatarTitle}
+                data-icon-tooltip={t.workspace.accountMenu}
+                aria-label={t.workspace.accountMenu}
               />
             }
           />
@@ -1003,33 +1107,102 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Popover>
         </div>
 
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Share2 size={14} aria-hidden="true" />}
+            onClick={() => openModal('export', 'bundle')}
+            title={t.workspace.shareBundle}
+            aria-label={t.workspace.shareBundle}
+            data-testid="share-bundle-btn"
+          >
+            <span className="otv-hide-tablet">{t.workspace.shareBundle}</span>
+          </Button>
+        )}
+
         <Button
           type="button"
-          variant="secondary"
+          variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export')}
+          onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-compact">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
-
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => void handlePublishShare()}
-            title={t.workspace.publishShare}
-            aria-label={t.workspace.publishShare}
-          >
-            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
-          </Button>
-        )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={cd.title}
+        details={
+          pendingDelete ? (
+            <div
+              className="otv-canvas-delete-summary"
+              data-testid="delete-canvas-confirm-summary"
+            >
+              <div className="otv-canvas-delete-summary-head">
+                <span className="otv-canvas-delete-name">{pendingDelete.name}</span>
+                {pendingDelete.isActive && (
+                  <span className="otv-canvas-switcher-active-pill">{cd.activeBadge}</span>
+                )}
+              </div>
+              <div className="otv-canvas-delete-meta">
+                <span>
+                  {pendingDelete.nodeCount === 0
+                    ? cd.emptyCanvasCount
+                    : pendingDelete.nodeCount === 1
+                      ? cd.nodeCountSingle
+                      : cd.nodeCountPlural.replace('{count}', String(pendingDelete.nodeCount))}
+                </span>
+                {pendingDelete.hasDuplicateName && (
+                  <>
+                    <span className="otv-canvas-delete-meta-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>
+                      {cd.tabOrderLabel.replace('{n}', String(pendingDelete.positionIndex))}
+                    </span>
+                  </>
+                )}
+              </div>
+              {pendingDelete.hasDuplicateName && (
+                <p className="otv-canvas-delete-note">
+                  {cd.duplicateHint.replace('{n}', String(pendingDelete.positionIndex))}
+                </p>
+              )}
+              {pendingDelete.isActive && (
+                <p className="otv-canvas-delete-note">{cd.switchActiveNotice}</p>
+              )}
+            </div>
+          ) : null
+        }
+        description={
+          pendingDelete
+            ? pendingDelete.nodeCount === 0
+              ? cd.impactEmpty
+              : pendingDelete.nodeCount === 1
+                ? cd.impactWithSingleNode
+                : cd.impactWithNodes.replace('{count}', String(pendingDelete.nodeCount))
+            : ''
+        }
+        error={deleteError}
+        confirmLabel={deleteError ? cd.retryAction : cd.confirmAction}
+        loadingLabel={cd.deleting}
+        cancelLabel={t.app.cancel}
+        closeLabel={t.app.close}
+        confirmVariant="danger"
+        loading={deletingCanvas}
+        testId="delete-canvas-confirm-dialog"
+        popupAttrs={pendingDelete ? { 'data-canvas-id': pendingDelete.canvasId } : undefined}
+        finalFocusRef={switcherBtnRef}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={handleCancelDelete}
+      />
     </div>
   );
 }

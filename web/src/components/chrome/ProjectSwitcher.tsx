@@ -1,3 +1,4 @@
+import { getHost, menu, projectShortcuts } from '../../host';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
 import {
@@ -13,7 +14,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { projectShortcut } from '../../utils/projectShortcuts';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
 
 function useProjectActionState() {
   const navigate = useNavigate();
@@ -33,7 +34,7 @@ function useProjectActionState() {
   };
 
   const handleQuickNew = async () => {
-    if (busy) return;
+    if (busy || !await confirmCanvasLeave()) return;
     setCreating(true);
     try {
       const num = projects.length + 1;
@@ -69,14 +70,13 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    const desktop = (window as Window & {
-      __OPENTV_DESKTOP__?: {
-        platform?: string;
-        subscribeMenuActions?: (callback: (action: string) => void) => () => void;
-      };
-    }).__OPENTV_DESKTOP__;
-    const unsubscribe = desktop?.subscribeMenuActions?.((action) => onMenuAction(action));
-    if (desktop?.platform !== 'win32' && desktop?.platform !== 'linux') return unsubscribe;
+    const host = getHost();
+    const unsubscribe = host.available(menu)
+      ? host.subscribe(menu, 'action', (action) => {
+          if (typeof action === 'string') onMenuAction(action);
+        })
+      : undefined;
+    if (!host.available(projectShortcuts)) return unsubscribe;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.ctrlKey) return;

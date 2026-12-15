@@ -38,7 +38,6 @@
           {
             "id": "asset-69121621",
             "relativePath": "assets/images/changan-img-1-1-8cb75f.png",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fimages%2Fchangan-img-1-1-8cb75f.png",
             "kind": "image",
             "category": "image",
             "role": "first_frame",
@@ -63,7 +62,6 @@
               {
                 "id": "asset-69121621",
                 "relativePath": "assets/images/changan-img-1-1-8cb75f.png",
-                "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fimages%2Fchangan-img-1-1-8cb75f.png",
                 "kind": "image",
                 "category": "image",
                 "role": "first_frame",
@@ -96,7 +94,6 @@
           {
             "id": "asset-879093b8",
             "relativePath": "assets/images/changan-img-2-1-de254d.jpg",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fimages%2Fchangan-img-2-1-de254d.jpg",
             "kind": "image",
             "category": "image",
             "role": "first_frame",
@@ -121,7 +118,6 @@
               {
                 "id": "asset-879093b8",
                 "relativePath": "assets/images/changan-img-2-1-de254d.jpg",
-                "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fimages%2Fchangan-img-2-1-de254d.jpg",
                 "kind": "image",
                 "category": "image",
                 "role": "first_frame",
@@ -157,7 +153,6 @@
           {
             "id": "asset-b266912c",
             "relativePath": "assets/videos/changan-vid-1-1-246b88.mp4",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fvideos%2Fchangan-vid-1-1-246b88.mp4",
             "kind": "video",
             "category": "video",
             "role": "clip",
@@ -185,7 +180,6 @@
               {
                 "id": "asset-b266912c",
                 "relativePath": "assets/videos/changan-vid-1-1-246b88.mp4",
-                "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fvideos%2Fchangan-vid-1-1-246b88.mp4",
                 "kind": "video",
                 "category": "video",
                 "role": "clip",
@@ -223,7 +217,6 @@
           {
             "id": "asset-03bad6b1",
             "relativePath": "assets/videos/changan-vid-2-1-11c9db.mp4",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fvideos%2Fchangan-vid-2-1-11c9db.mp4",
             "kind": "video",
             "category": "video",
             "role": "clip",
@@ -251,7 +244,6 @@
               {
                 "id": "asset-03bad6b1",
                 "relativePath": "assets/videos/changan-vid-2-1-11c9db.mp4",
-                "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fvideos%2Fchangan-vid-2-1-11c9db.mp4",
                 "kind": "video",
                 "category": "video",
                 "role": "clip",
@@ -289,7 +281,6 @@
           {
             "id": "asset-934a34c2",
             "relativePath": "assets/audio/changan-aud-vo-1-fd8f5b.wav",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Faudio%2Fchangan-aud-vo-1-fd8f5b.wav",
             "kind": "audio",
             "category": "audio",
             "role": "voiceover",
@@ -315,7 +306,6 @@
               {
                 "id": "asset-934a34c2",
                 "relativePath": "assets/audio/changan-aud-vo-1-fd8f5b.wav",
-                "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Faudio%2Fchangan-aud-vo-1-fd8f5b.wav",
                 "kind": "audio",
                 "category": "audio",
                 "role": "voiceover",
@@ -350,7 +340,6 @@
           {
             "id": "asset-80cc0bee",
             "relativePath": "assets/videos/final-1797277420113.mp4",
-            "url": "/api/projects/comic-drama-cyber-changan/assets/file?path=assets%2Fvideos%2Ffinal-1797277420113.mp4",
             "kind": "video",
             "category": "final",
             "role": "final",
