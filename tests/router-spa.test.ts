@@ -779,8 +779,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         await page.keyboard.press('Escape');
       }
 
-      // Also verify sibling modal cards (HelpModal) do not get vertically crushed in short viewports
-      await page.setViewport({ width: 1280, height: 420 });
+      // At 420px the help cards can fit without scrolling when CJK fonts are absent.
+      // Force overflow even with short fallback glyphs and check that the body really scrolls.
+      await page.setViewport({ width: 1280, height: 320 });
       await page.click('.otv-home-help-fab');
       await page.waitForSelector('.otv-modal .otv-modal-body .otv-card', { timeout: 10_000 });
       const helpState = await page.evaluate(() => {
@@ -789,7 +790,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           clientH: (el as HTMLElement).clientHeight,
           scrollH: (el as HTMLElement).scrollHeight,
         }));
+        body.scrollTop = body.scrollHeight;
         return {
+          scrolledTop: body.scrollTop,
           bodyClientH: body.clientHeight,
           bodyScrollH: body.scrollHeight,
           cards,
@@ -799,12 +802,12 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       for (const card of helpState.cards) {
         assert.ok(
           card.clientH >= card.scrollH - 1,
-          `HelpModal card clipped at 420px viewport: clientH=${card.clientH}, scrollH=${card.scrollH}`,
+          `HelpModal card clipped at 320px viewport: clientH=${card.clientH}, scrollH=${card.scrollH}`,
         );
       }
       assert.ok(
-        helpState.bodyScrollH > helpState.bodyClientH,
-        `Expected HelpModal body to scroll at 420px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}`,
+        helpState.bodyScrollH > helpState.bodyClientH && helpState.scrolledTop > 0,
+        `Expected HelpModal body to scroll at 320px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}, scrolledTop=${helpState.scrolledTop}`,
       );
     } finally {
       await browser.close();
