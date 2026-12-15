@@ -103,6 +103,7 @@ export async function listCompatibleModels(opts: {
   apiKey?: string;
   customModels?: ModelDescriptor[];
   signal?: AbortSignal;
+  onCatalogFailure?: () => void;
 }): Promise<ModelDescriptor[]> {
   const results = new Map<string, ModelDescriptor>();
   for (const custom of opts.customModels ?? []) {
@@ -117,17 +118,16 @@ export async function listCompatibleModels(opts: {
 
   try {
     const res = await requestCompatibleApi(opts, '/models');
-    if (!res.ok) return [...results.values()];
-    const json = (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null;
-    const rows = Array.isArray(json?.data) ? json.data : [];
-    for (const row of rows) {
+    const json = res.ok ? await res.json() as { data?: Array<{ id?: string }> } : null;
+    if (!Array.isArray(json?.data)) throw new Error('Model catalog unavailable');
+    for (const row of json.data) {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
       const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
       const modality = video ? 'video' : /tts|speech|whisper|audio/.test(lower)
         ? 'audio'
-        : /dall-e|image|flux|sdxl|gpt-image|^(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
+        : /dall-e|image|flux|sdxl|gpt-image|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
           ? 'image'
           : 'text';
       results.set(id, {
@@ -144,7 +144,7 @@ export async function listCompatibleModels(opts: {
       });
     }
   } catch {
-    /* keep customModels */
+    opts.onCatalogFailure?.();
   }
   return [...results.values()];
 }

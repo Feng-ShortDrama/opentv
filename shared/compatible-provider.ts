@@ -8,13 +8,15 @@ export function isSeedanceModel(model: string): boolean {
   return model.trim().replace(/^opendesign:/i, '').split('/').some(part => seedanceId.test(part));
 }
 
-export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  // A catalog prefix or a provider path identifies the family for canvas
-  // validation, but does not make that ID a native Ark model.
-  if (!seedanceId.test(model)) return false;
+export function isArkProvider(providerId: string, baseUrl: string): boolean {
   const endpoint = URL.parse(baseUrl);
   return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
     Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
+}
+
+export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  // Catalog prefixes and paths identify a model family, not a native Ark ID.
+  return seedanceId.test(model) && isArkProvider(providerId, baseUrl);
 }
 
 // Never send an explicit account request to a different endpoint.
