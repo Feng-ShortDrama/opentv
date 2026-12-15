@@ -20,11 +20,6 @@ import {
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
-import {
-  applyNodeOverrides,
-  validateCanvasNodeInputs,
-  validateCanvasWorkflowInputs,
-} from '@shared/node-validation';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,

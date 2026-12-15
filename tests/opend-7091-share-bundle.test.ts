@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import puppeteer, { type HTTPRequest } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -263,10 +264,10 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
 
     // 1. English UI check with denied clipboard
     await page.goto(urlA, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-    await page.evaluate(() => {
-      localStorage.setItem('opentv.locale', 'en-US');
-      localStorage.setItem('opentv.theme', 'dark');
-    });
+    await page.evaluate((prefix) => {
+      localStorage.setItem(prefix + 'locale', 'en-US');
+      localStorage.setItem(prefix + 'theme', 'dark');
+    }, storagePrefix);
     await page.goto(`${urlA}/projects/${project.id}/canvas/${canvas.id}`, {
       waitUntil: 'networkidle2',
       timeout: 20_000,
@@ -394,9 +395,9 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 
     // 2. Chinese UI verification
-    await page.evaluate(() => {
-      localStorage.setItem('opentv.locale', 'zh-CN');
-    });
+    await page.evaluate((prefix) => {
+      localStorage.setItem(prefix + 'locale', 'zh-CN');
+    }, storagePrefix);
     await page.goto(`${urlA}/projects/${project.id}/canvas/${canvas.id}`, {
       waitUntil: 'networkidle2',
       timeout: 20_000,
