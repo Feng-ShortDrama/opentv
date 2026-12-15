@@ -8,7 +8,7 @@ import { createServer } from 'vite';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
-import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
+import { agentSelection, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
   mode: 'byok', signedIn: false, connectorInstalled: true, checkedAt: '2026-01-01',
@@ -70,6 +70,16 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
 });
 
+test('filtered account and AtlasCloud text nodes keep their saved model', () => {
+  const atlas = CURATED_MODELS.find(m => m.modality === 'text')!;
+  const signedOut = selectTextModels([byok, cloud], [], false, undefined, cloud.id);
+  const signedIn = selectTextModels([cloud, atlas], [], true, undefined, atlas.id);
+  assert.equal(nodeModelId('text', cloud.id, signedOut.selectedModelId), cloud.id);
+  assert.equal(nodeModelId('text', atlas.id, signedIn.selectedModelId), atlas.id);
+  assert.equal(nodeModelId('text', undefined, signedIn.selectedModelId), cloud.id);
+  assert.equal(nodeModelId('image', undefined, signedIn.selectedModelId), undefined);
+});
+
 test('provider selections survive reordering, missing providers and same-id collisions', () => {
   const duplicate = { ...byok, providerId: 'other' };
   const preferred = { text: byok.id };
@@ -110,7 +120,6 @@ async function storeFixture(t: TestContext) {
     },
     localStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
   };
-  t.after(() => mount.dispose());
   for (const [key, value] of Object.entries(stubs)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -121,6 +130,7 @@ async function storeFixture(t: TestContext) {
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
   const mount = store.initializeStore({ get: () => null, set: () => {} });
+  t.after(() => mount.dispose());
   return { store, storage, timers };
 }
 

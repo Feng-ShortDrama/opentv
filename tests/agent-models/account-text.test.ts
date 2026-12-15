@@ -356,8 +356,10 @@ test('Link billing details survive extraction while invalid fields and oversized
   });
 });
 
+const chromePath = process.env.CHROME_PATH;
+
 test('browser login selects Link for the agent and canvas and both billing errors offer plans', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -449,8 +451,67 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.ok(labels.every(label => label?.includes('opendesign:')));
 });
 
+test('a live BYOK choice stays selected when login adds an account default', async t => {
+  const executablePath = chromePath;
+  if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const { home, providers, store } = await fixture(t);
+  const studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => {
+    await browser.close();
+    await studio.close();
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const local = {
+    id: 'studio-text', displayName: 'Studio Text', name: 'Studio Text', providerId: 'studio',
+    modality: 'text', providerKind: 'openai-compatible', categories: [], costTier: 'standard',
+  };
+  const cloud = {
+    ...local, id: 'opendesign:one', displayName: 'Model One', isDefault: true,
+    providerId: 'opendesign-account', providerKind: 'opendesign-account',
+  };
+  let signedIn = false;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (target.origin !== new URL(url).origin) return request.abort();
+    const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.pathname === '/api/models') return reply({ models: signedIn ? [cloud, local] : [local] });
+    if (target.pathname === '/api/account/login') {
+      signedIn = true;
+      return reply({ account: { signedIn, connectorInstalled: true } });
+    }
+    return request.continue();
+  });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const selected = '[data-testid="home-model"][data-value="studio-text"]';
+  await page.waitForSelector(selected);
+  const refreshed = page.waitForResponse(res => res.url().endsWith('/api/models?refresh=true'));
+  await page.click('[data-testid="sidebar-user-btn"]');
+  await page.waitForFunction(() => {
+    const login = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]
+      .find(button => /登录 OpenDesign|Sign in with OpenDesign/.test(button.innerText));
+    login?.click();
+    return !!login;
+  });
+  await refreshed;
+  await page.click('[data-testid="home-model"]');
+  const option = '[data-testid="home-model-option-opendesign:one"]';
+  await page.waitForSelector(option);
+  assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
+  await page.click(option);
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+});
+
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -555,7 +616,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
 });
 
 test('model picker keeps search visible and restores the selected model in a long list', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -985,7 +1046,7 @@ test('MCP graph creation binds account models, reports blocked nodes and never s
 });
 
 test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and Cyber Changan', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   const screenshots = process.env.OPENTV_SCREENSHOTS;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');

@@ -173,7 +173,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const nativeEntry: LocalAgentInfo = useMemo(() => {
     const items: AgentModelOption[] = textModels.map((m) => ({
       id: m.id,
-      label: m.displayName || m.name,
+      label: textModels.some(other => other !== m && (other.id === m.id || other.displayName === m.displayName))
+        ? `${m.displayName || m.name} (${m.providerId})`
+        : m.displayName || m.name,
       source: 'alias',
     }));
     return {

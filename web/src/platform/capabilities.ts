@@ -21,6 +21,7 @@ export interface Capabilities {
   };
   billing: Events<BillingV1['events']> & {
     getSummary(params?: BillingV1['methods']['getSummary']['params']): Result<BillingSummary>;
+    getLocalBalance?(signal: AbortSignal): Result<number | null>;
     openUpgrade(params: Upgrade['params']): Result<Upgrade['result']>;
   };
   models?: Events<ModelsV1['events']> & {
@@ -30,6 +31,7 @@ export interface Capabilities {
   // deliver the new account asynchronously via accountChanged.
   auth?: {
     login?(attribution?: Attribution): Result<{ started: boolean; account?: Account }>;
+    selectWorkspace?(workspaceId: string): Result<Account>;
     logout?(): Result<{ account?: Account }>;
   };
 }
@@ -37,6 +39,8 @@ export interface Capabilities {
 interface StandaloneApi {
   getAccountStatus(refresh?: boolean): Promise<AccountStatus>;
   startAccountLogin(attribution?: Attribution): Promise<AccountStatus>;
+  getAccountBalanceUsd?(signal: AbortSignal): Promise<number | null>;
+  selectAccountWorkspace?(workspaceId: string): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
   listModelsWithWarnings?(opts: { modality?: ModelModality; refresh?: boolean }): Promise<{ models: ModelDescriptor[]; warnings: import('../../../shared/types.ts').ModelCatalogWarning[] }>;
   listModels(opts: { modality?: ModelModality; refresh?: boolean }): Promise<ModelDescriptor[]>;
@@ -66,7 +70,7 @@ function toAccount(local: AccountStatus): Account {
 
 function localSummary(local: AccountStatus): BillingSummary {
   if (!local.signedIn && local.error) return { available: false };
-  return { available: true, plan: local.plan?.toLowerCase(), balance: null };
+  return { available: true, plan: (local.plan ?? local.billing?.planTier)?.toLowerCase(), balance: local.billing ? String(local.billing.balanceUsd) : null };
 }
 
 function isModality(kind: string): kind is ModelModality {
@@ -84,10 +88,16 @@ export function createStandaloneCapabilities(
     },
     auth: {
       login: (attribution) => localResult(async () => ({ started: true, account: toAccount(await api.startAccountLogin(attribution)) })),
+      selectWorkspace: api.selectAccountWorkspace
+        ? (id) => localResult(async () => toAccount(await api.selectAccountWorkspace!(id)))
+        : undefined,
       logout: () => localResult(async () => ({ account: toAccount(await api.logoutAccount()) })),
     },
     billing: {
       getSummary: (params) => localResult(async () => localSummary(await api.getAccountStatus(params?.refresh))),
+      getLocalBalance: api.getAccountBalanceUsd
+        ? (signal) => localResult(() => api.getAccountBalanceUsd!(signal))
+        : undefined,
       openUpgrade: () => localResult(() => {
         showPricing();
         return { opened: true };

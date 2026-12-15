@@ -447,7 +447,7 @@ export const AgentPanel: React.FC = () => {
               type="button"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,

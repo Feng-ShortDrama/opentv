@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import {
+  Button,
   buttonClasses,
   buttonSizes,
   type ButtonSize,
@@ -140,20 +141,21 @@ export function AttributedOutboundLink({
   const openModal = useAppStore(s => s.openModal);
   if (!standalone && targetKind !== 'go') {
     return (
-      <button
+      <Button
         type="button"
+        variant={variant}
         disabled={!canCheckout}
         title={canCheckout ? undefined : locale === 'zh-CN' ? '宿主未提供计费服务' : 'Host billing unavailable'}
-        data-odui-component="button"
+        size={size}
         data-hook-id={hookId}
         data-testid={testId}
-        className={buttonClasses(variant, buttonSizes[size], className)}
+        className={className}
         style={style}
         onClick={() => openModal('pricing', undefined, hookId)}
       >
         {icon}
         {children}
-      </button>
+      </Button>
     );
   }
   return (

@@ -48,25 +48,34 @@ export function HomeView() {
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
-  const { textModels, selectedModelId, selectedKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId]);
-  const { selectedKey: defaultId } = useAgentTextModels(selectedAgentId);
+  const { textModels, selectedModelId, selectedKey, defaultId: defaultKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId]);
   const modelOptions = useMemo(() => {
     const providerNames = new Map(providers.map(p => [p.id, p.name]));
     const agentName = localAgents.find(a => a.id === selectedAgentId)?.label;
+    const ids = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const model of textModels) {
+      if (ids.has(model.id)) duplicates.add(model.id);
+      ids.add(model.id);
+    }
     return textModels.map(m => {
+      const key = m.providerId ? modelKey({ id: m.id, providerId: m.providerId }) : m.id;
       const available = isModelAvailable(m);
       // The Cloud catalog supplies a provider label in place of a price.
-      const price = !('priceLabel' in m) || m.priceLabel === 'OpenDesign Cloud' ? undefined : m.priceLabel;
+      const price = m.priceLabel === 'OpenDesign Cloud' ? undefined : m.priceLabel;
       const label = price ? `${m.displayName} (${price})` : m.displayName;
       return {
-        value: "providerId" in m ? modelKey(m) : m.id,
+        // Keep existing search history and picker IDs for unambiguous models.
+        key,
+        value: duplicates.has(m.id) ? key : m.id,
         shortLabel: m.displayName,
-        provider: 'providerId' in m && m.providerId ? providerNames.get(m.providerId) ?? m.providerId : agentName,
+        provider: m.providerId ? providerNames.get(m.providerId) ?? m.providerId : agentName,
         disabled: !available,
         label: available ? label : `${label}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
       };
     });
   }, [textModels, providers, localAgents, selectedAgentId, locale]);
+  const defaultId = modelOptions.find(option => option.key === defaultKey)?.value ?? '';
   const accountKey = accountStatus?.signedIn ? accountStatus.userId || 'cloud' : 'local';
   const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,8 +210,11 @@ export function HomeView() {
               variant="ghost"
               icon={<Box size={15} aria-hidden="true" />}
               searchableModel={{ defaultId, historyKey: `opentv.home.models.v1:${accountKey}:${selectedAgentId}` }}
-              value={selectedKey}
-              onValueChange={setSelectedModelId}
+              value={modelOptions.find(option => option.key === selectedKey)?.value ?? ''}
+              onValueChange={value => {
+                const option = modelOptions.find(item => item.value === value);
+                if (option) setSelectedModelId(option.key);
+              }}
               ariaLabel={t.home.model}
               placeholder={noModels}
               disabled={!textModels.some(isModelAvailable)}
