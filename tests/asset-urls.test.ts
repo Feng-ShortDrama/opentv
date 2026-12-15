@@ -68,14 +68,19 @@ test('local URLs stay out of project and index writes, including legacy edits an
   // Simulate an old project before its first save, including a URL-only reference.
   const old = { ...asset, url: asset.url + '&cache=1#preview' };
   const oldCanvas = JSON.stringify({ ...canvas, nodes: [imageNode({ ...old, relativePath: '' })] });
-  const oldIndex = JSON.stringify({ [asset.relativePath]: old, [copy.relativePath]: { ...copy, url: external[1] } });
+  const oldIndex = JSON.stringify({
+    [asset.relativePath]: { ...old, url: buildAssetUrl('stale-id', asset.relativePath) },
+    [copy.relativePath]: { ...copy, url: external[1] },
+  });
   await writeFile(canvasPath, oldCanvas);
   await writeFile(indexPath, oldIndex);
   const reopened = new ProjectStore(root);
   const loaded = await reopened.getCanvas(project.id);
   assert.equal(loaded.nodes[0].data.outputAssets![0].relativePath, asset.relativePath);
   assert.equal(loaded.nodes[0].data.outputAssets![0].url, undefined);
-  assert.equal((await reopened.listProjectAssets(project.id)).find((a) => a.id === copy.id)?.url, external[1]);
+  const items = await reopened.listProjectAssets(project.id);
+  assert.equal(items.find((a) => a.id === asset.id)?.url, asset.url);
+  assert.equal(items.find((a) => a.id === copy.id)?.url, external[1]);
 
   const { buffer } = await exportProjectZip(reopened, project.id);
   const zip = await JSZip.loadAsync(buffer);
@@ -107,6 +112,7 @@ test('local URLs stay out of project and index writes, including legacy edits an
     assert.doesNotMatch(await readFile(path.join(rootDir, file), 'utf8'), /\/api\//);
     const index = await readFile(path.join(rootDir, 'assets-index.json'), 'utf8');
     assert.doesNotMatch(index, /\/api\//);
+    assert.equal(JSON.parse(index)[asset.relativePath].sourceProjectId, undefined);
     assert.equal(JSON.parse(index)[copy.relativePath].url, external[1]);
   }
 });

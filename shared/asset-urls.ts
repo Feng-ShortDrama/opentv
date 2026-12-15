@@ -7,7 +7,7 @@ export function isExternalAssetUrl(url?: string): boolean {
 }
 
 export function isSafeRelativeAssetPath(value: string): boolean {
-  return typeof value === 'string' && !!value && !value.includes('\0') && !value.includes('\\')
+  return typeof value === 'string' && !!value.trim() && !value.includes('\0') && !value.includes('\\')
     && !/^[a-z][a-z\d+.-]*:/i.test(value)
     && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
@@ -15,6 +15,7 @@ export function isSafeRelativeAssetPath(value: string): boolean {
 // Match only root-relative file endpoints. Never interpret a query value as an external URL.
 export function localAssetLocation(asset: AssetLocation) {
   const value = asset.url || asset.relativePath || '';
+  if (typeof value !== 'string') return { relativePath: '' };
   const endpoint = value.split('#', 1)[0];
   const match = /^\/(?:[^/?#]+\/)*projects\/([^/?#]+)\/assets\/file\?(.*)$/.exec(endpoint);
   let sourceProjectId = asset.sourceProjectId;

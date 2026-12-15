@@ -14,7 +14,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildAssetUrl } from '../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
 import type {
   AspectRatio,
@@ -1186,7 +1186,7 @@ export class ProjectStore {
         projectId: project.id,
         projectName: project.name,
         relativePath: file.relativePath,
-        url: buildAssetUrl(project.id, { relativePath: file.relativePath, url: indexed?.url }),
+        url: isExternalAssetUrl(indexed?.url) ? indexed.url : buildAssetUrl(project.id, file.relativePath),
         kind,
         category: inferredCategory,
         role: indexed?.role,

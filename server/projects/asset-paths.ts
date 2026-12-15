@@ -11,10 +11,12 @@ export function storedAsset<T extends AssetRef>(asset: T, projectId?: string): T
 }
 
 export function storedAssetIndex(index: Record<string, AssetItem>): Record<string, AssetItem> {
-  return Object.fromEntries(Object.entries(index).map(([key, item]) => [
-    key,
-    storedAsset(item.relativePath ? item : { ...item, relativePath: key }, item.projectId),
-  ]));
+  // Each index entry describes a file on this project's disk, even if its cached URL is stale.
+  return Object.fromEntries(Object.entries(index).map(([key, item]) => {
+    const entry = storedAsset({ ...item, relativePath: item.relativePath || key }, item.projectId);
+    delete entry.sourceProjectId;
+    return [key, entry];
+  }));
 }
 
 export function storedNodes(nodes: CanvasNode[], projectId?: string): CanvasNode[] {
