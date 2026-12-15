@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/store.ts';
+import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 
@@ -50,6 +51,16 @@ test('a partial workflow reads, but never generates, upstream inputs', async t =
   const { ids, revision, executor, calls } = await setup(t);
   await executor.runWorkflow(...ids, { nodeIds: ['c'], authorizedNodeIds: ['c'], expectedRevision: revision });
   assert.deepEqual(calls, ['c']);
+});
+
+test('guarded workflows validate every planned input before any paid sibling, even with stopOnError disabled', async t => {
+  const { ids, store, executor, calls } = await setup(t);
+  await store.addNode(...ids, { id: 'missing-frame', type: 'video', data: { mode: 'image-to-video' } });
+  await assert.rejects(executor.runWorkflow(...ids, {
+    nodeIds: ['a', 'missing-frame'], guarded: true, concurrency: 1, stopOnError: false,
+  }), { code: 'video_i2v_missing_first_frame' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(executor.listJobs(), []);
 });
 
 test('guarded workflows accept their own parallel changes and reject stale or concurrent edits', async t => {
@@ -111,6 +122,24 @@ test('an uncertain result blocks automatic resubmission across requests and rest
   await fresh.runNode(...ids, 'a', { expectedRevision: (await store.getCanvas(...ids)).revision });
   await fresh.runNode(...ids, 'a', { guarded: true });
   assert.deepEqual(calls, ['a', 'a', 'a']);
+});
+
+test('explicit OpenDesign billing and auth rejections preserve CTA codes and permit a new attempt', async t => {
+  const { ids, store, providers, executor } = await setup(t);
+  const generate = providers.generateImage;
+  const options = { guarded: true, idempotencyKey: 'task:a' };
+  for (const [status, code] of [[401, 'auth_expired'], [402, 'insufficient_balance'], [403, 'tier_limit_exceeded']] as const) {
+    providers.generateImage = async () => { throw new OpenDesignMediaError('image', status, 'mock'); };
+    await assert.rejects(executor.runNode(...ids, 'a', options), OpenDesignMediaError);
+    assert.equal((await store.getCanvas(...ids)).nodes.find(n => n.id === 'a')?.data.errorCode, code);
+  }
+  providers.generateImage = generate;
+  const { node } = await executor.runNode(...ids, 'a', options);
+  assert.equal(node.data.errorCode, undefined);
+  assert.equal(node.data.status, 'completed');
+  providers.generateImage = async () => { throw new OpenDesignMediaError('image', 503, 'mock'); };
+  await assert.rejects(executor.runNode(...ids, 'b', { guarded: true }), OpenDesignMediaError);
+  await assert.rejects(executor.runNode(...ids, 'b', { guarded: true }), /unknown/);
 });
 
 test('a concurrent call and a later workflow replay cannot resubmit a completed paid operation', async t => {
@@ -229,6 +258,9 @@ test('unsupported local and compatible routes fail before dispatch without locki
   let requests = 0;
   t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
   const local = 'local-minimax-h3';
+  const frame = await store.saveAssetBuffer(ids[0], {
+    buffer: Buffer.from('frame'), filename: 'first.png', kind: 'image', role: 'first_frame',
+  });
   providers.generateAudio = providers.generateVideo = async () => {
     calls.push('test');
     return { outputs: [], model: 'mock' };
@@ -238,7 +270,7 @@ test('unsupported local and compatible routes fail before dispatch without locki
     ['video', 'clip', 'compatible'], ['video', 'alibaba/happywan/image-to-video', local],
   ] as const) {
     const id = 'test-' + type + '-' + requiredProviderId;
-    await store.addNode(...ids, { id, type, data: { prompt: 'test', model } });
+    await store.addNode(...ids, { id, type, data: { prompt: 'test', model, inputAssets: type === 'video' ? [frame] : [] } });
     await assert.rejects(restricted.runNode(...ids, id, { requiredProviderId }), /does not support|not available|incompatible/i);
     // The next attempt must reach an available adapter, even with the same node ID.
     const result = await executor.runNode(...ids, id, { guarded: true });

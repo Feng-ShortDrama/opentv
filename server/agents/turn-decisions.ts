@@ -18,7 +18,7 @@ function* clauses(content: string) {
     match => '\0'.repeat(match.length),
   );
   const separated = masked.replace(/\.(?=\s)/g, '。');
-  for (const match of separated.matchAll(/[^。！？!?；;\n]+[。！？!?；;]?/g)) {
+  for (const match of separated.matchAll(/[^。！？!?；;\n]+[。！？!?；;]?|[。！？!?；;\n]+/g)) {
     const sentence = content.slice(match.index, match.index + match[0].length);
     if (/[<>?？“”"「」`]|~~~|如果|假如|是否|要是|假设|除非|\b(if|could|would|unless)\b/i.test(sentence)) {
       yield { part: sentence, text: '' };
@@ -49,12 +49,16 @@ export class AgentSettingsConflict extends Error {}
 // supersede an individual fact without a second, independently mutable memory store.
 export function resolveTurnDecisions(
   history: AgentMessage[], current: AgentMessage, session: Pick<AgentSession, 'agentId' | 'modelId' | 'mode'>,
-  selected: string[],
+  selected: string[], archived: Decision[] = [],
 ) {
   const settings = current.explicitSettings;
   validateSettings(settings, session, selected);
   const facts = new Map<string, Decision>();
   const sources: Source = {};
+  for (const { key, value, messageId } of archived) {
+    facts.set(key, { key, value, messageId });
+    for (const type of media) if (key === type + 'Provider') sources[type] = value;
+  }
   const prior: AgentMessage[] = [];
   const currentPins: Source = {};
   const temporary: Source = {};
@@ -138,9 +142,8 @@ export function resolveTurnDecisions(
       }
       remaining.push(part);
     }
-    if (msg !== current && remaining.length) {
-      prior.push({ ...msg, content: remaining.join(' ').trim() });
-    }
+    const content = remaining.join('');
+    if (msg !== current && content.trim()) prior.push({ ...msg, content });
   }
 
   const pending = { ...currentPins, ...temporary };
@@ -183,4 +186,28 @@ function validateSettings(
     && (settings.requiredProviderId === undefined || (typeof settings.requiredProviderId === 'string'
       && /^[\w.-]{1,100}$/.test(settings.requiredProviderId)));
   if (!valid) throw new AgentSettingsConflict('本轮设置与发送内容不一致，请核对 Agent、模型、执行范围和来源。');
+}
+
+// Compact each canvas/host independently and retain original message IDs.
+// Replay only the evicted portion, so edits in the visible tail can supersede it.
+export function compactDecisions(session: AgentSession, evicted: AgentMessage[]) {
+  let saved = session.compactedDecisions ?? [];
+  const groups = new Map<string, AgentMessage[]>();
+  for (const msg of evicted) {
+    if (msg.role !== 'user' || !msg.agentId || !msg.canvasId) continue;
+    const key = JSON.stringify([msg.agentId, msg.canvasId]);
+    const group = groups.get(key) ?? [];
+    group.push(msg);
+    groups.set(key, group);
+  }
+  for (const history of groups.values()) {
+    const agentId = history[0].agentId!;
+    const canvasId = history[0].canvasId!;
+    const match = (item: typeof saved[number]) => item.canvasId === canvasId && item.agentId === agentId;
+    const { decisions } = resolveTurnDecisions(history, {
+      id: '', role: 'user', content: '', createdAt: '',
+    }, session, [], saved.filter(match));
+    saved = [...saved.filter(item => !match(item)), ...decisions.map(d => ({ ...d, agentId, canvasId }))];
+  }
+  return saved;
 }

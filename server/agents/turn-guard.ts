@@ -17,10 +17,11 @@ interface TurnBinding {
 
 const readTools = new Set([
   'list_models', 'get_canvas', 'get_node', 'list_assets', 'list_templates', 'get_job', 'list_jobs',
-  'inspect_media', 'doctor', 'list_projects', 'list_canvases', 'read_tool_result',
+  'get_project_snapshot', 'read_canvas_file', 'list_project_files', 'update_plan',
+  'inspect_media', 'doctor', 'account_status', 'list_projects', 'list_canvases', 'read_tool_result',
 ]);
 const executeTools = new Set([
-  'run_node', 'run_workflow', 'stitch_video', 'cancel_job', 'extract_entities', 'build_3d_sculta',
+  'run_node', 'run_workflow', 'stitch_video_clips', 'stitch_video', 'cancel_job', 'extract_entities', 'build_3d_sculta',
   'render_3d_views', 'local_h3_status',
 ]);
 
@@ -74,7 +75,7 @@ export class TurnGuard {
     }
     if (b.executionScope === 'selected' && name !== 'run_workflow' && name !== 'cancel_job') {
       const target = name === 'import_asset' && !args.createNode ? args.attachToNodeId : args.nodeId;
-      if (!['import_asset', 'stage_update', 'update_node', 'run_node', 'delete_node'].includes(name)
+      if (!['import_asset', 'stage_update', 'update_canvas_node', 'update_node', 'run_node', 'delete_node'].includes(name)
         || typeof target !== 'string' || !b.selectedNodeIds.includes(target)) {
         throw new Error('Only the explicitly authorized nodes may be changed or executed.');
       }

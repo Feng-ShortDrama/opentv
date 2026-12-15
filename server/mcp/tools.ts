@@ -45,6 +45,7 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -56,8 +57,10 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
@@ -128,6 +131,7 @@ export interface McpDeps {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
   trackingContext?: RequestTrackingContext;
+  locale?: string;
 }
 
 export function createDefaultMcpDeps(options: {
@@ -898,6 +902,22 @@ export async function importProjectAssetAndAttach(
 
 export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
+    name: 'opentv_account_login',
+    title: 'Sign in to OpenDesign',
+    description: 'Start or resume OpenDesign sign-in. Show the returned authorization link to the user, then check opentv_account_status.',
+    inputShape: {},
+    readOnlyHint: false,
+    handler: async (_, deps) => accountResult(deps, true),
+  },
+  {
+    name: 'opentv_account_status',
+    title: 'Check OpenDesign Sign-in',
+    description: 'Check OpenDesign sign-in, credential mode (none, opendesign, byok, hybrid) and pending browser confirmation without exposing credentials.',
+    inputShape: {},
+    readOnlyHint: true,
+    handler: async (_, deps) => accountResult(deps, false),
+  },
+  {
     name: 'opentv_doctor',
     title: 'Headless Environment & Runtime Doctor',
     description:
@@ -911,7 +931,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),
-        deps.providers.getAccountStatus().catch(() => null),
+        deps.providers.getAccountStatus(true).catch(() => null),
         readRuntimeState().catch(() => null),
       ]);
       const sanitizedProviders = providerList.map((p) => ({
@@ -973,10 +993,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         media,
         providers: sanitizedProviders,
         readyProviderCount: enabledReadyProviders.length,
+        ...(!account?.signedIn ? { accountHint: accountHint(deps) } : {}),
         account: account
           ? {
-              signedIn: account.signedIn,
-              mode: account.mode,
+              ...accountSummary(account.signedIn, sanitizedProviders),
               plan: account.plan ?? null,
               connectorInstalled: account.connectorInstalled,
             }
@@ -1258,6 +1278,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      const routing = await loadGraphModels(deps.providers);
+      routing?.bind(args.type, dataPatch);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1281,6 +1303,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
+        ...routing?.report([node]),
       };
     },
   },
@@ -1593,6 +1616,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
+      const routing = await loadGraphModels(deps.providers);
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -1653,6 +1677,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
               },
             };
+            routing?.bind(node.type, node.data);
             baseNodes.push(node);
             addedNodes.push(node);
           }
@@ -1719,6 +1744,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
+        ...routing?.report(meta.addedNodes),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };
@@ -1737,6 +1763,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .object({
           model: z.string().optional(),
           prompt: z.string().optional(),
+          dialogueText: z.string().optional(),
           aspectRatio: ASPECT_RATIO_ENUM.optional(),
           resolution: RESOLUTION_ENUM.optional(),
           durationSec: z.number().positive().max(60).optional(),
@@ -2230,7 +2257,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name },
+          { name: args.name, providers: deps.providers },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -2244,7 +2271,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const res = await tplStore.instantiateProject(
         deps.projectStore,
         templateId,
-        { name: args.name },
+        { name: args.name, providers: deps.providers },
       );
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
@@ -2531,8 +2558,12 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           z.object({
             id: z.string(),
             label: z.string(),
-            position: z.tuple([z.number(), z.number(), z.number()]),
-            target: z.tuple([z.number(), z.number(), z.number()]),
+            position: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up coordinates [x, height_y >= 0.4, depth_z]. Never use Z-up negative Y.'),
+            target: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up look-at target [x, height_y, depth_z].'),
             fov: z.number().optional(),
           }),
         )
@@ -2543,7 +2574,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             id: z.string(),
             label: z.string(),
             color: z.string(),
-            position: z.tuple([z.number(), z.number(), z.number()]),
+            position: z
+              .tuple([z.number(), z.number(), z.number()])
+              .describe('Three.js Y-up floor position [x, 0, depth_z].'),
             rotationY: z.number().optional(),
             height: z.number().optional(),
           }),
@@ -2596,14 +2629,59 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         : canvas.nodes.find((n) => n.type === 'stage3d');
 
       const prevStage = targetNode?.data.stage3d ?? defaultStage;
+      // Guardrail: Sculta-Pipe uses Z-up (Blender convention: negative Y = front, positive Z = height),
+      // while Three.js Stage3D uses Y-up (Y = height, Z = front). If an agent accidentally passes Z-up
+      // camera/actor coordinates (position[1] < -0.2), auto-convert [x, y, z] -> [x, z, -y] so cameras
+      // never end up underground looking up at the floor grid.
+      const normalizedCameras = Array.isArray(args.cameras)
+        ? (args.cameras as Array<{
+            id: string;
+            label: string;
+            position: [number, number, number];
+            target: [number, number, number];
+            fov?: number;
+          }>).map((cam) => {
+            const [px, py, pz] = cam.position;
+            const [tx, ty, tz] = cam.target;
+            const looksZUp = py < -0.2 && pz >= 0;
+            const normPos: [number, number, number] = looksZUp
+              ? [px, Math.max(0.45, pz), -py]
+              : [px, Math.max(0.45, py), pz];
+            const normTarget: [number, number, number] = looksZUp
+              ? [tx, Math.max(0, tz), -ty]
+              : [tx, Math.max(0, ty), tz];
+            return { ...cam, position: normPos, target: normTarget };
+          })
+        : undefined;
+      const normalizedActors = Array.isArray(args.actors)
+        ? (args.actors as Array<{
+            id: string;
+            label: string;
+            color: string;
+            position: [number, number, number];
+            rotationY?: number;
+            height?: number;
+          }>).map((actor) => {
+            const [ax, ay, az] = actor.position;
+            const looksZUp = Math.abs(ay) > 0.05 && Math.abs(az) <= 0.05;
+            const normPos: [number, number, number] = looksZUp ? [ax, 0, -ay] : [ax, Math.max(0, ay), az];
+            return { ...actor, position: normPos };
+          })
+        : undefined;
+      // Keep startCameraId / endCameraId / activeCameraId synchronized with replaced camera IDs
+      const resolvedCameraIds = (normalizedCameras ?? prevStage.cameras ?? []).map((c: { id: string }) => c.id);
+      const validCamId = (cid: string | undefined, fallbackIdx: number) =>
+        cid && resolvedCameraIds.includes(cid) ? cid : resolvedCameraIds[fallbackIdx] ?? resolvedCameraIds[0];
       const nextStage = {
         ...prevStage,
         ...(glbRelativePath !== undefined ? { glbRelativePath } : {}),
         ...(args.presetId !== undefined ? { presetId: args.presetId } : {}),
         ...(args.lightingPreset !== undefined ? { lightingPreset: args.lightingPreset } : {}),
-        ...(args.cameras !== undefined ? { cameras: args.cameras } : {}),
-        ...(args.actors !== undefined ? { actors: args.actors } : {}),
-        ...(args.activeCameraId !== undefined ? { activeCameraId: args.activeCameraId } : {}),
+        ...(normalizedCameras !== undefined ? { cameras: normalizedCameras } : {}),
+        ...(normalizedActors !== undefined ? { actors: normalizedActors } : {}),
+        activeCameraId: validCamId(args.activeCameraId ?? prevStage.activeCameraId, 0),
+        startCameraId: validCamId(prevStage.startCameraId, 0),
+        endCameraId: validCamId(prevStage.endCameraId, Math.min(1, Math.max(0, resolvedCameraIds.length - 1))),
       };
 
       if (!targetNode) {
@@ -2645,6 +2723,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_doctor: 'project',
+  opentv_account_login: 'project',
+  opentv_account_status: 'project',
   opentv_list_projects: 'project',
   opentv_create_project: 'project',
   opentv_open_project: 'project',
@@ -2812,7 +2892,9 @@ export async function callOpenTvMcpTool(
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = redactSecrets(rawMessage);
+    const message = needsLogin(error)
+      ? accountHint(deps)
+      : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,
@@ -2821,6 +2903,18 @@ export async function callOpenTvMcpTool(
       error,
       ctx: deps.trackingContext,
     });
+    if (error instanceof NodeValidationError) {
+      const payload = {
+        error: message,
+        code: 'node_validation_error',
+        ...(error.code ? { reason: error.code } : {}),
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: payload,
+      };
+    }
     if (error instanceof CanvasRevisionConflictError) {
       const payload = {
         error: message,

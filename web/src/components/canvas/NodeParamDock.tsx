@@ -1,10 +1,16 @@
+import { compatibleMediaFallback } from '@shared/compatible-provider';
+import { missingAccountModelMessage } from '@shared/account-models';
+import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   AtSign,
   Check,
   ChevronDown,
   Link2,
+  Lock,
+  LogIn,
   MoreHorizontal,
   Palette,
   Plus,
@@ -26,6 +32,11 @@ import {
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
 } from '@shared/model-presets';
+import {
+  normalizeAudioMode,
+  normalizeImageMode,
+  normalizeVideoMode,
+} from '@shared/node-validation';
 import {
   getAllowedAspectRatios,
   getAllowedDurations,
@@ -54,7 +65,9 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   computeDockPopoverLayout,
@@ -270,6 +283,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
@@ -441,7 +455,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode,
   ]);
 
+  const missingModality = useMissingAccountModel()(node);
   const nodeModelCheck = useMemo(() => {
+    if (missingModality) {
+      return { ready: false as const, reason: missingAccountModelMessage(missingModality, isZh) };
+    }
+    if (accountStatus?.signedIn && nodeModality === 'text' && node.data.model?.startsWith('opendesign:') &&
+        node.data.model !== selectedModelId && odModelsForModality.length && !boundTextModel) {
+      return {
+        ready: false as const,
+        suggestedModel: odModelsForModality[0],
+        reason: isZh ? '此文本模型已不在账号目录中。' : 'This text model is no longer in your account catalog.',
+      };
+    }
     if (node.type === 'editor' || node.type === 'stage3d' || !modelId) {
       return { ready: true as const };
     }
@@ -479,6 +505,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       (!provider.enabled || !provider.hasApiKey);
     if (!missingKey) return { ready: true as const };
     if (accountStatus?.signedIn) {
+      if (!odModelsForModality.length && compatibleMediaFallback(providers, nodeModality, modelId, node.data.providerId)) {
+        return { ready: true as const };
+      }
       if (nodeModality === 'text' && odModelsForModality.length > 0) {
         return { ready: true as const };
       }
@@ -498,6 +527,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     return { ready: true as const };
   }, [
     node.type,
+    missingModality,
+    boundTextModel,
+    node.data.model,
     node.data.providerId,
     modelId,
     currentModel,
@@ -570,7 +602,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
-    const supportsMode = currentModel?.supportedModes?.includes(modeId);
+    const normalizedSupported = (currentModel?.supportedModes ?? []).map((m) =>
+      node.type === 'image'
+        ? normalizeImageMode(m)
+        : node.type === 'video'
+          ? normalizeVideoMode(m)
+          : node.type === 'audio'
+            ? normalizeAudioMode(m)
+            : m,
+    );
+    const supportsMode = normalizedSupported.includes(modeId);
     if (!supportsMode) {
       if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
       else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
@@ -580,6 +621,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       else if (modeId === 'video-extend') patch.model = 'alibaba/happywan/video-extend';
       else if (modeId === 'reference-to-video') patch.model = 'minimax/h3-fast/reference-to-video';
       else if (modeId === 'first-last-frame') patch.model = 'black-forest-labs/flux-3/first-last-frame-to-video';
+      else if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
+      else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
+      else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
+      else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
       else if (modeId === 'upscale') {
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
       } else if (modeId === 'text-to-sfx') {
@@ -1360,7 +1405,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
                       icon={<X size={12} aria-hidden="true" />}
                       onClick={() => {
@@ -1620,7 +1665,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
                     const reconciled = reconcileNodeParamsForModel(node.type, node.data, target);
@@ -1639,22 +1684,22 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <Button
                   type="button"
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   onClick={() => {
                     setModelTab(nodeModality);
                     setOpenPop({ kind: 'models' });
                   }}
                 >
-                  {isZh ? '切换可用模型' : 'Switch Model'}
+                  {isZh ? '换一个可用模型' : 'Switch to an available model'}
                 </Button>
               )}
               <Button
                 type="button"
-                variant="secondary"
-                size="sm"
+                variant="outline"
+                size="xs"
                 onClick={() => openSettings('providers')}
               >
-                {isZh ? '配置供应商密钥' : 'Configure API Key'}
+                {isZh ? '配置自带 Key' : 'Configure your own API key'}
               </Button>
             </div>
           </div>
@@ -1724,6 +1769,88 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                     />
                   </div>
 
+                  {!hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+                    <div
+                      style={{
+                        marginBottom: 'var(--od-space-8)',
+                        padding: 'var(--od-space-8) var(--od-space-10)',
+                        borderRadius: 'var(--otv-radius-sm)',
+                        background: 'var(--otv-grad-banner)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 'var(--od-space-8)',
+                      }}
+                      data-testid="model-picker-signin-banner"
+                    >
+                      <span style={{ fontSize: 'var(--od-text-xs)', fontWeight: 500 }}>
+                        {isZh
+                          ? '免配 Key 一键直连多模态托管模型'
+                          : 'Zero-key hosted multimodal models'}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        icon={<LogIn size={11} aria-hidden="true" />}
+                        onClick={() => {
+                          setOpenPop(null);
+                          void loginOpenDesign({ hookId: 'model_manager_signin' });
+                        }}
+                      >
+                        <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
+                      </Button>
+                    </div>
+                  )}
+
+                  {!hasConfiguredByokProvider(providers) &&
+                    accountStatus?.signedIn &&
+                    modelTab !== 'text' &&
+                    !isPaidMultimodalPlan(accountStatus.plan) && (
+                      <div
+                        style={{
+                          marginBottom: 'var(--od-space-8)',
+                          padding: 'var(--od-space-8) var(--od-space-10)',
+                          borderRadius: 'var(--otv-radius-sm)',
+                          background: 'var(--otv-surface-2)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 'var(--od-space-8)',
+                        }}
+                        data-testid="model-picker-upgrade-banner"
+                      >
+                        <span
+                          className="otv-muted"
+                          style={{
+                            fontSize: 'var(--od-text-xs)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 'var(--od-space-4)',
+                          }}
+                        >
+                          <Lock size={11} aria-hidden="true" />
+                          <span>
+                            {isZh
+                              ? '托管图/视/音模型需 Go Plus 起解锁'
+                              : 'Hosted multimodal models require Go Plus+'}
+                          </span>
+                        </span>
+                        <AttributedOutboundLink
+                          targetKind="billing_plan"
+                          hookId="model_picker_upgrade"
+                          area="model_picker"
+                          element="model_picker_upgrade"
+                          recommendedPlan="plus"
+                          variant="primary"
+                          size="sm"
+                          icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                        >
+                          <span>{isZh ? '升级 Plus' : 'Upgrade'}</span>
+                        </AttributedOutboundLink>
+                      </div>
+                    )}
+
                   <div className="otv-dock-popover-scroll">
                     {filteredModels.length > 0 ? (
                       filteredModels.map((m: ModelDescriptor) => {
@@ -1749,12 +1876,30 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                                 model: m.id,
                                 providerId: m.providerId,
                               };
-                              if (node.type === 'audio' && m.supportedModes?.length === 1) {
-                                const onlyMode = m.supportedModes[0];
-                                nextPatch.mode = onlyMode;
-                                if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
-                                else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
-                                else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                              if (node.type === 'audio' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeAudioMode(sm));
+                                const currentAudioMode = node.data.mode
+                                  ? normalizeAudioMode(node.data.mode, node.data.audioTrackKind)
+                                  : undefined;
+                                if (normalizedModes.length === 1 || !currentAudioMode || !normalizedModes.includes(currentAudioMode)) {
+                                  const nextMode = normalizedModes[0];
+                                  nextPatch.mode = nextMode;
+                                  if (nextMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
+                                  else if (nextMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
+                                  else if (nextMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                                }
+                              } else if (node.type === 'image' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeImageMode(sm));
+                                const currentImageMode = node.data.mode ? normalizeImageMode(node.data.mode) : undefined;
+                                if (normalizedModes.length === 1 || !currentImageMode || !normalizedModes.includes(currentImageMode)) {
+                                  nextPatch.mode = normalizedModes[0];
+                                }
+                              } else if (node.type === 'video' && m.supportedModes?.length) {
+                                const normalizedModes = m.supportedModes.map((sm) => normalizeVideoMode(sm));
+                                const currentVideoMode = node.data.mode ? normalizeVideoMode(node.data.mode) : undefined;
+                                if (normalizedModes.length === 1 || !currentVideoMode || !normalizedModes.includes(currentVideoMode)) {
+                                  nextPatch.mode = normalizedModes[0];
+                                }
                               }
                               if (node.type === 'image' || node.type === 'video') {
                                 Object.assign(
@@ -1819,7 +1964,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="xs"
                         style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
                         onClick={() => {
                           setOpenPop(null);
@@ -2026,7 +2171,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                             </div>
                           ) : (
                             <SelectDropdown
-                              size="md"
+                              size="xs"
                               value={String(node.data.durationSec ?? effectiveModel?.capabilities?.defaultDuration ?? allowedDurations[0])}
                               onValueChange={(val) => updateNode(node.id, { durationSec: Number(val) })}
                               ariaLabel={isZh ? '片段时长' : 'Duration'}
@@ -2137,7 +2282,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             <Button
               type="button"
               variant="primary"
-              size="md"
+              size="xs"
               className="otv-dock-run-btn"
               data-testid="dock-run-btn"
               loading={isRunning}

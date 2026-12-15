@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
   parseTrackingUuid,
@@ -31,6 +32,7 @@ import {
   normalizeImageResolution,
   pickClosestDuration,
 } from '../../shared/model-capabilities.ts';
+import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import {
   createLinkCatalog,
@@ -84,21 +86,20 @@ export interface AccountLoginFinishRecord {
 }
 
 export interface StartLoginOptions {
+  readonly requireAuthUrl?: boolean;
   readonly attribution?: AccountLoginAttribution;
   readonly onFinish?: (record: AccountLoginFinishRecord) => void;
 }
 
 interface PendingLoginState {
-  child: ChildProcess;
   authUrl?: string;
-  userCode?: string;
-  startedAt: number;
   error?: string;
-  finish: (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => void;
+  stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url') => void;
 }
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -108,6 +109,7 @@ export function clearOpenDesignCaches(): void {
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
+  pendingBalance = null;
   loadCatalog = createLinkCatalog();
 }
 
@@ -229,6 +231,39 @@ async function runVelaWhoami(
   }
 }
 
+// Fetch only on demand so a slow or older CLI never delays sign-in or model discovery.
+async function readAvailableBalance(account: AccountStatus): Promise<number | null> {
+  try {
+    const bin = await resolveVelaBinary();
+    if (!bin) return null;
+    const { amrHome, profile } = await resolveActiveCredentials();
+    if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getAccountBalanceUsd(): Promise<number | null> {
+  const account = await getAccountStatus();
+  if (!account.signedIn || !account.connectorInstalled) return null;
+  if (pendingBalance?.account !== account) {
+    pendingBalance = { account, result: readAvailableBalance(account) };
+  }
+  const request = pendingBalance;
+  const amount = await request.result;
+  if (pendingBalance === request) pendingBalance = null;
+  return cachedStatus?.status === account ? amount : null;
+}
+
 async function readVelaVersion(bin: string): Promise<string | undefined> {
   try {
     const { stdout } = await execFileAsync(bin, ['--version'], {
@@ -321,7 +356,58 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
   return status;
 }
 
+// Vela output is meant for a terminal. Never forward arbitrary output or credential-bearing links.
+export function authorizationUrl(value?: string): string | undefined {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || !/(^|\.)open-design\.ai$/i.test(url.hostname) ||
+      url.username || url.password || url.hash ||
+      [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
+  return url.href;
+}
+
+// The npm launcher spawns a native vela process. Stop both before the parent exits.
+function terminateLoginTree(child: ChildProcess): void {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true, stdio: 'ignore', timeout: 3000,
+      });
+    } else {
+      process.kill(-child.pid, 'SIGKILL');
+    }
+  } catch {
+    child.kill('SIGKILL');
+  }
+}
+
+let loginGeneration = 0;
+
+export function cancelPendingLogin(): void {
+  // A request still checking whoami must not spawn a new child after shutdown.
+  loginGeneration++;
+  pendingLogin?.stop('cancelled');
+}
+
+export function isLoginPending(): boolean {
+  return pendingLogin !== null;
+}
+
+// Share the initial URL wait as well as the child across Studio and MCP requests.
+let startingLogin: Promise<AccountStatus> | undefined;
+
 export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  if (startingLogin) return startingLogin;
+  startingLogin = beginLogin(options);
+  try {
+    return await startingLogin;
+  } finally {
+    startingLogin = undefined;
+  }
+}
+
+async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const hookId = parseOpenTvHookId(options?.attribution?.hookId) ?? 'settings_account_signin';
   const entryId = parseTrackingUuid(options?.attribution?.entryId) ?? randomUUID();
   const rawEntryAt = options?.attribution?.entryOccurredAt;
@@ -348,10 +434,15 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
     }
   };
 
+  const generation = loginGeneration;
   const current = await getAccountStatus(true);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
+  if (generation !== loginGeneration) {
+    finishOnce('cancelled');
+    return current;
+  }
   if (!bin) {
     const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
     finishOnce('failure', errorMsg);
@@ -376,29 +467,43 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   };
   const child = spawn(bin, ['login'], {
     env,
+    detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
 
-  const state: PendingLoginState = { child, startedAt, finish: finishOnce };
-  pendingLogin = state;
-
   let output = '';
-  let resolvedInitialUrl: (() => void) | null = null;
+  const initialUrl = Promise.withResolvers<void>();
+  const state: PendingLoginState = {
+    stop(reason) {
+      if (pendingLogin !== state) return;
+      state.error = reason;
+      release();
+      terminateLoginTree(child);
+      finishOnce(reason === 'cancelled' ? 'cancelled' : 'failure', reason);
+    },
+  };
+  pendingLogin = state;
+  const expiry = setTimeout(() => state.stop('timeout'), 5 * 60_000);
+  expiry.unref();
+
+  function release() {
+    clearTimeout(expiry);
+    if (pendingLogin === state) pendingLogin = null;
+    clearOpenDesignCaches();
+    initialUrl.resolve();
+  }
 
   const handleChunk = (chunk: Buffer) => {
+    if (pendingLogin !== state || state.authUrl) return;
     output = (output + chunk.toString('utf8')).slice(-16_384);
     const urlMatch = /(?:Open this URL to continue:\s*\r?\n\s*|https:\/\/\S*open-design\.ai\S*)(https:\/\/\S+)/i.exec(output) ??
       /(https:\/\/[^\s"'<>]*open-design\.ai[^\s"'<>]*)/i.exec(output);
-    if (urlMatch?.[1]) {
-      state.authUrl = urlMatch[1];
-      resolvedInitialUrl?.();
-      resolvedInitialUrl = null;
-    }
-    const codeMatch = /Code:\s*([A-Z0-9-]{3,40})/i.exec(output);
-    if (codeMatch?.[1]) {
-      state.userCode = codeMatch[1];
-    }
+    if (!urlMatch?.[1]) return;
+    const url = authorizationUrl(urlMatch[1]);
+    if (!url) return state.stop('invalid_authorization_url');
+    state.authUrl = url;
+    initialUrl.resolve();
   };
 
   child.stdout?.on('data', handleChunk);
@@ -406,15 +511,11 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   child.stdin?.end();
 
   child.once('close', (code) => {
-    if (pendingLogin === state) {
-      pendingLogin = null;
-    }
+    if (pendingLogin !== state) return;
+    release();
     if (code !== 0 && !state.authUrl) {
       state.error = `vela login exited with status ${code ?? 'unknown'}`;
     }
-    clearOpenDesignCaches();
-    resolvedInitialUrl?.();
-    resolvedInitialUrl = null;
     if (code === 0) {
       void getAccountStatus(true)
         .then((after) => {
@@ -433,28 +534,26 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
   });
 
   child.once('error', (err) => {
+    if (pendingLogin !== state) return;
     state.error = err.message;
-    if (pendingLogin === state) {
-      pendingLogin = null;
-    }
+    release();
     finishOnce('failure', err);
-    resolvedInitialUrl?.();
-    resolvedInitialUrl = null;
   });
 
   // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
   const waitAbort = new AbortController();
   try {
     await Promise.race([
-      new Promise<void>((resolve) => {
-        resolvedInitialUrl = resolve;
-      }),
+      initialUrl.promise,
       delay(2_500, undefined, { signal: waitAbort.signal }).catch(() => undefined),
     ]);
   } finally {
     waitAbort.abort();
   }
 
+  if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
+  if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
+  if (state.error) return { ...current, error: state.error };
   const refreshed = await getAccountStatus(true);
   return {
     ...refreshed,
@@ -464,16 +563,7 @@ export async function startLogin(options?: StartLoginOptions): Promise<AccountSt
 }
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
-  if (pendingLogin) {
-    const activePending = pendingLogin;
-    pendingLogin = null;
-    activePending.finish('cancelled', 'cancelled');
-    try {
-      activePending.child.kill('SIGTERM');
-    } catch {
-      /* ignore */
-    }
-  }
+  cancelPendingLogin();
   const bin = await resolveVelaBinary();
   if (bin) {
     const { amrHome } = await resolveActiveCredentials();
@@ -522,6 +612,10 @@ function parseOpenDesignCapabilities(
 ): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
   const result: ModelCapabilities = {};
   const defaults: Record<string, string | number | boolean> = {};
+
+  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+    result.maxInputImages = caps.max_input_images;
+  }
 
   if (caps.durations && typeof caps.durations === 'object') {
     const d = caps.durations as Record<string, unknown>;
@@ -785,8 +879,9 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     supportedModes.push('text-to-video');
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
-    if (supportsVideoInput) {
-      supportedModes.push('video-to-video', 'reference-to-video');
+    if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
+      supportedModes.push('reference-to-video');
     }
   } else if (kind === 'audio_music') {
     supportedModes.push('text-to-music');
@@ -1095,6 +1190,31 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+export class OpenDesignMediaError extends Error {
+  readonly status: number;
+  readonly billing?: LinkBilling;
+  readonly authExpired?: boolean;
+
+  constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
+    const summary = errText.slice(0, 300);
+    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    this.status = status;
+    if (status === 402) {
+      this.billing = {
+        code: 'insufficient_balance',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=recharge',
+      };
+    } else if (status === 403) {
+      this.billing = {
+        code: 'tier_limit_exceeded',
+        rechargeUrl: 'https://open-design.ai/cloud/dashboard?billing=plan',
+      };
+    } else if (status === 401) {
+      this.authExpired = true;
+    }
+  }
+}
+
 function stripProviderPrefix(modelId: string): string {
   return modelId.startsWith('opendesign:') ? modelId.slice('opendesign:'.length) : modelId;
 }
@@ -1200,6 +1320,7 @@ export function buildOpenDesignImagePayload(
 }
 
 export async function generateOpenDesignImage(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   prompt: string;
   aspectRatio?: string;
@@ -1240,6 +1361,7 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
@@ -1248,7 +1370,7 @@ export async function generateOpenDesignImage(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign image submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('image', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1264,6 +1386,17 @@ export async function generateOpenDesignImage(opts: {
     : [];
   if (!urls.length) throw new Error('OpenDesign image task succeeded without assets');
   return { urls, taskId: submitted.task_id };
+}
+
+function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
+  if (frames && references) {
+    const conflict = videoFrameReferenceError(`opendesign:${modelId}`, model);
+    if (conflict) throw new Error(conflict);
+  }
+  const limit = model?.capabilities?.maxInputImages;
+  if (limit !== undefined && frames + references > limit) {
+    throw new Error(`${model?.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`);
+  }
 }
 
 export function buildOpenDesignVideoPayload(
@@ -1282,7 +1415,8 @@ export function buildOpenDesignVideoPayload(
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
-  const hasFrameImage = images.some((img) => img.role === 'first_frame' || img.role === 'last_frame');
+  const frameCount = images.filter((img) => img.role === 'first_frame' || img.role === 'last_frame').length;
+  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc);
 
   let effectiveDuration = opts.duration;
   if (caps?.durations?.length) {
@@ -1309,7 +1443,7 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (hasFrameImage && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
+  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
@@ -1368,6 +1502,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 }
 
 export async function generateOpenDesignVideo(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   prompt: string;
   image?: string | Buffer;
@@ -1381,9 +1516,17 @@ export async function generateOpenDesignVideo(opts: {
   idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string }> {
+  const modelId = stripProviderPrefix(opts.model);
+  const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
+  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
+  const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
+  const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
+  checkVideoImages(modelId, frameCount, referenceCount);
   const auth = await getOpenDesignBearer();
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
     Authorization: `Bearer ${auth.token}`,
@@ -1406,7 +1549,6 @@ export async function generateOpenDesignVideo(opts: {
 
   // When an input reference video is supplied without a separate lastImage (V2V stylization, e.g. HappyWan),
   // attach the accompanying image as a style `reference` so it doesn't conflict with video-conditioned motion.
-  const treatFirstImageAsStyleRef = videos.length > 0 && !opts.lastImage;
   const images: Array<{ asset_id: string; role: string }> = [];
   if (opts.image) {
     const id = await uploadOpenDesignReference(
@@ -1433,7 +1575,6 @@ export async function generateOpenDesignVideo(opts: {
   // Never re-upload first/last frame paths as redundant `reference` entries;
   // workflow executor includes frame paths inside `referenceImagePaths`, which
   // otherwise causes AMR models with max_input_images=2 (e.g. Kling 4.5) to HTTP 400.
-  const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   if (uniqueRefs.length) {
     const refIds = await Promise.all(
       uniqueRefs.map((ref, idx) =>
@@ -1445,8 +1586,6 @@ export async function generateOpenDesignVideo(opts: {
     }
   }
 
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   const payload = buildOpenDesignVideoPayload(
     {
       modelId,
@@ -1461,6 +1600,7 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
@@ -1469,7 +1609,7 @@ export async function generateOpenDesignVideo(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign video submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1490,6 +1630,7 @@ export async function generateOpenDesignVideo(opts: {
 }
 
 export async function generateOpenDesignAudio(opts: {
+  beforeDispatch?: () => Promise<void>;
   model: string;
   prompt: string;
   voice?: string;
@@ -1532,6 +1673,7 @@ export async function generateOpenDesignAudio(opts: {
           parameters: { text: opts.prompt },
         };
 
+  await opts.beforeDispatch?.();
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
@@ -1540,7 +1682,7 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new Error(`OpenDesign audio submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    throw new OpenDesignMediaError('audio', submitRes.status, errText);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

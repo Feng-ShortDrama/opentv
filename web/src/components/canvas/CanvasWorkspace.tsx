@@ -56,6 +56,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
+import { useMissingAccountModel } from './useMissingAccountModel';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { SemanticEdge, type SemanticEdgeData } from './edges/SemanticEdge';
@@ -175,6 +176,8 @@ const CanvasInner: React.FC = () => {
   const connectNodes = useAppStore((s) => s.connectNodes);
   const selectNode = useAppStore((s) => s.selectNode);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
+  const focusNodeId = useAppStore((s) => s.focusNodeId);
+  const requestFocusNode = useAppStore((s) => s.requestFocusNode);
   const setSelectedEdgeIds = useAppStore((s) => s.setSelectedEdgeIds);
   const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
   const runNode = useAppStore((s) => s.runNode);
@@ -213,7 +216,24 @@ const CanvasInner: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   const canvasNodes = canvas?.nodes ?? [];
+  const missingAccountModel = useMissingAccountModel();
+  const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
+
+  useEffect(() => {
+    if (!focusNodeId) return;
+    const target = canvasNodes.find((n) => n.id === focusNodeId);
+    if (target) {
+      selectNode(focusNodeId);
+      void reactFlow.fitView({
+        nodes: [{ id: focusNodeId }],
+        duration: 350,
+        maxZoom: 1.15,
+        padding: 0.35,
+      });
+    }
+    requestFocusNode(null);
+  }, [focusNodeId, canvasNodes, selectNode, reactFlow, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),
@@ -1341,6 +1361,21 @@ const CanvasInner: React.FC = () => {
             onDeleteEdge={(edgeId) => deleteEdges([edgeId])}
             onClose={() => setContextMenu(null)}
           />
+        )}
+
+        {!singleSelectedNode && blockedNodes.length > 0 && (
+          <div className="otv-blocked-nodes" data-testid="blocked-nodes">
+            <span>{isZh ? '以下节点缺少可用模型，点击节点选择模型或配置自带 Key' :
+              'No available model for these nodes. Select a node to switch models or configure your own API key.'}</span>
+            {blockedNodes.map(n => (
+              <Button key={n.id} type="button" size="sm" variant="secondary" onClick={() => {
+                selectNode(n.id);
+                void reactFlow.fitView({ nodes: [{ id: n.id }], maxZoom: 1, duration: 200 });
+              }}>
+                {n.data.label}
+              </Button>
+            ))}
+          </div>
         )}
 
         {/* Floating Node Parameter Dock (single selection only; Stage3D has its own inline controls) */}

@@ -236,7 +236,7 @@ test('advance our own queued edit from the last PUT, never from an external writ
 
 test('empty selection and save failure never start local generation', async (t) => {
   const { store, api } = await loadUi(t);
-  const canvas = { id: 'a', revision: 'r0', nodes: [{ id: 'shot', type: 'video', data: {} }], edges: [] };
+  const canvas = { id: 'a', revision: 'r0', nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }], edges: [] };
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
     refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
@@ -290,4 +290,94 @@ test('wait for an in-flight take change, then bind the turn to its returned vers
   taking.resolve();
   await Promise.all([change, sent]);
   assert.deepEqual(calls, ['take r1', 'send r2']);
+});
+
+
+test('Super Agent preserves the saved target, explicit choices and follow-up fields on turn and queue', async (t) => {
+  const { store, api, ApiError } = await loadUi(t);
+  const canvas = { id: 'a', revision: 'r0' };
+  const session = { id: 's', projectId: 'p', messages: [], state: 'running' };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    sessions: { p: [session] }, refreshProjectAssets: async () => {}, pushToast: () => {},
+  });
+  const turn = {
+    canvasId: 'a', selectedNodeIds: ['shot'], content: ' Edit this shot. ', agentId: 'codex',
+    modelId: 'model', reasoning: 'high', mode: 'auto', permissionMode: 'on-request', followUpMode: 'queue',
+    choiceCardResponse: { cardId: 'card', selections: { style: ['film'] } },
+    explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' },
+  };
+  const calls: unknown[] = [];
+  api.saveCanvas = async () => ({ ...canvas, revision: 'r1' });
+  api.startAgentTurn = async (_: string, sid: string, body: unknown) => {
+    calls.push([sid, body]);
+    return { session, queued: true };
+  };
+  api.enqueueAgentMessage = async (_: string, sid: string, body: unknown) => {
+    calls.push([sid, body]);
+    return session;
+  };
+  const { startAgentTurn, enqueueAgentMessage, saveActiveCanvas } = store.getState();
+  await saveActiveCanvas();
+  const sending = startAgentTurn('p', 's', turn);
+  store.setState({ activeCanvasId: 'b' });
+  assert.equal(await sending, true);
+  await enqueueAgentMessage('p', 's', turn);
+  assert.deepEqual(calls, Array(2).fill(['s', { ...turn, expectedRevision: 'r1' }]));
+  assert.equal(store.getState().agentTasks[0].id, 's');
+  api.startAgentTurn = async () => { throw new ApiError('stale', 409, { code: 'CANVAS_REVISION_CONFLICT' }); };
+  api.getCanvas = async () => ({ ...canvas, revision: 'r2' });
+  assert.equal(await startAgentTurn('p', 's', turn), false);
+  assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
+  assert.deepEqual(store.getState().sessions.p[0].messages, []);
+});
+
+test('declining provider setup or editing while signing in restores the original turn without replay', async (t) => {
+  const { store, api } = await loadUi(t);
+  const canvas = { id: 'a', revision: 'r0' };
+  const turn = {
+    canvasId: 'a', content: 'Use my selection', agentId: 'opentv-native', mode: 'auto',
+    modelId: 'model', selectedNodeIds: ['shot'], explicitSettings: { executionScope: 'selected' },
+  };
+  let count = 0;
+  api.startAgentTurn = async () => { count++; return {}; };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas }, pushToast: () => {},
+    providers: [{ enabled: true, kind: 'atlascloud', id: 'atlascloud' }],
+    accountStatus: { signedIn: false }, bootstrapped: true,
+  });
+  const { startAgentTurn, closeModal, sendAgentMessage } = store.getState();
+  await startAgentTurn('p', 's', turn);
+  const pending = store.getState().modal.pendingAction;
+  assert.equal(pending.delivery, 'turn');
+  assert.equal(pending.revision, 'r0');
+  assert.deepEqual(pending.payload, turn);
+  closeModal();
+  assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
+  store.setState({ rejectedTurns: {}, accountStatus: { signedIn: true } });
+  api.saveCanvas = async () => ({ ...canvas, revision: 'r1' });
+  await store.getState().saveActiveCanvas();
+  assert.equal(await sendAgentMessage('p', 's', pending.payload, pending.delivery, pending.revision), false);
+  assert.equal(count, 0);
+  assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
+});
+
+test('Super Agent completion refreshes never replace a newer local canvas draft', async (t) => {
+  const { store, api } = await loadUi(t);
+  const canvas = { id: 'a', revision: 'r0' };
+  const draft = { ...canvas, name: 'My edits' };
+  const response = Promise.withResolvers<unknown>();
+  api.getCanvas = () => response.promise;
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    refreshProjectAssets: async () => {}, loadSessions: async () => {},
+  });
+  const { handleAppEvent } = store.getState();
+  const session = { id: 's', projectId: 'p', canvasId: 'a', messages: [], state: 'idle' };
+  handleAppEvent({ type: 'agent:done', projectId: 'p', sessionId: 's', canvasId: 'a' });
+  handleAppEvent({ type: 'agent:session', projectId: 'p', payload: { session } });
+  store.setState({ canvases: { 'p:a': draft } });
+  response.resolve({ ...canvas, revision: 'r1' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.getState().canvases['p:a'], draft);
 });

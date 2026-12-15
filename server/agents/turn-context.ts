@@ -56,6 +56,9 @@ export function buildTurnContext(input: {
   explicitSettings?: AgentExplicitSettings;
   decisions?: Array<{ key: string; value: string; messageId: string }>;
   previousMessages?: AgentMessage[];
+  summary?: string;
+  recentHistory?: string;
+  choiceCardResponse?: AgentMessage['choiceCardResponse'];
   references: string[];
   query: string;
 }): string {
@@ -78,6 +81,8 @@ export function buildTurnContext(input: {
     })),
   ];
 
+  if (input.summary) rows.push(element('history_summary', input.summary.slice(0, 2400)));
+  if (input.recentHistory) rows.push(element('recent_history', input.recentHistory));
   if (input.decisions?.length) rows.push(element('confirmed_decision', JSON.stringify(input.decisions)));
   // A fresh CLI process has no chat history. Include recent user turns as historical evidence only.
   const previous = input.previousMessages?.slice(-3);
@@ -94,6 +99,7 @@ export function buildTurnContext(input: {
   if (input.explicitSettings && Object.keys(input.explicitSettings).length) {
     rows.push(element('explicit_settings', JSON.stringify(input.explicitSettings)));
   }
+  if (input.choiceCardResponse) rows.push(element('choice_card_response', JSON.stringify(input.choiceCardResponse)));
   if (references.length) rows.push(element('references', references.join('\n')));
   rows.push(element('user_query', query), '</user_request>', '</opentv_turn>');
   return rows.join('\n');

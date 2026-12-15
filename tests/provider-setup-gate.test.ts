@@ -4,6 +4,7 @@ import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
 import {
   hasConfiguredRemoteProvider,
+  needsProviderSetupForAgent,
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
 } from '../web/src/utils/providerReadiness.ts';
@@ -166,4 +167,19 @@ test('either missing bootstrap result leaves node and workflow execution availab
   const node = makeNode('image', 'image');
   assertGate(node, UNCONFIGURED_PROVIDERS, false, null);
   assertGate(node, [], false);
+});
+
+test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent('builtin', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent(undefined, SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), true);
+  assert.equal(needsProviderSetupForAgent('codex', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForAgent('claude', SIGNED_OUT, UNCONFIGURED_PROVIDERS, true), false);
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_IN, UNCONFIGURED_PROVIDERS, true), false);
+  const withByok: ProviderConfig[] = [
+    ...UNCONFIGURED_PROVIDERS.slice(0, 1),
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, withByok, true), false);
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, false), false);
 });

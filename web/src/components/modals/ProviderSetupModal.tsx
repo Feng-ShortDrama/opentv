@@ -12,11 +12,14 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { NodeType } from '@shared/types';
+import type { AgentExplicitSettings, NodeType } from '@shared/types';
 import type { WorkflowScope } from '@shared/workflow-scope';
+import type { AgentTurnInput } from '../../api/client';
+import { navigateApp } from '../../router/navigation';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
-export type ProviderSetupPendingAction = { projectId: string; canvasId: string; revision?: string } & (
+export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string; revision?: string } & (
   | {
       kind: 'run-node';
       nodeId: string;
@@ -27,7 +30,20 @@ export type ProviderSetupPendingAction = { projectId: string; canvasId: string; 
   | {
       kind: 'run-workflow';
       scope: WorkflowScope;
-    });
+    }
+  | {
+      kind: 'agent-message';
+      sessionId: string;
+      payload: AgentTurnInput;
+      delivery: 'turn' | 'message';
+    }))
+  | {
+      kind: 'home-launch';
+      prompt: string;
+      agentId: string;
+      modelId?: string;
+      explicitSettings?: AgentExplicitSettings;
+    };
 
 interface ProviderSetupModalProps {
   pendingAction?: ProviderSetupPendingAction;
@@ -43,6 +59,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const closeModal = useAppStore((s) => s.closeModal);
   const runNode = useAppStore((s) => s.runNode);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
+  const createProject = useAppStore((s) => s.createProject);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [signingIn, setSigningIn] = useState(false);
@@ -53,7 +71,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
-    pendingAction.nodeType === 'video';
+    (pendingAction.kind === 'run-node' && pendingAction.nodeType === 'video');
 
   const handleOpenDesignSignIn = async () => {
     setWaitingOAuth(false);
@@ -90,18 +108,39 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const handleContinueGenerate = async () => {
     setResuming(true);
     try {
-      closeModal();
-      if (!pendingAction) return;
+      if (!pendingAction) return closeModal();
       const state = useAppStore.getState();
-      if (state.activeProjectId !== pendingAction.projectId || state.activeCanvasId !== pendingAction.canvasId ||
-          state.getActiveCanvas()?.revision !== pendingAction.revision) {
+      if (pendingAction.kind !== 'home-launch' && (state.activeProjectId !== pendingAction.projectId || state.activeCanvasId !== pendingAction.canvasId ||
+          state.getActiveCanvas()?.revision !== pendingAction.revision)) {
+        closeModal();
         pushToast(isZh ? '画布已改变，请确认后重新运行。' : 'Canvas changed. Check your target before running again.', 'warning');
         return;
       }
+      // Accept the pending action. A dismissal via closeModal restores its draft.
+      useAppStore.setState({ modal: null });
       if (pendingAction.kind === 'run-node') {
         await runNode(pendingAction.nodeId, pendingAction.overrides);
       } else if (pendingAction.kind === 'run-workflow') {
         await runWorkflow(pendingAction.scope);
+      } else if (pendingAction.kind === 'home-launch') {
+        const shortTitle = pendingAction.prompt.replace(/\s+/g, ' ').slice(0, 18);
+        const created = await createProject({
+          name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
+          kind: 'short-drama',
+          aspectRatio: '9:16',
+          description: pendingAction.prompt,
+          initialPrompt: pendingAction.prompt,
+          launchAgent: true,
+          agentId: pendingAction.agentId,
+          modelId: pendingAction.modelId,
+          explicitSettings: pendingAction.explicitSettings,
+        });
+        const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+        navigateApp(buildWorkspacePath(created.id, 'canvas', cid));
+      } else if (pendingAction.kind === 'agent-message') {
+        await sendAgentMessage(
+          pendingAction.projectId, pendingAction.sessionId, pendingAction.payload, pendingAction.delivery, pendingAction.revision,
+        );
       }
     } finally {
       setResuming(false);
@@ -113,11 +152,15 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       ? 'nodeIds' in pendingAction.scope
         ? isZh ? `指定的 ${pendingAction.scope.nodeIds.length} 个节点` : `${pendingAction.scope.nodeIds.length} specified nodes`
         : isZh ? '当前整集工作流' : 'Current workflow'
-      : pendingAction?.nodeTitle
-        ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
-        : isZh
-          ? '当前节点'
-          : 'Current node';
+      : pendingAction?.kind === 'home-launch' || pendingAction?.kind === 'agent-message'
+        ? isZh
+          ? '你的创作指令'
+          : 'Your creative prompt'
+        : pendingAction?.nodeTitle
+          ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
+          : isZh
+            ? '当前节点'
+            : 'Current node';
 
   return (
     <div

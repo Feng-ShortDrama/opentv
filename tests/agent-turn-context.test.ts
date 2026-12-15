@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { eventBus } from '../server/events.ts';
+import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { loadLocalEnvOnce, type TextGenerationRequest } from '../server/providers/store.ts';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
@@ -28,13 +29,14 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     process.env = env;
     await rm(home, { recursive: true, force: true });
   });
-  // Avoid probing any locally installed agents. Use Node to run the fake 'exec' script below.
+  // The fake app-server runs in Node without probing local CLI installations.
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (specifier !== './discovery.ts' || !context.parentURL?.endsWith('/server/agents/runtime.ts')) {
         return next(specifier, context);
       }
       const stub = `
+        export * from ${JSON.stringify(new URL(specifier, context.parentURL).href)};
         export const discoverLocalAgents = async () => [];
         export const resolveDiscoveredAgentBinary = async () => process.execPath;
         export const resolveCliBinary = resolveDiscoveredAgentBinary;
@@ -63,10 +65,21 @@ test('Studio sends the selected shot, local graph and prior user request to nati
   await store.updateCanvas(project.id, canvas.id, {
     consistencyLock: { locked: true, characterIds: ['hero'], styleId: 'ink-wash' },
   });
-  await writeFile(path.join(project.rootDir, 'exec'), `
+  await writeFile(path.join(project.rootDir, 'app-server'), `
     const fs = require('node:fs');
-    fs.writeFileSync('stdin.txt', fs.readFileSync(0));
-    console.log(JSON.stringify({ type: 'result', result: 'ok' }));
+    const reply = (data) => console.log(JSON.stringify(data));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === 'turn/start') {
+        fs.writeFileSync('turn.txt', params.input[0].text);
+        fs.writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
+        reply({ id, result: { turn: { id: 'turn' } } });
+        reply({ method: 'item/completed', params: { item: { id: 'reply-' + process.pid, type: 'agentMessage', text: 'ok' } } });
+        reply({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+      } else if (id != null) {
+        reply({ id, result: { thread: { id: 'thread' } } });
+      }
+    });
   `);
   let messages: TextGenerationRequest['messages'] = [];
   t.mock.method(providers, 'listModels', async () => CURATED_MODELS);
@@ -136,8 +149,14 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       const saved = await agentRuntime.getSession(project.id, session.id);
       assert.equal(saved?.messages.at(-2)?.content, content);
       const turn = agentId === 'codex'
-        ? await readFile(path.join(project.rootDir, 'stdin.txt'), 'utf8')
+        ? await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8')
         : messages.at(-1)?.content ?? '';
+      if (agentId === 'codex') {
+        const args = JSON.parse(await readFile(path.join(project.rootDir, 'args.json'), 'utf8')) as string[];
+        assert.ok(args.some(arg => arg.includes('mcp_servers.opentv_session.url=') && arg.includes('/mcp?turn=')));
+        assert.ok(args.includes('mcp_servers.opentv_session.tool_timeout_sec=1200'));
+        assert.ok(!args.some(arg => arg.includes(content)));
+      }
       assert.match(turn, /<user_focus>.*shot-two.*<\/user_focus>/);
       const graph = turn.match(/<workspace_context>(.*)<\/workspace_context>/);
       assert.ok(graph);
@@ -164,7 +183,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       { id: 'last', role: 'user', content: '视频只用 AtlasCloud。', createdAt },
       { id: 'answer', role: 'assistant', content: 'ok', createdAt },
     ];
-    await writeFile(path.join(project.rootDir, 'sessions', session.id + '.json'), JSON.stringify(session));
+    await writeFile(path.join(project.rootDir, RUNTIME_SESSIONS, session.id + '.json'), JSON.stringify(session));
     for (const content of ['继续', '下一镜']) {
       await agentRuntime.sendMessage(project.id, session.id, { content });
       const text = messages.at(-1)!.content!;
@@ -177,10 +196,10 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     const session = await agentRuntime.createSession(project.id, { modelId: 'test' });
     await agentRuntime.sendMessage(project.id, session.id, { content: 'Private native turn' });
     await agentRuntime.sendMessage(project.id, session.id, { agentId: 'codex', modelId: 'default', content: 'First CLI turn' });
-    assert.doesNotMatch(await readFile(path.join(project.rootDir, 'stdin.txt'), 'utf8'), /Private native turn/);
+    assert.doesNotMatch(await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8'), /Private native turn/);
     const other = await store.createCanvas(project.id, { name: 'Other' });
     await agentRuntime.sendMessage(project.id, session.id, { canvasId: other.id, content: 'Other canvas' });
-    const actual = await readFile(path.join(project.rootDir, 'stdin.txt'), 'utf8');
+    const actual = await readFile(path.join(project.rootDir, 'turn.txt'), 'utf8');
     assert.doesNotMatch(actual, /Private native turn|First CLI turn|user_focus|workspace_context/);
     assert.match(actual, /Other canvas/);
   });

@@ -44,12 +44,13 @@ function preview(value: unknown, chars: number): Data {
 
 function stageFor(name: string, node: Data): string | undefined {
   switch (name) {
+    case 'create_canvas_node': case 'update_canvas_node': case 'create_story_entity': case 'write_canvas_file':
     case 'add_node': case 'update_node': case 'delete_node': case 'connect_nodes':
     case 'disconnect_nodes': case 'batch_build_workflow': case 'import_asset':
     case 'extract_entities': case 'instantiate_template': return 'editing';
     case 'run_node': return node.type === 'editor' ? 'assembly' : 'generation';
     case 'run_workflow': return 'generation';
-    case 'stitch_video': case 'export_project': return 'assembly';
+    case 'stitch_video_clips': case 'stitch_video': case 'export_project': return 'assembly';
     case 'inspect_media': return 'verification';
   }
 }
@@ -85,7 +86,7 @@ export class TurnProgress {
     const failed = data.error || data.ok === false || status === 'error' || status === 'cancelled';
     if (!stage && !failed && !job.id) return;
     if (stage && !failed) this.stage = stage;
-    const outputs = node.outputs ?? record(node.data).outputAssets;
+    const outputs = data.outputs ?? node.outputs ?? record(node.data).outputAssets;
     const outcome = {
       tool: name, nodeId: node.id ?? data.nodeId ?? data.deletedNodeId ?? job.nodeId,
       jobId: job.id ?? data.jobId, status, ok: data.ok, assetId: record(data.asset).id,

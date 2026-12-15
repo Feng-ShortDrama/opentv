@@ -5,7 +5,7 @@ description: Use when a coding agent operates an OpenTV project folder or OpenTV
 
 # OpenTV Director Skill
 
-Operate an OpenTV local-first video studio project from natural language using the 28 OpenTV Headless MCP tools (Stdio `~/.opentv/run-mcp.mjs` / `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
+Operate an OpenTV local-first video studio project from natural language using the OpenTV Headless MCP tools (Stdio `~/.opentv/run-mcp.mjs` / `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
 
 ## 1. Local Project Structure
 
@@ -29,10 +29,12 @@ Every OpenTV project lives in a self-contained directory (default `~/OpenTVProje
 
 OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updated` / `assets:updated` events, so external edits or MCP calls sync live to the UI.
 
-## 2. The 28 Headless MCP Tools
+## 2. Headless MCP Tools
 
 ### Environment Doctor, Project & Canvas Management
 - `opentv_doctor` — Inspect workspace readiness, live Studio runtime, FFmpeg/FFprobe availability, and configured providers (redacted).
+- `opentv_account_login` — Start or resume OpenDesign sign-in on request. Show the browser link to the user.
+- `opentv_account_status` — Check sign-in, API key mode and pending confirmation. Never ask the user for credentials.
 - `opentv_list_projects` — List all local/linked projects.
 - `opentv_create_project` — Create a new project (`name`, `kind`: `'short-drama' | 'comic-drama' | 'video' | 'custom'`, `aspectRatio`: `'9:16' | '16:9' | '1:1' | '4:3' | '3:4'`, optional `rootDir`).
 - `opentv_open_project` — Open a project by `projectId` or bind an existing folder by `rootDir`.

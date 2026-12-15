@@ -85,6 +85,79 @@ test('a missing or unreadable target canvas rejects the draft before it reaches 
   assert.equal(generate.mock.callCount(), 0);
 });
 
+test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
+  const { server, providers, projectId, canvasId, canvas, store, session, post } = await fixture(t);
+  const url = '/agent/sessions/' + session.id;
+  const explicitSettings = { requiredProviderId: 'atlascloud', executionScope: 'selected' };
+  const body = {
+    content: '选定的镜头', expectedRevision: canvas.revision,
+    selectedNodeIds: ['two'], canvasId, explicitSettings, reasoning: 'medium',
+  };
+  const generate = t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
+  for (const path of ['/turn', '/queue', '/messages']) {
+    assert.equal((await post(url + path, { ...body, selectedNodeIds: 'two' })).status, 400);
+    assert.equal((await post(url + path, { ...body, expectedRevision: 'outdated' })).status, 409);
+  }
+  assert.equal((await post(url + '/turn', { ...body, content: '视频只用 OpenDesign 订阅。' })).status, 409);
+  assert.equal((await post(url + '/queue', body)).status, 200);
+  const queued = (await server.agentRuntime.getSession(projectId, session.id))!.queuedMessages![0];
+  assert.deepEqual(queued.explicitSettings, explicitSettings);
+  assert.equal(queued.canvasId, canvasId);
+  assert.equal(queued.expectedRevision, canvas.revision);
+  assert.equal(queued.reasoning, 'medium');
+  await store.createCanvas(projectId, { name: 'Other', activate: true });
+  await store.updateNode(projectId, canvasId, 'two', { data: { prompt: 'changed outside' } });
+  const sent = await post(url + '/queue/' + queued.id + '/send', {});
+  assert.equal(sent.status, 409);
+  const after = await server.agentRuntime.getSession(projectId, session.id);
+  assert.equal(after!.queuedMessages![0].id, queued.id);
+  assert.deepEqual(after!.messages, []);
+  assert.equal(generate.mock.callCount(), 0);
+});
+
+test('manual compaction keeps sourced decisions, ignores inferred permissions and isolates other canvases', async t => {
+  const { server, providers, store, projectId, canvasId, session, send, post } = await fixture(t);
+  let latest = '';
+  const summarizing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    latest = request.messages.at(-1)?.content ?? '';
+    if (request.maxTokens === 900) {
+      summarizing.resolve();
+      await resume.promise;
+    }
+    // A model-written summary must not override the actual billing choice.
+    return { content: request.maxTokens === 900 ? '视频只用 fal。保留配乐。' : 'OK', modelId: 'test' };
+  });
+  for (const content of ['视频只用 AtlasCloud。保留旁白。', '检查首帧', '检查尾帧']) {
+    assert.equal((await send({ content })).status, 200);
+  }
+  const original = (await server.agentRuntime.getSession(projectId, session.id))!.messages[0].id;
+  const compact = post('/agent/sessions/' + session.id + '/compact', {});
+  await summarizing.promise;
+  try {
+    const concurrent = await post('/agent/sessions/' + session.id + '/queue', { content: '新消息' });
+    assert.equal(concurrent.status, 409);
+    assert.equal((await concurrent.json() as { code: string }).code, 'agent_settings_conflict');
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await compact).status, 200);
+  const compacted = (await server.agentRuntime.getSession(projectId, session.id))!;
+  assert.ok(!compacted.messages.some(m => m.id === original));
+  assert.deepEqual(compacted.compactedDecisions?.map(d => [d.key, d.value, d.messageId]), [
+    ['videoProvider', 'atlascloud', original], ['preserve:旁白', '旁白', original],
+  ]);
+  assert.equal((await send({ content: '继续' })).status, 200);
+  assert.match(latest, /<confirmed_decision>.*atlascloud.*旁白/);
+  assert.equal((await send({ canvasId, content: '视频改用 OpenDesign。' })).status, 200);
+  assert.equal((await send({ content: '下一幕' })).status, 200);
+  assert.match(latest, /<confirmed_decision>.*opendesign-account/);
+  const other = await store.createCanvas(projectId, { name: 'Other' });
+  assert.equal((await send({ canvasId: other.id, content: '初稿', selectedNodeIds: [] })).status, 200);
+  assert.doesNotMatch(latest, /confirmed_decision|history_summary|atlascloud|配乐|旁白/);
+});
+
 test('native carries forward only its own write revision and refuses a concurrent edit', async t => {
   const { providers, send, store, projectId, canvasId, canvas } = await fixture(t);
   const requests: TextGenerationRequest[] = [];

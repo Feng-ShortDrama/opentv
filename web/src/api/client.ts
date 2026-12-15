@@ -2,9 +2,14 @@ import { buildAssetUrl } from '@shared/asset-urls';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
+  AgentChoiceCardResponse,
   AgentExecutionMode,
   AgentExplicitSettings,
+  AgentFollowUpMode,
+  AgentPermissionMode,
   AgentSession,
+  AgentTaskSummary,
+  AgentTurnFeedback,
   AspectRatio,
   AssetItem,
   AssetRef,
@@ -41,6 +46,24 @@ import {
   getTrackingAttributionHeaders,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
+
+export interface AgentTurnInput {
+  canvasId: string;
+  content: string;
+  agentId?: string;
+  modelId?: string;
+  reasoning?: string;
+  mode?: AgentExecutionMode;
+  permissionMode?: AgentPermissionMode;
+  followUpMode?: AgentFollowUpMode;
+  mentions?: MentionItem[];
+  attachments?: AssetRef[];
+  selectedNodeIds?: string[];
+  choiceCardResponse?: AgentChoiceCardResponse;
+  explicitSettings?: AgentExplicitSettings;
+}
+
+type AgentTurnRequest = AgentTurnInput & { expectedRevision: string };
 
 export interface AgentModel {
   id: string;
@@ -611,6 +634,11 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
+  async getAccountBalanceUsd(signal: AbortSignal): Promise<number | null> {
+    const data = await request<{ availableUsd: number | null }>('/api/account/balance', { signal });
+    return data.availableUsd;
+  },
+
   async startAccountLogin(attribution?: {
     hookId?: OpenTvHookId;
     entryId?: string;
@@ -677,6 +705,27 @@ export const api = {
     await request(`/api/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
+  async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
+    const data = await request<unknown>(`/api/agents/${encodeURIComponent(agentId)}/inspect`, {
+      method: 'POST',
+    });
+    return unwrap<LocalAgentInfo>(data, 'agent');
+  },
+
+  async listAgentTasks(): Promise<AgentTaskSummary[]> {
+    const data = await request<unknown>('/api/agent/tasks');
+    return unwrap<AgentTaskSummary[]>(data, 'tasks');
+  },
+
+  async readProjectFileContent(
+    projectId: string,
+    relativePath: string,
+  ): Promise<{ path: string; content: string; size: number; truncated: boolean }> {
+    return request(
+      `/api/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(relativePath)}`,
+    );
+  },
+
   async getSettings(): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/api/settings');
     return unwrap<UserSettingsConfig>(data, 'settings');
@@ -701,7 +750,15 @@ export const api = {
 
   async createAgentSession(
     projectId: string,
-    opts?: { title?: string; agentId?: string; modelId?: string; mode?: AgentExecutionMode; canvasId?: string },
+    opts?: {
+      title?: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      canvasId?: string;
+    },
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
       method: 'POST',
@@ -710,21 +767,168 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async updateAgentSession(
+    projectId: string,
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {
+    await request(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async startAgentTurn(
+    projectId: string,
+    sessionId: string,
+    payload: AgentTurnRequest,
+  ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
+    return request(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async stopAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/stop`,
+      { method: 'POST' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async approveAgentAction(
+    projectId: string,
+    sessionId: string,
+    approvalId: string,
+    decision: 'approve' | 'deny',
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approvalId, decision }),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async enqueueAgentMessage(
+    projectId: string,
+    sessionId: string,
+    payload: AgentTurnRequest,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async updateQueuedAgentMessage(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+    content: string,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ content }),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async deleteQueuedAgentMessage(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      { method: 'DELETE' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async sendQueuedAgentMessageNow(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+  ): Promise<{ session: AgentSession; queued: boolean }> {
+    return request(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}/send`,
+      { method: 'POST' },
+    );
+  },
+
+  async compactAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
+      { method: 'POST' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  getAgentSessionExportUrl(projectId: string, sessionId: string): string {
+    return `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`;
+  },
+
+  async exportAgentSession(projectId: string, sessionId: string): Promise<string> {
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`,
+    );
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    return res.text();
+  },
+
+  async rateAgentTurn(
+    projectId: string,
+    sessionId: string,
+    messageId: string,
+    feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messageId, ...feedback }),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
   async sendAgentMessage(
     projectId: string,
     sessionId: string,
-    payload: {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      mode?: AgentExecutionMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      canvasId?: string;
-      expectedRevision: string;
-      explicitSettings?: AgentExplicitSettings;
-    },
+    payload: AgentTurnRequest,
   ): Promise<{ session: AgentSession }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',

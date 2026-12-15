@@ -417,8 +417,21 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const dock = document.querySelector<HTMLElement>('.otv-param-dock-wrap');
         if (dock) dock.style.top = '';
       });
-      await page.setViewport({ width: 900, height: 600 });
-      await new Promise((r) => setTimeout(r, 300));
+      for (const [width, height] of [[960, 620], [900, 600]]) {
+        await page.setViewport({ width, height });
+        await page.waitForFunction(() => {
+          const sidebar = document.querySelector('.otv-agent-sidebar');
+          const run = document.querySelector('[data-testid="dock-run-btn"]');
+          const workflow = document.querySelector('.otv-bar-run-label')?.closest('button');
+          if (!sidebar || !run || !workflow) return false;
+          return [run, workflow].every((button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.width > 0 && [0.1, 0.5, 0.9].every((x) =>
+              button.contains(document.elementFromPoint(rect.left + rect.width * x, rect.top + rect.height / 2)),
+            );
+          });
+        }, { timeout: 5_000 });
+      }
       for (const [triggerId, kind] of [
         ['dock-presets-btn', 'presets'],
         ['dock-models-btn', 'models'],

@@ -15,6 +15,7 @@ import { useNavigate } from 'react-router';
 import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
@@ -25,6 +26,9 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const localAgents = useAppStore((s) => s.localAgents);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
+  const bootstrapped = useAppStore((s) => s.bootstrapped);
   const createProject = useAppStore((s) => s.createProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -43,6 +47,25 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    const explicitSettings = agentChoice || modelChoices[selectedAgentId] ? {
+      agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
+      modelId: modelChoices[selectedAgentId] === selectedModelId ? selectedModelId : undefined,
+    } : undefined;
+    if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
+      useAppStore.setState({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'home-launch',
+            prompt: finalPrompt,
+            agentId: selectedAgentId,
+            modelId: selectedModelId || undefined,
+            explicitSettings,
+          },
+        },
+      });
+      return;
+    }
     if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
     try {
@@ -56,10 +79,7 @@ export function HomeView() {
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId,
-        explicitSettings: agentChoice || modelChoices[selectedAgentId] ? {
-          agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
-          modelId: modelChoices[selectedAgentId] === selectedModelId ? selectedModelId : undefined,
-        } : undefined,
+        explicitSettings,
       });
       setPrompt('');
       const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
@@ -111,7 +131,7 @@ export function HomeView() {
                 <IconButton
                   type="button"
                   variant="ghost"
-                  size="lg"
+                  size="sm"
                   className="rounded-full"
                   disabled={busy}
                   title={t.home.importLocalTitle}
@@ -136,7 +156,7 @@ export function HomeView() {
               }}
             />
             <SelectDropdown
-              size="md"
+              size="sm"
               variant="ghost"
               value={selectedAgentId}
               onValueChange={setSelectedAgentId}
@@ -155,7 +175,7 @@ export function HomeView() {
               ]}
             />
             <SelectDropdown
-              size="md"
+              size="sm"
               variant="ghost"
               icon={<Box size={15} aria-hidden="true" />}
               searchableModel
@@ -177,7 +197,7 @@ export function HomeView() {
               })}
             />
           </div>
-          <IconButton type="button" variant="primary" size="lg" className="rounded-full"
+          <IconButton type="button" variant="primary" size="sm" className="rounded-full"
             disabled={busy || !prompt.trim()} onClick={() => void handleComposerLaunch()}
             title={t.home.composerLaunch} aria-label={t.home.composerLaunch}
             icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
@@ -188,7 +208,7 @@ export function HomeView() {
 
       {isHostChromeMode() && (
         <div className="otv-home-actions">
-          <Button type="button" variant="secondary" size="lg" data-testid="new-canvas-card"
+          <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
             {t.app.newProject}
           </Button>

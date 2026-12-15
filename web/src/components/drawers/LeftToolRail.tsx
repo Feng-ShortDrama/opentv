@@ -50,6 +50,7 @@ export const LeftToolRail: React.FC = () => {
               className={cn('otv-rail-btn', activeDrawer === item.id && 'active')}
               onClick={() => toggleDrawer(item.id)}
               title={item.label}
+              aria-label={item.label}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -61,6 +62,7 @@ export const LeftToolRail: React.FC = () => {
             className="otv-rail-btn"
             onClick={() => openModal('sculta-3d')}
             title={isZh ? 'Sculta 3D 建模与机位抓帧' : 'Sculta 3D Studio'}
+            aria-label={isZh ? '3D 建模' : '3D'}
             data-testid="rail-sculta-3d-btn"
           >
             <Box size={17} aria-hidden="true" />
@@ -72,7 +74,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '设置' : 'Settings'}
             aria-label={isZh ? '设置' : 'Settings'}
             icon={<Settings size={16} strokeWidth={1.6} aria-hidden="true" />}
@@ -82,7 +84,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '快捷键' : 'Shortcuts'}
             aria-label={isZh ? '快捷键' : 'Shortcuts'}
             icon={<Keyboard size={16} strokeWidth={1.6} aria-hidden="true" />}
@@ -91,7 +93,7 @@ export const LeftToolRail: React.FC = () => {
           <IconButton
             type="button"
             variant="ghost"
-            size="lg"
+            size="sm"
             title={isZh ? '帮助' : 'Help'}
             aria-label={isZh ? '帮助' : 'Help'}
             icon={<HelpCircle size={16} strokeWidth={1.6} aria-hidden="true" />}
