@@ -10,7 +10,7 @@
     "./open-design.json": "./open-design.json"
   },
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build --manifest && node ../../scripts/product-size.mjs dist --check",
     "check": "od-app check --manifest open-design.json --tier L2",
     "test": "node --test product.test.mjs"
   },
