@@ -48,7 +48,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.scope.outputs.templates != 'false'
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
       - name: Validate OpenTV templates index
         if: steps.scope.outputs.templates != 'false'
