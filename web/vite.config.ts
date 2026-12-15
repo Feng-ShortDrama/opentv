@@ -26,6 +26,10 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
+      '^/api/agent-models(?:/|$)': {
+        target: apiOrigin,
+        changeOrigin: false,
+      },
       '^/api(?:/|$)': {
         target: apiOrigin,
         changeOrigin: true,

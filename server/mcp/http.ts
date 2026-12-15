@@ -465,7 +465,7 @@ function parseHostnameFromHostHeader(hostHeader: string): string | null {
   }
 }
 
-function validateLoopbackRequest(req: Request): {
+export function validateLoopbackRequest(req: Request): {
   ok: true;
   allowedOrigin?: string;
 } | {

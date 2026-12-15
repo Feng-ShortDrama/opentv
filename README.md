@@ -85,6 +85,8 @@ cp .env.example .env.local   # Add ATLASCLOUD_API_KEY (or sign in via OpenDesign
 npm run build && npm start   # Open http://127.0.0.1:41730 (or `npm run dev` for HMR)
 ```
 
+During `npm run dev`, use the local Vite URL for agent model changes. Its proxy preserves the browser's Host and Origin headers for same-origin checks.
+
 <a id="agent-wall"></a>
 
 **Works with 22 local agents (BYOA)** · [Choose your agent](#choose-agent)
