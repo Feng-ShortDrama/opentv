@@ -57,6 +57,8 @@ import {
 } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
@@ -126,6 +128,7 @@ export interface McpDeps {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
   trackingContext?: RequestTrackingContext;
+  locale?: string;
 }
 
 export function createDefaultMcpDeps(options: {
@@ -896,6 +899,22 @@ export async function importProjectAssetAndAttach(
 
 export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
+    name: 'opentv_account_login',
+    title: 'Sign in to OpenDesign',
+    description: 'Start or resume OpenDesign sign-in. Show the returned authorization link to the user, then check opentv_account_status.',
+    inputShape: {},
+    readOnlyHint: false,
+    handler: async (_, deps) => accountResult(deps, true),
+  },
+  {
+    name: 'opentv_account_status',
+    title: 'Check OpenDesign Sign-in',
+    description: 'Check OpenDesign sign-in, credential mode (none, opendesign, byok, hybrid) and pending browser confirmation without exposing credentials.',
+    inputShape: {},
+    readOnlyHint: true,
+    handler: async (_, deps) => accountResult(deps, false),
+  },
+  {
     name: 'opentv_doctor',
     title: 'Headless Environment & Runtime Doctor',
     description:
@@ -909,7 +928,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),
-        deps.providers.getAccountStatus().catch(() => null),
+        deps.providers.getAccountStatus(true).catch(() => null),
         readRuntimeState().catch(() => null),
       ]);
       const sanitizedProviders = providerList.map((p) => ({
@@ -971,10 +990,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         media,
         providers: sanitizedProviders,
         readyProviderCount: enabledReadyProviders.length,
+        ...(!account?.signedIn ? { accountHint: accountHint(deps) } : {}),
         account: account
           ? {
-              signedIn: account.signedIn,
-              mode: account.mode,
+              ...accountSummary(account.signedIn, sanitizedProviders),
               plan: account.plan ?? null,
               workspaceId: account.workspaceId ?? null,
               workspaceName: account.workspaceName ?? null,
@@ -2685,6 +2704,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_doctor: 'project',
+  opentv_account_login: 'project',
+  opentv_account_status: 'project',
   opentv_list_projects: 'project',
   opentv_create_project: 'project',
   opentv_open_project: 'project',
@@ -2829,7 +2850,9 @@ export async function callOpenTvMcpTool(
     };
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = redactSecrets(rawMessage);
+    const message = needsLogin(error)
+      ? accountHint(deps)
+      : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,
