@@ -186,6 +186,12 @@ function applyThemeToDom(theme: ThemeMode) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved;
+  const desktopBridge = (
+    window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
+  ).__OPENTV_DESKTOP__;
+  if (typeof desktopBridge?.setTheme === 'function') {
+    void desktopBridge.setTheme(resolved).catch(() => {});
+  }
 }
 
 function canvasKey(projectId: string, canvasId: string): string {
@@ -552,18 +558,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (bootstrapPromise) return bootstrapPromise;
 
     const run = (async () => {
+      // Load projects immediately without blocking on slower remote account checks,
+      // and merge non-destructively so projects created mid-bootstrap are never wiped.
+      const projectsPromise = api
+        .listProjects((message) => get().pushToast(message, 'error'))
+        .then((fetchedProjects) => {
+          set((state) => {
+            const localOnly = state.projects.filter(
+              (p) => !fetchedProjects.some((fp) => fp.id === p.id),
+            );
+            return {
+              projectsLoaded: true,
+              projects: [...localOnly, ...fetchedProjects],
+            };
+          });
+        })
+        .catch(() => {
+          set({ projectsLoaded: true });
+        });
+
       const fastPromise = Promise.allSettled([
-        api.listProjects((message) => get().pushToast(message, 'error')),
         api.getHealth(),
         api.getAccountStatus(),
         api.getSettings(),
         api.listProviders(),
-      ]).then(([projectsR, healthR, accountR, settingsR, providersR]) => {
+      ]).then(([healthR, accountR, settingsR, providersR]) => {
         set((state) => {
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
-            projectsLoaded: true,
-            projects: projectsR.status === 'fulfilled' ? projectsR.value : state.projects,
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
             accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
@@ -604,7 +626,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }).catch(() => undefined),
       ]);
 
-      await fastPromise;
+      await Promise.allSettled([projectsPromise, fastPromise]);
       set({ bootstrapped: true, projectsLoaded: true });
     })().finally(() => {
       if (bootstrapPromise === run) {

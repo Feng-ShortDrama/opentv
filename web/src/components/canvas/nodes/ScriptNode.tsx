@@ -48,15 +48,22 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   };
 
   return (
-    <NodeFrame id={id} nodeType="script" data={nodeData} selected={selected} wide>
+    <NodeFrame
+      id={id}
+      nodeType="script"
+      data={nodeData}
+      selected={selected}
+      wide
+      eyebrowRight={shots.length > 0 ? (isZh ? `${shots.length} 镜` : `${shots.length} shots`) : undefined}
+    >
       {shots.length > 0 ? (
-        <div className="nodrag nowheel" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 210, overflowY: 'auto' }}>
+        <div className="nodrag nowheel" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', maxHeight: 224, overflowY: 'auto' }}>
           {shots.map((shot) => (
             <div key={shot.id} className="otv-shot-mini">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-6)', minWidth: 0 }}>
                 <span
                   style={{
-                    fontSize: 11.5,
+                    fontSize: 'var(--od-text-xs)',
                     fontWeight: 600,
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
@@ -66,15 +73,15 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   #{shot.index} {shot.title}
                 </span>
-                <span className="otv-subtle" style={{ fontSize: 10.5 }}>
-                  {shot.camera ?? 'Shot'} · {shot.durationSec}s
+                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', flexShrink: 0 }}>
+                  {shot.durationSec}s
                 </span>
               </div>
-              <span className="otv-muted" style={{ fontSize: 11 }}>
-                {shot.visualPrompt || shot.scene}
+              <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                {shot.scene || shot.visualPrompt}
               </span>
               {shot.dialogue && (
-                <span className="otv-subtle" style={{ fontSize: 11 }}>
+                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                   “{shot.dialogue}”
                 </span>
               )}
@@ -83,12 +90,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       ) : (
         <textarea
-          className="otv-textarea nodrag nowheel"
-          rows={3}
+          className="otv-node-clean-textarea nodrag nowheel"
+          rows={4}
           value={nodeData.prompt ?? ''}
           onChange={(e) => updateNode(id, { prompt: e.target.value })}
-          placeholder={isZh ? '输入剧本台词或分镜描述...' : 'Enter script or shotlist description...'}
-          style={{ fontSize: 12, padding: '8px 10px' }}
+          placeholder={isZh ? '输入剧本台词或分镜描述…' : 'Enter script or shotlist description…'}
         />
       )}
 
@@ -97,32 +103,30 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           {entities.slice(0, 6).map((ent) => (
             <span
               key={ent.id}
-              className={`otv-badge ${ent.kind === 'character' ? 'otv-badge-accent' : 'otv-badge-cyan'}`}
+              className="otv-node-entity-tag"
               title={ent.description}
             >
               {ent.name}
-              {ent.voiceId ? ` · ${ent.voiceId}` : ''}
             </span>
           ))}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 6 }}>
-        <Button type="button" variant="secondary" size="md" className="nodrag" onClick={addShot} style={{ flex: '1 1 0' }}>
-          <Plus size={13} aria-hidden="true" />
+      <div className="otv-node-footer-actions nodrag">
+        <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 28 }}>
+          <Plus size={12} aria-hidden="true" />
           <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
         </Button>
         <Button
           type="button"
           variant="secondary"
-          size="md"
-          className="nodrag"
+          size="sm"
           loading={extracting}
+          style={{ flex: '0 0 auto', height: 28 }}
           onClick={() => void handleExtract()}
-          style={{ flex: '1 1 0' }}
         >
-          {!extracting && <Users size={13} aria-hidden="true" />}
-          <span>{isZh ? '提取角色与场景' : 'Extract Entities'}</span>
+          {!extracting && <Users size={12} aria-hidden="true" />}
+          <span>{isZh ? '提取角色' : 'Entities'}</span>
         </Button>
       </div>
     </NodeFrame>

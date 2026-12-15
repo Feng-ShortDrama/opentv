@@ -10,29 +10,21 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const updateNode = useAppStore((s) => s.updateNode);
   const isZh = locale === 'zh-CN';
 
+  const promptTrim = (nodeData.prompt ?? '').trim();
+  const outputTrim = (nodeData.outputText ?? '').trim();
+  const showOutput = Boolean(outputTrim && outputTrim !== promptTrim && !promptTrim.includes(outputTrim));
+
   return (
-    <NodeFrame id={id} nodeType="text" data={nodeData} selected={selected}>
+    <NodeFrame id={id} nodeType="text" data={nodeData} selected={selected} widthOverride={292}>
       <textarea
-        className="otv-textarea nodrag nowheel"
-        rows={4}
+        className="otv-node-clean-textarea nodrag nowheel"
+        rows={5}
         value={nodeData.prompt ?? ''}
         onChange={(e) => updateNode(id, { prompt: e.target.value })}
-        placeholder={isZh ? '输入故事创意、角色设定或画面提示词...' : 'Enter story premise, character bio, or prompt...'}
-        style={{ fontSize: 12, padding: '8px 10px' }}
+        placeholder={isZh ? '输入故事梗概、角色设定或画面提示词…' : 'Enter story premise, character bio, or prompt…'}
       />
-      {nodeData.outputText && (
-        <div
-          className="otv-muted nodrag nowheel"
-          style={{
-            fontSize: 11.5,
-            padding: '7px 9px',
-            borderRadius: 'var(--otv-radius-xs)',
-            background: 'var(--otv-inset)',
-            maxHeight: 110,
-            overflowY: 'auto',
-            whiteSpace: 'pre-wrap',
-          }}
-        >
+      {showOutput && (
+        <div className="otv-node-output-note nodrag nowheel">
           {nodeData.outputText}
         </div>
       )}

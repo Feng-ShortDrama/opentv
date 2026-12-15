@@ -16,6 +16,13 @@
   --otv-active: var(--od-chrome-active);
   --otv-dot-color: color-mix(in srgb, var(--od-border) 65%, transparent);
   --otv-overlay: var(--od-overlay);
+  --otv-media-scrim: color-mix(in srgb, var(--od-neutral-n11) 64%, transparent);
+  --otv-media-scrim-strong: color-mix(in srgb, var(--od-neutral-n11) 84%, transparent);
+  --otv-media-hud-grad: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--od-neutral-n11) 74%, transparent) 100%
+  );
 
   /* Text hierarchy */
   --otv-text-1: var(--od-strong);
@@ -104,7 +111,7 @@
   --otv-radius-pill: var(--od-radius-pill);
 
   /* Typography */
-  --otv-font-sans: var(--od-font-sans);
+  --otv-font-sans: var(--od-font-sans), 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --otv-font-mono: var(--od-font-mono);
 
   /* Theme-invariant mini-window preview swatches (derived from --od-neutral-n0 / n11) */

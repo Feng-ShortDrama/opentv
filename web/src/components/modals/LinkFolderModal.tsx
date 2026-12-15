@@ -8,6 +8,9 @@ import { useAppStore, useI18n } from '../../store/useAppStore';
 
 declare global {
   interface Window {
+    __OPENTV_DESKTOP__?: {
+      selectFolder?: () => Promise<string | null>;
+    };
     opentvDesktop?: {
       selectFolder?: () => Promise<string | null>;
     };
@@ -26,8 +29,10 @@ export function LinkFolderModal() {
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const selectFolderFn = window.__OPENTV_DESKTOP__?.selectFolder ?? window.opentvDesktop?.selectFolder;
+
   const handleBrowse = async () => {
-    const picked = await window.opentvDesktop?.selectFolder?.();
+    const picked = await selectFolderFn?.();
     if (picked) {
       setRootDir(picked);
       if (!name) {
@@ -88,7 +93,7 @@ export function LinkFolderModal() {
                   placeholder="/Users/you/Projects/my-short-drama"
                   required
                 />
-                {typeof window.opentvDesktop?.selectFolder === 'function' && (
+                {typeof selectFolderFn === 'function' && (
                   <Button type="button" variant="secondary" size="lg" onClick={() => void handleBrowse()}>
                     {locale === 'zh-CN' ? '选择...' : 'Browse...'}
                   </Button>
