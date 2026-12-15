@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -721,11 +721,55 @@ export async function extractVideoPosterFrame(
   }
 }
 
+export async function transcodeVideoBufferToMp4(
+  inputBuffer: Buffer,
+  inputExt = '.webm',
+): Promise<Buffer | null> {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) return null;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
+  try {
+    const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
+    const inPath = path.join(tmpDir, `input${safeExt}`);
+    const outPath = path.join(tmpDir, 'output.mp4');
+    await writeFile(inPath, inputBuffer);
+    await execFileAsync(
+      ffmpeg,
+      [
+        '-y',
+        '-i',
+        inPath,
+        '-vf',
+        'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
+        '-c:v',
+        'libx264',
+        '-crf',
+        '20',
+        '-preset',
+        'fast',
+        '-movflags',
+        '+faststart',
+        '-an',
+        outPath,
+      ],
+      { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const info = await stat(outPath);
+    if (!info.isFile() || info.size <= 0) return null;
+    return await readFile(outPath);
+  } catch {
+    return null;
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export const ffmpegMedia = {
   resolveMediaBinaries,
   getMediaToolStatus,
   probeMedia,
   extractVideoPosterFrame,
+  transcodeVideoBufferToMp4,
   stitchClips,
   alignSequentialAudioTracks,
   buildSrtFromCues,

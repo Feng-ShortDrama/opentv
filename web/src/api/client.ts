@@ -383,12 +383,13 @@ export const api = {
   async uploadAsset(
     projectId: string,
     file: File,
-    opts?: { category?: AssetRef['category']; role?: AssetRef['role'] },
+    opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
   ): Promise<AssetItem> {
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
+    if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
     const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,

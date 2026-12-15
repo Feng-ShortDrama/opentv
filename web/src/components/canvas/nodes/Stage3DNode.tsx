@@ -456,6 +456,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const [building, setBuilding] = useState(false);
   const [syncingCams, setSyncingCams] = useState(false);
   const [playingMove, setPlayingMove] = useState(false);
+  const [recordingMove, setRecordingMove] = useState(false);
   const [buildingVideo, setBuildingVideo] = useState(false);
   const [meshStats, setMeshStats] = useState<{ meshes: number; triangles: number }>({
     meshes: 0,
@@ -884,6 +885,104 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   };
 
+  // Action 2b: Record live A -> B 3D camera blocking video (WebM -> MP4) and attach connected VideoNode
+  const handleRecordMove = async () => {
+    if (!project) {
+      pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
+      return;
+    }
+    if (!cameraControlRef.current || !startCamera || !endCamera) return;
+    if (recordingMove || playingMove || syncingCams || buildingVideo) return;
+
+    const savedLivePose = cameraControlRef.current.getPose();
+    setRecordingMove(true);
+    busyCameraRef.current = true;
+    try {
+      const recorded = await cameraControlRef.current.recordTransition(
+        {
+          position: startCamera.position,
+          target: startCamera.target,
+          fov: startCamera.fov,
+        },
+        {
+          position: endCamera.position,
+          target: endCamera.target,
+          fov: endCamera.fov,
+        },
+        2800,
+      );
+      if (!recorded) {
+        pushToast(
+          isZh ? '当前浏览器不支持 Canvas 视频录制' : 'Canvas video recording is unavailable in this browser',
+          'error',
+        );
+        return;
+      }
+      const isMp4 = recorded.mimeType.includes('mp4');
+      const ext = isMp4 ? 'mp4' : 'webm';
+      const file = new File(
+        [recorded.blob],
+        `stage3d-move-${Date.now()}.${ext}`,
+        { type: recorded.mimeType || `video/${ext}` },
+      );
+      const asset = await api.uploadAsset(project.id, file, {
+        category: 'video',
+        role: 'reference',
+        transcodeToMp4: !isMp4,
+      });
+
+      const videoRef: AssetRef = {
+        id: asset.id,
+        kind: 'video',
+        category: 'video',
+        role: 'reference',
+        relativePath: asset.relativePath,
+        url: asset.url,
+        name: asset.name,
+        mimeType: asset.mimeType,
+        createdAt: asset.createdAt || new Date().toISOString(),
+      };
+
+      const originPos = getStageNodePosition();
+      addNode('video', {
+        connectFromId: id,
+        position: { x: originPos.x + 480, y: originPos.y + 40 },
+        data: {
+          label: isZh
+            ? `3D 运镜白模 · ${startCamera.label} → ${endCamera.label}`
+            : `3D Blocking Move · ${startCamera.label} → ${endCamera.label}`,
+          status: 'completed',
+          aspectRatio: '16:9',
+          durationSec: 3,
+          outputAssets: [videoRef],
+          prompt: isZh
+            ? `3D 白模实拍运镜参考：${startCamera.label} → ${endCamera.label}`
+            : `3D blocking camera move reference: ${startCamera.label} -> ${endCamera.label}`,
+        },
+      });
+      await refreshProjectAssets(project.id);
+      pushToast(
+        isZh
+          ? '已录制 3D 运镜白模视频并连线到画布（可直接播放或作为 V2V 参考）'
+          : 'Recorded 3D camera move blocking video and wired it onto canvas',
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? '录制 3D 运镜白模失败'
+            : 'Failed to record 3D camera move',
+        'error',
+      );
+    } finally {
+      cameraControlRef.current?.setPose(savedLivePose, false);
+      busyCameraRef.current = false;
+      setRecordingMove(false);
+    }
+  };
+
   // Action 3: Capture Start A + End B -> wire Start ImageNode + End ImageNode -> First-Last-Frame VideoNode
   const handleFirstLastToVideo = async () => {
     if (!project) {
@@ -1020,7 +1119,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   );
 
   const currentLighting = stage.lightingPreset ?? 'studio';
-  const busyAny = building || syncingCams || playingMove || buildingVideo;
+  const busyAny = building || syncingCams || playingMove || recordingMove || buildingVideo;
 
   return (
     <div className="otv-stage3d-wrap">
@@ -1554,6 +1653,37 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 options={stage.cameras.map((pin) => ({ value: pin.id, label: pin.label }))}
               />
             </div>
+            <div className="otv-stage3d-row" style={{ justifyContent: 'space-between' }}>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-stage3d-mini-btn"
+                disabled={busyAny || stage.cameras.length < 2}
+                onClick={() => void handlePreviewMove()}
+              >
+                {playingMove ? (
+                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Play size={11} aria-hidden="true" />
+                )}
+                <span>{isZh ? 'A→B 预演' : 'Preview'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-stage3d-mini-btn"
+                disabled={busyAny || !project || stage.cameras.length < 2}
+                onClick={() => void handleRecordMove()}
+                data-testid="stage3d-record-move-btn"
+              >
+                {recordingMove ? (
+                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Film size={11} aria-hidden="true" />
+                )}
+                <span>{recordingMove ? (isZh ? '录制中...' : 'Recording...') : isZh ? '录运镜白模 MP4' : 'Record MP4'}</span>
+              </Button>
+            </div>
           </div>
         )}
 
@@ -1592,20 +1722,21 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               background: 'var(--otv-surface-2)',
               color: 'var(--otv-text-1)',
             }}
-            disabled={busyAny || stage.cameras.length < 2}
-            onClick={() => void handlePreviewMove()}
+            disabled={busyAny || !project || stage.cameras.length < 2}
+            onClick={() => void handleRecordMove()}
             title={
               isZh
-                ? '在节点内实时播放 A → B 3D 运镜预演'
-                : 'Play live A → B 3D camera transition inside the node'
+                ? '录制 A → B 3D 相机移动白模视频 MP4 并连线到画布'
+                : 'Record A -> B 3D camera-move blocking MP4 video onto canvas'
             }
+            data-testid="stage3d-record-move-footer-btn"
           >
-            {playingMove ? (
+            {recordingMove ? (
               <Loader2 size={12} className="otv-spin" aria-hidden="true" />
             ) : (
-              <Play size={12} aria-hidden="true" />
+              <Film size={12} aria-hidden="true" />
             )}
-            <span>{isZh ? 'A→B 预演' : 'Preview'}</span>
+            <span>{recordingMove ? (isZh ? '录制白模...' : 'Recording...') : isZh ? '录运镜白模' : 'Record Move'}</span>
           </Button>
 
           <Button
