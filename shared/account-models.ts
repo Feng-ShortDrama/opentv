@@ -1,8 +1,14 @@
+import { compatibleMediaFallback } from './compatible-provider.ts';
 import { isModelAvailable, matchOpenDesignModel } from './model-capabilities.ts';
-import { resolveModelAlias } from './model-presets.ts';
-import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType } from './types.ts';
+import { findCuratedModel, resolveModelAlias } from './model-presets.ts';
+import type { CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from './types.ts';
 
-export function missingAccountModelMessage(modality: ModelModality, zh: boolean): string {
+export function missingAccountModelMessage(modality: ModelModality | 'specialized', zh: boolean): string {
+  if (modality === 'specialized') {
+    return zh
+      ? '当前 OpenDesign 账号没有与此模式匹配的模型。可以换一个可用模型，或在设置里配置自带 Key。'
+      : 'No OpenDesign model matches this mode. Switch to an available model or configure your own API key in Settings.';
+  }
   const label = { text: '文本', image: '图片', video: '视频', audio: '音频' }[modality];
   return zh
     ? `当前 OpenDesign 账号没有可用的${label}模型。可以换一个可用模型，或在设置里配置自带 Key。`
@@ -25,4 +31,30 @@ export function accountCandidates(models: ModelDescriptor[], modality: ModelModa
 
 export function matchAccountPreset(model: string, modality: ModelModality, candidates: ModelDescriptor[]) {
   return matchOpenDesignModel(model, resolveModelAlias(model), modality, candidates);
+}
+
+const specializedModes = new Set(['lipsync', 'lip-sync', 'upscale', 'extend', 'video-extend', 'video_extend']);
+
+export function requiresSpecializedModel(data: Partial<CanvasNodeData>): boolean {
+  if (specializedModes.has(data.mode?.toLowerCase() ?? '')) return true;
+  const preset = data.model && findCuratedModel(data.model);
+  if (!preset) return false;
+  // The image upscaler also advertises image-to-image as its input format.
+  if (preset.categories.includes('IMAGE-UPSCALE')) return true;
+  const modes = preset.supportedModes;
+  return Boolean(modes?.length && modes.every(mode => specializedModes.has(mode)));
+}
+
+export function missingAccountRequirement(
+  modality: ModelModality,
+  data: Partial<CanvasNodeData>,
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+) {
+  const candidates = accountCandidates(models, modality);
+  if (requiresSpecializedModel(data) && !matchAccountPreset(data.model ?? '', modality, candidates)) {
+    return 'specialized';
+  }
+  if (candidates.length || compatibleMediaFallback(providers, modality, data.model, data.providerId)) return;
+  return modality;
 }

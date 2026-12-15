@@ -17,6 +17,7 @@ import { LinkError } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
+import { TemplateStore } from '../../server/projects/templates.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { clearOpenDesignCaches } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
@@ -708,6 +709,70 @@ test('stale account text IDs cannot reach Link, defaults recover before submissi
   assert.equal(state.chats, 1);
 });
 
+test('the lip-sync template preserves and reports its specialized preset with only Magi-2', async t => {
+  const { providers, store, state, signIn, home } = await fixture(t);
+  state.media = [magi];
+  state.models = [];
+  await signIn();
+  const templates = new TemplateStore(path.join(home, 'templates.json'));
+  const { canvas, blockedNodes } = await templates.instantiateProject(store, 'tpl-digital-human-lipsync', { providers });
+  const lip = canvas.nodes.find(n => n.data.mode === 'lipsync');
+  assert.ok(lip);
+  assert.equal(lip.data.model, 'veed/lipsync');
+  assert.equal(lip.data.status, 'idle');
+  assert.ok(blockedNodes?.some(n => n.nodeId === lip.id && n.modality === 'video'));
+  assert.equal(canvas.edges.filter(e => e.target === lip.id).length, 2);
+  await assert.rejects(providers.resolveModel(lip.data.model, 'video'), /veed\/lipsync/);
+  assert.equal(state.chats + state.atlas, 0);
+});
+
+for (const model of ['veed/lipsync', 'atlascloud/video-upscaler']) {
+  test(`MCP preserves and reports an unmatched specialized preset without a mode: ${model}`, async t => {
+    const { providers, project, store, state, signIn } = await fixture(t);
+    state.media = [magi];
+    await signIn();
+    const deps = { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) };
+    const result = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+      projectId: project.id, nodes: [{ type: 'video', model }],
+    }, deps);
+    assert.ok(Array.isArray(result.addedNodes));
+    const [node] = result.addedNodes;
+    assert.equal(node.data.model, model);
+    assert.ok(Array.isArray(result.blockedNodes));
+    assert.deepEqual(result.blockedNodes.map(n => n.nodeId), [node.id]);
+    assert.match(result.blockedNodes[0].reason, /mode/);
+    assert.equal(state.chats + state.atlas, 0);
+  });
+}
+
+test('native graph tools preserve specialized modes and still bind a matching preset', async t => {
+  const { runtime, project, store, state, signIn } = await fixture(t);
+  state.media = [magi, banana, { model: 'lipsync-v3', kind: 'video' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  const model = 'minimax/h3-developer/image-to-video';
+  const modes = ['lipsync', 'lip-sync', 'upscale', 'extend', 'video-extend', 'video_extend'];
+  const result = await runtime.executeNativeTool(session, 'batch_build_workflow', {
+    nodes: [
+      ...modes.map(mode => ({ type: 'video', model, mode })),
+      { type: 'image', model: 'atlascloud/image-upscaler' },
+      { type: 'video', model: 'alibaba/happywan/video-extend' },
+      { type: 'video', model: 'sync/lipsync-v3' },
+    ],
+  }) as { blockedNodes: { nodeId: string }[] };
+  const { nodes } = await store.getCanvas(project.id);
+  assert.deepEqual(nodes.slice(0, modes.length).map(n => n.data.mode), modes);
+  assert.deepEqual(nodes.map(n => n.data.model), [
+    ...modes.map(() => model), 'atlascloud/image-upscaler', 'alibaba/happywan/video-extend', 'opendesign:lipsync-v3',
+  ]);
+  assert.deepEqual(result.blockedNodes.map(n => n.nodeId), nodes.slice(0, -1).map(n => n.id));
+  const single = await runtime.executeNativeTool(session, 'add_node', {
+    type: 'video', model, mode: 'upscale',
+  }) as { addedNode: { id: string; model: string }; blockedNodes: { nodeId: string }[] };
+  assert.equal(single.addedNode.model, model);
+  assert.equal(single.blockedNodes[0].nodeId, single.addedNode.id);
+});
+
 test('MCP graph creation binds account models, reports blocked nodes and never starts generation', async t => {
   const { providers, project, store, state, signIn } = await fixture(t);
   state.media = [magi];
@@ -818,6 +883,19 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   assert.equal(state.chats, 3);
   state.models = [];
   await signIn();
+  const presenter = await instantiate('tpl-digital-human-lipsync');
+  await open(presenter.project.id, presenter.canvas.id);
+  await page.waitForFunction(selector => Array.from(document.querySelectorAll(selector))
+    .some(button => button.textContent?.includes('Lip-Sync')), {}, blocked);
+  await page.evaluate(selector => {
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
+      .find(item => item.textContent?.includes('Lip-Sync'));
+    button?.click();
+  }, blocked);
+  await page.waitForSelector(banner);
+  assert.match(await page.$eval(banner, el => el.textContent ?? ''), /模式匹配|matches this mode/);
+  assert.equal((await page.$$(banner + ' button')).length, 2);
+  await capture('7097-lipsync');
   const comic = await instantiate('tpl-comic-changan-16x9');
   assert.equal(comic.blockedNodes.length, 4);
   for (const node of comic.canvas.nodes) {
