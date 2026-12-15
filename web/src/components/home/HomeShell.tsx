@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -11,39 +11,40 @@ import {
   Images,
   LogIn,
   LogOut,
-  Moon,
   Plug,
   Puzzle,
   Settings,
   Sparkles,
-  Sun,
 } from 'lucide-react';
+import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
+import { DarkMode } from 'open-design-ui/dark-mode';
+import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
-import { useDismissable } from '../../utils/useDismissable';
+import { isHostChromeMode } from '../../utils/hostChrome';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-export function HomeShell() {
+export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
+  const hostChrome = hostChromeProp ?? isHostChromeMode();
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
+  const locale = useAppStore((s) => s.locale);
   const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
-  const userMenuRef = useRef<HTMLDivElement | null>(null);
-  const closeUserMenu = useCallback(() => setShowUserMenu(false), []);
-  useDismissable(showUserMenu, closeUserMenu, userMenuRef);
 
   const matchedTab = pathToHomeTab(location.pathname);
 
@@ -65,12 +66,17 @@ export function HomeShell() {
     { id: 'challenge', label: t.app.challenge, icon: Award },
   ];
 
+  const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
+  const userLabel = accountStatus?.signedIn
+    ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
+    : t.app.byokMode;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
+      {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-sidebar-scroll">
           {mainNav.map((item) => {
@@ -106,7 +112,7 @@ export function HomeShell() {
           })}
         </div>
 
-        <div className="otv-sidebar-footer">
+        <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
           <NavLink
             to={homeTabToPath('usage')}
             className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
@@ -131,126 +137,165 @@ export function HomeShell() {
             </span>
           </Button>
 
-          <div className="otv-divider" style={{ margin: '6px 0' }} />
+          <Divider hairline="subtle" className="my-1.5" />
 
-          <div ref={userMenuRef} className="otv-user-menu-anchor">
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-nav-item otv-user-trigger"
-              onClick={() => setShowUserMenu((v) => !v)}
-              aria-expanded={showUserMenu}
-              data-testid="sidebar-user-btn"
-            >
-              <span className={`otv-avatar ${accountStatus?.signedIn ? 'otv-avatar--member' : ''}`}>
-                {avatarInitial}
-              </span>
-              <div style={{ minWidth: 0, flex: '1 1 auto', textAlign: 'left' }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--otv-text-1)' }}>
-                  {accountStatus?.signedIn
-                    ? accountStatus.displayName || accountStatus.email
-                    : locale === 'zh-CN'
-                      ? '本地创作版'
-                      : 'Local Studio'}
-                </div>
-                <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '自配密钥模式' : 'Local Keys'}
-                </div>
-              </div>
-              <ChevronsUpDown size={13} className="otv-subtle" style={{ flexShrink: 0 }} />
-            </Button>
-
-            {showUserMenu && (
-              <div className="otv-popover otv-user-menu-popover" data-testid="sidebar-user-menu">
-                <div className="otv-user-menu-header">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {accountStatus?.signedIn
-                        ? accountStatus.displayName || accountStatus.email
-                        : locale === 'zh-CN'
-                          ? '本地创作版'
-                          : 'Local Studio'}
+          <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  style={{ height: 42 }}
+                  data-testid="sidebar-user-btn"
+                >
+                  <Avatar
+                    size={28}
+                    variant="accent"
+                    fallback={avatarInitial}
+                    alt={userLabel}
+                  />
+                  <div style={{ minWidth: 0, textAlign: 'left' }}>
+                    <div
+                      style={{
+                        fontSize: 'var(--od-text-sm)',
+                        fontWeight: 600,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {userLabel}
                     </div>
-                    <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '开源免费 · 自配密钥' : 'Free · Own Keys'}
+                    <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '自配密钥模式' : 'Local Keys'}
                     </div>
                   </div>
-                  <span className="otv-member-micro-pill">
-                    {accountStatus?.signedIn ? 'Cloud' : 'Free'}
-                  </span>
-                </div>
-                <div className="otv-divider" style={{ margin: '2px 0 4px' }} />
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    toggleTheme();
-                  }}
-                >
-                  {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
-                  <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
                 </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    openModal('pricing');
-                  }}
-                >
-                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                  <span>{t.app.memberCenter}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    openModal('settings', 'models');
-                  }}
-                >
-                  <Settings size={14} aria-hidden="true" />
-                  <span>{t.app.settings}</span>
-                </Button>
-                <div className="otv-divider" style={{ margin: '4px 0' }} />
-                {accountStatus?.signedIn ? (
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-nav-item"
-                    onClick={() => {
-                      setShowUserMenu(false);
-                      void logoutOpenDesign();
-                    }}
-                  >
-                    <LogOut size={14} aria-hidden="true" />
-                    <span>{t.app.signOut}</span>
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-nav-item"
-                    onClick={() => {
-                      setShowUserMenu(false);
-                      void loginOpenDesign();
-                    }}
-                  >
-                    <LogIn size={14} aria-hidden="true" />
-                    <span>{t.app.signIn}</span>
-                  </Button>
-                )}
+              }
+            />
+
+            <PopoverContent
+              placement="top-start"
+              arrow={false}
+              sideOffset={6}
+              positionerClassName="otv-od-positioner"
+              style={{
+                width: 228,
+                padding: 'var(--od-space-8)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--od-space-6)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 'var(--od-space-8)',
+                  padding: 'var(--od-space-2) var(--od-space-6)',
+                }}
+              >
+                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)', fontWeight: 500 }}>
+                  {isZh ? '外观' : 'Theme'}
+                </span>
+                <DarkMode
+                  size="sm"
+                  value={theme}
+                  onValueChange={(mode) => setTheme(mode)}
+                  aria-label={isZh ? '切换主题模式' : 'Switch theme mode'}
+                  labels={
+                    isZh
+                      ? { system: '跟随系统', light: '浅色', dark: '深色' }
+                      : { system: 'System', light: 'Light', dark: 'Dark' }
+                  }
+                />
               </div>
-            )}
-          </div>
+
+              <Divider hairline="subtle" />
+
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  openModal('pricing');
+                }}
+              >
+                <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
+                <span>{t.app.memberCenter}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  openModal('settings', 'models');
+                }}
+              >
+                <Settings size={14} aria-hidden="true" />
+                <span>{t.app.settings}</span>
+              </Button>
+              <Divider hairline="subtle" />
+              {accountStatus?.signedIn ? (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    void logoutOpenDesign();
+                  }}
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                  <span>{t.app.signOut}</span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    void loginOpenDesign();
+                  }}
+                >
+                  <LogIn size={14} aria-hidden="true" />
+                  <span>{t.app.signIn}</span>
+                </Button>
+              )}
+            </PopoverContent>
+          </Popover>
         </div>
       </aside>
+      )}
 
-      <main className="otv-home-main">
+      <main
+        className="otv-home-main"
+        style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
+      >
         <div className="otv-home-container">
+          {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', marginBottom: 'var(--od-space-14)' }}>
+              {communityNav.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    variant={matchedTab === item.id ? 'primary' : 'secondary'}
+                    size="md"
+                    onClick={() => void navigate(homeTabToPath(item.id))}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           <LazyBoundary
             variant="page"
             resetKey={location.pathname}

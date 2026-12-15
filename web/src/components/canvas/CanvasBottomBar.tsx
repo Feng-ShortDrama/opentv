@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -6,6 +6,7 @@ import {
   Hand,
   Laptop,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Mouse,
   MousePointer2,
@@ -15,13 +16,14 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
 import type { CanvasInputMode } from '@/utils/canvasInput';
-import { useDismissable } from '@/utils/useDismissable';
 
 interface CanvasBottomBarProps {
   zoomPercent: number;
@@ -49,18 +51,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const runWorkflow = useAppStore((s) => s.runWorkflow);
 
+  const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [inputMenuOpen, setInputMenuOpen] = useState(false);
-  const barRef = useRef<HTMLDivElement>(null);
-
-  const closeMenus = useCallback(() => {
-    setViewMenuOpen(false);
-    setZoomMenuOpen(false);
-    setInputMenuOpen(false);
-  }, []);
-
-  useDismissable(viewMenuOpen || zoomMenuOpen || inputMenuOpen, closeMenus, barRef);
 
   const handleSwitchViewMode = (mode: ViewMode) => {
     setViewMenuOpen(false);
@@ -72,6 +66,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 
   const isZh = locale === 'zh-CN';
   const nodeCount = canvas?.nodes.length ?? 0;
+  const isWorkflowRunning = Boolean(
+    canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
+  );
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
@@ -88,13 +85,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <SlidersHorizontal size={13} />
     );
 
+  const anyMenuOpen = inputMenuOpen || viewMenuOpen || zoomMenuOpen;
+
   return (
-    <div ref={barRef} className="otv-canvas-bottom-bar nowheel">
+    <div
+      ref={setBarEl}
+      className="otv-canvas-bottom-bar nowheel"
+      style={anyMenuOpen ? { zIndex: 85 } : undefined}
+    >
       <IconButton
         type="button"
-        variant="ghost"
-        size="sm"
-        className={cn(canvasToolMode === 'select' && 'otv-tool-active')}
+        variant={canvasToolMode === 'select' ? 'primary' : 'ghost'}
+        size="md"
         title={isZh ? '选择模式 (V)' : 'Select Mode (V)'}
         aria-label={isZh ? '选择模式' : 'Select Mode'}
         icon={<MousePointer2 size={14} aria-hidden="true" />}
@@ -102,9 +104,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       />
       <IconButton
         type="button"
-        variant="ghost"
-        size="sm"
-        className={cn(canvasToolMode === 'pan' && 'otv-tool-active')}
+        variant={canvasToolMode === 'pan' ? 'primary' : 'ghost'}
+        size="md"
         title={isZh ? '抓手平移 (H / Space)' : 'Pan Mode (H / Space)'}
         aria-label={isZh ? '抓手平移' : 'Pan Mode'}
         icon={<Hand size={14} aria-hidden="true" />}
@@ -112,111 +113,148 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       />
 
       {/* Mac Trackpad / Windows Mouse Input Switcher */}
-      <div className="otv-popover-anchor">
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          title={
-            isZh
-              ? '画布交互模式（触控板 / 鼠标）'
-              : 'Canvas Input Mode (Trackpad / Mouse)'
-          }
-          aria-label={isZh ? '画布交互模式' : 'Canvas Input Mode'}
-          data-testid="canvas-input-mode-btn"
-          icon={activeInputIcon}
-          onClick={() => {
-            setInputMenuOpen((v) => !v);
+      <Popover
+        open={inputMenuOpen}
+        onOpenChange={(open) => {
+          setInputMenuOpen(open);
+          if (open) {
             setViewMenuOpen(false);
             setZoomMenuOpen(false);
-          }}
+          }
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="md"
+              title={
+                isZh
+                  ? '画布交互模式（触控板 / 鼠标）'
+                  : 'Canvas Input Mode (Trackpad / Mouse)'
+              }
+              aria-label={isZh ? '画布交互模式' : 'Canvas Input Mode'}
+              data-testid="canvas-input-mode-btn"
+              icon={activeInputIcon}
+            />
+          }
         />
-
-        {inputMenuOpen && (
-          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 190 }}>
-            <div className="otv-subtle" style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }}>
-              {isZh ? 'Mac / Win 操作方式' : 'Mac / Win Input Mode'}
-            </div>
-            {inputModes.map((item) => (
-              <Button
-                key={item.id}
-                type="button"
-                variant="plain"
-                className={cn('otv-mention-item', canvasInputMode === item.id && 'active')}
-                data-testid={`canvas-input-mode-option-${item.id}`}
-                onClick={() => {
-                  setCanvasInputMode(item.id);
-                  setInputMenuOpen(false);
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  {item.icon}
-                  <span>{item.label}</span>
-                </span>
-                {canvasInputMode === item.id && <Check size={13} aria-hidden="true" />}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div style={{ width: 1, height: 14, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
-
-      {/* View Switcher Popover (节点画布 <-> 故事板) */}
-      <div className="otv-popover-anchor">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setViewMenuOpen((v) => !v);
-            setZoomMenuOpen(false);
-            setInputMenuOpen(false);
+        <PopoverContent
+          placement="top-start"
+          arrow={false}
+          sideOffset={8}
+          container={barEl}
+          positionerClassName="otv-od-positioner"
+          className="otv-popover"
+          style={{
+            minWidth: 190,
+            padding: 'var(--od-space-6)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--od-space-2)',
           }}
         >
-          {viewMode === 'storyboard' ? (
-            <Clapperboard size={13} aria-hidden="true" />
-          ) : (
-            <Workflow size={13} aria-hidden="true" />
-          )}
-          <span>{viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}</span>
-          <ChevronDown size={11} aria-hidden="true" />
-        </Button>
-
-        {viewMenuOpen && (
-          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 180 }}>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-mention-item', viewMode === 'canvas' && 'active')}
-              onClick={() => handleSwitchViewMode('canvas')}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Workflow size={14} aria-hidden="true" />
-                {isZh ? '节点画布' : 'Node Canvas'}
-              </span>
-              {viewMode === 'canvas' && <Check size={13} aria-hidden="true" />}
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-mention-item', viewMode === 'storyboard' && 'active')}
-              onClick={() => handleSwitchViewMode('storyboard')}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Clapperboard size={14} aria-hidden="true" />
-                {isZh ? '故事板' : 'Storyboard'}
-              </span>
-              {viewMode === 'storyboard' && <Check size={13} aria-hidden="true" />}
-            </Button>
+          <div
+            className="otv-subtle"
+            style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, padding: 'var(--od-space-4) var(--od-space-6)' }}
+          >
+            {isZh ? 'Mac / Win 操作方式' : 'Mac / Win Input Mode'}
           </div>
-        )}
-      </div>
+          {inputModes.map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              variant="plain"
+              className={cn('otv-mention-item', canvasInputMode === item.id && 'active')}
+              data-testid={`canvas-input-mode-option-${item.id}`}
+              onClick={() => {
+                setCanvasInputMode(item.id);
+                setInputMenuOpen(false);
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {item.icon}
+                <span>{item.label}</span>
+              </span>
+              {canvasInputMode === item.id && <Check size={13} aria-hidden="true" />}
+            </Button>
+          ))}
+        </PopoverContent>
+      </Popover>
+
+      <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
+
+      {/* View Switcher Popover (节点画布 <-> 故事板) */}
+      <Popover
+        open={viewMenuOpen}
+        onOpenChange={(open) => {
+          setViewMenuOpen(open);
+          if (open) {
+            setZoomMenuOpen(false);
+            setInputMenuOpen(false);
+          }
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <Button type="button" variant="ghost" size="md">
+              {viewMode === 'storyboard' ? (
+                <Clapperboard size={14} aria-hidden="true" />
+              ) : (
+                <Workflow size={14} aria-hidden="true" />
+              )}
+              <span>{viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </Button>
+          }
+        />
+        <PopoverContent
+          placement="top-start"
+          arrow={false}
+          sideOffset={8}
+          container={barEl}
+          positionerClassName="otv-od-positioner"
+          className="otv-popover"
+          style={{
+            minWidth: 180,
+            padding: 'var(--od-space-6)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--od-space-2)',
+          }}
+        >
+          <Button
+            type="button"
+            variant="plain"
+            className={cn('otv-mention-item', viewMode === 'canvas' && 'active')}
+            onClick={() => handleSwitchViewMode('canvas')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <Workflow size={14} aria-hidden="true" />
+              {isZh ? '节点画布' : 'Node Canvas'}
+            </span>
+            {viewMode === 'canvas' && <Check size={13} aria-hidden="true" />}
+          </Button>
+          <Button
+            type="button"
+            variant="plain"
+            className={cn('otv-mention-item', viewMode === 'storyboard' && 'active')}
+            onClick={() => handleSwitchViewMode('storyboard')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <Clapperboard size={14} aria-hidden="true" />
+              {isZh ? '故事板' : 'Storyboard'}
+            </span>
+            {viewMode === 'storyboard' && <Check size={13} aria-hidden="true" />}
+          </Button>
+        </PopoverContent>
+      </Popover>
 
       <IconButton
         type="button"
         variant="ghost"
-        size="sm"
+        size="md"
         title={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         aria-label={isZh ? '自动整理节点布局' : 'Auto-Layout DAG'}
         icon={<LayoutGrid size={14} aria-hidden="true" />}
@@ -226,7 +264,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <IconButton
         type="button"
         variant="ghost"
-        size="sm"
+        size="md"
         title={isZh ? '适应画布视图' : 'Fit View'}
         aria-label={isZh ? '适应画布视图' : 'Fit View'}
         icon={<Maximize2 size={14} aria-hidden="true" />}
@@ -234,81 +272,109 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       />
 
       {/* Zoom % Popover */}
-      <div className="otv-popover-anchor">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setZoomMenuOpen((v) => !v);
+      <Popover
+        open={zoomMenuOpen}
+        onOpenChange={(open) => {
+          setZoomMenuOpen(open);
+          if (open) {
             setViewMenuOpen(false);
             setInputMenuOpen(false);
+          }
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <Button type="button" variant="ghost" size="md">
+              <span>{zoomPercent}%</span>
+              <ChevronDown size={11} aria-hidden="true" />
+            </Button>
+          }
+        />
+        <PopoverContent
+          placement="top-end"
+          arrow={false}
+          sideOffset={8}
+          container={barEl}
+          positionerClassName="otv-od-positioner"
+          className="otv-popover"
+          style={{
+            minWidth: 184,
+            padding: 'var(--od-space-6)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--od-space-2)',
           }}
         >
-          <span>{zoomPercent}%</span>
-          <ChevronDown size={11} aria-hidden="true" />
-        </Button>
-
-        {zoomMenuOpen && (
-          <div className="otv-popover otv-glass-menu otv-dock-popover" style={{ minWidth: 180 }}>
-            <div style={{ padding: '4px 6px 8px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
-                <span className="otv-subtle">{isZh ? '缩放比例' : 'Zoom'}</span>
-                <span style={{ fontFamily: 'var(--otv-font-mono)', fontWeight: 600 }}>{zoomPercent}%</span>
-              </div>
-              <Slider
-                label={isZh ? '画布缩放比例' : 'Canvas zoom'}
-                value={Math.min(200, Math.max(25, zoomPercent))}
-                min={25}
-                max={200}
-                step={5}
-                onPreview={(val: number) => onSetZoom(val / 100, true)}
-                onCommit={(val: number) => onSetZoom(val / 100, true)}
-              />
+          <div
+            style={{
+              padding: 'var(--od-space-4) var(--od-space-6) var(--od-space-8)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-6)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}>
+              <span className="otv-subtle">{isZh ? '缩放比例' : 'Zoom'}</span>
+              <span style={{ fontFamily: 'var(--otv-font-mono)', fontWeight: 600 }}>{zoomPercent}%</span>
             </div>
-            <div className="otv-divider" style={{ margin: '2px 0 4px' }} />
-            {[50, 75, 100, 125, 150].map((pct) => (
-              <Button
-                key={pct}
-                type="button"
-                variant="plain"
-                className={cn('otv-mention-item', zoomPercent === pct && 'active')}
-                onClick={() => {
-                  onSetZoom(pct / 100);
-                  setZoomMenuOpen(false);
-                }}
-              >
-                <span>{pct}%</span>
-              </Button>
-            ))}
+            <Slider
+              label={isZh ? '画布缩放比例' : 'Canvas zoom'}
+              value={Math.min(200, Math.max(25, zoomPercent))}
+              min={25}
+              max={200}
+              step={5}
+              onPreview={(val) => onSetZoom(val / 100, true)}
+              onCommit={(val) => onSetZoom(val / 100, true)}
+            />
+          </div>
+          <Divider hairline="subtle" className="my-1" />
+          {[50, 75, 100, 125, 150].map((pct) => (
             <Button
+              key={pct}
               type="button"
               variant="plain"
-              className="otv-mention-item"
+              className={cn('otv-mention-item', zoomPercent === pct && 'active')}
               onClick={() => {
-                onFitView();
+                onSetZoom(pct / 100);
                 setZoomMenuOpen(false);
               }}
             >
-              <span>{isZh ? '适应画面' : 'Fit View'}</span>
+              <span>{pct}%</span>
             </Button>
-          </div>
-        )}
-      </div>
+          ))}
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-mention-item"
+            onClick={() => {
+              onFitView();
+              setZoomMenuOpen(false);
+            }}
+          >
+            <span>{isZh ? '适应画面' : 'Fit View'}</span>
+          </Button>
+        </PopoverContent>
+      </Popover>
 
       {nodeCount > 0 && (
         <>
-          <div style={{ width: 1, height: 14, background: 'var(--otv-border-subtle)', margin: '0 2px' }} />
+          <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
           <Button
             type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-bottom-run-btn"
-            icon={<Play size={12} aria-hidden="true" />}
+            variant="primary"
+            size="md"
+            disabled={isWorkflowRunning}
+            icon={
+              isWorkflowRunning ? (
+                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Play size={13} aria-hidden="true" />
+              )
+            }
             onClick={() => void runWorkflow()}
             title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
           >
-            <span>{isZh ? '运行' : 'Run'}</span>
+            <span>{isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}</span>
           </Button>
         </>
       )}

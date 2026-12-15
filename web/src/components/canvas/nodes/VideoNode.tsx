@@ -1,74 +1,167 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Film } from 'lucide-react';
+import { Film, Maximize2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { Slider } from 'open-design-ui/slider';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { formatShortModelName, getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
+
+function fmtSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
 
 export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const models = useAppStore((s) => s.models);
-  const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(nodeData.durationSec ?? 0);
 
   const output = nodeData.outputAssets?.[0];
   const videoUrl = output
     ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
     : '';
 
-  const modelLabel = nodeData.model
-    ? models.find((m) => m.id === nodeData.model)?.displayName ?? nodeData.model.split('/').pop() ?? nodeData.model
-    : '';
+  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const modelShort = formatShortModelName(nodeData.model, models);
+  const previewSubtitle = [modelShort, nodeData.aspectRatio, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
+    .filter(Boolean)
+    .join(' · ');
 
-  const focusPrompt = () => {
-    selectNode(id);
-    window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: id } }));
-    }, 30);
+  const togglePlay = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
+
+  const toggleMute = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.muted = !vid.muted;
+    setMuted(vid.muted);
+  };
+
+  const handleSeek = (next: number) => {
+    const vid = videoRef.current;
+    if (vid && Number.isFinite(next)) {
+      vid.currentTime = next;
+      setCurrentTime(next);
+    }
   };
 
   return (
-    <NodeFrame id={id} nodeType="video" data={nodeData} selected={selected}>
+    <NodeFrame
+      id={id}
+      nodeType="video"
+      data={nodeData}
+      selected={selected}
+      mediaFrameless
+      widthOverride={width}
+    >
       {videoUrl ? (
         <div
-          className="otv-node-media nodrag"
-          title={isZh ? '双击放大播放' : 'Double-click to preview'}
+          className="otv-media-stage otv-video-stage"
+          style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            window.dispatchEvent(
-              new CustomEvent('opentv:preview-media', {
-                detail: { kind: 'video', url: videoUrl, title: nodeData.label },
-              }),
-            );
+            videoRef.current?.pause();
+            openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
           }}
         >
-          <video src={videoUrl} controls playsInline preload="metadata" />
-        </div>
-      ) : (
-        <div
-          className="otv-node-placeholder"
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            focusPrompt();
-          }}
-        >
-          <Film size={20} className="otv-subtle" />
-          <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
-            {nodeData.prompt
-              ? nodeData.prompt.slice(0, 90) + (nodeData.prompt.length > 90 ? '...' : '')
-              : isZh
-                ? '双击输入提示词，或拖入首帧图'
-                : 'Double-click for prompt, or connect keyframe'}
+          <video
+            ref={videoRef}
+            src={videoUrl}
+            playsInline
+            loop
+            preload="metadata"
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setDuration(d);
+            }}
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onClick={togglePlay}
+          />
+
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-media-expand-btn nodrag"
+            title={isZh ? '放大播放' : 'Expand player'}
+            aria-label={isZh ? '放大播放' : 'Expand player'}
+            onClick={(e) => {
+              e.stopPropagation();
+              videoRef.current?.pause();
+              openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
+            }}
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+          </Button>
+
+          {/* LibTV-style overlaid minimal transport bar */}
+          <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-video-hud-btn"
+              onClick={togglePlay}
+              aria-label={playing ? 'Pause' : 'Play'}
+            >
+              {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+            </Button>
+            <span className="otv-video-hud-time">{fmtSec(currentTime)}</span>
+            <Slider
+              label="Seek video"
+              className="otv-video-hud-scrubber"
+              min={0}
+              max={duration || 1}
+              step={0.05}
+              value={Math.min(currentTime, duration || 1)}
+              onPreview={handleSeek}
+              onCommit={handleSeek}
+            />
+            <span className="otv-video-hud-time">{fmtSec(duration)}</span>
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-video-hud-btn"
+              onClick={toggleMute}
+              aria-label={muted ? 'Unmute' : 'Mute'}
+            >
+              {muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
+            </Button>
           </div>
         </div>
-      )}
-
-      {modelLabel && (
-        <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {modelLabel}
+      ) : (
+        <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
+          <Film size={24} strokeWidth={1.5} className="otv-subtle" />
+          <div className="otv-media-empty-prompt">
+            {nodeData.prompt
+              ? nodeData.prompt
+              : isZh
+                ? '连接首帧画面或描述动态运镜'
+                : 'Connect keyframe or describe camera motion'}
+          </div>
+          {modelShort && <span className="otv-media-empty-model">{modelShort}</span>}
         </div>
       )}
     </NodeFrame>

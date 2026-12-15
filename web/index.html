@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-odui data-theme="dark">
+<html lang="zh-CN" data-od-ui data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -100,9 +100,14 @@
         var theme = 'dark';
         try {
           var saved = localStorage.getItem('opentv.theme');
-          if (saved === 'light' || saved === 'dark') theme = saved;
+          if (saved === 'light' || saved === 'dark') {
+            theme = saved;
+          } else if (saved === 'system' && window.matchMedia) {
+            theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          }
         } catch (e) {}
         document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
           var nextColor = meta.getAttribute('data-' + theme);

@@ -7,6 +7,7 @@ import { LazyBoundary, RouteLoadingFallback } from '../components/common/RouteBo
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
 import { useAppStore } from '../store/useAppStore';
+import { isHostChromeMode } from '../utils/hostChrome';
 
 const AgentPanel = lazy(() =>
   import('../components/agent/AgentPanel').then((m) => ({ default: m.AgentPanel })),
@@ -183,9 +184,11 @@ export function WorkspaceLayout() {
     );
   }
 
+  const hostChrome = isHostChromeMode();
+
   return (
     <>
-      <CanvasSubBar />
+      <CanvasSubBar hostChrome={hostChrome} />
       <div className="otv-workspace">
         <LeftToolRail />
         <div className="otv-canvas-stage">
@@ -197,7 +200,7 @@ export function WorkspaceLayout() {
             <Outlet />
           </LazyBoundary>
         </div>
-        {agentDock !== 'closed' && (
+        {!hostChrome && agentDock !== 'closed' && (
           <LazyBoundary
             variant={agentDock === 'sidebar' ? 'panel' : 'modal'}
             resetKey={`agent:${projectId ?? ''}`}

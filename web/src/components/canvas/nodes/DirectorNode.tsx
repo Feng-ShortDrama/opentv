@@ -32,73 +32,70 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   };
 
   return (
-    <NodeFrame id={id} nodeType="director" data={nodeData} selected={selected} wide>
+    <NodeFrame
+      id={id}
+      nodeType="director"
+      data={nodeData}
+      selected={selected}
+      wide
+      eyebrowRight={shotCount > 0 ? (isZh ? `${shotCount} 镜` : `${shotCount} shots`) : nodeData.aspectRatio}
+    >
       <textarea
-        className="otv-textarea nodrag nowheel"
+        className="otv-node-clean-textarea nodrag nowheel"
         rows={3}
         value={nodeData.prompt ?? ''}
         onChange={(e) => updateNode(id, { prompt: e.target.value })}
         placeholder={
           isZh
-            ? '输入故事梗概或导演指令（如：生成 3 个赛博雨夜分镜并连接 H3 视频节点）...'
-            : 'Enter director brief to decompose shots and auto-wire workflow...'
+            ? '输入故事梗概或导演指令（如：拆解 3 个赛博雨夜分镜并自动生成下游画布）…'
+            : 'Enter director brief to decompose shots and auto-wire workflow…'
         }
-        style={{ fontSize: 12, padding: '8px 10px' }}
       />
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <label className="nodrag" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={nodeData.autoCreateWorkflow !== false}
-            onChange={(e) => updateNode(id, { autoCreateWorkflow: e.target.checked })}
-          />
-          <span className="otv-muted">{isZh ? '自动生成下游分镜节点流' : 'Auto-create downstream DAG'}</span>
-        </label>
-        {shotCount > 0 && <span className="otv-badge otv-badge-accent">{shotCount} {isZh ? '镜' : 'shots'}</span>}
-      </div>
+      <label className="nodrag" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)', fontSize: 'var(--od-text-xs)', cursor: 'pointer' }}>
+        <input
+          type="checkbox"
+          checked={nodeData.autoCreateWorkflow !== false}
+          onChange={(e) => updateNode(id, { autoCreateWorkflow: e.target.checked })}
+        />
+        <span className="otv-muted">{isZh ? '自动生成下游分镜节点流' : 'Auto-create downstream DAG'}</span>
+      </label>
 
       {entities.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
           {entities.slice(0, 6).map((ent) => (
-            <span
-              key={ent.id}
-              className={`otv-badge ${ent.kind === 'character' ? 'otv-badge-accent' : 'otv-badge-cyan'}`}
-              title={ent.description}
-            >
+            <span key={ent.id} className="otv-node-entity-tag" title={ent.description}>
               {ent.name}
-              {ent.voiceId ? ` · ${ent.voiceId}` : ''}
             </span>
           ))}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 6 }}>
+      <div className="otv-node-footer-actions nodrag">
         <Button
           type="button"
           variant="primary"
-          size="md"
-          className="nodrag"
+          size="sm"
           loading={isRunning}
           onClick={() => void runNode(id, { autoCreateWorkflow: nodeData.autoCreateWorkflow !== false })}
-          style={{ flex: '1 1 0' }}
+          style={{ flex: '1 1 0', height: 30, fontSize: 'var(--od-text-sm)' }}
         >
-          {!isRunning && <Sparkles size={14} aria-hidden="true" />}
+          {!isRunning && <Sparkles size={13} aria-hidden="true" />}
           <span>{isZh ? '拆解分镜工作流' : 'Build Workflow'}</span>
         </Button>
 
         <Button
           type="button"
           variant="secondary"
-          size="md"
-          className="nodrag"
+          size="sm"
           loading={extracting}
           disabled={!nodeData.prompt?.trim()}
+          style={{ flex: '0 0 auto', height: 30, fontSize: 'var(--od-text-xs)' }}
           onClick={() => void handleExtract()}
-          title={isZh ? '从剧本提取角色三视图与场景设定' : 'Extract characters & scenes'}
+          title={isZh ? '提取角色三视图与场景设定' : 'Extract characters & scenes'}
         >
-          {!extracting && <Users size={13} aria-hidden="true" />}
-          <span>{isZh ? '提取角色与场景' : 'Entities'}</span>
+          {!extracting && <Users size={12} aria-hidden="true" />}
+          <span>{isZh ? '提取角色' : 'Entities'}</span>
         </Button>
       </div>
     </NodeFrame>

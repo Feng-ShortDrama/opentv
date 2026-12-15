@@ -129,8 +129,9 @@ Linux skip checks.
   browser, defer, or skip this version across launches. A newer version
   prompts again. Automatic installation requires a future trusted publisher
   or signed manifest verification.
-- Developer ID Mac candidates are notarized during packaging. A completed
-  download prompts for restart. Accepting stops the sidecar before handing
+- Mac builds with a valid Developer ID signature download updates automatically,
+  with or without notarization. OpenTV checks the running app with `codesign`.
+  A completed download prompts for restart. Accepting stops the sidecar before handing
   control to Squirrel. Later retries next launch. Unsigned and ad-hoc Mac
   builds skip checks and require manual replacement.
 
@@ -164,9 +165,19 @@ The optional portable target has its own filename and skips the updater.
 
 Desktop candidates runs only via workflow_dispatch. It creates Actions
 artifacts for native Mac arm64 and Intel, Windows x64 NSIS and Linux x64.
-It never tags or publishes releases. Unsigned is the default. On a trusted
-revision, sign=true makes only the macOS packaging step consume the five
-Apple organization secrets. The signed build requires Developer ID, hardened
-runtime, JIT permission on both the main app and the Node-mode Helper,
-and a stapled notarization ticket on the app. Check Gatekeeper on a fresh
-Mac and test the actual downloaded DMG and extracted ZIP on both chips.
+It never tags or publishes releases. Enable signing only on trusted revisions.
+The inputs affect macOS packaging only. Both default to false.
+
+| `sign` | `notarize` | macOS package | Required secrets |
+| --- | --- | --- | --- |
+| false | false | Unsigned | None |
+| true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
+| true | true | Signed and notarized | Both signing secrets plus `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` |
+
+Requesting notarization without signing fails before any platform builds.
+Both signed modes use the hardened runtime and verify the Developer ID
+signature and JIT permission on the main app and Node-mode Helper.
+Without notarization, Gatekeeper may reject the download. The workflow
+logs the `spctl` assessment without failing the build. With notarization,
+the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
+and test the actual downloaded DMG and extracted ZIP on both chips.

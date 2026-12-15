@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       sign:
-        description: Sign and notarize the macOS apps with Developer ID
+        description: Sign the macOS apps with Developer ID
+        type: boolean
+        default: false
+      notarize:
+        description: Notarize the macOS apps (requires signing)
         type: boolean
         default: false
 
@@ -12,7 +16,21 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check signing options
+        env:
+          SIGN: ${{ inputs.sign }}
+          NOTARIZE: ${{ inputs.notarize }}
+        run: |
+          if [[ "$NOTARIZE" == "true" && "$SIGN" != "true" ]]; then
+            echo "::error::Notarization requires sign=true."
+            exit 1
+          fi
+
   package:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -84,8 +102,17 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.mac.identity=null -c.mac.notarize=false --publish never
+      - name: Sign macOS app without notarization
+        if: runner.os == 'macOS' && inputs.sign && !inputs.notarize
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}"
+          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=false --publish never
       - name: Sign and notarize macOS app
-        if: runner.os == 'macOS' && inputs.sign
+        if: runner.os == 'macOS' && inputs.sign && inputs.notarize
         working-directory: desktop
         env:
           CSC_LINK: ${{ secrets.APPLE_SIGNING_CERTIFICATE_BASE64 }}
@@ -96,14 +123,20 @@ jobs:
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=true --publish never
-      - name: Verify signed app and stapled ticket
+      - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
         working-directory: desktop
+        env:
+          NOTARIZE: ${{ inputs.notarize }}
         run: |
           apps=(release/mac*/OpenTV.app)
           app="${apps[0]}"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
-          xcrun stapler validate "$app"
+          if [[ "$NOTARIZE" == "true" ]]; then
+            xcrun stapler validate "$app"
+          else
+            spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
+          fi
           for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done

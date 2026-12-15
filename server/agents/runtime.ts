@@ -76,6 +76,7 @@ import {
   resolveAgentIdAlias,
   resolveDiscoveredAgentBinary,
 } from './discovery.ts';
+import { buildDshHeadlessArgs } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
@@ -754,6 +755,24 @@ export function buildLocalCliInvocation(options: {
         instructions,
         latestUserMsg,
       ],
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  if (agentId === 'dsh') {
+    const dshModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+    return {
+      args: buildDshHeadlessArgs({
+        prompt: fullPrompt,
+        model: dshModel,
+        mode,
+        mcpUrl: mountSessionMcp ? mcpUrl : undefined,
+        cwd: projectRootDir,
+      }),
       env,
       requiresAgyMcpPlugin: false,
     };

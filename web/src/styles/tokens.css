@@ -1,104 +1,112 @@
-/* OpenTV semantic token bridge to open-design-ui's public theme layer.
+/* OpenTV semantic token bridge to open-design-ui's canonical --od-* tokens.
  * Never override open-design-ui tokens locally; dark/light values switch
- * automatically via <html data-odui data-theme="dark"|"light">.
+ * automatically via <html data-od-ui data-theme="dark"|"light">.
  */
 :root {
   /* Core surfaces */
-  --otv-shell-bg: color-mix(in srgb, var(--color-bg-0) 65%, var(--color-bg-2));
-  --otv-bg: color-mix(in srgb, var(--color-bg-0) 88%, var(--color-card));
-  --otv-canvas-bg: color-mix(in srgb, var(--color-bg-0) 55%, var(--color-bg-2));
-  --otv-surface-1: color-mix(in srgb, var(--color-bg-0) 35%, var(--color-card));
-  --otv-surface-2: color-mix(in srgb, var(--color-card) 55%, var(--color-hover));
-  --otv-surface-3: var(--color-hover);
-  --otv-inset: color-mix(in srgb, var(--color-bg-0) 25%, var(--color-bg-2));
-  --otv-elevated: color-mix(in srgb, var(--color-card) 75%, var(--color-raised));
-  --otv-hover: var(--color-hover);
-  --otv-active: var(--color-on);
-  --otv-dot-color: color-mix(in srgb, var(--color-border) 65%, transparent);
-  --otv-overlay: color-mix(in srgb, var(--color-black) 56%, transparent);
+  --otv-shell-bg: color-mix(in srgb, var(--od-bg) 65%, var(--od-inset));
+  --otv-bg: color-mix(in srgb, var(--od-bg) 88%, var(--od-card));
+  --otv-canvas-bg: color-mix(in srgb, var(--od-bg) 55%, var(--od-inset));
+  --otv-surface-1: color-mix(in srgb, var(--od-bg) 35%, var(--od-card));
+  --otv-surface-2: color-mix(in srgb, var(--od-card) 55%, var(--od-hover));
+  --otv-surface-3: var(--od-hover);
+  --otv-inset: color-mix(in srgb, var(--od-bg) 25%, var(--od-inset));
+  --otv-elevated: color-mix(in srgb, var(--od-card) 75%, var(--od-raised));
+  --otv-hover: var(--od-hover);
+  --otv-active: var(--od-chrome-active);
+  --otv-dot-color: color-mix(in srgb, var(--od-border) 65%, transparent);
+  --otv-overlay: var(--od-overlay);
+  --otv-media-scrim: color-mix(in srgb, var(--od-neutral-n11) 64%, transparent);
+  --otv-media-scrim-strong: color-mix(in srgb, var(--od-neutral-n11) 84%, transparent);
+  --otv-media-hud-grad: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--od-neutral-n11) 74%, transparent) 100%
+  );
 
   /* Text hierarchy */
-  --otv-text-1: var(--color-text-0);
-  --otv-text-2: var(--color-text-2);
-  --otv-text-3: var(--color-text-muted);
-  --otv-text-inverse: var(--color-bg-0);
-  --otv-text-on-accent: var(--color-on-accent);
-  --otv-on-brand: var(--color-black);
+  --otv-text-1: var(--od-strong);
+  --otv-text-2: var(--od-muted);
+  --otv-text-3: var(--od-dim);
+  --otv-text-subtle: var(--od-dim);
+  --otv-text-inverse: var(--od-bg);
+  --otv-text-on-accent: var(--od-raised);
+  --otv-on-brand: var(--od-on-brand);
 
   /* Primary inverted CTA (mirrors open-design-ui primary button action tokens) */
-  --otv-cta-bg: var(--color-text-0);
-  --otv-cta-hover: color-mix(in srgb, var(--color-text-0) 86%, var(--color-bg-0));
-  --otv-cta-text: var(--color-bg-0);
-  --otv-hero-tile-bg: var(--color-white);
-  --otv-hero-tile-text: var(--color-black);
-  --otv-hero-tile-border: color-mix(in srgb, var(--color-text-0) 20%, transparent);
+  --otv-cta-bg: var(--od-action);
+  --otv-cta-hover: var(--od-action-hover);
+  --otv-cta-text: var(--od-on-action);
+  --otv-hero-tile-bg: var(--od-neutral-n0);
+  --otv-hero-tile-text: var(--od-neutral-n11);
+  --otv-hero-tile-border: color-mix(in srgb, var(--od-strong) 20%, transparent);
 
-  /* Brand & semantic accents (unified with open-design-ui) */
-  --otv-accent: var(--color-accent);
-  --otv-accent-hover: var(--color-accent-hover);
-  --otv-accent-soft: color-mix(in srgb, var(--color-accent) 14%, var(--otv-surface-1));
-  --otv-accent-soft-hover: color-mix(in srgb, var(--color-accent) 22%, var(--otv-surface-1));
-  --otv-accent-text: var(--color-success);
-  --otv-cyan: var(--color-info);
-  --otv-cyan-soft: color-mix(in srgb, var(--color-info) 14%, var(--otv-surface-1));
-  --otv-gold: var(--color-warning-ink);
-  --otv-gold-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
-  --otv-gold-soft-hover: color-mix(in srgb, var(--color-warning-ink) 24%, var(--otv-surface-1));
+  /* Brand & semantic accents (unified with open-design-ui --od-* tokens) */
+  --otv-accent: var(--od-accent);
+  --otv-accent-hover: var(--od-accent-hover);
+  --otv-accent-soft: color-mix(in srgb, var(--od-accent) 14%, var(--otv-surface-1));
+  --otv-accent-soft-hover: color-mix(in srgb, var(--od-accent) 22%, var(--otv-surface-1));
+  --otv-accent-text: var(--od-success);
+  --otv-cyan: var(--od-info);
+  --otv-cyan-soft: color-mix(in srgb, var(--od-info) 14%, var(--otv-surface-1));
+  --otv-gold: var(--od-gold);
+  --otv-gold-soft: color-mix(in srgb, var(--od-gold) 16%, var(--otv-surface-1));
+  --otv-gold-soft-hover: color-mix(in srgb, var(--od-gold) 24%, var(--otv-surface-1));
 
-  /* Membership & Analytics Viz (derived from open-design-ui semantic tokens) */
-  --otv-member-ink: var(--color-warning-ink);
-  --otv-member-ink-muted: color-mix(in srgb, var(--color-warning-ink) 74%, var(--color-text-2));
+  /* Membership & Analytics Viz (derived from open-design-ui --od-* semantic tokens) */
+  --otv-member-ink: var(--od-gold);
+  --otv-member-ink-muted: color-mix(in srgb, var(--od-gold) 74%, var(--otv-text-2));
   --otv-member-surface: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--color-warning-ink) 10%, var(--otv-surface-1)) 0%,
+    color-mix(in srgb, var(--od-gold) 10%, var(--otv-surface-1)) 0%,
     var(--otv-surface-1) 58%,
-    color-mix(in srgb, var(--color-warning-ink) 14%, var(--otv-surface-1)) 100%
+    color-mix(in srgb, var(--od-gold) 14%, var(--otv-surface-1)) 100%
   );
-  --otv-member-surface-flat: color-mix(in srgb, var(--color-warning-ink) 8%, var(--otv-surface-1));
-  --otv-member-pill-bg: color-mix(in srgb, var(--color-warning-ink) 15%, var(--otv-surface-1));
-  --otv-member-pill-border: color-mix(in srgb, var(--color-warning-ink) 32%, var(--color-border));
-  --otv-member-border: color-mix(in srgb, var(--color-warning-ink) 26%, var(--color-border));
-  --otv-member-border-strong: color-mix(in srgb, var(--color-warning-ink) 48%, var(--color-border));
+  --otv-member-surface-flat: color-mix(in srgb, var(--od-gold) 8%, var(--otv-surface-1));
+  --otv-member-pill-bg: color-mix(in srgb, var(--od-gold) 15%, var(--otv-surface-1));
+  --otv-member-pill-border: color-mix(in srgb, var(--od-gold) 32%, var(--od-border));
+  --otv-member-border: color-mix(in srgb, var(--od-gold) 26%, var(--od-border));
+  --otv-member-border-strong: color-mix(in srgb, var(--od-gold) 48%, var(--od-border));
   --otv-member-cta-bg: var(--otv-cta-bg);
   --otv-member-cta-hover: var(--otv-cta-hover);
   --otv-member-cta-text: var(--otv-cta-text);
   --otv-pass-bg: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--color-black) 88%, var(--color-warning-ink)) 0%,
-    color-mix(in srgb, var(--color-black) 95%, var(--color-white)) 56%,
-    color-mix(in srgb, var(--color-black) 84%, var(--color-warning-ink)) 100%
+    color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-gold)) 0%,
+    color-mix(in srgb, var(--od-neutral-n11) 95%, var(--od-neutral-n0)) 56%,
+    color-mix(in srgb, var(--od-neutral-n11) 84%, var(--od-gold)) 100%
   );
-  --otv-pass-border: color-mix(in srgb, var(--color-warning-ink) 36%, var(--color-black));
-  --otv-pass-text: var(--color-white);
-  --otv-pass-muted: color-mix(in srgb, var(--color-white) 72%, var(--color-black));
-  --otv-pass-gold: color-mix(in srgb, var(--color-warning-ink) 78%, var(--color-white));
-  --otv-pass-divider: color-mix(in srgb, var(--color-white) 14%, var(--color-black));
-  --otv-viz-1: var(--color-warning-ink);
-  --otv-viz-2: var(--color-text-2);
-  --otv-viz-3: var(--color-text-muted);
-  --otv-viz-4: var(--color-border-strong);
+  --otv-pass-border: color-mix(in srgb, var(--od-gold) 36%, var(--od-neutral-n11));
+  --otv-pass-text: var(--od-neutral-n0);
+  --otv-pass-muted: color-mix(in srgb, var(--od-neutral-n0) 72%, var(--od-neutral-n11));
+  --otv-pass-gold: color-mix(in srgb, var(--od-gold) 78%, var(--od-neutral-n0));
+  --otv-pass-divider: color-mix(in srgb, var(--od-neutral-n0) 14%, var(--od-neutral-n11));
+  --otv-viz-1: var(--od-gold);
+  --otv-viz-2: var(--otv-text-2);
+  --otv-viz-3: var(--otv-text-3);
+  --otv-viz-4: var(--od-border-strong);
 
   /* Semantic status */
-  --otv-success: var(--color-success);
-  --otv-success-soft: color-mix(in srgb, var(--color-success) 15%, var(--otv-surface-1));
-  --otv-success-soft-hover: color-mix(in srgb, var(--color-success) 24%, var(--otv-surface-1));
-  --otv-warning: var(--color-warning-ink);
-  --otv-warning-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
-  --otv-danger: var(--color-danger-ink);
-  --otv-danger-soft: color-mix(in srgb, var(--color-danger) 15%, var(--otv-surface-1));
-  --otv-danger-soft-hover: color-mix(in srgb, var(--color-danger) 24%, var(--otv-surface-1));
+  --otv-success: var(--od-success);
+  --otv-success-soft: color-mix(in srgb, var(--od-success) 15%, var(--otv-surface-1));
+  --otv-success-soft-hover: color-mix(in srgb, var(--od-success) 24%, var(--otv-surface-1));
+  --otv-warning: var(--od-warning);
+  --otv-warning-soft: color-mix(in srgb, var(--od-warning) 16%, var(--otv-surface-1));
+  --otv-danger: var(--od-danger-ink);
+  --otv-danger-soft: color-mix(in srgb, var(--od-danger) 15%, var(--otv-surface-1));
+  --otv-danger-soft-hover: color-mix(in srgb, var(--od-danger) 24%, var(--otv-surface-1));
 
   /* Borders, edges, focus & scrollbars */
-  --otv-border: var(--color-border);
-  --otv-border-subtle: color-mix(in srgb, var(--color-border) 55%, transparent);
-  --otv-node-selected: color-mix(in srgb, var(--color-text-0) 88%, var(--color-bg-0));
-  --otv-edge-stroke: var(--color-border-strong);
-  --otv-focus: var(--color-ring);
-  --otv-scrollbar-thumb: color-mix(in srgb, var(--color-border-strong) 55%, transparent);
-  --otv-scrollbar-thumb-hover: color-mix(in srgb, var(--color-border-strong) 80%, transparent);
-  --otv-scrollbar-thumb-active: var(--color-text-muted);
+  --otv-border: var(--od-border);
+  --otv-border-subtle: color-mix(in srgb, var(--od-border) 55%, transparent);
+  --otv-node-selected: color-mix(in srgb, var(--od-strong) 88%, var(--od-bg));
+  --otv-edge-stroke: var(--od-border-strong);
+  --otv-focus: var(--od-focus);
+  --otv-scrollbar-thumb: color-mix(in srgb, var(--od-border-strong) 55%, transparent);
+  --otv-scrollbar-thumb-hover: color-mix(in srgb, var(--od-border-strong) 80%, transparent);
+  --otv-scrollbar-thumb-active: var(--od-dim);
 
-  /* Brand gradients derived from open-design-ui brand gradient tokens */
+  /* Brand gradients derived from open-design-ui brand gradient theme tokens */
   --otv-grad-agent: linear-gradient(
     135deg,
     var(--color-brand-gradient-from) 0%,
@@ -128,37 +136,37 @@
   );
 
   /* Shadows */
-  --otv-shadow-sm: var(--shadow-menu);
-  --otv-shadow-md: var(--shadow-menu);
-  --otv-shadow-lg: var(--shadow-popover);
+  --otv-shadow-sm: var(--od-shadow-sm);
+  --otv-shadow-md: var(--od-shadow-md);
+  --otv-shadow-lg: var(--od-shadow-lg);
 
   /* Dimensions & controls */
-  --otv-control-h-sm: var(--spacing-ctl-sm);
-  --otv-control-h-md: var(--spacing-ctl);
-  --otv-control-h: var(--spacing-ctl-lg);
+  --otv-control-h-sm: var(--od-space-24);
+  --otv-control-h-md: var(--od-control-sm);
+  --otv-control-h: var(--od-control);
   --otv-row-1-h: 40px;
   --otv-row-2-h: 46px;
   --otv-rail-w: 58px;
   --otv-drawer-w: 316px;
   --otv-agent-w: 368px;
   --otv-sidebar-w: 212px;
-  --otv-radius-xs: var(--radius-sm);
-  --otv-radius-sm: var(--radius-md);
-  --otv-radius-md: var(--radius-lg);
-  --otv-radius-lg: var(--radius-xl);
-  --otv-radius-pill: 9999px;
+  --otv-radius-xs: var(--od-radius-sm);
+  --otv-radius-sm: var(--od-radius-md);
+  --otv-radius-md: var(--od-radius-lg);
+  --otv-radius-lg: var(--od-radius-xl);
+  --otv-radius-pill: var(--od-radius-pill);
 
   /* Typography */
-  --otv-font-sans: var(--font-sans);
-  --otv-font-mono: var(--font-mono);
+  --otv-font-sans: var(--od-font-sans), 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --otv-font-mono: var(--od-font-mono);
 
-  /* Theme-invariant mini-window preview swatches (derived from public black/white tokens) */
-  --otv-preview-light-bg: var(--color-white);
-  --otv-preview-light-surface: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
-  --otv-preview-light-bar: color-mix(in srgb, var(--color-white) 88%, var(--color-black));
-  --otv-preview-light-ink: color-mix(in srgb, var(--color-black) 90%, var(--color-white));
-  --otv-preview-dark-bg: color-mix(in srgb, var(--color-black) 93%, var(--color-white));
-  --otv-preview-dark-surface: color-mix(in srgb, var(--color-black) 88%, var(--color-white));
-  --otv-preview-dark-bar: color-mix(in srgb, var(--color-black) 82%, var(--color-white));
-  --otv-preview-dark-ink: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
+  /* Theme-invariant mini-window preview swatches (derived from --od-neutral-n0 / n11) */
+  --otv-preview-light-bg: var(--od-neutral-n0);
+  --otv-preview-light-surface: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
+  --otv-preview-light-bar: color-mix(in srgb, var(--od-neutral-n0) 88%, var(--od-neutral-n11));
+  --otv-preview-light-ink: color-mix(in srgb, var(--od-neutral-n11) 90%, var(--od-neutral-n0));
+  --otv-preview-dark-bg: var(--od-neutral-n11);
+  --otv-preview-dark-surface: color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-neutral-n0));
+  --otv-preview-dark-bar: color-mix(in srgb, var(--od-neutral-n11) 82%, var(--od-neutral-n0));
+  --otv-preview-dark-ink: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
 }

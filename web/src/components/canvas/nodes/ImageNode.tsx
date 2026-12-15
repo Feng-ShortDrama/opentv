@@ -1,9 +1,11 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Image as ImageIcon } from 'lucide-react';
+import { Image as ImageIcon, Maximize2 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { formatShortModelName, getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
@@ -11,7 +13,6 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const models = useAppStore((s) => s.models);
-  const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
   const output = nodeData.outputAssets?.[0];
@@ -19,56 +20,59 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
     : '';
 
-  const modelLabel = nodeData.model
-    ? models.find((m) => m.id === nodeData.model)?.displayName ?? nodeData.model.split('/').pop() ?? nodeData.model
-    : '';
-
-  const focusPrompt = () => {
-    selectNode(id);
-    window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent('opentv:focus-dock-prompt', { detail: { nodeId: id } }));
-    }, 30);
-  };
+  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const modelShort = formatShortModelName(nodeData.model, models);
+  const previewSubtitle = [modelShort, nodeData.aspectRatio, nodeData.resolution?.toUpperCase()]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
-    <NodeFrame id={id} nodeType="image" data={nodeData} selected={selected}>
+    <NodeFrame
+      id={id}
+      nodeType="image"
+      data={nodeData}
+      selected={selected}
+      mediaFrameless
+      widthOverride={width}
+    >
       {imgUrl ? (
         <div
-          className="otv-node-media"
-          title={isZh ? '双击查看大图' : 'Double-click to preview'}
+          className="otv-media-stage"
+          style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            window.dispatchEvent(
-              new CustomEvent('opentv:preview-media', {
-                detail: { kind: 'image', url: imgUrl, title: nodeData.label },
-              }),
-            );
+            openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
           }}
         >
-          <img src={imgUrl} alt={nodeData.label} />
+          <img src={imgUrl} alt={nodeData.label} draggable={false} />
+
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-media-expand-btn nodrag"
+            title={isZh ? '放大预览' : 'Expand preview'}
+            aria-label={isZh ? '放大预览' : 'Expand preview'}
+            onClick={(e) => {
+              e.stopPropagation();
+              openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
+            }}
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+          </Button>
+
+          {modelShort && <span className="otv-media-corner-tag">{modelShort}</span>}
         </div>
       ) : (
-        <div
-          className="otv-node-placeholder"
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            focusPrompt();
-          }}
-        >
-          <ImageIcon size={20} className="otv-subtle" />
-          <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
+        <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
+          <ImageIcon size={24} strokeWidth={1.5} className="otv-subtle" />
+          <div className="otv-media-empty-prompt">
             {nodeData.prompt
-              ? nodeData.prompt.slice(0, 90) + (nodeData.prompt.length > 90 ? '...' : '')
+              ? nodeData.prompt
               : isZh
-                ? '双击输入提示词生成图片'
-                : 'Double-click to write prompt'}
+                ? '选中后在下方输入画面描述'
+                : 'Select and describe the frame below'}
           </div>
-        </div>
-      )}
-
-      {modelLabel && (
-        <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {modelLabel}
+          {modelShort && <span className="otv-media-empty-model">{modelShort}</span>}
         </div>
       )}
     </NodeFrame>
