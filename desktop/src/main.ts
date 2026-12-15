@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { checkDesktopUpdate, createShutdown } from './updates.ts';
+import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -56,6 +57,21 @@ const shutdown = createShutdown(
     ? '更新安装失败。OpenTV 将退出，请重新打开应用后重试。'
     : 'Update installation failed. OpenTV will quit. Reopen the app to try again.'),
 );
+
+let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
+
+async function confirmDiscard(win: BrowserWindow) {
+  const zh = app.getLocale().startsWith('zh');
+  const result = await dialog.showMessageBox(win, {
+    type: 'info',
+    message: zh ? '无法确认画布是否已保存' : 'Could not verify canvas saves',
+    detail: zh ? '离开可能会丢失未保存的更改。' : 'Leaving may discard unsaved edits.',
+    buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
 
 function resolveDesktopIconPath(): string | undefined {
   const candidates = [
@@ -111,7 +127,8 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.reload();
+    const win = mainWindow;
+    void afterCanvasSave('reload', () => win.webContents.reload());
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -291,6 +308,8 @@ async function openMainWindow(): Promise<void> {
     }
   });
 
+  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win));
+
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -329,7 +348,15 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', shutdown.beforeQuit);
+app.on('before-quit', event => {
+  if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
+  event.preventDefault();
+  const win = mainWindow;
+  void afterCanvasSave('quit', () => {
+    win.hide();
+    shutdown.beforeQuit(event);
+  });
+});
 
 void app.whenReady().then(async () => {
   registerIpc();
@@ -341,7 +368,7 @@ void app.whenReady().then(async () => {
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
     async promptRelease(version) {
-      if (shutdown.active || !mainWindow) return 'later';
+      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return 'later';
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
@@ -354,7 +381,7 @@ void app.whenReady().then(async () => {
       return response === 2 ? 'skip' : 'later';
     },
     async confirmRestart(version) {
-      if (shutdown.active || !mainWindow) return false;
+      if (shutdown.active || !mainWindow || mainWindow.isDestroyed()) return false;
       const result = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `OpenTV ${version} 已下载，是否重启安装？` : `Restart to install OpenTV ${version}?`,
@@ -365,7 +392,14 @@ void app.whenReady().then(async () => {
       });
       return result.response === 0 && !shutdown.active;
     },
-    restartAndInstall: shutdown.restartAndInstall,
+    async restartAndInstall(updater) {
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater);
+      await afterCanvasSave('quit', () => {
+        win.hide();
+        void shutdown.restartAndInstall(updater);
+      });
+    },
   });
 }).catch(error => {
   dialog.showErrorBox('OpenTV', String(error));

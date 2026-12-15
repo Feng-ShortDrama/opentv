@@ -57,6 +57,15 @@ export default defineConfig({
           if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
             return 'model-catalog';
           }
+          // Keep the store's framework-independent canvas code out of the entry bundle.
+          if (
+            normalized.endsWith('/shared/canvas-graph.ts') ||
+            normalized.endsWith('/shared/canvas-ports.ts') ||
+            normalized.endsWith('/web/src/store/canvasSaves.ts') ||
+            normalized.endsWith('/web/src/store/reconcileCanvas.ts')
+          ) {
+            return 'canvas-core';
+          }
           if (normalized.startsWith(apiDir)) {
             return 'opentv-api';
           }
