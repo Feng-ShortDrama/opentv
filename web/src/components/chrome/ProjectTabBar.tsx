@@ -55,7 +55,6 @@ export function ProjectTabBar() {
 
   const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
-  const isHomeActive = !parsedWorkspace && !location.pathname.startsWith('/settings');
   const resolvedTheme = resolveThemeMode(theme);
   const isElectron =
     Boolean(desktop) ||
@@ -107,18 +106,21 @@ export function ProjectTabBar() {
       data-testid="project-tab-bar"
     >
       <div className="otv-row1-left">
-        <IconButton
-          type="button"
-          variant={isHomeActive ? 'secondary' : 'ghost'}
-          size="md"
-          onClick={() => void navigate('/')}
-          title={t.app.home}
-          aria-label={t.app.home}
-          icon={<Home size={14} strokeWidth={1.7} aria-hidden="true" />}
-          data-testid="tab-home-btn"
-        />
-
-        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
+        {location.pathname !== '/' && (
+          <>
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="md"
+              onClick={() => void navigate('/')}
+              title={t.app.home}
+              aria-label={t.app.home}
+              icon={<Home size={14} strokeWidth={1.7} aria-hidden="true" />}
+              data-testid="tab-home-btn"
+            />
+            <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
+          </>
+        )}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {

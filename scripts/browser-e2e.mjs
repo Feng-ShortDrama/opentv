@@ -140,6 +140,21 @@ async function main() {
       'OpenTV Home Dashboard (1440x900 dark theme) with Agent Creation Composer and both completed drama projects',
     );
 
+    // Looking at a sample must not create a project or launch a run.
+    assert.equal(await page.$('[data-testid="tab-home-btn"]'), null);
+    const projectCount = await page.$$eval('[data-testid^="project-card-"]', cards => cards.length);
+    await page.click('[data-testid="home-poster-case-cyber-changan"]');
+    await page.waitForSelector('dialog[open] video', { visible: true });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog[open] video', { hidden: true });
+    assert.equal(await page.$$eval('[data-testid^="project-card-"]', cards => cards.length), projectCount);
+    await page.click('[data-testid="home-create-menu"]');
+    await page.waitForSelector('[data-testid="new-canvas-card"]', { visible: true });
+    assert.ok(await page.$('[data-testid="link-folder-btn"]'));
+    assert.ok(await page.$('[data-testid="home-import-zip"]'));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="new-canvas-card"]', { hidden: true });
+
     // 1b. Light Theme Home Dashboard Screenshot
     await page.click('[data-testid="theme-toggle-btn"]');
     await sleep(350);
@@ -161,6 +176,7 @@ async function main() {
     ]) {
       await page.click(`[data-testid="${navId}"]`);
       await page.waitForSelector(expectedTestId, { timeout: 10_000 });
+      assert.ok(await page.$('[data-testid="tab-home-btn"]'));
       await sleep(200);
     }
 
