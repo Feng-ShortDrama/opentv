@@ -23,6 +23,35 @@ templates/workflows/<slug>/
                        # Automatically uploaded to R2 & cleaned after merge to main
 ```
 
+## Selecting the Template Source Locally
+
+When starting OpenTV locally (`npm run dev` / `npm start`), control which template catalog source is used via `OPENTV_PRISM_ENV`:
+
+```bash
+# 1. Default (public Prism Prod CDN: https://r.open-design.ai + R2 bundles)
+#    Works for all external open-source users; automatically falls back to local templates offline.
+OPENTV_PRISM_ENV=prod npm run dev
+
+# 2. Internal Prism Dev preview (https://r.powerformer.net — corporate network only)
+#    Preview newly synced dev/default templates before promoting to prod in Prism Admin.
+OPENTV_PRISM_ENV=dev npm run dev
+
+# 3. Pure local / offline mode (skip Prism network sync; use templates/workflows/ + built-in only)
+OPENTV_PRISM_ENV=off npm run dev
+```
+
+Additional optional overrides (also listed in `.env.example`):
+
+- `OPENTV_PRISM_RESOURCE_ID`: override the Prism Resource UUID (defaults to `59e8f943-a7b5-4279-a93e-63230b575004`).
+- `OPENTV_TEMPLATE_CACHE_DIR`: override local snapshot and `.opentv.zip` bundle cache directory (defaults to `~/.opentv/cache`).
+
+Inspect live sync status or force a refresh while the server is running:
+
+```bash
+curl http://127.0.0.1:41730/api/templates/status
+curl -X POST http://127.0.0.1:41730/api/templates/refresh
+```
+
 ## Local Validation
 
 ```bash

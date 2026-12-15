@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { PortalContainer } from '../productRoot';
+import { use, useEffect } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { subscribeEvents } from '../api/sse';
@@ -47,7 +48,8 @@ export function RootLayout() {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
 
-  const hostChrome = isHostChromeMode();
+  const hosted = Boolean(use(PortalContainer));
+  const hostChrome = !hosted && isHostChromeMode();
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -55,8 +57,9 @@ export function RootLayout() {
   }, [navigate]);
 
   useEffect(() => {
+    let disposed = false;
     const initialParams =
-      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      !hosted && typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialTheme = initialParams?.get('theme');
     if (initialTheme === 'dark' || initialTheme === 'light') {
       setTheme(initialTheme);
@@ -92,6 +95,7 @@ export function RootLayout() {
     };
 
     void bootstrap().then(async () => {
+      if (disposed) return;
       const pid = initialParams?.get('projectId');
       const tplId = initialParams?.get('templateId');
       const initialView = initialParams?.get('view');
@@ -162,8 +166,9 @@ export function RootLayout() {
         }
       }
     };
-    window.addEventListener('message', onHostMessage);
+    if (!hosted) window.addEventListener('message', onHostMessage);
     return () => {
+      disposed = true;
       unsub();
       window.removeEventListener('message', onHostMessage);
     };
@@ -173,6 +178,7 @@ export function RootLayout() {
     createProjectFromTemplate,
     handleAppEvent,
     hostChrome,
+    hosted,
     navigate,
     openModal,
     openProject,

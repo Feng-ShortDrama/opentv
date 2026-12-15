@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { storagePrefix } from './src/store/preferences.ts';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,7 +15,13 @@ const apiOrigin = `http://127.0.0.1:${apiPort}`;
 export default defineConfig({
   root: rootDir,
   base: '/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'opentv:theme-storage',
+      transformIndexHtml: (html) => html.replace('__OPENTV_STORAGE_PREFIX__', storagePrefix),
+    },
+  ],
   resolve: {
     alias: {
       '@/data/examplePreviews': path.resolve(rootDir, 'src/data/standaloneExamplePreviews.ts'),

@@ -1,5 +1,7 @@
+import { createCanvasSaves } from './canvasSaves';
 import { createElement, type ReactNode, useMemo } from 'react';
-import { create } from 'zustand';
+import type { Preferences } from './preferences';
+import { createStore, useStore, type StoreApi } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
   AccountStatus,
@@ -147,15 +149,15 @@ function billingNotice(billing: LinkBilling, zh: boolean) {
   );
 }
 
-const STORAGE_THEME = 'opentv.theme';
-const STORAGE_LOCALE = 'opentv.locale';
-const STORAGE_PRESETS = 'opentv.userPresets';
-const STORAGE_CANVAS_INPUT = 'opentv.canvasInputMode';
-const STORAGE_CANVAS_SCROLLBARS = 'opentv.canvasScrollbarMode';
+const STORAGE_THEME = 'theme';
+const STORAGE_LOCALE = 'locale';
+const STORAGE_PRESETS = 'userPresets';
+const STORAGE_CANVAS_INPUT = 'canvasInputMode';
+const STORAGE_CANVAS_SCROLLBARS = 'canvasScrollbarMode';
 
-function readStoredTheme(): ThemeMode {
+function readStoredTheme(preferences: Preferences): ThemeMode {
   try {
-    const v = localStorage.getItem(STORAGE_THEME);
+    const v = preferences.get(STORAGE_THEME);
     if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
     // ignore
@@ -163,9 +165,9 @@ function readStoredTheme(): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(): Locale {
+function readStoredLocale(preferences: Preferences): Locale {
   try {
-    const v = localStorage.getItem(STORAGE_LOCALE);
+    const v = preferences.get(STORAGE_LOCALE);
     if (v === 'en-US' || v === 'zh-CN') return v;
   } catch {
     // ignore
@@ -173,9 +175,9 @@ function readStoredLocale(): Locale {
   return 'zh-CN';
 }
 
-function readStoredPresets(): MaterialPreset[] {
+function readStoredPresets(preferences: Preferences): MaterialPreset[] {
   try {
-    const raw = localStorage.getItem(STORAGE_PRESETS);
+    const raw = preferences.get(STORAGE_PRESETS);
     if (raw) return JSON.parse(raw) as MaterialPreset[];
   } catch {
     // ignore
@@ -183,9 +185,9 @@ function readStoredPresets(): MaterialPreset[] {
   return [];
 }
 
-function readStoredCanvasInputMode(): CanvasInputMode {
+function readStoredCanvasInputMode(preferences: Preferences): CanvasInputMode {
   try {
-    const v = localStorage.getItem(STORAGE_CANVAS_INPUT);
+    const v = preferences.get(STORAGE_CANVAS_INPUT);
     if (v === 'auto' || v === 'trackpad' || v === 'mouse') return v;
   } catch {
     // ignore
@@ -193,9 +195,9 @@ function readStoredCanvasInputMode(): CanvasInputMode {
   return 'auto';
 }
 
-function readStoredCanvasScrollbarMode(): CanvasScrollbarMode {
+function readStoredCanvasScrollbarMode(preferences: Preferences): CanvasScrollbarMode {
   try {
-    const v = localStorage.getItem(STORAGE_CANVAS_SCROLLBARS);
+    const v = preferences.get(STORAGE_CANVAS_SCROLLBARS);
     if (v === 'auto' || v === 'always' || v === 'hidden') return v;
   } catch {
     // ignore
@@ -207,10 +209,12 @@ function resolveTheme(theme: ThemeMode): 'dark' | 'light' {
   return resolveThemeMode(theme);
 }
 
-function applyThemeToDom(theme: ThemeMode) {
+function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
   const resolved = resolveTheme(theme);
-  document.documentElement.setAttribute('data-theme', resolved);
-  document.documentElement.style.colorScheme = resolved;
+  const target = root ?? document.documentElement;
+  target.setAttribute('data-theme', resolved);
+  target.style.colorScheme = resolved;
+  if (root) return;
   const desktopBridge = (
     window as unknown as { __OPENTV_DESKTOP__?: { setTheme?: (t: 'light' | 'dark') => Promise<void> } }
   ).__OPENTV_DESKTOP__;
@@ -274,13 +278,8 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
-let modelRequest = 0;
-let loginAttempt = 0;
-let bootstrapPromise: Promise<void> | null = null;
-let workspaceNavSeq = 0;
-
 export interface AppState {
+  uiEvents: EventTarget;
   theme: ThemeMode;
   locale: Locale;
   bootstrapped: boolean;
@@ -516,12 +515,75 @@ export interface AppState {
   handleAppEvent: (event: AppEvent) => void;
 }
 
-const initialTheme = readStoredTheme();
-applyThemeToDom(initialTheme);
+interface ProductHost {
+  root: HTMLElement;
+  setLocale(locale: Locale): void;
+  locale: string;
+}
 
-export const useAppStore = create<AppState>((set, get) => ({
-  theme: initialTheme,
-  locale: readStoredLocale(),
+function productLocale(locale: string): Locale {
+  return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
+}
+
+// OpenTV has a single active router. Give each mount fresh actions so late API
+// completions only update the store that issued them.
+let activeStore: StoreApi<AppState> | undefined;
+
+function currentStore() {
+  if (!activeStore) throw new Error('OpenTV is not mounted');
+  return activeStore;
+}
+
+export function useAppStore<T>(selector: (state: AppState) => T): T {
+  return useStore(currentStore(), selector);
+}
+
+useAppStore.getState = () => currentStore().getState();
+
+export function initializeStore(preferences: Preferences, host?: ProductHost) {
+  const lifetime = new AbortController();
+  const saves = createCanvasSaves();
+  const store = createAppStore(preferences, lifetime.signal, saves, host);
+  activeStore = store;
+  applyThemeToDom(store.getState().theme, host?.root);
+  return {
+    setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
+    setTheme(theme: 'dark' | 'light') {
+      store.setState({ theme });
+      applyThemeToDom(theme, host?.root);
+    },
+    dispose() {
+      lifetime.abort();
+      if (activeStore === store) activeStore = undefined;
+      return saves.flush();
+    },
+  };
+}
+
+function createAppStore(
+  preferences: Preferences,
+  signal: AbortSignal,
+  saves: ReturnType<typeof createCanvasSaves>,
+  host?: ProductHost,
+) {
+  let bootstrapPromise: Promise<void> | null = null;
+  let workspaceNavSeq = 0;
+  let modelRequest = 0;
+  let loginAttempt = 0;
+  let loginTimer: number | undefined;
+  const toastTimers = new Set<number>();
+  signal.addEventListener('abort', () => {
+    workspaceNavSeq++;
+    loginAttempt++;
+    window.clearTimeout(loginTimer);
+    for (const timer of toastTimers) window.clearTimeout(timer);
+  }, { once: true });
+
+  return createStore<AppState>((set, get) => ({
+  // Standalone also accepts existing browser integration events on window.
+  uiEvents: host ? new EventTarget() : window,
+  theme: readStoredTheme(preferences),
+  locale: host ? productLocale(host.locale) : readStoredLocale(preferences),
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -555,7 +617,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   projectAssets: {},
   allAssets: [],
-  userPresets: readStoredPresets(),
+  userPresets: readStoredPresets(preferences),
 
   providers: [],
   models: CURATED_MODELS,
@@ -577,8 +639,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   viewMode: 'canvas',
   agentDock: 'sidebar',
   canvasToolMode: 'select',
-  canvasInputMode: readStoredCanvasInputMode(),
-  canvasScrollbarMode: readStoredCanvasScrollbarMode(),
+  canvasInputMode: readStoredCanvasInputMode(preferences),
+  canvasScrollbarMode: readStoredCanvasScrollbarMode(preferences),
   syncState: 'synced',
   modal: null,
   toasts: [],
@@ -627,6 +689,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             defaultResolution: nextSettings.defaultResolution ?? state.defaultResolution,
           };
         });
+        if (host) return;
         const currentState = get();
         void initWebTracking({
           telemetryEnabled:
@@ -669,9 +732,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTheme: (theme) => {
-    applyThemeToDom(theme);
+    applyThemeToDom(theme, host?.root);
     try {
-      localStorage.setItem(STORAGE_THEME, theme);
+      preferences.set(STORAGE_THEME, theme);
     } catch {
       // ignore
     }
@@ -684,8 +747,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setLocale: (locale) => {
+    if (host) {
+      host.setLocale(locale);
+      return;
+    }
     try {
-      localStorage.setItem(STORAGE_LOCALE, locale);
+      preferences.set(STORAGE_LOCALE, locale);
     } catch {
       // ignore
     }
@@ -1445,30 +1512,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
-    if (!targetProjectId || !targetCanvasId) return;
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-    }
+    if (!targetProjectId || !targetCanvasId || signal.aborted) return;
     set({ syncState: 'syncing' });
-    const persistNow = async () => {
+    await saves.schedule(async (saveSignal) => {
       const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
       if (!doc) return;
       try {
-        await api.saveCanvas(targetProjectId, doc);
+        await api.saveCanvas(targetProjectId, doc, saveSignal);
         set({ syncState: 'synced' });
       } catch {
         set({ syncState: 'error' });
       }
-    };
-    if (immediate) {
-      await persistNow();
-      return;
-    }
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
-      void persistNow();
-    }, 250);
+    }, immediate);
   },
 
   runNode: async (nodeId, overrides) => {
@@ -1849,7 +1904,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     const next = [item, ...get().userPresets];
     try {
-      localStorage.setItem(STORAGE_PRESETS, JSON.stringify(next));
+      preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -1859,7 +1914,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteUserPreset: (id) => {
     const next = get().userPresets.filter((p) => p.id !== id);
     try {
-      localStorage.setItem(STORAGE_PRESETS, JSON.stringify(next));
+      preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -1934,6 +1989,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    window.clearTimeout(loginTimer);
     const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin({
       hookId,
@@ -1957,14 +2013,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           syncTrackingIdentity(status);
           await get().refreshModels({ refresh: true });
         } else if (!status?.error && Date.now() < deadline) {
-          window.setTimeout(checkLogin, 2500);
+          loginTimer = window.setTimeout(checkLogin, 2500);
         }
       };
-      window.setTimeout(checkLogin, 2500);
+      loginTimer = window.setTimeout(checkLogin, 2500);
     }
   },
 
   logoutOpenDesign: async () => {
+    window.clearTimeout(loginTimer);
     ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
@@ -2017,7 +2074,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
+      if (!host) syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
     } catch {
       // ignore
     }
@@ -2031,7 +2088,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
+      if (!host && (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false)) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
     } catch (err) {
@@ -2277,7 +2334,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCanvasToolMode: (canvasToolMode) => set({ canvasToolMode }),
   setCanvasInputMode: (canvasInputMode) => {
     try {
-      localStorage.setItem(STORAGE_CANVAS_INPUT, canvasInputMode);
+      preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
     } catch {
       // ignore
     }
@@ -2285,7 +2342,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setCanvasScrollbarMode: (canvasScrollbarMode) => {
     try {
-      localStorage.setItem(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+      preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
     } catch {
       // ignore
     }
@@ -2308,13 +2365,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeModal: () => set({ modal: null }),
 
   pushToast: (message, kind = 'info', billing) => {
+    if (signal.aborted) return;
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      toastTimers.delete(timer);
       get().dismissToast(id);
     }, 4200);
+    toastTimers.add(timer);
   },
 
   dismissToast: (id) =>
@@ -2463,6 +2523,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+}
 
 export function useAgentTextModels(agentId: string, selected?: string) {
   const models = useAppStore((s) => s.models);

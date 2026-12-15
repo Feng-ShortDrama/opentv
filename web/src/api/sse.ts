@@ -1,6 +1,7 @@
 import type { AppEvent } from '@shared/types';
 
 export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void {
+  if (typeof EventSource === 'undefined') return () => {};
   let source: EventSource | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
@@ -10,6 +11,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     source = new EventSource('/api/events');
 
     const handleRaw = (raw: string) => {
+      if (closed) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {

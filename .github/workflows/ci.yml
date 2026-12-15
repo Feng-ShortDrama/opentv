@@ -157,6 +157,7 @@ jobs:
             tests/unit.test.ts \
             tests/templates-cms.test.ts \
             tests/tracert-tracking.test.ts \
+            tests/product-preferences.test.ts \
             tests/router-spa.test.ts \
             tests/mcp-agent.test.ts \
             tests/seo-brand.test.ts \
@@ -173,6 +174,31 @@ jobs:
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
+
+  product:
+    name: OpenDesign product contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/opentv/package-lock.json
+      - name: Build isolated product
+        run: |
+          npm ci --include=optional
+          npm --prefix packages/opentv ci --include=optional
+          npm --prefix packages/opentv run build
+      - name: Run checkProduct against the built entry
+        run: npm --prefix packages/opentv test
+      - name: Check the original artifact and enforce all remaining L2 gates
+        run: bash packages/opentv/check-ci.sh
 
   secret-scan:
     name: Secret scan

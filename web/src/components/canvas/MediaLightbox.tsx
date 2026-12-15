@@ -1,3 +1,4 @@
+import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -13,8 +14,9 @@ export const MediaLightbox: React.FC = () => {
         setPayload(detail);
       }
     };
-    window.addEventListener('opentv:preview-media', onPreview);
-    return () => window.removeEventListener('opentv:preview-media', onPreview);
+    const { uiEvents } = useAppStore.getState();
+    uiEvents.addEventListener('opentv:preview-media', onPreview);
+    return () => uiEvents.removeEventListener('opentv:preview-media', onPreview);
   }, []);
 
   useEffect(() => {

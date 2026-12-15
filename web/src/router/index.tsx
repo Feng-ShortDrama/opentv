@@ -73,6 +73,6 @@ export const appRoutes: RouteObject[] = [
   },
 ];
 
-export function createAppRouter() {
-  return createBrowserRouter(appRoutes);
+export function createAppRouter(basename?: string) {
+  return createBrowserRouter(appRoutes, { basename });
 }

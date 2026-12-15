@@ -1,3 +1,4 @@
+import { useAppStore } from '@/store/useAppStore';
 import type { AspectRatio, ModelDescriptor } from '@shared/types';
 
 export interface MediaPreviewPayload {
@@ -8,7 +9,7 @@ export interface MediaPreviewPayload {
 }
 
 export function openMediaLightbox(payload: MediaPreviewPayload): void {
-  window.dispatchEvent(new CustomEvent<MediaPreviewPayload>('opentv:preview-media', { detail: payload }));
+  useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent<MediaPreviewPayload>('opentv:preview-media', { detail: payload }));
 }
 
 export function formatShortModelName(modelId?: string, models?: ModelDescriptor[]): string {

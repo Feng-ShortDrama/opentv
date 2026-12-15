@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { use, useState } from 'react';
 import { ChevronDown, Clapperboard, FilePenLine, Image, SlidersHorizontal, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNode } from '@shared/types';
@@ -50,7 +51,7 @@ export function TemplateQuickEdit() {
         return (
           <Dropdown key={type}>
             <DropdownTrigger render={trigger} />
-            <DropdownContent placement="bottom-start" sideOffset={8}
+            <DropdownContent container={use(PortalContainer)} placement="bottom-start" sideOffset={8}
               positionerClassName="otv-od-positioner" className="otv-select-menu">
               {targets.map(node => (
                 <DropdownItem key={node.id} onClick={() => edit(node)}

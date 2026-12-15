@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { use, useRef, useState } from 'react';
 import {
   ChevronDown,
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
@@ -127,7 +128,7 @@ export function HomeView() {
                 {t.home.creationSettings}
               </Button>
             } />
-            <PopoverContent placement="bottom-start" positionerClassName="otv-od-positioner"
+            <PopoverContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner"
               className="otv-composer-settings">
               <PopoverTitle>{t.home.creationSettings}</PopoverTitle>
               <span>Agent</span>
@@ -173,7 +174,7 @@ export function HomeView() {
               <ChevronDown size={13} aria-hidden="true" />
             </Button>
           } />
-          <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+          <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
             <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
               <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
             </DropdownItem>

@@ -1,3 +1,4 @@
+import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useState } from 'react';
 import {
   ArrowRight,
@@ -82,13 +83,14 @@ export function PluginsView() {
   const refreshMcpConfig = useAppStore((s) => s.refreshMcpConfig);
   const openModal = useAppStore((s) => s.openModal);
 
+  const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const copyText = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+      schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
       // ignore
     }
