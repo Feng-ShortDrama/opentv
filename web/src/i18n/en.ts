@@ -1,5 +1,8 @@
 export const en = {
   agentFeedback: {
+    destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
+    modelsFailed: 'Failed to load models.',
+    reloadModels: 'Reload models',
     providerReady: 'Model provider ready',
     sendFailed: 'Could not send the message.',
     chooseModel: 'Choose a model',

@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { AgentExecutionMode, AgentSession, NodeType } from '@shared/types';
+import type { NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { resolveAgentSend, setupModelId } from '../../store/agentSend';
+import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -28,7 +28,7 @@ export type ProviderSetupPendingAction =
     }
   | {
       kind: 'home-launch';
-      prompt: string;
+      draft: SetupDraft;
       agentId: string;
       onAccepted: () => void;
     }
@@ -37,11 +37,10 @@ export type ProviderSetupPendingAction =
       projectId: string;
       canvasId: string;
       sessionId?: string;
-      content: string;
+      draft: SetupDraft;
       agentId: string;
       onAccepted?: () => void;
       modelId?: string;
-      mode?: AgentExecutionMode;
     };
 
 interface ProviderSetupModalProps {
@@ -69,11 +68,13 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
-  const [created, setCreated] = useState<{ projectId: string; canvasId: string }>();
-  const [retrySession, setRetrySession] = useState<AgentSession>();
+  const [retry, setRetry] = useState<SetupLocation>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
   const modelsStatus = useAppStore(s => s.modelsStatus);
-  const modelId = useAppStore(s => replay && setupModelId(s, replay, retrySession));
+  const location = retry ?? (replay?.kind === 'agent-message' ? replay : undefined);
+  const modelId = useAppStore(s => replay && setupModelId(s, replay, location));
+  const changed = modelId === null;
+  const failedModels = !!replay && modelsStatus === 'error';
   const loadingModels = !!replay && (modelsStatus === 'loading' || modelsStatus === 'idle');
   const blocked = !!replay && !modelId;
   const [wasSignedInOnOpen] = useState(() => isOpenDesignAccountEnabled(accountStatus, providers));
@@ -168,34 +169,32 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       if (!modelId) return;
       setResuming(true);
       const home = pendingAction.kind === 'home-launch';
-      let location;
-      if (!home) {
-        location = pendingAction;
-      } else if (created) {
-        location = created;
-      } else {
-        const prompt = pendingAction.prompt;
+      let destination = location;
+      if (!destination) {
+        const prompt = pendingAction.draft.content;
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
         });
-        location = { projectId: project.id, canvasId: project.activeCanvasId };
-        setCreated(location);
+        destination = { projectId: project.id, canvasId: project.activeCanvasId };
+        setRetry(destination);
       }
-      const { projectId, canvasId } = location;
+      const { projectId, canvasId } = destination;
       const state = useAppStore.getState();
-      if (setupModelId(state, pendingAction, retrySession) !== modelId) return;
-      const expected = retrySession ?? (home ? undefined : state.sessions[projectId]?.find(s => s.id === pendingAction.sessionId));
-      const draft = {
-        canvasId, modelId, agentId: pendingAction.agentId,
-        content: home ? pendingAction.prompt : pendingAction.content,
-        mode: home ? 'auto' as const : pendingAction.mode,
-      };
+      if (setupModelId(state, pendingAction, destination) !== modelId) {
+        pushToast(t.agentFeedback.sendFailed, 'warning');
+        return;
+      }
+      const expected = setupSession(state, destination);
+      const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
       const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
         implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
       });
-      if (!target) return;
-      setRetrySession(target.session);
+      if (!target) {
+        pushToast(t.agentFeedback.sendFailed, 'warning');
+        return;
+      }
+      setRetry({ projectId, canvasId, sessionId: target.session.id });
       if (!await startAgentTurn(projectId, target.session.id, draft)) return;
       pendingAction.onAccepted?.();
       closeModal();
@@ -313,7 +312,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
               : ready && blocked
-                ? loadingModels ? t.app.loading : t.app.modelSelectionUnavailable
+                ? changed ? t.agentFeedback.destinationChanged
+                  : failedModels ? t.agentFeedback.modelsFailed
+                  : loadingModels ? t.app.loading : t.app.modelSelectionUnavailable
                 : modalSubtitle}</p>
           </div>
           <IconButton
@@ -341,6 +342,18 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                 </strong>
               </div>
               <div className="otv-setup-ready-actions">
+                {failedModels && !changed && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    disabled={resuming}
+                    onClick={() => void useAppStore.getState().refreshModels({ refresh: true })}
+                    data-testid="provider-setup-reload-btn"
+                  >
+                    {t.agentFeedback.reloadModels}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="primary"

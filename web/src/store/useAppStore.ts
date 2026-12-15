@@ -680,6 +680,7 @@ export interface AppState {
     description?: string;
     initialPrompt?: string;
     launchAgent?: boolean;
+    permissionMode?: AgentPermissionMode;
     agentId?: string;
     modelId?: string;
     reasoning?: string;
@@ -1718,6 +1719,7 @@ function createAppStore(
           agentId: input.agentId,
           modelId: input.modelId,
           reasoning: input.reasoning,
+          permissionMode: input.permissionMode,
         }));
       void get().startAgentTurn(project.id, session.id, {
         canvasId: targetCanvasId,
@@ -1725,6 +1727,7 @@ function createAppStore(
         agentId: input.agentId,
         modelId: input.modelId,
         reasoning: input.reasoning,
+        permissionMode: input.permissionMode,
         mode: 'auto',
       });
     }

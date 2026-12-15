@@ -338,22 +338,10 @@ export const AgentPanel: React.FC = () => {
       setSlashOpen(false);
     };
 
-    const target = await resolveAgentSend(
-      activeProjectId, targetCanvasId, activeSession, {
-        content: trimmed, reasoning: currentReasoning, mode: currentMode, permissionMode: currentPermissionMode,
-      }, { implicitModelId: currentModelId, onSetupAccepted: clearDraft },
-    );
-    if (!target) return;
-    const { session: sess, modelId } = target;
-
     const currentMentions = extra?.clearInput !== false ? mentions : [];
-    clearDraft();
-
-    const accepted = await startAgentTurn(activeProjectId, sess.id, {
+    const draft = {
       content: trimmed,
-      agentId: sess.agentId,
-      modelId,
-      reasoning: pending ? sess.reasoning : currentReasoning,
+      reasoning: currentReasoning,
       mode: currentMode,
       permissionMode: currentPermissionMode,
       followUpMode,
@@ -361,6 +349,16 @@ export const AgentPanel: React.FC = () => {
       selectedNodeIds,
       choiceCardResponse: extra?.choiceCardResponse,
       canvasId: targetCanvasId,
+    };
+    const target = await resolveAgentSend(activeProjectId, targetCanvasId, activeSession, draft, {
+      implicitModelId: currentModelId, onSetupAccepted: clearDraft,
+    });
+    if (!target) return;
+    const { session: sess, modelId } = target;
+    clearDraft();
+
+    const accepted = await startAgentTurn(activeProjectId, sess.id, {
+      ...draft, agentId: sess.agentId, modelId, reasoning: pending ? sess.reasoning : draft.reasoning,
     });
     if (!accepted && extra?.clearInput !== false) {
       const current = useAppStore.getState();

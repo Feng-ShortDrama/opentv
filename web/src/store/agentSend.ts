@@ -12,6 +12,7 @@ import { getTranslations } from '../i18n';
 import { canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
 
 type Draft = Parameters<AppState['sendAgentMessage']>[2];
+export type SetupDraft = Omit<Draft, 'agentId' | 'modelId' | 'canvasId'>;
 type Destination = { session: AgentSession; modelId: string };
 
 export type PendingSelection = {
@@ -47,11 +48,28 @@ function agentDestination(state: AppState, session?: AgentSession, implicitModel
 
 type SetupAction = Extract<ProviderSetupPendingAction, { kind: 'home-launch' | 'agent-message' }>;
 
-export function setupModelId(state: AppState, action: SetupAction, retry?: AgentSession) {
+export type SetupLocation = { projectId: string; canvasId: string; sessionId?: string };
+
+function activeCanvasSession(state: AppState, projectId: string, canvasId: string) {
+  const legacy = resolveLegacyCanvasId(state.projects.find(p => p.id === projectId)?.canvases);
+  const sessions = (state.sessions[projectId] ?? []).filter(s => sessionBelongsToCanvas(s, canvasId, legacy));
+  return sessions.find(s => s.id === state.activeSessionId[canvasKey(projectId, canvasId)]) ?? sessions[0];
+}
+
+// Undefined means a new session. Null means the original destination is gone.
+export function setupSession(state: AppState, location?: SetupLocation) {
+  if (!location) return;
+  const { projectId, canvasId, sessionId } = location;
+  if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return null;
+  const live = activeCanvasSession(state, projectId, canvasId);
+  return live?.id === sessionId ? live : null;
+}
+
+export function setupModelId(state: AppState, action: SetupAction, location: SetupLocation | undefined) {
+  const session = setupSession(state, location);
+  if (session === null) return null;
   if (!state.modelsLoaded || state.modelsStatus !== 'ready') return;
   const home = action.kind === 'home-launch';
-  const session = retry ?? (home ? undefined : state.sessions[action.projectId]?.find(s => s.id === action.sessionId));
-  if (!home && action.sessionId && !session) return;
   const target = agentDestination(state, session, undefined, home ? action.agentId : undefined);
   if (target.setup || target.agentId !== action.agentId) return;
   if (!home && action.modelId && target.modelId !== action.modelId) return;
@@ -129,9 +147,7 @@ async function prepareAgentSend(
   if (signal.aborted || (latest && latest !== pending)) return;
   const state = store.getState();
   if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return;
-  const legacy = resolveLegacyCanvasId(state.projects.find(p => p.id === projectId)?.canvases);
-  const sessions = (state.sessions[projectId] ?? []).filter(s => sessionBelongsToCanvas(s, canvasId, legacy));
-  const live = sessions.find(s => s.id === state.activeSessionId[key]) ?? sessions[0];
+  const live = activeCanvasSession(state, projectId, canvasId);
   if (live?.id !== session?.id || (expected && expected.id !== live?.id)) return;
   const target = pending?.target ?? expected;
   if ((pending?.sessionId && pending.sessionId !== live?.id) ||
@@ -144,9 +160,12 @@ async function prepareAgentSend(
   const { agentId, modelId } = destination;
   if (destination.setup) {
     trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
+    // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
+    const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
     openAgentSetup(store, signal, {
-      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, content: draft.content,
-      agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}), mode: draft.mode ?? live?.mode,
+      kind: 'agent-message', projectId, canvasId, sessionId: live?.id,
+      draft: { ...turn, mode: draft.mode ?? live?.mode, reasoning: pending ? live?.reasoning : draft.reasoning },
+      agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}),
     });
     return;
   }
@@ -175,6 +194,10 @@ export async function sendMessage(
   context: AgentContext, projectId: string, targetCanvasId: string,
   expected: AgentSession | undefined, pending: PendingSelection | undefined, payload: Draft, onSetupAccepted?: () => void,
 ) {
+  if (!expected && !pending) {
+    const { userSettings } = context.store.getState();
+    payload = { permissionMode: userSettings.permissionMode, reasoning: userSettings.defaultAgent?.reasoning, ...payload };
+  }
   const target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, payload, { onSetupAccepted });
   if (!target || context.signal.aborted) return false;
   const { store, bumpSessionLoadSeq, blockingAgentSessions, refreshRemoteCanvas } = context;

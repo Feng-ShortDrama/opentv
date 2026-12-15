@@ -232,9 +232,11 @@ test('first stage messages and setup replay persist the actual session destinati
     sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
     return runtime.getSession(projectId, sessionId);
   });
+  const turns: Parameters<typeof runtime.startTurn>[2][] = [];
   t.mock.method(runtime, 'startTurn', async (...args: Parameters<typeof runtime.startTurn>) => {
     const [projectId, sessionId, input] = args;
     sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
+    turns.push(input);
     return { session: await runtime.getSession(projectId, sessionId), queued: false };
   });
   const account = { id: 'opendesign-account', kind: 'opendesign-account', name: 'Cloud', enabled: true };
@@ -245,6 +247,7 @@ test('first stage messages and setup replay persist the actual session destinati
     ['account', 'opendesign:director'], ['compatible', 'byok:Mini-A:gpt-4o'],
     ['atlas', 'byok:atlascloud:' + preset], ['setup', 'opendesign:director'], ['empty', ''],
     ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
+    ['setup-reload', 'opendesign:director'], ['setup-deleted', 'opendesign:director'],
     ['setup-empty', ''], ['setup-retry', 'opendesign:director'],
     ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
   ] as const) {
@@ -265,7 +268,9 @@ test('first stage messages and setup replay persist the actual session destinati
       let configured = !scenario.startsWith('setup');
       const catalog = Promise.withResolvers<void>();
       let projectsCreated = 0;
-      let rejectSend = scenario === 'setup-retry' || scenario === 'setup-home';
+      const panel = scenario === 'setup-panel';
+      let failCatalog = scenario === 'setup-reload';
+      let rejectSend = panel || scenario === 'setup-deleted' || scenario === 'setup-retry' || scenario === 'setup-home';
       const homeLaunch = scenario === 'setup-home';
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
@@ -275,6 +280,9 @@ test('first stage messages and setup replay persist the actual session destinati
         const { origin, pathname } = new URL(request.url());
         if (origin !== url) return request.abort();
         const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+        if (pathname === '/api/settings' && (panel || homeLaunch || scenario === 'setup-retry')) {
+          return reply({ settings: { permissionMode: 'on-request', defaultAgent: { agentId: 'opentv-native', reasoning: 'high' } } });
+        }
         if (pathname === '/api/account/login') signedIn = true;
         if (pathname.startsWith('/api/account/')) return reply({ account: { signedIn, connectorInstalled: true } });
         if (pathname === '/api/providers' && request.method() === 'POST') {
@@ -290,6 +298,7 @@ test('first stage messages and setup replay persist the actual session destinati
           return request.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Rejected' }) });
         }
         if (pathname === '/api/models') {
+          if (signedIn && failCatalog) return request.respond({ status: 503 });
           if (signedIn && scenario === 'setup') await catalog.promise;
           const source = signedIn ? account : compatible && configured ? mini : atlas;
           const id = signedIn ? 'opendesign:director' : compatible && configured ? 'gpt-4o' : preset;
@@ -305,7 +314,7 @@ test('first stage messages and setup replay persist the actual session destinati
         await page.goto(homeLaunch ? url : url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
         const stage = '[data-testid="stage3d-ai-prompt-input"]';
         const composer = '.otv-agent-composer textarea';
-        const input = homeLaunch ? '[data-testid="home-composer-input"]' : scenario === 'setup-panel' ? composer : stage;
+        const input = homeLaunch ? '[data-testid="home-composer-input"]' : panel ? composer : stage;
         const draft = () => page.$eval(input, el => (el as HTMLInputElement).value);
         await page.waitForSelector(input + ':enabled');
         if (scenario === 'setup') {
@@ -318,6 +327,12 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
         }
         const poll = () => page.waitForResponse(res => res.url().includes('/jobs/') && res.ok());
+        if (panel) {
+          await page.locator('.react-flow__node[data-id="stage"]').click();
+          await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes selected'));
+          await page.type(input, '@');
+          await page.locator('.otv-mention-popover .otv-picker-row').click();
+        }
         await page.type(input, 'Build stage');
         if (scenario === 'empty' || scenario.startsWith('setup')) await page.keyboard.press('Enter');
         else await Promise.all([poll(), page.keyboard.press('Enter')]);
@@ -349,6 +364,17 @@ test('first stage messages and setup replay persist the actual session destinati
               assert.deepEqual(early, { disabled: true, busy: 'true' }, 'early confirmation must be disabled while loading models');
               assert.equal(await draft(), 'Build stage');
             } else await ready;
+            if (scenario === 'setup-reload') {
+              const reload = '[data-testid="provider-setup-reload-btn"]';
+              await page.waitForSelector(reload);
+              assert.match(await page.$eval('.otv-setup-subtitle', el => el.textContent ?? ''), /Failed to load models/);
+              assert.ok(await page.$(confirm + ':disabled'));
+              assert.equal(await draft(), 'Build stage');
+              failCatalog = false;
+              const refreshed = page.waitForResponse(res => res.ok() && res.url().includes('/models?refresh=true'));
+              await page.click(reload);
+              await refreshed;
+            }
             if (scenario === 'setup-empty') {
               await page.waitForFunction(() => document.querySelector('[data-testid="provider-setup-modal"]')?.textContent?.includes('unavailable'));
               assert.ok(await page.$(confirm + ':disabled'));
@@ -374,8 +400,16 @@ test('first stage messages and setup replay persist the actual session destinati
             await page.locator(confirm).click();
             await rejected;
             await page.waitForSelector(confirm + ':enabled');
-            assert.equal(await draft(), 'Build stage');
+            assert.equal(await draft(), panel ? '@node:stage Build stage' : 'Build stage');
             assert.equal(sent.length, before);
+            if (scenario === 'setup-deleted') {
+              const [retry] = await sessions();
+              assert.ok(await runtime.deleteSession(project.id, retry.id));
+              await page.waitForSelector(confirm + ':disabled');
+              assert.match(await page.$eval('.otv-setup-subtitle', el => el.textContent ?? ''), /session changed/);
+              assert.equal(await draft(), 'Build stage');
+              return;
+            }
           }
           await page.locator(confirm).click();
           await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
@@ -386,6 +420,8 @@ test('first stage messages and setup replay persist the actual session destinati
             const created = await runtime.listSessions(projectId);
             assert.equal(created.length, 1);
             assert.equal(created[0].modelId, modelId);
+            assert.equal(created[0].permissionMode, 'on-request');
+            assert.equal(turns.at(-1)?.reasoning, 'high');
             assert.equal(sent.length, before + 1);
             assert.equal(sent[before].sessionId, created[0].id);
             await page.goBack();
@@ -401,6 +437,18 @@ test('first stage messages and setup replay persist the actual session destinati
         const saved = await sessions();
         assert.equal(saved.length, 1);
         assert.equal(saved[0].agentId, 'opentv-native');
+        if (panel || scenario === 'setup-retry') {
+          assert.equal(saved[0].permissionMode, 'on-request');
+          assert.equal(saved[0].reasoning, 'high');
+          const turn = turns.at(-1)!;
+          assert.equal(turn.permissionMode, 'on-request');
+          assert.equal(turn.reasoning, 'high');
+          if (panel) {
+            assert.deepEqual(turn.mentions?.map(m => m.id), ['stage']);
+            assert.deepEqual(turn.selectedNodeIds, ['stage']);
+            assert.equal(turn.followUpMode, 'queue');
+          }
+        }
         // Inference is stubbed. A pre-existing default session is reused,
         // and only a newly created session has a persisted destination yet.
         if (existing) assert.equal(saved[0].id, existing.id);

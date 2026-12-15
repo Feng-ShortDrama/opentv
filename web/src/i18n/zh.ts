@@ -1,5 +1,8 @@
 export const zh = {
   agentFeedback: {
+    destinationChanged: '画布或会话已变更，请返回原对话后继续。',
+    modelsFailed: '模型列表加载失败。',
+    reloadModels: '重新加载',
     providerReady: '模型服务已就绪',
     sendFailed: '发送消息失败',
     chooseModel: '请重新选择模型',

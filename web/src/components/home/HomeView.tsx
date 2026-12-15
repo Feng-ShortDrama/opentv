@@ -85,13 +85,18 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    const { userSettings } = useAppStore.getState();
+    const options = {
+      permissionMode: userSettings.permissionMode ?? 'auto',
+      reasoning: userSettings.defaultAgent?.reasoning,
+    };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            prompt: finalPrompt,
+            draft: { content: finalPrompt, mode: 'auto', ...options },
             agentId: selectedAgentId,
             onAccepted: () => setPrompt(''),
           },
@@ -111,6 +116,7 @@ export function HomeView() {
         description: finalPrompt,
         initialPrompt: finalPrompt,
         launchAgent: true,
+        ...options,
         agentId: selectedAgentId,
         modelId: selectedModelId,
       });
