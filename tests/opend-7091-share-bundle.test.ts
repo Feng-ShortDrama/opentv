@@ -213,7 +213,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     const { url: urlB } = await serverB.listen(0, '127.0.0.1');
 
     const { project, canvas } = await serverA.store.createProject({
-      name: 'QA-41730 · 雨夜追踪 / Cut',
+      name: 'QA-41730 / 雨夜追踪 · Cut',
       kind: 'short-drama',
       aspectRatio: '9:16',
     });

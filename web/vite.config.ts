@@ -53,6 +53,10 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
+          // Keep the HTTP client and job polling out of the main entry's size budget.
+          if (normalized.includes('/web/src/api/')) {
+            return 'opentv-api';
+          }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }
