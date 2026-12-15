@@ -485,6 +485,23 @@ export class ProviderService {
     return providers.map(sanitizeProviderForClient);
   }
 
+  async listProviderDiagnostics() {
+    const providers = await this.loadInternalProviders();
+    return providers.map(({ kind, enabled, apiKey, baseUrl }) => {
+      const apiKeyLength = apiKey?.trim().length ?? 0;
+      const baseUrlLength = baseUrl?.trim().length ?? 0;
+      return {
+        kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+          ? kind : 'unknown',
+        enabled: enabled === true,
+        hasApiKey: apiKeyLength > 0,
+        apiKeyLength,
+        hasBaseUrl: baseUrlLength > 0,
+        baseUrlLength,
+      };
+    });
+  }
+
   async getCustomAgents(): Promise<CustomAgentConfig[]> {
     const cfg = await this.readConfigFile();
     return Array.isArray(cfg.customAgents) ? cfg.customAgents : [];
