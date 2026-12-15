@@ -11,6 +11,7 @@ import manifest from '../open-design.json';
 import { PortalContainer } from '@/productRoot';
 import { createAppRouter } from '@/router';
 import { initializeStore } from '@/store/useAppStore';
+import { canvasGuard, shellCapabilities } from './host';
 import { shellPreferences } from './preferences';
 
 let mounted = false;
@@ -44,6 +45,8 @@ export const mount: ProductMount = async (el, ctx) => {
     ]);
     // Keep the API alive until the store has flushed its last canvas edit.
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
+    const guard = canvasGuard(sdk, ctx.locale);
+    cleanup.push(guard.dispose);
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
     const viewport = doc.createElement('div');
@@ -55,11 +58,16 @@ export const mount: ProductMount = async (el, ctx) => {
 
     const store = initializeStore(preferences, {
       root,
-      capabilities: sdk,
+      capabilities: shellCapabilities(sdk),
       locale: ctx.locale,
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });
     cleanup.push(store.dispose);
+    if (sdk.available('chrome@1')) {
+      const { canvasSaves } = store;
+      cleanup.push(canvasSaves.subscribe(() => { void guard.set(canvasSaves.hasUnsavedChanges()); }));
+      cleanup.push(sdk.chrome.on('leaveRequested', () => { void canvasSaves.flushAll(); }));
+    }
     cleanup.push(sdk.i18n.on('localeChanged', ({ locale }) => store.setLocale(locale)));
     const reflectTheme = () => {
       const theme = (el.closest('[data-theme]') ?? doc.documentElement).getAttribute('data-theme');

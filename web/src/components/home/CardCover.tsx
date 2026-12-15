@@ -1,3 +1,4 @@
+import { productMediaUrl } from '../../api/transport';
 import { useEffect, useMemo, useState } from 'react';
 import type { AssetItem, ProjectMetadata } from '@shared/types';
 import { api } from '../../api/client';
@@ -70,7 +71,7 @@ export function ProjectCover({ sources }: { sources: string[] }) {
   if (!src) return null;
   const template = FEATURED_CANVAS_CASES.find(item => item.coverImage === src);
   return (
-    <img key={src} src={src} alt="" loading="lazy" decoding="async"
+    <img key={src} src={productMediaUrl(src)} alt="" loading="lazy" decoding="async"
       style={{ objectPosition: template?.coverPosition }}
       onError={() => setFailed(previous => [...previous, src])} />
   );

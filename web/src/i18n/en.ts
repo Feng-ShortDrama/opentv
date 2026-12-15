@@ -19,6 +19,8 @@ export const en = {
     darkMode: 'Dark Theme',
     lightMode: 'Light Theme',
     language: 'Language',
+    hostSignOutUnavailable: 'Host sign-out unavailable',
+    hostBillingUnavailable: 'Host billing unavailable',
     hostSignInUnavailable: 'Host sign-in unavailable',
     modelSelectionUnavailable: 'This model is unavailable or has multiple providers. Choose another model.',
     defaultModelSaved: 'Default model saved',

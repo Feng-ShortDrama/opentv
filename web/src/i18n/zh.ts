@@ -19,6 +19,8 @@ export const zh = {
     darkMode: '深色模式',
     lightMode: '浅色模式',
     language: '语言',
+    hostSignOutUnavailable: '宿主未提供退出登录服务',
+    hostBillingUnavailable: '宿主未提供计费服务',
     hostSignInUnavailable: '宿主未提供登录服务',
     modelSelectionUnavailable: '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。',
     defaultModelSaved: '默认模型已保存',

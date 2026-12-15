@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { registerExamplePreviews } from './example-previews.ts';
+import { registerExamplePreviews, registerProductCovers } from './example-previews.ts';
 import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
@@ -2754,6 +2754,7 @@ export async function createServer(
     return c.json({ ok: true, sync });
   });
 
+  registerProductCovers(api, webDistDir);
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 

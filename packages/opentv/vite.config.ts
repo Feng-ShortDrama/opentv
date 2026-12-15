@@ -29,7 +29,7 @@ export default defineConfig({
   build: {
     // Keep lazy import specifiers as string literals for the remote module checker.
     minify: 'terser',
-    terserOptions: { maxWorkers: 4 },
+    terserOptions: { maxWorkers: 4, compress: { passes: 2 } },
     lib: { entry: 'src/App.tsx', formats: ['es'], fileName: 'App', cssFileName: 'opentv' },
     rolldownOptions: {
       output: { assetFileNames: '[name]-[hash][extname]' },

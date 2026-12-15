@@ -17,7 +17,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { useProjectActions } from './ProjectActions';
@@ -89,6 +89,7 @@ export function ProjectTabBar() {
   const openProjectIds = useAppStore((s) => s.openProjectIds);
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();

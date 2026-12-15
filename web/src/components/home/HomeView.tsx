@@ -91,7 +91,18 @@ export function HomeView() {
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
-  const [prompt, setPrompt] = useState('');
+  const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
+  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
+  const setPrompt = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      updatePrompt((prev) => {
+        const value = typeof next === 'function' ? next(prev) : next;
+        drafts?.set('homeDraft', value);
+        return value;
+      });
+    },
+    [drafts],
+  );
   const [stagedFiles, setStagedFiles] = useState<StagedLocalFile[]>([]);
   const [composerDragging, setComposerDragging] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
