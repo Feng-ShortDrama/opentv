@@ -28,11 +28,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: prism-dev
     steps:
-      - name: Checkout repository with template LFS media
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          lfs: true
+          lfs: false
           token: ${{ secrets.OPENTV_MEDIA_MAINTAINER_TOKEN || github.token }}
+
+      - name: Fetch template LFS media (override .lfsconfig fetchexclude)
+        run: git -c lfs.fetchexclude="" lfs pull --include "templates/**"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

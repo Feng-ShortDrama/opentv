@@ -184,11 +184,12 @@ export async function exportProjectZip(
   };
 }
 
-export async function importProjectZip(
-  store: ProjectStore,
-  zipBuffer: Buffer,
-  opts: { name?: string } = {},
-): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
+async function parseArchiveZip(zipBuffer: Buffer): Promise<{
+  fileMap: Map<string, Buffer>;
+  parsedMeta: ProjectMetadata;
+  parsedIndex: Record<string, AssetItem> | undefined;
+  canvases: Map<string, CanvasDocument>;
+}> {
   if (!zipBuffer || zipBuffer.length === 0) {
     throw new Error('Archive buffer is empty');
   }
@@ -253,6 +254,15 @@ export async function importProjectZip(
       canvases.set(name, storedCanvas(parseProjectFile('canvas', data.toString('utf8'))));
     }
   }
+  return { fileMap, parsedMeta, parsedIndex, canvases };
+}
+
+export async function importProjectZip(
+  store: ProjectStore,
+  zipBuffer: Buffer,
+  opts: { name?: string } = {},
+): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
   await store.ensureRoot();
 
   const existingCollision = parsedMeta.id
@@ -347,4 +357,83 @@ export async function importProjectZip(
     throw new Error('Failed to finalize imported project');
   }
   return { project: importedMeta, canvas };
+}
+
+export async function importCanvasFromZip(
+  store: ProjectStore,
+  projectId: string,
+  zipBuffer: Buffer,
+  opts: { name?: string } = {},
+): Promise<CanvasDocument> {
+  const project = await store.getProject(projectId);
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
+
+  // Pick the active canvas from the bundle, falling back to the first available canvas.
+  const activeRef = parsedMeta.canvases?.find((c) => c.id === parsedMeta.activeCanvasId);
+  const sourceCanvas =
+    (activeRef ? canvases.get(activeRef.file) : undefined) ??
+    [...canvases.values()][0];
+  if (!sourceCanvas) {
+    throw new Error('Invalid OpenTV template archive: no canvas found');
+  }
+
+  // Copy bundle assets into the target project directory without clobbering existing files.
+  for (const [relName, data] of fileMap.entries()) {
+    if (!relName.startsWith('assets/')) continue;
+    const targetPath = path.join(project.rootDir, relName);
+    if (existsSync(targetPath)) continue;
+    await mkdir(path.dirname(targetPath), { recursive: true });
+    await writeFile(targetPath, data);
+  }
+
+  if (parsedIndex && Object.keys(parsedIndex).length > 0) {
+    const currentIndex = await store.readAssetIndex(project.rootDir).catch(() => ({} as Record<string, AssetItem>));
+    let changed = false;
+    for (const [key, item] of Object.entries(parsedIndex)) {
+      if (currentIndex[key]) continue;
+      currentIndex[key] = {
+        ...item,
+        projectId: project.id,
+        projectName: project.name,
+      };
+      changed = true;
+    }
+    if (changed) {
+      await writeJsonAtomic(
+        path.join(project.rootDir, 'assets-index.json'),
+        assetIndexDocument(currentIndex),
+      );
+    }
+  }
+
+  const idMap = new Map<string, string>();
+  const remappedNodes = sourceCanvas.nodes.map((node) => {
+    const newId = `node-${randomUUID().slice(0, 8)}`;
+    idMap.set(node.id, newId);
+    const clonedData = structuredClone(node.data);
+    clonedData.status = 'idle';
+    delete clonedData.lastJobId;
+    delete clonedData.errorMessage;
+    return {
+      ...structuredClone(node),
+      id: newId,
+      data: clonedData,
+    };
+  });
+  const remappedEdges = sourceCanvas.edges
+    .filter((edge) => idMap.has(edge.source) && idMap.has(edge.target))
+    .map((edge) => ({
+      ...structuredClone(edge),
+      id: `edge-${randomUUID().slice(0, 8)}`,
+      source: idMap.get(edge.source)!,
+      target: idMap.get(edge.target)!,
+      animated: false,
+    }));
+
+  return store.createCanvas(projectId, {
+    name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
+    nodes: remappedNodes,
+    edges: remappedEdges,
+    activate: true,
+  });
 }

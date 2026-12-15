@@ -37,6 +37,7 @@ function runGit(cwd: string, args: string[], input?: string): Buffer {
 }
 
 export interface StorageCheckResult {
+  baseSha: string | null;
   errors: string[];
   warnings: string[];
   gitBytes: number;
@@ -240,7 +241,7 @@ export function checkRepositoryStorage(
     }
   }
 
-  return { errors, warnings, gitBytes, lfsBytes, lfsFiles };
+  return { baseSha: baseSha ?? null, errors, warnings, gitBytes, lfsBytes, lfsFiles };
 }
 
 const isEntrypoint =
@@ -250,7 +251,8 @@ if (isEntrypoint) {
   const args = process.argv.slice(2);
   const finalTreeOnly = args.includes('--final-tree');
   const positional = args.filter((a) => a !== '--final-tree');
-  const baseSha = positional[0] || process.env.BASE_SHA || undefined;
+  const rawBase = (positional[0] || process.env.BASE_SHA || process.env.STORAGE_CHECK_BASE_REF || '').trim();
+  const baseSha = rawBase && !/^0+$/.test(rawBase) ? rawBase : undefined;
   const result = checkRepositoryStorage(process.cwd(), baseSha, { finalTreeOnly });
   console.log(JSON.stringify(result, null, 2));
   if (result.errors.length > 0) {

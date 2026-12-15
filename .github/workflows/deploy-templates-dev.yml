@@ -30,10 +30,13 @@ jobs:
   stage:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository (metadata only)
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           lfs: false
+
+      - name: Fetch template LFS media (override .lfsconfig fetchexclude)
+        run: git -c lfs.fetchexclude="" lfs pull --include "templates/**"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

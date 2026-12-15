@@ -1463,12 +1463,13 @@ export async function createServer(
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
+      locale?: string;
     };
     const result = await templateStore.instantiateCanvas(
       store,
       projectId,
       body.templateId,
-      { name: body.name },
+      { name: body.name, locale: body.locale },
     );
     const project = await store.getProject(projectId);
     emitEvent({

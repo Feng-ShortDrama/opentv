@@ -71,6 +71,20 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       res.errors.some((e) => /1 MiB|1048576|oversized\.bin/i.test(e)),
       `Expected >1 MiB storage error, got: ${JSON.stringify(res.errors)}`,
     );
+
+    // Also verify the CLI entrypoint observes BASE_SHA env var as wired in storage-check.yml
+    await assert.rejects(
+      () =>
+        execFileAsync(
+          process.execPath,
+          ['--experimental-strip-types', path.join(REPO_ROOT, 'scripts', 'check-repository-storage.ts')],
+          { cwd: repo, env: { ...process.env, BASE_SHA: baseSha } },
+        ),
+      (err: { stdout?: string }) => {
+        const parsed = JSON.parse(err.stdout || '{}') as { baseSha?: string; errors?: string[] };
+        return parsed.baseSha === baseSha && Array.isArray(parsed.errors) && parsed.errors.length > 0;
+      },
+    );
   });
 
   it('builds deterministic .opentv.zip bundles and stages manifest', async () => {
@@ -275,6 +289,18 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       assert.equal(instantiated.canvas.nodes.length, 1);
       assert.equal(instantiated.canvas.nodes[0].data.label, '开场剧情');
 
+      // Also instantiate the SAME remote bundle template as a new canvas inside an existing project
+      const { project: existingProj } = await destStore.createProject({ name: 'Existing Studio' });
+      const canvasResult = await templateStore.instantiateCanvas(
+        destStore,
+        existingProj.id,
+        'tpl-prism-bundle-case',
+        { name: '导入的远程画布' },
+      );
+      assert.equal(canvasResult.canvas.name, '导入的远程画布');
+      assert.equal(canvasResult.canvas.nodes.length, 1);
+      assert.equal(canvasResult.canvas.nodes[0].data.label, '开场剧情');
+
       // Snapshot fallback when remote CDN is down (503)
       failMode = true;
       const coldCatalog = new PrismTemplateCatalog({
@@ -357,6 +383,54 @@ assert zh[1]["name"] == "Edited Title"
 assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
 assert zh[1]["nodeCount"] == 1
 assert zh[2]["isVisible"] is False
+
+# Verify empty optional env vars fallback, fail-closed whoami scopes, and readback verification
+import os
+import prism_dev_warp as pw
+old_env = dict(os.environ)
+try:
+    os.environ.update({
+        "PRISM_TOKEN": "prm_test",
+        "OPENTV_PRISM_WORKSPACE": "ws-1",
+        "OPENTV_PRISM_RESOURCE_ID": "res-1",
+        "OPENTV_PRISM_MACHINE_WARP_URL": "https://warp.powerformer.com/w/prism-dev-machine-api",
+        "OPENTV_PRISM_MACHINE_WARP_TOKEN": "wrp_m",
+        "OPENTV_PRISM_CHANNELS_WARP_URL": "https://warp.powerformer.com/w/prism-dev-channels",
+        "OPENTV_PRISM_CHANNELS_WARP_TOKEN": "wrp_c",
+        "OPENTV_PRISM_FILES_WARP_URL": "",
+        "OPENTV_PRISM_DEV_CHANNEL_URL": "",
+        "OPENTV_PRISM_INTERNAL_ORIGIN": "",
+    })
+    cfg = pw.PrismWarpConfig.from_env()
+    assert cfg.files_warp_url == "https://warp.powerformer.com/w/prism-dev-files"
+    assert cfg.dev_channel_url == "https://r.powerformer.net/resources/res-1/channels/default/main.json"
+    assert cfg.internal_origin == "https://r-internal.powerformer.net"
+finally:
+    os.environ.clear()
+    os.environ.update(old_env)
+
+# Fail closed when whoami omits scopes
+client = pw.PrismDevWarpClient(cfg)
+client._request_json = lambda *a, **kw: {"id": "tok-1"}
+try:
+    client.whoami()
+    raise AssertionError("whoami should fail closed when scopes are missing")
+except pw.PrismWarpError:
+    pass
+
+# Readback verifier rejects missing publicationId and missing cards, accepts valid readback
+try:
+    mod.verify_dev_channel_readback({"content": merged}, manifest, resource_id="res-1")
+    raise AssertionError("should reject missing publicationId")
+except pw.PrismWarpError:
+    pass
+pub_id = mod.verify_dev_channel_readback(
+    {"publicationId": "pub-99", "resourceId": "res-1", "content": merged},
+    manifest,
+    resource_id="res-1",
+    expected_publication_id="pub-99",
+)
+assert pub_id == "pub-99"
 print("OK")
 `;
     const { stdout } = await execFileAsync('python3', ['-c', pyTest], { cwd: REPO_ROOT });

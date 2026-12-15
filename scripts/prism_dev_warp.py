@@ -54,31 +54,39 @@ class PrismWarpConfig:
                 raise PrismWarpError(f"Missing required environment variable: {name}")
             return val
 
+        def optional(name: str, default: str) -> str:
+            val = (os.environ.get(name) or "").strip()
+            return val if val else default
+
         def validate_warp_url(name: str, val: str) -> str:
             parsed = urllib.parse.urlparse(val)
             if parsed.scheme != "https" or not parsed.netloc:
                 raise PrismWarpError(f"{name} must be a valid https:// URL")
             return val.rstrip("/")
 
+        resource_id = require("OPENTV_PRISM_RESOURCE_ID")
         return cls(
             prism_token=require("PRISM_TOKEN"),
             workspace_id=require("OPENTV_PRISM_WORKSPACE"),
-            resource_id=require("OPENTV_PRISM_RESOURCE_ID"),
-            folder=os.environ.get("OPENTV_PRISM_FOLDER", "opentv-templates").strip() or "opentv-templates",
+            resource_id=resource_id,
+            folder=optional("OPENTV_PRISM_FOLDER", "opentv-templates"),
             machine_warp_url=validate_warp_url("OPENTV_PRISM_MACHINE_WARP_URL", require("OPENTV_PRISM_MACHINE_WARP_URL")),
             machine_warp_token=require("OPENTV_PRISM_MACHINE_WARP_TOKEN"),
             channels_warp_url=validate_warp_url("OPENTV_PRISM_CHANNELS_WARP_URL", require("OPENTV_PRISM_CHANNELS_WARP_URL")),
             channels_warp_token=require("OPENTV_PRISM_CHANNELS_WARP_TOKEN"),
-            files_warp_url=validate_warp_url("OPENTV_PRISM_FILES_WARP_URL", os.environ.get("OPENTV_PRISM_FILES_WARP_URL", "https://warp.powerformer.com/w/prism-dev-files").strip()),
-            files_warp_token=os.environ.get("OPENTV_PRISM_FILES_WARP_TOKEN", "").strip(),
-            dev_channel_url=os.environ.get(
+            files_warp_url=validate_warp_url(
+                "OPENTV_PRISM_FILES_WARP_URL",
+                optional("OPENTV_PRISM_FILES_WARP_URL", "https://warp.powerformer.com/w/prism-dev-files"),
+            ),
+            files_warp_token=(os.environ.get("OPENTV_PRISM_FILES_WARP_TOKEN") or "").strip(),
+            dev_channel_url=optional(
                 "OPENTV_PRISM_DEV_CHANNEL_URL",
-                f"https://r.powerformer.net/resources/{require('OPENTV_PRISM_RESOURCE_ID')}/channels/default/main.json",
-            ).strip(),
-            internal_origin=os.environ.get(
+                f"https://r.powerformer.net/resources/{resource_id}/channels/default/main.json",
+            ),
+            internal_origin=optional(
                 "OPENTV_PRISM_INTERNAL_ORIGIN",
                 "https://r-internal.powerformer.net",
-            ).strip().rstrip("/"),
+            ).rstrip("/"),
         )
 
 
@@ -179,19 +187,28 @@ class PrismDevWarpClient:
             warp_token=self.config.machine_warp_token,
             include_prism_auth=True,
         )
-        raw_scopes = info.get("scopes") or info.get("token", {}).get("scopes") or []
-        scopes = {str(s) for s in raw_scopes}
-        if scopes:
-            forbidden = scopes & FORBIDDEN_DEV_SCOPES
-            if forbidden:
-                raise PrismWarpError(
-                    f"Refusing to run with overly broad PRISM_TOKEN scopes: {sorted(forbidden)}"
-                )
-            missing = REQUIRED_DEV_SCOPES - scopes
-            if missing:
-                raise PrismWarpError(
-                    f"PRISM_TOKEN is missing required dev scopes: {sorted(missing)}"
-                )
+        raw_scopes = info.get("scopes")
+        if raw_scopes is None and isinstance(info.get("token"), dict):
+            raw_scopes = info["token"].get("scopes")
+        if not isinstance(raw_scopes, list):
+            raise PrismWarpError(
+                "Refusing to run: Prism whoami response omitted token scopes"
+            )
+        scopes = {str(s).strip() for s in raw_scopes if str(s).strip()}
+        if not scopes:
+            raise PrismWarpError(
+                "Refusing to run: Prism whoami returned an empty scope list"
+            )
+        forbidden = scopes & FORBIDDEN_DEV_SCOPES
+        if forbidden:
+            raise PrismWarpError(
+                f"Refusing to run with overly broad PRISM_TOKEN scopes: {sorted(forbidden)}"
+            )
+        missing = REQUIRED_DEV_SCOPES - scopes
+        if missing:
+            raise PrismWarpError(
+                f"PRISM_TOKEN is missing required dev scopes: {sorted(missing)}"
+            )
         return info
 
     def get_editorial(self) -> dict[str, Any]:

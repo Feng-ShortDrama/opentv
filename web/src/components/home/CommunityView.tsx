@@ -369,7 +369,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                   </strong>
                 </div>
                 <span className="otv-badge otv-badge-cyan">
-                  {tpl.nodes.length} {locale === 'zh-CN' ? '节点' : 'nodes'}
+                  {tpl.nodeCount ?? tpl.nodes.length} {locale === 'zh-CN' ? '节点' : 'nodes'}
                 </span>
               </div>
 

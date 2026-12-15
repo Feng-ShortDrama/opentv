@@ -29,7 +29,7 @@ jobs:
 
       - name: Check repository storage guardrails
         env:
-          STORAGE_CHECK_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: npm run storage:check
 
       - name: Validate OpenTV templates index

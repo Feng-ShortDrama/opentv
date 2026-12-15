@@ -12,7 +12,7 @@ import type {
   WorkflowTemplate,
 } from '../../shared/types.ts';
 import { storedNodes } from './asset-paths.ts';
-import { importProjectZip } from './archive.ts';
+import { importCanvasFromZip, importProjectZip } from './archive.ts';
 import {
   PrismTemplateCatalog,
   type PrismTemplateCatalogOptions,
@@ -681,11 +681,18 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string } = {},
+    opts: { name?: string; locale?: string } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate }> {
-    const template = await this.getTemplate(templateId);
+    const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
+    }
+    if (template.bundleSha256) {
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
+        name: opts.name?.trim() || template.name,
+      });
+      return { canvas, template };
     }
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const canvas = await projectStore.createCanvas(projectId, {
