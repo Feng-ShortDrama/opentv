@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
+import { SessionCanvasMismatchError } from '../agents/runtime.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
@@ -14,7 +15,13 @@ import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
-export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 429 } & Record<string, unknown>) | undefined {
+export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof SessionCanvasMismatchError) {
+    return {
+      status: 409, code: error.code, sessionId: error.sessionId,
+      sessionCanvasId: error.sessionCanvasId, requestedCanvasId: error.requestedCanvasId,
+    };
+  }
   if (error instanceof NodeValidationError) {
     return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
   }

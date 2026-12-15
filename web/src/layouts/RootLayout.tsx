@@ -13,7 +13,7 @@ import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
-import { confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -42,7 +42,7 @@ export function RootLayout() {
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const clearSessionExpired = useAppStore((s) => s.clearSessionExpired);
-  const handleReturnFromCheckout = useAppStore((s) => s.handleReturnFromCheckout);
+  const syncAccountOnReturn = useAppStore((s) => s.syncAccountOnReturn);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
@@ -275,17 +275,27 @@ export function RootLayout() {
   }, [route, modal, openSettings, closeSettings, closeModal, undo, redo]);
 
   useEffect(() => {
+    let scheduled: number | undefined;
     const onFocusOrVisible = () => {
+      window.clearTimeout(scheduled);
       if (document.visibilityState === 'hidden') return;
-      void handleReturnFromCheckout();
+      scheduled = window.setTimeout(() => void syncAccountOnReturn(), 30);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== ACCOUNT_CHANGE_KEY) return;
+      window.clearTimeout(scheduled);
+      void syncAccountOnReturn(true);
     };
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
+      window.clearTimeout(scheduled);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [handleReturnFromCheckout]);
+  }, [syncAccountOnReturn]);
 
   return (
     <div className="otv-app">

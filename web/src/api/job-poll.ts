@@ -78,7 +78,7 @@ export async function pollJob<T>(
         case 'error': {
           const status = (snapshot.result as { status?: number } | undefined)?.status;
           throw new ApiError(snapshot.job.error || snapshot.job.message || 'Job failed',
-            status && [400, 401, 402, 403, 429].includes(status) ? status : 500, snapshot.result);
+            status && [400, 401, 402, 403, 409, 429].includes(status) ? status : 500, snapshot.result);
         }
         case 'cancelled':
           throw new JobCancelledError(snapshot.job.message || 'Job cancelled');

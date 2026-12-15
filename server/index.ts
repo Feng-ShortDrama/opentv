@@ -101,6 +101,7 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
+  MissingProviderCredentialsError,
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
@@ -815,6 +816,11 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const result = await store.deleteCanvas(projectId, canvasId);
+    try {
+      await agentRuntime.stopCanvasSessions(projectId, canvasId);
+    } catch {
+      // Canvas deletion already succeeded; keep cleanup failures non-fatal.
+    }
     const project = await store.getProject(projectId);
     emitEvent({
       type: 'project:updated',
@@ -1083,6 +1089,23 @@ export async function createServer(
   });
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
+
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+    const expected = c.req.header('X-OpenTV-Account-Scope');
+    if (expected) {
+      const accountChanged = () =>
+        c.json({ code: 'account_changed', error: 'OpenDesign account changed. Check the account before running again.' }, 409);
+      try {
+        if (expected !== ((await providers.getAccountStatus()).accountScope ?? 'local')) {
+          return accountChanged();
+        }
+      } catch (err) {
+        if (err instanceof MissingProviderCredentialsError) return accountChanged();
+        throw err;
+      }
+    }
+    await next();
+  });
 
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
@@ -1718,6 +1741,7 @@ export async function createServer(
   });
 
   api.get('/account/status', async (c) => {
+    c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
@@ -1725,7 +1749,7 @@ export async function createServer(
 
   api.get('/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
+    return c.json({ availableUsd: await providers.getAccountBalanceUsd(c.req.header('X-OpenTV-Account-Scope')) });
   });
 
   api.post('/account/login', async (c) => {
@@ -2033,7 +2057,11 @@ export async function createServer(
   });
 
   api.get('/projects/:id/agent/sessions', async (c) => {
-    const sessions = await agentRuntime.listSessions(c.req.param('id'));
+    const canvasId = c.req.query('canvasId')?.trim() || undefined;
+    const sessions = await agentRuntime.listSessions(
+      c.req.param('id'),
+      canvasId ? { canvasId } : undefined,
+    );
     return c.json({ sessions });
   });
 
@@ -2154,6 +2182,7 @@ export async function createServer(
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       requestId?: string;
+      canvasId?: string;
     };
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
@@ -2312,6 +2341,7 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    await agentRuntime.validateSessionCanvas(projectId, sessionId, body.canvasId);
     return jobs.run(c, { kind: 'agent-message', projectId }, async () => {
       const startedAt = Date.now();
       const ctx = extractRequestTrackingContext(c.req.raw);
