@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type HTTPRequest } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -151,6 +151,18 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     );
     assert.equal(assetRes.status, 200);
     assert.deepEqual(Buffer.from(await assetRes.arrayBuffer()), ONE_PX_PNG);
+
+    // Long project name with an emoji straddling the 48-code-unit slug boundary must not split
+    // UTF-16 surrogates or throw URIError in filename* encoding.
+    const { project: emojiProject } = await serverB.store.createProject({
+      name: `${'a'.repeat(47)}🎬尾缀`,
+    });
+    const emojiExportRes = await serverB.app.request(`/api/projects/${emojiProject.id}/export`);
+    assert.equal(emojiExportRes.status, 200);
+    const emojiDisposition = emojiExportRes.headers.get('content-disposition') ?? '';
+    const emojiMatch = emojiDisposition.match(/filename\*=UTF-8''([^;\s]+)/);
+    assert.ok(emojiMatch, `Expected filename* header for emoji project, got: ${emojiDisposition}`);
+    assert.equal(decodeURIComponent(emojiMatch[1]), `${'a'.repeat(47)}🎬.opentv.zip`);
   });
 
   it('opens Export & Share modal directly on Share bundle tab without clipboard access or local path leakage, and roundtrips .opentv.zip into another environment', async (t) => {
@@ -317,6 +329,50 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await page.waitForSelector('[data-testid="export-confirm"]', { visible: true, timeout: 10_000 });
     const videoSelected = await page.$eval('[data-testid="export-tab-video"]', (el) => el.getAttribute('aria-selected'));
     assert.equal(videoSelected, 'true');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
+
+    // Bundle download must stay disabled while canvas sync is in-flight ('syncing')
+    let releaseSave: (() => void) | null = null;
+    await page.setRequestInterception(true);
+    const onInterceptedRequest = (req: HTTPRequest) => {
+      if (req.method() === 'PUT' && /\/api\/projects\/[^/]+\/canvases\//.test(req.url())) {
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }).then(() => req.continue());
+        return;
+      }
+      void req.continue();
+    };
+    page.on('request', onInterceptedRequest);
+    const nodeBox = await page.$eval('.react-flow__node', (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.mouse.move(nodeBox.x, nodeBox.y);
+    await page.mouse.down();
+    await page.mouse.move(nodeBox.x + 24, nodeBox.y + 12, { steps: 5 });
+    await page.mouse.up();
+    await page.click('[data-testid="share-bundle-btn"]');
+    await page.waitForSelector('[data-testid="export-bundle-download"]', { visible: true, timeout: 10_000 });
+    const pendingState = await page.$eval('[data-testid="export-bundle-download"]', (el) => ({
+      tagName: el.tagName,
+      disabled: (el as HTMLButtonElement).disabled === true,
+      href: el.getAttribute('href'),
+    }));
+    assert.equal(pendingState.tagName, 'BUTTON');
+    assert.equal(pendingState.disabled, true);
+    assert.equal(pendingState.href, null);
+    await page.waitForFunction(() => Boolean((window as unknown as { __noop?: boolean }) || true));
+    // Wait briefly for the 250ms debounce to dispatch the PUT so releaseSave is registered, then release
+    const waitStart = Date.now();
+    while (!releaseSave && Date.now() - waitStart < 2000) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (releaseSave) (releaseSave as () => void)();
+    await page.waitForSelector('a[data-testid="export-bundle-download"][href]', { visible: true, timeout: 10_000 });
+    page.off('request', onInterceptedRequest);
+    await page.setRequestInterception(false);
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true, timeout: 10_000 });
 

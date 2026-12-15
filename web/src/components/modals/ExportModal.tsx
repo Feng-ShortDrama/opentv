@@ -407,16 +407,29 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <Button type="button" variant="secondary" size="sm" onClick={close}>
                 {t.app.close}
               </Button>
-              <a
-                className={buttonClasses('primary', buttonSizes.sm)}
-                data-odui-component="link-button"
-                data-testid="export-bundle-download"
-                href={api.getExportProjectUrl(project.id)}
-                download={bundleFilename}
-              >
-                <Download size={14} aria-hidden="true" />
-                <span>{zh ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip'}</span>
-              </a>
+              {sync === 'synced' ? (
+                <a
+                  className={buttonClasses('primary', buttonSizes.sm)}
+                  data-odui-component="link-button"
+                  data-testid="export-bundle-download"
+                  href={api.getExportProjectUrl(project.id)}
+                  download={bundleFilename}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>{zh ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip'}</span>
+                </a>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled
+                  data-testid="export-bundle-download"
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>{zh ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip'}</span>
+                </Button>
+              )}
             </>
           )}
         </div>

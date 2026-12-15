@@ -670,13 +670,14 @@ export async function createServer(
         outcome: 'success',
         ctx,
       });
+      const safeFilename = filename.toWellFormed();
       const asciiStem =
-        filename
+        safeFilename
           .replace(/\.opentv\.zip$/i, '')
           .replace(/[^A-Za-z0-9._-]+/g, '-')
           .replace(/^-+|-+$/g, '') || projectId;
       const asciiFilename = `${asciiStem}.opentv.zip`;
-      const encodedFilename = encodeURIComponent(filename).replace(
+      const encodedFilename = encodeURIComponent(safeFilename).replace(
         /[!'()*]/g,
         (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
       );
