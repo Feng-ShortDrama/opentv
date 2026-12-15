@@ -400,6 +400,7 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  maxInputImages?: number;
   durations?: number[];
   defaultDuration?: number;
   resolutions?: string[];

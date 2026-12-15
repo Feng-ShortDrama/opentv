@@ -11,6 +11,7 @@ import {
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
 import { isModelAvailable, matchOpenDesignModel } from '../../shared/model-capabilities.ts';
+import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type {
   AccountStatus,
   ModelCatalogWarning,
@@ -44,6 +45,7 @@ import { MissingProviderCredentialsError } from './errors.ts';
 import { DEFAULT_FAL_QUEUE_URL, generateFalMedia, listFalModels } from './fal.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
+  detectLocalVideoEngine,
   generateLocalImage,
   generateLocalVideo,
   listLocalVideoModels,
@@ -116,6 +118,7 @@ export interface ImageGenerationRequest {
 
 export interface VideoGenerationRequest {
   model?: string;
+  mode?: string;
   providerId?: string;
   prompt: string;
   image?: string | Buffer;
@@ -1400,6 +1403,13 @@ export class ProviderService {
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'video', req.providerId);
+    const referenceOnly = normalizeVideoMode(req.mode) === 'reference-to-video';
+    const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
+    const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
+    if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
+      throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
+    }
+    const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -1407,6 +1417,7 @@ export class ProviderService {
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model.id,
+        referenceOnly,
         prompt: req.prompt,
         image: req.image,
         lastImage: req.lastImage,
@@ -1467,7 +1478,7 @@ export class ProviderService {
         model: model.id,
         modality: 'video',
         prompt: req.prompt,
-        image: req.image,
+        image,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
@@ -1490,7 +1501,7 @@ export class ProviderService {
         model: model.id,
         modality: 'video',
         prompt: req.prompt,
-        image: req.image,
+        image,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
@@ -1513,7 +1524,7 @@ export class ProviderService {
         notes: provider.notes,
         model: model.id,
         prompt: req.prompt,
-        image: req.image,
+        image,
         lastImage: req.lastImage,
         referenceImages: req.referenceImages,
         duration: req.duration,
@@ -1756,6 +1767,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     }) {
       const res = await service.generateVideo({
         model: input.model,
+        mode: input.mode,
         providerId: input.providerId,
         prompt: input.prompt,
         image: input.firstFramePath,
