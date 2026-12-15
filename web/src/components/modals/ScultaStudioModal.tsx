@@ -165,8 +165,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
   const activeGlbUrl = useMemo(() => {
     if (!project || !activeGlbPath) return null;
     const matched = glbAssets.find((a) => a.relativePath === activeGlbPath);
-    if (matched?.url) return matched.url;
-    return api.getAssetFileUrl(project.id, activeGlbPath);
+    return api.getAssetFileUrl(project.id, matched ?? activeGlbPath);
   }, [project, activeGlbPath, glbAssets]);
 
   const handleSelectPreset = (preset: ScultaPreset) => {
@@ -748,7 +747,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 {lastResult.previewAsset && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                     <img
-                      src={lastResult.previewAsset.url}
+                      src={api.getAssetFileUrl(lastResult.previewAsset.projectId, lastResult.previewAsset)}
                       alt={lastResult.previewAsset.name}
                       style={{
                         width: 72,

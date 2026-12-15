@@ -214,7 +214,7 @@ export const StoryboardView: React.FC = () => {
 
   const resolveUrl = (ref?: AssetRef) => {
     if (!ref) return '';
-    return ref.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, ref.relativePath) : '');
+    return api.getAssetFileUrl(activeProjectId, ref);
   };
 
   const updateShotField = (row: StoryboardRow, patch: { scene?: string; dialogue?: string }) => {

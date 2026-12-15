@@ -129,7 +129,7 @@ export function AssetsView() {
       ) : (
         <div className="otv-grid-4">
           {filtered.map((asset) => {
-            const mediaUrl = asset.url || api.getAssetFileUrl(asset.projectId, asset.relativePath);
+            const mediaUrl = api.getAssetFileUrl(asset.projectId, asset);
             return (
               <div key={`${asset.projectId}:${asset.id}`} className="otv-card">
                 <div className="otv-media-stage">

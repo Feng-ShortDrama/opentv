@@ -16,7 +16,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const output = nodeData.outputAssets?.[0];
   const imgUrl = output
-    ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
+    ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
   const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);

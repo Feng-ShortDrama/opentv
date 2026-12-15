@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { studioOrigin } from '../../config.ts';
+import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
 
 async function loadDshMcpClient(): Promise<{
   apply: (ctx: any, config: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -555,7 +556,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
   }
 
   const host = config.host?.trim() || '127.0.0.1';
-  const port = Number.isInteger(config.port) && (config.port ?? 0) > 0 ? Number(config.port) : 41730;
+  const port = Number.isInteger(config.port) && (config.port ?? 0) > 0 ? Number(config.port) : DEFAULT_OPENTV_PORT;
   const origin = studioOrigin(config.studioOrigin ?? `http://${host}:${port}`);
   const projectsDir = path.resolve(
     config.projectsDir?.trim() || process.env.OPENTV_PROJECTS_DIR || path.join(os.homedir(), 'OpenTVProjects'),

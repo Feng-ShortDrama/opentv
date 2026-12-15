@@ -175,6 +175,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(parseTracertSpmA('open-tv'), 'open-tv');
     assert.equal(parseTracertSpmA(0), null);
     assert.equal(parseTracertSpmA(-1), null);
+    assert.equal(parseTracertSpmA('0'), null);
+    assert.equal(parseTracertSpmA('-1'), null);
     assert.equal(parseTracertSpmA(''), null);
     assert.equal(parseTracertSpmA(null), null);
 
@@ -269,21 +271,63 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.deepEqual(parsedFromDoc, runtimeCfg);
   });
 
-  it('fails closed when unconfigured or locked by environment variables', async () => {
+  it('loads default spmA=9 config and fails closed when unconfigured, in tests, or locked by env', async () => {
     const cfgDir = await makeTempDir('opentv-track-closed-');
     const defaultTracker = new OpenTvTracker({
       configDir: cfgDir,
       env: {},
       execArgv: [],
     });
-    assert.equal(defaultTracker.isConfigured(), false);
-    assert.equal(defaultTracker.isActive(), false);
-    assert.deepEqual(defaultTracker.getBrowserRuntimeConfig(), {
+    assert.equal(defaultTracker.isConfigured(), true);
+    assert.equal(defaultTracker.isActive(), true);
+    const defaultBrowserCfg = defaultTracker.getBrowserRuntimeConfig();
+    assert.equal(defaultBrowserCfg.enabled, true);
+    assert.equal(defaultBrowserCfg.locked, false);
+    assert.equal(defaultBrowserCfg.reason, null);
+    assert.equal(defaultBrowserCfg.tracert?.spmA, 9);
+    assert.equal(defaultBrowserCfg.tracert?.endpoint, DEFAULT_TRACERT_ENDPOINT);
+    assert.equal(defaultBrowserCfg.tracert?.environment, 'prod');
+    // Constructing a configured tracker must remain lazy and avoid writing identity before capture
+    assert.equal(existsSync(path.join(cfgDir, 'tracking-identity.json')), false);
+
+    // Blank placeholders copied from .env.example fall back to shared/tracking-config.json
+    const blankEnvTracker = new OpenTvTracker({
+      configDir: cfgDir,
+      env: {
+        OPENTV_TRACERT_SPM_A: '  ',
+        OPENTV_TRACERT_ENDPOINT: '',
+        OPENTV_TRACERT_ENV: '',
+      },
+      execArgv: [],
+    });
+    assert.equal(blankEnvTracker.isConfigured(), true);
+    assert.equal(blankEnvTracker.getBrowserRuntimeConfig().tracert?.spmA, 9);
+    assert.equal(blankEnvTracker.getBrowserRuntimeConfig().tracert?.endpoint, DEFAULT_TRACERT_ENDPOINT);
+    assert.equal(blankEnvTracker.getBrowserRuntimeConfig().tracert?.environment, 'prod');
+
+    // Explicit null or non-empty invalid spmA override fails closed
+    const unconfiguredTracker = new OpenTvTracker({
+      configDir: cfgDir,
+      spmA: null,
+      env: {},
+      execArgv: [],
+    });
+    assert.equal(unconfiguredTracker.isConfigured(), false);
+    assert.equal(unconfiguredTracker.isActive(), false);
+    assert.deepEqual(unconfiguredTracker.getBrowserRuntimeConfig(), {
       enabled: false,
       locked: false,
       reason: 'unconfigured',
       tracert: null,
     });
+
+    const invalidSpmATracker = new OpenTvTracker({
+      configDir: cfgDir,
+      env: { OPENTV_TRACERT_SPM_A: '0' },
+      execArgv: [],
+    });
+    assert.equal(invalidSpmATracker.isConfigured(), false);
+    assert.equal(invalidSpmATracker.isActive(), false);
 
     const lockedTracker = new OpenTvTracker({
       configDir: cfgDir,
@@ -299,9 +343,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       tracert: null,
     });
 
+    // Automated test and CI runtimes still fail closed even with spmA=9 in shared/tracking-config.json
+    const testContextTracker = new OpenTvTracker({
+      configDir: cfgDir,
+      env: { NODE_TEST_CONTEXT: 'child-v8' },
+      execArgv: [],
+    });
+    assert.equal(testContextTracker.isConfigured(), false);
+    assert.equal(testContextTracker.isActive(), false);
+
     const ciTracker = new OpenTvTracker({
       configDir: cfgDir,
-      env: { OPENTV_TRACERT_SPM_A: '9', CI: 'true' },
+      env: { CI: 'true' },
       execArgv: [],
     });
     assert.equal(ciTracker.isActive(), false);
@@ -340,7 +393,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(liveTracker.isActive(), false);
 
     await defaultTracker.shutdown();
+    await blankEnvTracker.shutdown();
+    await unconfiguredTracker.shutdown();
+    await invalidSpmATracker.shutdown();
     await lockedTracker.shutdown();
+    await testContextTracker.shutdown();
     await ciTracker.shutdown();
     await relTracker.shutdown();
     await liveTracker.shutdown();
@@ -499,6 +556,37 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(createResumedRes.status, 201);
       await handle.tracker.flush(3000);
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'));
+
+      // 7. Corrupt config.json fails closed on /api/settings (prevents renderer consent fail-open)
+      const cfgPath = path.join(cfgDir, 'config.json');
+      await writeFile(cfgPath, '{corrupt json', 'utf8');
+      const corruptSettingsRes = await fetch(`${url}/api/settings`);
+      assert.equal(corruptSettingsRes.status, 200);
+      const corruptSettings = (await corruptSettingsRes.json()) as {
+        settings?: { telemetryEnabled?: boolean };
+      };
+      assert.equal(
+        corruptSettings.settings?.telemetryEnabled,
+        false,
+        'Corrupt config.json must fail closed with telemetryEnabled=false in GET /api/settings',
+      );
+      assert.equal(handle.tracker.isActive(), false);
+
+      // Unrelated PATCH while config.json is corrupt must NOT flip telemetryEnabled back to true
+      const unrelatedPatchRes = await fetch(`${url}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultResolution: '1080p' }),
+      });
+      assert.equal(unrelatedPatchRes.status, 200);
+      const patchedSettings = (await unrelatedPatchRes.json()) as {
+        settings?: { telemetryEnabled?: boolean };
+      };
+      assert.equal(
+        patchedSettings.settings?.telemetryEnabled,
+        false,
+        'Unrelated settings PATCH on corrupt config.json must preserve telemetryEnabled=false',
+      );
     } finally {
       await handle.close();
       await collector.close();

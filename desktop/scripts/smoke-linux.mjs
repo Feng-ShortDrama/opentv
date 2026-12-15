@@ -98,7 +98,13 @@ function findSidecar(pid) {
 }
 
 async function launch(previous) {
-  const env = { HOME: home, PATH: '', LANG: 'C.UTF-8', OPENTV_PROJECTS_DIR: projects };
+  const env = {
+    HOME: home,
+    PATH: '',
+    LANG: 'C.UTF-8',
+    OPENTV_PROJECTS_DIR: projects,
+    OPENTV_TELEMETRY: '0',
+  };
   if (process.env.LD_LIBRARY_PATH) env.LD_LIBRARY_PATH = process.env.LD_LIBRARY_PATH;
   if (override) {
     for (const key of ['FFMPEG_PATH', 'FFPROBE_PATH']) {

@@ -1,3 +1,4 @@
+import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -159,13 +160,13 @@ export function McpView() {
     }
   };
 
-  const endpointUrl = mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp';
+  const endpointUrl = mcpConfig?.endpoint ?? DEFAULT_MCP_URL;
   const endpointPort = useMemo(() => {
     try {
       const parsed = new URL(endpointUrl);
       return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
     } catch {
-      return '41730';
+      return String(DEFAULT_OPENTV_PORT);
     }
   }, [endpointUrl]);
   const stdioCmd = mcpConfig?.stdioCommand ?? 'npm run mcp --silent';

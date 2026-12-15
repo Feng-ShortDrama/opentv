@@ -58,7 +58,7 @@ export function ExportModal() {
   const stem = fileStem(name);
   const file = stem ? stem + '.mp4' : '';
   const blocked = !sources.length || sync !== 'synced' || (local ? !file : !editor);
-  const url = (asset: AssetRef) => asset.url || api.getAssetFileUrl(project.id, asset.relativePath);
+  const url = (asset: AssetRef) => api.getAssetFileUrl(project.id, asset);
   const videos = (projectAssets[project.id] ?? []).filter(a => a.kind === 'video')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const finished = videos.filter(a => a.category === 'final' || a.role === 'final');

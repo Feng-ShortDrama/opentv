@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { TracertNode, type FlushResult } from '@powerformer/tracert/node';
+import packageJson from '../package.json' with { type: 'json' };
+import defaultTrackingConfig from '../shared/tracking-config.json' with { type: 'json' };
 import {
   classifyTrackingError,
   isAutomatedTestRuntime,
@@ -22,12 +23,7 @@ import {
   type TrackingSurface,
 } from '../shared/tracking-config.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_CONFIG_FILE = path.join(REPO_ROOT, 'shared', 'tracking-config.json');
-const PACKAGE_JSON_FILE = path.join(REPO_ROOT, 'package.json');
-
+const DEFAULT_TRACKING_CONFIG: TrackingConfigFile = defaultTrackingConfig;
 const MAX_HEADER_ID_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -69,17 +65,8 @@ interface ResolvedTrackerRuntime {
   readonly configured: boolean;
 }
 
-function readJsonFileSafe<T>(filePath: string): T | null {
-  try {
-    if (!existsSync(filePath)) return null;
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return null;
-  }
-}
-
 function readPackageVersion(): string {
-  const pkg = readJsonFileSafe<{ version?: unknown }>(PACKAGE_JSON_FILE);
+  const pkg = packageJson as { version?: unknown };
   return typeof pkg?.version === 'string' && pkg.version.trim()
     ? pkg.version.trim()
     : '0.1.0';
@@ -198,25 +185,28 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     };
   }
 
-  const fileCfg = readJsonFileSafe<TrackingConfigFile>(DEFAULT_CONFIG_FILE) ?? {};
+  const fileCfg = DEFAULT_TRACKING_CONFIG;
+  const envSpmA = env.OPENTV_TRACERT_SPM_A?.trim();
+  const envEndpoint = env.OPENTV_TRACERT_ENDPOINT?.trim();
+  const envEnvironment = env.OPENTV_TRACERT_ENV?.trim();
 
   const rawSpmA =
     options.spmA !== undefined
       ? options.spmA
-      : env.OPENTV_TRACERT_SPM_A !== undefined
-        ? env.OPENTV_TRACERT_SPM_A
+      : envSpmA
+        ? envSpmA
         : fileCfg.spmA;
   const rawEndpoint =
     options.endpoint !== undefined
       ? options.endpoint
-      : env.OPENTV_TRACERT_ENDPOINT !== undefined
-        ? env.OPENTV_TRACERT_ENDPOINT
+      : envEndpoint
+        ? envEndpoint
         : fileCfg.endpoint;
   const rawEnv =
     options.environment !== undefined
       ? options.environment
-      : env.OPENTV_TRACERT_ENV !== undefined
-        ? env.OPENTV_TRACERT_ENV
+      : envEnvironment
+        ? envEnvironment
         : fileCfg.environment;
 
   const spmA = parseTracertSpmA(rawSpmA);

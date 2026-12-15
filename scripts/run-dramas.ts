@@ -562,6 +562,7 @@ async function main() {
     host: '127.0.0.1',
     projectsDir: examplesDir,
     enableWatcher: false,
+    tracking: { spmA: null },
   });
   const info = await handle.listen(0, '127.0.0.1');
   console.log(`OpenTV Drama Runner listening on ${info.url} (projectsDir=${examplesDir})`);

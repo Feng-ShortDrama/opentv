@@ -18,6 +18,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
+import { api } from '../../api/client';
 import type { FeaturedCanvasCase } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -331,7 +332,7 @@ export function HomeView() {
                 <div className="otv-project-thumb">
                   {p.coverAssetPath ? (
                     <img
-                      src={`/api/projects/${encodeURIComponent(p.id)}/assets/file?path=${encodeURIComponent(p.coverAssetPath)}`}
+                      src={api.getAssetFileUrl(p.id, p.coverAssetPath)}
                       alt={p.name}
                     />
                   ) : (
