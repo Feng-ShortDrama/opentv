@@ -137,7 +137,7 @@ export function ConfirmDialog({
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="xs"
                 disabled={loading}
                 aria-label={closeLabel}
                 icon={<X size={16} aria-hidden="true" />}
@@ -166,7 +166,7 @@ export function ConfirmDialog({
                 ref={cancelBtnRef}
                 type="button"
                 variant="secondary"
-                size="lg"
+                size="sm"
                 disabled={loading}
                 onClick={onCancel}
                 data-testid={`${testId}-cancel`}
@@ -176,7 +176,7 @@ export function ConfirmDialog({
               <Button
                 type="button"
                 variant={confirmVariant}
-                size="lg"
+                size="sm"
                 loading={loading}
                 disabled={loading}
                 onClick={onConfirm}

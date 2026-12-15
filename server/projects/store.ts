@@ -507,6 +507,7 @@ export class ProjectStore {
         | 'totalCostUsd'
         | 'entities'
         | 'tags'
+        | 'sourceTemplateId'
       >
     >,
   ): Promise<ProjectMetadata> {
