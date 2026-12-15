@@ -208,5 +208,28 @@ export const en = {
     shortcutsTitle: 'Canvas Keyboard Shortcuts',
     helpTitle: 'OpenTV Guide',
     linkFolderTitle: 'Link Local Folder as OpenTV Project',
+    canvasDelete: {
+      title: 'Delete canvas?',
+      activeBadge: 'Active canvas',
+      activeRowBadge: 'Active',
+      tabOrderLabel: 'Tab #{n}',
+      emptyCanvasCount: 'Empty canvas (0 nodes)',
+      nodeCountSingle: '1 node',
+      nodeCountPlural: '{count} nodes',
+      duplicateHint:
+        'Multiple canvases share this name. Only Tab #{n} will be deleted; other canvases with the same name remain untouched.',
+      impactWithSingleNode:
+        'This cannot be undone. Permanently deletes this canvas along with its 1 node and connections. Generated media in Project Assets is kept.',
+      impactWithNodes:
+        'This cannot be undone. Permanently deletes this canvas along with its {count} nodes and connections. Generated media in Project Assets is kept.',
+      impactEmpty: 'This cannot be undone. Permanently removes this empty canvas (0 nodes).',
+      switchActiveNotice: 'You will automatically switch to another remaining canvas after deletion.',
+      confirmAction: 'Delete canvas',
+      deleting: 'Deleting…',
+      retryAction: 'Retry delete',
+      deleteButtonAria: 'Delete canvas "{name}"',
+      deleteButtonDuplicateAria: 'Delete Tab #{n} "{name}"',
+      deleteErrorFallback: 'Failed to delete canvas. Please try again.',
+    },
   },
 } as const;
