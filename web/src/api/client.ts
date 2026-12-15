@@ -683,6 +683,7 @@ export const api = {
     logPath: string;
     startedAt?: string;
     progressPercent?: number;
+    progressDetail?: string;
     lines: string[];
   }> {
     return request('/api/local-h3/logs');

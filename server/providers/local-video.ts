@@ -1208,6 +1208,7 @@ export interface LocalH3LaunchStatus {
   logPath: string;
   startedAt?: string;
   progressPercent?: number;
+  progressDetail?: string;
   lines: string[];
 }
 
@@ -1242,7 +1243,10 @@ async function detectDetachedH3ScriptRunning(): Promise<boolean> {
   }
 }
 
-function parseLogTail(raw: string, maxLines = 18): { lines: string[]; progressPercent?: number } {
+function parseLogTail(
+  raw: string,
+  maxLines = 18,
+): { lines: string[]; progressPercent?: number; progressDetail?: string } {
   const normalized = raw.replace(/\r\n/g, '\n');
   const rawLines = normalized.split('\n');
   const cleaned: string[] = [];
@@ -1255,10 +1259,18 @@ function parseLogTail(raw: string, maxLines = 18): { lines: string[]; progressPe
   }
   const tail = cleaned.slice(-maxLines);
   let progressPercent: number | undefined;
+  let progressDetail: string | undefined;
   for (let i = tail.length - 1; i >= 0; i--) {
-    const m = tail[i].match(/^\s*(\d{1,3})\s+\d+(?:\.\d+)?[kMGTP]?\s+\1\s+/);
-    if (m) {
+    // Match curl standard progress meter:
+    // % Total % Received % Xferd Average Speed Time Time Time Current
+    // 43 149M  43 65.4M  0  0  382k  0  0:06:40  0:02:55  0:03:45  105k
+    const m = tail[i].match(
+      /^\s*(\d{1,3})\s+(\S+)\s+\d{1,3}\s+(\S+)\s+\S+\s+\S+\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)\s+(\S+)/,
+    );
+    if (m && m[2] !== '0') {
       progressPercent = Math.min(100, Math.max(0, Number(m[1])));
+      const eta = m[5] && m[5] !== '--:--:--' ? ` · ETA ${m[5]}` : '';
+      progressDetail = `${m[3]} / ${m[2]} · ${m[6] || m[4]}/s${eta}`;
       break;
     }
     const pct = tail[i].match(/(\d{1,3})%/);
@@ -1267,7 +1279,7 @@ function parseLogTail(raw: string, maxLines = 18): { lines: string[]; progressPe
       break;
     }
   }
-  return { lines: tail, progressPercent };
+  return { lines: tail, progressPercent, progressDetail };
 }
 
 export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
@@ -1288,12 +1300,14 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
 
   let lines: string[] = [];
   let progressPercent: number | undefined;
+  let progressDetail: string | undefined;
   try {
     const raw = await readFile(logPath, 'utf8');
     const slice = raw.length > 64 * 1024 ? raw.slice(-64 * 1024) : raw;
     const parsed = parseLogTail(slice, 16);
     lines = parsed.lines;
     progressPercent = running ? parsed.progressPercent : undefined;
+    progressDetail = running ? parsed.progressDetail : undefined;
   } catch {
     // Log file does not exist yet
   }
@@ -1306,6 +1320,7 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     logPath,
     startedAt: activeH3Launch?.startedAt,
     progressPercent,
+    progressDetail,
     lines,
   };
 }

@@ -231,9 +231,34 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
     log "Found existing FreeVideo app at ${APP_PATH} — skipping download."
   else
     DMG_PATH="${INSTALL_DIR}/FreeVideo-Mac-arm64.dmg"
+    DMG_PART="${DMG_PATH}.part"
     DMG_URL="https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg"
-    log "Downloading FreeVideo for macOS Apple Silicon from GitHub Releases..."
-    if curl -fL --retry 2 --connect-timeout 15 -o "$DMG_PATH" "$DMG_URL"; then
+
+    # Migrate any interrupted legacy partial DMG into .part so curl -C - can resume seamlessly
+    if [[ -f "$DMG_PATH" && ! -f "$DMG_PART" ]]; then
+      if ! hdiutil imageinfo "$DMG_PATH" >/dev/null 2>&1; then
+        log "Detected partial DMG at ${DMG_PATH}; moving to ${DMG_PART} for resumable download..."
+        mv "$DMG_PATH" "$DMG_PART"
+      fi
+    fi
+
+    DOWNLOAD_OK=0
+    if [[ -f "$DMG_PATH" ]]; then
+      log "Reusing verified local DMG: ${DMG_PATH}"
+      DOWNLOAD_OK=1
+    else
+      if [[ -f "$DMG_PART" ]]; then
+        log "Resuming FreeVideo macOS download from existing partial file (${DMG_PART})..."
+      else
+        log "Downloading FreeVideo for macOS Apple Silicon from GitHub Releases (resumable)..."
+      fi
+      if curl -fL -C - --retry 5 --retry-delay 2 --connect-timeout 15 --speed-time 30 --speed-limit 10240 -o "$DMG_PART" "$DMG_URL"; then
+        mv "$DMG_PART" "$DMG_PATH"
+        DOWNLOAD_OK=1
+      fi
+    fi
+
+    if [[ "$DOWNLOAD_OK" == "1" ]]; then
       log "Downloaded ${DMG_PATH}. Mounting disk image..."
       MOUNT_POINT="$(hdiutil attach -nobrowse -readonly "$DMG_PATH" | awk '/\/Volumes\//{print substr($0, index($0, "/Volumes/"))}' | tail -n 1)"
       if [[ -n "$MOUNT_POINT" && -d "${MOUNT_POINT}/FreeVideo.app" ]]; then
@@ -253,14 +278,14 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
         open "$DMG_PATH" || true
       fi
     else
-      rm -f "$DMG_PATH"
-      log "Could not download FreeVideo-Mac-arm64.dmg directly from GitHub Releases."
+      log "Download interrupted — partial file preserved at ${DMG_PART}. Re-run to resume from where it stopped."
       if [[ "$MIRROR" == "cn" ]]; then
         log "CN fallback: download FreeVideo from ModelScope / Quark pack or build h3.c with:"
         log "  bash scripts/local-h3/setup-h3.sh --engine h3c --mirror cn"
       else
         log "Fallback: download from https://github.com/FlashML-org/FreeVideo/releases or run --engine h3c."
       fi
+      exit 1
     fi
   fi
 

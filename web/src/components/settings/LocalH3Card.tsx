@@ -25,6 +25,7 @@ interface LocalH3LaunchLogState {
   logPath: string;
   startedAt?: string;
   progressPercent?: number;
+  progressDetail?: string;
   lines: string[];
 }
 
@@ -424,6 +425,11 @@ export function LocalH3Card() {
                     ? '最近一次后台启动日志'
                     : 'Latest background launch log'}
               </span>
+              {launchState.running && launchState.progressDetail && (
+                <span className="otv-subtle" style={{ fontFamily: 'var(--otv-font-mono)', fontSize: 11 }}>
+                  {launchState.progressDetail}
+                </span>
+              )}
             </div>
             <button
               type="button"
