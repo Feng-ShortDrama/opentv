@@ -62,7 +62,7 @@
    - Left Nav (`首页`, `项目`, `资产`, `插件扩展`, `学院`, `创作精选`, `创作者挑战赛`, `积分与成本`, `会员中心`, User Avatar).
    - Center Home: Dismissible 1/10-cost announcement banner, `+ 新建画布创作` & `导入本地文件创作` cards, central **Agent Creation Composer** with 4 quick-start pills, searchable 4-column `最近项目` grid.
 3. **Project Workspace**:
-   - **Row 2 (`CanvasSubBar`)**: Inline-editable project title, multi-canvas tabs (`画布 1`, `+`), sync status badge, active jobs pill, `1/10价模型` indicator, live cost counter, `导出设置`, `发布与分享`.
+   - **Row 2 (`CanvasSubBar`)**: Inline-editable project title, multi-canvas tabs (`画布 1`, `+`), sync status badge, active jobs pill, `1/10价模型` indicator, live cost counter, `分享项目包`, `导出成片`.
    - **Left Tool Rail & Drawers**: `节点列表`, `素材广场` (`角色`, `风格`, `配色`, `构图`, `节奏`, `相机`), `资产库`, `添加节点`, `全部功能`, plus `设置`, `快捷键`, `?`.
    - **Center Canvas / Storyboard**: Empty-canvas 4-card onboarding, interactive DAG nodes, floating `NodeParamDock`, bottom-left toolbar with `节点画布 ↔ 故事板` switcher, and `StoryboardView`.
    - **Right / Floating Agent Panel**: Multi-session switcher, Agent & Model selectors, `@` mention autocomplete (`@model`, `@node`, `@asset`), streaming tool-call execution cards, and dock/floating/collapse modes.

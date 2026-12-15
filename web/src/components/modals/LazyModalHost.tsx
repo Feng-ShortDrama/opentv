@@ -46,7 +46,7 @@ export function LazyModalHost() {
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
       {modal.kind === 'pricing' && <PricingModal />}
-      {modal.kind === 'export' && <ExportModal />}
+      {modal.kind === 'export' && <ExportModal initialTab={modal.tab} />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}
       {modal.kind === 'link-folder' && <LinkFolderModal />}

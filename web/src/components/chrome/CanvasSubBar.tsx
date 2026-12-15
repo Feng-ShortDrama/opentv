@@ -69,7 +69,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openModal = useAppStore((s) => s.openModal);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
-  const pushToast = useAppStore((s) => s.pushToast);
 
   const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
@@ -96,19 +95,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       void updateProject(project.id, { name: trimmed });
     } else {
       setTitleDraft(project.name);
-    }
-  };
-
-  const handlePublishShare = async () => {
-    const shareText = `OpenTV Project: ${project.name}\nFolder: ${project.rootDir}\nCanvases: ${canvases.length}`;
-    try {
-      await navigator.clipboard.writeText(shareText);
-      pushToast(
-        locale === 'zh-CN' ? '已复制项目分享信息，可前往导出打包 .opentv.zip' : 'Project info copied — open Export to download .opentv.zip',
-        'success',
-      );
-    } catch {
-      openModal('export');
     }
   };
 
@@ -711,32 +697,33 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Popover>
         </div>
 
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            icon={<Share2 size={14} aria-hidden="true" />}
+            onClick={() => openModal('export', 'bundle')}
+            title={t.workspace.shareBundle}
+            aria-label={t.workspace.shareBundle}
+            data-testid="share-bundle-btn"
+          >
+            <span className="otv-hide-tablet">{t.workspace.shareBundle}</span>
+          </Button>
+        )}
+
         <Button
           type="button"
-          variant="secondary"
+          variant="primary"
           size={hostChrome ? 'md' : 'lg'}
           icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export')}
+          onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-compact">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
-
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => void handlePublishShare()}
-            title={t.workspace.publishShare}
-            aria-label={t.workspace.publishShare}
-          >
-            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
-          </Button>
-        )}
       </div>
     </div>
   );
