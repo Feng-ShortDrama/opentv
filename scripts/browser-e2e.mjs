@@ -234,6 +234,9 @@ async function main() {
       elements.map(el => [el.textContent, el.getAttribute('aria-label'), el.getBoundingClientRect().toJSON()]),
     );
     const homeHeader = await sidebarHeader();
+    assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
+    assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
+    await page.waitForFunction(() => document.querySelector('[data-testid="nav-usage"]')?.textContent.includes('$'));
     const checkPageTitle = async () => {
       await page.waitForSelector('main h1.otv-page-title', { visible: true });
       const title = await page.$eval('main h1', el => [

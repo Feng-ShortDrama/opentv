@@ -812,28 +812,6 @@ select option {
   gap: 2px;
 }
 
-.otv-project-nav {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.otv-project-nav .otv-nav-item {
-  flex: 1;
-  padding-right: var(--od-space-40);
-}
-
-.otv-project-nav > button {
-  position: absolute;
-  right: 0;
-  color: var(--otv-text-3);
-}
-
-.otv-project-nav > button:is(:hover, :focus-visible, [aria-expanded='true']) {
-  background: var(--otv-surface-3);
-  color: var(--otv-text-1);
-}
-
 .otv-nav-section-label {
   padding: 14px 10px 4px;
   font-size: 11px;
@@ -858,6 +836,24 @@ select option {
   cursor: pointer;
   flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease;
+}
+
+.otv-nav-item.otv-sidebar-usage {
+  height: var(--od-space-44);
+}
+
+.otv-sidebar-usage > span {
+  min-width: 0;
+}
+
+.otv-sidebar-usage-summary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--otv-text-3);
+  font-size: var(--od-text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .otv-nav-item:hover {

@@ -2,7 +2,8 @@ export const en = {
   app: {
     name: 'OpenTV',
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
-    home: 'Home',
+    home: 'Create',
+    backToCreate: 'Back to Create',
     projects: 'Projects',
     assets: 'Assets',
     mcp: 'MCP',
@@ -11,7 +12,7 @@ export const en = {
     academy: 'Academy',
     featured: 'Featured',
     challenge: 'Creator Challenge',
-    creditsCost: 'Credits & Cost',
+    localUsage: 'Local usage',
     memberCenter: 'Membership',
     settings: 'Settings',
     feedback: 'Feedback',
@@ -89,7 +90,7 @@ export const en = {
     runAll: 'Run Workflow',
   },
   usage: {
-    title: 'Usage & 1/10-Cost Analytics',
+    title: 'Usage & Cost',
     subtitle: 'Aggregated spend and generation counts across all local projects compared against Seedance 2.5 baseline.',
     totalSpend: 'Total Spend',
     totalGenerations: 'Total Generations',

@@ -2,7 +2,8 @@ export const zh = {
   app: {
     name: 'OpenTV',
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
-    home: '首页',
+    home: '创作',
+    backToCreate: '返回创作页',
     projects: '项目',
     assets: '资产',
     mcp: 'MCP',
@@ -11,7 +12,7 @@ export const zh = {
     academy: '学院',
     featured: '创作精选',
     challenge: '创作者挑战赛',
-    creditsCost: '积分与成本',
+    localUsage: '本地用量',
     memberCenter: '会员中心',
     settings: '设置',
     feedback: '问题反馈',
@@ -89,7 +90,7 @@ export const zh = {
     runAll: '运行工作流',
   },
   usage: {
-    title: '积分、成本与 1/10 价模型统计',
+    title: '用量与费用',
     subtitle: '实时聚合本地所有项目的生成消耗，对比 Seedance 2.5 旗舰基准展示真实节省金额。',
     totalSpend: '累计总花费',
     totalGenerations: '累计生成次数',

@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, FolderOpen, GitBranch, Plus } from 'lucide-react';
+import { ChevronDown, FolderOpen, GitBranch, Plus } from 'lucide-react';
 import {
   Dropdown,
   DropdownContent,
@@ -66,11 +66,10 @@ export function useProjectActions() {
   return actions;
 }
 
-export function ProjectSwitcher({ sidebar }: { sidebar?: boolean }) {
+export function ProjectSwitcher() {
   const t = useI18n();
   const openModal = useAppStore((s) => s.openModal);
   const { projects, busy, handleQuickNew, navigateToProject } = useProjectActions();
-  const Chevron = sidebar ? ChevronRight : ChevronDown;
 
   return (
     <Dropdown>
@@ -81,14 +80,14 @@ export function ProjectSwitcher({ sidebar }: { sidebar?: boolean }) {
             variant="ghost"
             size="md"
             aria-label={t.app.projectSwitcher}
-            icon={<Chevron size={14} strokeWidth={1.7} aria-hidden="true" />}
+            icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
             data-testid="tab-switcher-btn"
           />
         }
       />
       <DropdownContent
-        placement={sidebar ? 'right-start' : 'bottom-end'}
-        sideOffset={sidebar ? 12 : 4}
+        placement="bottom-end"
+        sideOffset={4}
         positionerClassName="otv-od-positioner"
         style={{ width: 240 }}
       >

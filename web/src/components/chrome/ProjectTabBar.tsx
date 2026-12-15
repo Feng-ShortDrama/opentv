@@ -145,8 +145,8 @@ export function ProjectTabBar() {
               variant="ghost"
               size="md"
               onClick={() => void navigate('/')}
-              title={t.app.home}
-              aria-label={t.app.home}
+              title={t.app.backToCreate}
+              aria-label={t.app.backToCreate}
               icon={<Home size={14} strokeWidth={1.7} aria-hidden="true" />}
               data-testid="tab-home-btn"
             />
