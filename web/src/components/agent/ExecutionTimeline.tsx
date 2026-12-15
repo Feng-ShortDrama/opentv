@@ -34,6 +34,7 @@ import type {
 } from '@shared/agent-types';
 import { isReadOnlyAgentTool } from '@shared/agent-utils';
 import type { AgentMessage, AgentSession } from '@shared/types';
+import { BillingNotice } from '@/components/common/BillingNotice';
 import { useAppStore } from '@/store/useAppStore';
 import { ChangedFilesTree } from './ChangedFilesTree';
 import { ChoiceCard } from './ChoiceCard';
@@ -762,7 +763,11 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
                     : isZh ? '执行遇到错误' : 'Turn Failed'}
             </span>
           </div>
-          <div className="otv-recovery-msg">{session.error}</div>
+          <div className="otv-recovery-msg">
+            {session.state === 'failed' && session.billing
+              ? <BillingNotice billing={session.billing} zh={isZh} />
+              : session.error}
+          </div>
           <div className="otv-recovery-actions">
             <Button
               variant="secondary"

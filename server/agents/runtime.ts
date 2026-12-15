@@ -65,7 +65,7 @@ import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
-import { LinkError } from '../providers/link.ts';
+import { LinkError, storedLinkBilling } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -98,6 +98,10 @@ import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 export const NATIVE_AGENT_ID = 'opentv-native';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+function conversationKey(session: AgentSession): string {
+  return JSON.stringify([session.projectId, session.id, session.createdAt]);
+}
 
 export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
@@ -990,6 +994,7 @@ export class AgentRuntime {
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
   private readonly queuedReports = new Map<string, Map<string, TurnReporter>>();
+  private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
   private readonly activeTurns = new Map<string, TurnGuard>();
@@ -1063,7 +1068,19 @@ export class AgentRuntime {
     }
   }
 
-  private async normalizeSession(session: AgentSession, persist: boolean): Promise<AgentSession> {
+  private async withSessionFile<Result>(file: string, work: () => Promise<Result>): Promise<Result> {
+    const pending = this.sessionLocks.get(file) ?? Promise.resolve();
+    const result = pending.then(work);
+    const settled = result.then(() => undefined, () => undefined);
+    this.sessionLocks.set(file, settled);
+    try {
+      return await result;
+    } finally {
+      if (this.sessionLocks.get(file) === settled) this.sessionLocks.delete(file);
+    }
+  }
+
+  private async normalizeSession(session: AgentSession, file?: string): Promise<AgentSession> {
     let dirty = false;
     const resolvedAgent = resolveAgentIdAlias(session.agentId || NATIVE_AGENT_ID);
     if (resolvedAgent !== session.agentId) {
@@ -1077,6 +1094,9 @@ export class AgentRuntime {
     if (!session.permissionMode) {
       session.permissionMode = 'auto';
       dirty = true;
+    }
+    if (session.billing) {
+      session.billing = session.state === 'failed' ? storedLinkBilling.safeParse(session.billing).data : undefined;
     }
 
     // Recover orphaned `running` / `waiting` sessions across server restarts
@@ -1102,23 +1122,29 @@ export class AgentRuntime {
       dirty = true;
     }
 
-    if (dirty && persist) {
-      await this.saveSession(session);
+    if (dirty && file) {
+      await writeJsonAtomic(file, session);
     }
     return session;
   }
 
   private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
+    const file = path.join(root, RUNTIME_SESSIONS, `${id}.json`);
+    return this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+  }
+
+  private async readSessionFile(root: string, projectId: string, id: string): Promise<AgentSession | null> {
     for (const dir of SESSION_DIRECTORIES) {
       try {
-        const raw = await readFile(path.join(root, dir, `${id}.json`), 'utf8');
+        const file = path.join(root, dir, `${id}.json`);
+        const raw = await readFile(file, 'utf8');
         const session = JSON.parse(raw) as AgentSession;
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
         // Keep legacy files untouched. The first explicit save writes the
         // current format atomically and shadows the original on later reads.
-        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS);
+        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
       } catch {
         // A missing or corrupt copy must not hide a readable conversation.
       }
@@ -1177,7 +1203,8 @@ export class AgentRuntime {
     const root = await this.resolveProjectDir(session.projectId);
     const active = this.activeRuns.get(session.id);
     if (active?.session === session) active.guard.advanceQueue(session);
-    await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
+    const file = path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`);
+    await this.withSessionFile(file, () => writeJsonAtomic(file, session));
     return session;
   }
 
@@ -1208,7 +1235,7 @@ export class AgentRuntime {
     sessionId: string,
     patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
     if (typeof patch.title === 'string' && patch.title.trim()) {
@@ -1729,6 +1756,7 @@ ${choiceHint}
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
           guarded: true, ...guard?.executionOptions(nodeId),
+          conversationKey: conversationKey(session),
         });
         return {
           result: {
@@ -1750,6 +1778,7 @@ ${choiceHint}
           ...parseWorkflowScope(args),
           guarded: true, ...guard?.executionOptions(),
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
+          conversationKey: conversationKey(session),
         });
         return { result: { ...job, jobId: job.id, canvasRevision: canvas.revision, nodeCount: canvas.nodes.length } };
       }
@@ -2150,6 +2179,7 @@ ${choiceHint}
           projectId,
           {
             ...options,
+            conversationKey: conversationKey(session),
             text: sourceText || undefined,
             canvasId: defaultCanvasId,
             createCharacterNodes: args.createCharacterNodes === true,
@@ -2344,6 +2374,7 @@ ${choiceHint}
       await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
 
       const response = await this.providers.generateText({
+        conversationKey: conversationKey(session),
         stream: true,
         onDelta: (delta) => {
           emitEvent({
@@ -2361,7 +2392,7 @@ ${choiceHint}
       });
 
       modelId = response.modelId;
-      if (!textModelOverride) session.modelId = modelId;
+      await callbacks.onModelResolved?.(modelId);
       if (response.usage) {
         await callbacks.onUsageUpdate({
           inputTokens: response.usage.promptTokens,
@@ -2557,7 +2588,7 @@ ${choiceHint}
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
         signal: abortSignal,
-        callbacks,
+        callbacks: modelId ? { ...callbacks, onModelResolved: undefined } : callbacks,
       });
       return;
     }
@@ -2567,7 +2598,7 @@ ${choiceHint}
     if (canonicalAgentId === 'hermes' || canonicalAgentId === 'dsh') {
       const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
       if (switchedModel) {
-        session.modelId = switchedModel;
+        await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
@@ -3107,6 +3138,7 @@ ${choiceHint}
     session.state = 'running';
     session.error = undefined;
     session.errorCode = undefined;
+    session.billing = undefined;
     session.turnActivity = {
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
@@ -3153,15 +3185,15 @@ ${choiceHint}
   }
 
   private async executeTurn(
-    initialSession: AgentSession,
+    session: AgentSession,
     input: SendAgentMessageInput,
     context: PreparedTurn,
     turnStartedAt: number,
     abortController: AbortController,
     report?: TurnReporter,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
-    const session = initialSession;
-    const { agentId, mode } = session;
+    const turn = { ...session };
+    const { agentId, mode } = turn;
     let turnError: unknown;
     const sessionId = session.id;
     const projectId = session.projectId;
@@ -3186,15 +3218,18 @@ ${choiceHint}
 
     const callbacks: ProviderAdapterCallbacks = {
       onThreadId: async (threadId) => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = threadId;
         await this.saveSession(session);
       },
-      onModelResolved: async (resolved) => {
-        if (!session.modelId || session.modelId === 'default') {
+      onModelResolved: (resolved) => {
+        if (!context.textModelOverride && session.agentId === turn.agentId && session.modelId === turn.modelId) {
           session.modelId = resolved;
         }
+        turn.modelId = resolved;
       },
       onStaleResume: async () => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = undefined;
         await this.saveSession(session);
       },
@@ -3256,8 +3291,8 @@ ${choiceHint}
             role: 'assistant',
             content: cleanText,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
-            agentId: session.agentId,
-            modelId: session.modelId,
+            agentId: turn.agentId,
+            modelId: turn.modelId,
             status: 'streaming',
             streaming: true,
             phase: phase ?? existing?.phase,
@@ -3274,8 +3309,8 @@ ${choiceHint}
           role: 'assistant',
           content: extracted ? extracted.text : text,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           streaming: false,
           phase: phase ?? existing?.phase ?? 'final_answer',
@@ -3356,23 +3391,23 @@ ${choiceHint}
 
     try {
       abortController.signal.throwIfAborted();
-      if (session.agentId === NATIVE_AGENT_ID) {
-        await this.runNativeTurn(session, context, abortController.signal, callbacks);
+      if (turn.agentId === NATIVE_AGENT_ID) {
+        await this.runNativeTurn(turn, context, abortController.signal, callbacks);
       } else {
         const url = new URL(input.mcpUrl || this.defaultMcpUrl);
         const key = randomUUID();
         url.searchParams.set('turn', key);
         const instructions = [
-          this.buildCanvasSystemPrompt(session.mode),
+          this.buildCanvasSystemPrompt(turn.mode),
           'Use only the OpenTV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
-          session.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
-            : session.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
+          turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
+            : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
         ].join('\n');
         this.activeTurns.set(key, context.guard);
         const revoke = () => this.activeTurns.delete(key);
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
-          await this.runLocalCliTurn(session, context.projectDir, context.turn, instructions, url.href,
+          await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,
             context.switchedModel, abortController.signal, callbacks);
         } finally {
           revoke();
@@ -3391,8 +3426,8 @@ ${choiceHint}
           role: 'assistant',
           content: '已完成执行。',
           createdAt: new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           phase: 'final_answer',
         };
@@ -3433,8 +3468,10 @@ ${choiceHint}
       }
       const message = error instanceof Error ? error.message : String(error);
       const code = classifyAgentErrorCode(message);
+      const billing = error instanceof LinkError ? error.billing : undefined;
       session.error = message;
       session.errorCode = code;
+      session.billing = billing;
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
       session.approvals = undefined;
@@ -3443,7 +3480,6 @@ ${choiceHint}
         m.status === 'streaming' ? { ...m, status: 'completed', streaming: false } : m,
       );
       session.updatedAt = new Date().toISOString();
-      const billing = error instanceof LinkError ? error.billing : undefined;
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
       emitEvent({
@@ -3498,6 +3534,8 @@ ${choiceHint}
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
+    if (!session || session.state === 'failed') return session;
     if (active?.projectId === projectId) {
       active.guard.advanceQueue(active.session);
       active.stopped = true;
@@ -3507,13 +3545,10 @@ ${choiceHint}
       this.activeRuns.delete(sessionId);
     }
 
-    const session = active && active.projectId === projectId
-      ? active.session
-      : await this.getSession(projectId, sessionId);
-    if (!session) return null;
     session.state = 'cancelled';
     session.error = '已手动停止当前生成';
     session.errorCode = 'ABORTED';
+    session.billing = undefined;
     session.turnActivity = undefined;
     session.approvals = undefined;
     session.messages = session.messages.map((m) => {
@@ -3548,6 +3583,7 @@ ${choiceHint}
         const targetModel =
           session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
         const summaryRes = await this.providers.generateText({
+          conversationKey: conversationKey(session),
           model: targetModel,
           temperature: 0.2,
           maxTokens: 900,
@@ -3644,7 +3680,7 @@ ${choiceHint}
     messageId: string,
     feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
   ): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.turnFeedback = {
       ...(session.turnFeedback ?? {}),

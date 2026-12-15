@@ -61,6 +61,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -75,6 +76,7 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import { isHostChromeMode } from '../utils/hostChrome';
 import { classifyNodeError } from '../utils/monetization';
 import {
   needsProviderSetupForAgent,
@@ -185,21 +187,40 @@ function linkBilling(error: unknown): LinkBilling | undefined {
   return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
 
-const blockingAgentSessions = new Map<string, number>();
-
-function billingNotice(billing: LinkBilling, zh: boolean) {
-  const tier = billing.code === 'tier_limit_exceeded';
-  const reset = billing.resetAt && new Date(billing.resetAt);
-  const resetLabel = reset && Number.isFinite(reset.getTime())
-    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
-  return createElement('span', null,
-    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
-      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
-    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
-    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
-      zh ? '充值或升级套餐' : 'Top up or upgrade'),
-  );
+function showsBillingCard(state: AppState, projectId: string, sessionId: string): boolean {
+  if (state.route !== 'workspace' || state.activeProjectId !== projectId || !state.activeCanvasId
+    || state.agentDock === 'closed' || isHostChromeMode()) return false;
+  const sessions = state.sessions[projectId] ?? [];
+  const active = sessions.find(session => session.id === state.activeSessionId[projectId]) ?? sessions[0];
+  return active?.id === sessionId && active.messages.length > 0 && active.state === 'failed'
+    && !!active.error && !!active.billing;
 }
+
+function newerSession(state: AppState, incoming: AgentSession): AgentSession | undefined {
+  const latest = state.sessions[incoming.projectId]?.find(session => session.id === incoming.id);
+  return latest && latest.updatedAt > incoming.updatedAt ? latest : undefined;
+}
+
+function mergeAgentSnapshot<Item extends AgentSession | AgentTaskSummary>(
+  before: Item[], current: Item[], snapshot: Item[],
+): Item[] {
+  const key = (item: Item) => `${item.projectId}:${item.id}`;
+  const previous = new Map(before.map(item => [key(item), item]));
+  const merged = new Map(snapshot.map(item => [key(item), item]));
+  for (const item of current) {
+    const id = key(item);
+    const loaded = merged.get(id);
+    const changed = previous.get(id) !== item;
+    const newer = loaded && item.updatedAt > loaded.updatedAt;
+    if (newer || (changed && (!loaded || item.updatedAt === loaded.updatedAt))) merged.set(id, item);
+    previous.delete(id);
+  }
+  for (const deleted of previous.keys()) merged.delete(deleted);
+  return [...merged.values()].sort((first, second) => Number(!!second.pinned) - Number(!!first.pinned)
+    || second.updatedAt.localeCompare(first.updatedAt));
+}
+
+const blockingAgentSessions = new Map<string, number>();
 
 const STORAGE_THEME = 'opentv.theme';
 const STORAGE_LOCALE = 'opentv.locale';
@@ -1061,9 +1082,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
-        api.listAgentTasks().then((agentTasks) => {
-          set({ agentTasks });
-        }).catch(() => undefined),
+        get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
@@ -3124,9 +3143,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadAgentTasks: async () => {
+    const before = get().agentTasks;
     try {
-      const agentTasks = await api.listAgentTasks();
-      set({ agentTasks });
+      const tasks = await api.listAgentTasks();
+      set({ agentTasks: mergeAgentSnapshot(before, get().agentTasks, tasks) });
     } catch {
       // ignore
     }
@@ -3200,13 +3220,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadSessions: async (projectId) => {
+    const before = get().sessions[projectId] ?? [];
+    const beforeTasks = get().agentTasks;
     try {
       const list = await api.listAgentSessions(projectId);
+      const sessions = mergeAgentSnapshot(before, get().sessions[projectId] ?? [], list);
+      const projectName = get().projects.find(project => project.id === projectId)?.name;
       set((state) => ({
-        sessions: { ...state.sessions, [projectId]: list },
+        sessions: { ...state.sessions, [projectId]: sessions },
+        agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
+          ...sessions.map(session => summarizeAgentSession(session, projectName)),
+          ...state.agentTasks.filter(task => task.projectId !== projectId),
+        ]),
         activeSessionId: {
           ...state.activeSessionId,
-          [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
+          [projectId]: state.activeSessionId[projectId] ?? sessions[0]?.id ?? '',
         },
       }));
     } catch {
@@ -3241,6 +3269,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateAgentSession: async (projectId, sessionId, patch) => {
     try {
       const session = await api.updateAgentSession(projectId, sessionId, patch);
+      const latest = newerSession(get(), session);
+      if (latest) return latest;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -3286,6 +3316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stopAgentSession: async (projectId, sessionId) => {
     try {
       const session = await api.stopAgentSession(projectId, sessionId);
+      if (newerSession(get(), session)) return;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -3303,6 +3334,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   approveAgentAction: async (projectId, sessionId, approvalId, decision) => {
     try {
       const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3319,6 +3351,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const expectedRevision = await prepareCanvas(projectId, payload.canvasId);
       if (!expectedRevision) return;
       const session = await api.enqueueAgentMessage(projectId, sessionId, { ...payload, expectedRevision });
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3333,6 +3366,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateQueuedAgentMessage: async (projectId, sessionId, queueId, content) => {
     try {
       const session = await api.updateQueuedAgentMessage(projectId, sessionId, queueId, content);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3347,6 +3381,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteQueuedAgentMessage: async (projectId, sessionId, queueId) => {
     try {
       const session = await api.deleteQueuedAgentMessage(projectId, sessionId, queueId);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3361,6 +3396,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sendQueuedAgentMessageNow: async (projectId, sessionId, queueId) => {
     try {
       const res = await api.sendQueuedAgentMessageNow(projectId, sessionId, queueId);
+      if (newerSession(get(), res.session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3385,6 +3421,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   compactAgentSession: async (projectId, sessionId) => {
     try {
       const session = await api.compactAgentSession(projectId, sessionId);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3400,6 +3437,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rateAgentTurn: async (projectId, sessionId, messageId, feedback) => {
     try {
       const session = await api.rateAgentTurn(projectId, sessionId, messageId, feedback);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3538,7 +3576,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...payload,
           expectedRevision,
         });
-        if (res.session) {
+        if (res.session && !newerSession(get(), res.session)) {
           const projectName = get().projects.find((p) => p.id === projectId)?.name;
           const summary = summarizeAgentSession(res.session, projectName);
           set((state) => ({
@@ -3554,7 +3592,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return true;
       }
       const res = await api.sendAgentMessage(projectId, sessionId, { ...payload, expectedRevision });
-      if (res.session) {
+      if (res.session && !newerSession(get(), res.session)) {
         set((state) => ({
           sessions: {
             ...state.sessions,
@@ -3583,7 +3621,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         : stale
           ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
           : err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error', linkBilling(err));
+      const billing = linkBilling(err);
+      if (billing) {
+        await get().loadSessions(projectId);
+        if (showsBillingCard(get(), projectId, sessionId)) return delivery === 'turn' || rejected ? reject() : true;
+      }
+      get().pushToast(msg, 'error', billing);
       if (delivery === 'turn') return reject();
       set((state) => {
         const list = state.sessions[projectId] ?? [];
@@ -3664,7 +3707,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
+    const description = billing ? createElement(BillingNotice, { billing, zh: get().locale === 'zh-CN' }) : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
     window.setTimeout(() => {
@@ -3677,6 +3720,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected') {
+      void state.loadAgentTasks();
+      if (state.activeProjectId) void state.loadSessions(state.activeProjectId);
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
@@ -3780,7 +3828,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
 
-      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)
+        && !showsBillingCard(state, event.projectId, event.sessionId)) {
         state.pushToast(errMsg || 'Agent request failed', 'error', billing);
       }
 
@@ -3812,7 +3861,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       const incoming = event.payload?.session as AgentSession | undefined;
-      if (!incoming) return;
+      if (!incoming || newerSession(state, incoming)) return;
       const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
       const summary = summarizeAgentSession(incoming, projectName);
 

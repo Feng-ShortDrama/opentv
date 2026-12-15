@@ -57,6 +57,7 @@ export interface ProviderGatewayLike {
     beforeDispatch?: () => Promise<void>;
     model?: string;
     providerId?: string;
+    conversationKey?: string;
     prompt: string;
     systemPrompt?: string;
     temperature?: number;
@@ -140,6 +141,7 @@ export interface ProviderGatewayLike {
 
 export interface RunNodeOptions extends ExecutionOptions {
   jobId?: string;
+  conversationKey?: string;
   idempotencyKey?: string;
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
@@ -162,6 +164,7 @@ export interface RunWorkflowOptions extends ExecutionOptions {
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
   idempotencyKey?: string;
+  conversationKey?: string;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
@@ -1158,6 +1161,7 @@ export class WorkflowExecutor {
           const res = await this.providers.generateText({
             beforeDispatch,
             model,
+            conversationKey: options.conversationKey,
             providerId: effectiveNode.data.providerId,
             prompt: combinedPrompt,
             systemPrompt:
@@ -1184,6 +1188,7 @@ export class WorkflowExecutor {
           const res = await this.providers.generateText({
             beforeDispatch,
             model,
+            conversationKey: options.conversationKey,
             providerId: effectiveNode.data.providerId,
             prompt: `请把以下故事或创意拆解为 3-5 个适合竖屏短剧/漫剧制作的分镜 JSON：\n\n${combinedPrompt}\n\n严格返回 JSON 格式：{"title":"剧名","shots":[{"index":1,"title":"镜头标题","scene":"中文场景描述","camera":"运镜","visualPrompt":"detailed English visual prompt for keyframe image generation","motionPrompt":"camera and subject motion prompt for I2V","dialogue":"中文台词","durationSec":5}]}`,
             systemPrompt:
@@ -1209,6 +1214,7 @@ export class WorkflowExecutor {
         const res = await this.providers.generateText({
           beforeDispatch,
           model,
+          conversationKey: options.conversationKey,
           providerId: effectiveNode.data.providerId,
           prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
@@ -2062,6 +2068,7 @@ export class WorkflowExecutor {
                 authorizedNodeIds: options.authorizedNodeIds,
                 requiredProviderId: options.requiredProviderId,
                 requiredProviderIds: options.requiredProviderIds,
+                conversationKey: options.conversationKey,
                 autoCreateWorkflow: false,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 signal: wfController.signal,
