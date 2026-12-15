@@ -7,6 +7,7 @@ import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
+import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { loadLocalEnvOnce, type TextGenerationRequest } from '../server/providers/store.ts';
 import type { AgentExecutionMode, AgentExplicitSettings } from '../shared/types.ts';
 
@@ -34,7 +35,7 @@ async function fixture(t: TestContext) {
   const post = (route: string, body: object) => app.request(url + route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  const send = (body: object, sessionId = session.id) => post('/agent/sessions/' + sessionId + '/messages', {
+  const send = (body: object, sessionId = session.id) => post('/agent/sessions/' + sessionId + '/messages?wait=1', {
     content: '改这个镜头', canvasId, selectedNodeIds: ['two'], ...body,
   });
   const bind = (mode: AgentExecutionMode, executionScope?: AgentExplicitSettings['executionScope']) =>
@@ -81,6 +82,29 @@ test('Studio rejects stale or contradictory sends before history, inference and 
   assert.equal(server.executor.listJobs().length, 0);
 });
 
+test('polled Agent jobs preserve stale selection errors without writing history or replaying the send', async t => {
+  const { server, projectId, canvasId, session, providers } = await fixture(t);
+  const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
+  let submissions = 0;
+  await assert.rejects(pollJob(async (path, init) => {
+    const response = await server.app.request('/api' + path, init);
+    if (init.method === 'POST') submissions++;
+    assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+    return response.json();
+  }, '/projects/' + projectId + '/agent/sessions/' + session.id + '/messages', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ canvasId, content: 'Only this shot', selectedNodeIds: ['removed-node'] }),
+  }), error => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.status, 409);
+    assert.equal((error.body as { code: string }).code, 'stale_agent_selection');
+    return true;
+  });
+  assert.equal(submissions, 1);
+  assert.equal(generate.mock.callCount(), 0);
+  assert.deepEqual((await server.agentRuntime.getSession(projectId, session.id))?.messages, []);
+});
+
 test('a missing or unreadable target canvas rejects the draft before it reaches the session', async t => {
   const { store, server, providers, projectId, session, send } = await fixture(t);
   const generate = t.mock.method(providers, 'generateText', async () => { throw new Error('unexpected'); });
@@ -103,7 +127,7 @@ test('a missing or unreadable target canvas rejects the draft before it reaches 
   assert.equal(generate.mock.callCount(), 0);
 });
 
-test('hosted and standalone Studio requests keep MCP bound to the listening server', async t => {
+test('hosted and standalone Studio requests keep MCP bound to the listening server', { timeout: 10_000 }, async t => {
   const { server, providers, projectId, session, canvasId } = await fixture(t);
   const { url } = await server.listen(0, '127.0.0.1');
   const root = '/projects/' + projectId + '/agent/sessions/';
@@ -113,12 +137,15 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   });
   t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
   const runtime = server.agentRuntime as unknown as { runLocalCliTurn: typeof server.agentRuntime['runLocalCliTurn'] };
-  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => {});
+  let started = Promise.withResolvers<void>();
+  const cli = t.mock.method(runtime, 'runLocalCliTurn', async () => { started.resolve(); });
   for (const prefix of ['/api', '/api/opentv']) {
     const base = prefix + root;
-    assert.equal((await post(base + session.id + '/messages', 'hello')).status, 200);
+    assert.equal((await post(base + session.id + '/messages?wait=1', 'hello')).status, 200);
     const next = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
     assert.equal((await post(base + next.id + '/turn', 'edit')).status, 200);
+    await started.promise;
+    started = Promise.withResolvers<void>();
     const endpoint = new URL(String(cli.mock.calls.at(-1)?.arguments[4]));
     assert.equal(endpoint.origin + endpoint.pathname, url + '/mcp');
     assert.ok(endpoint.searchParams.get('turn'));
@@ -136,7 +163,7 @@ test('async turns and queue keep the original target, revision and choices until
     selectedNodeIds: ['two'], canvasId, explicitSettings, reasoning: 'medium',
   };
   const generate = t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
-  for (const path of ['/turn', '/queue', '/messages']) {
+  for (const path of ['/turn', '/queue', '/messages?wait=1']) {
     assert.equal((await post(url + path, { ...body, selectedNodeIds: 'two' })).status, 400);
     assert.equal((await post(url + path, { ...body, expectedRevision: 'outdated' })).status, 409);
   }
@@ -280,7 +307,7 @@ test('manual compaction keeps sourced decisions, ignores inferred permissions an
     assert.equal((await send({ content })).status, 200);
   }
   const original = (await server.agentRuntime.getSession(projectId, session.id))!.messages[0].id;
-  const compact = post('/agent/sessions/' + session.id + '/compact', {});
+  const compact = post('/agent/sessions/' + session.id + '/compact?wait=1', {});
   await summarizing.promise;
   try {
     const concurrent = await post('/agent/sessions/' + session.id + '/queue', { content: '新消息' });

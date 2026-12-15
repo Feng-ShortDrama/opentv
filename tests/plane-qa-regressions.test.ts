@@ -1,3 +1,4 @@
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -298,7 +299,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
 
     // 1. Trigger failing run (no AtlasCloud key configured)
     const runRes = await app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.ok(runRes.status >= 400);
@@ -1003,6 +1004,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
 
     const hits: string[] = [];
     const capturedSystemPrompts: string[] = [];
+    let videoCatalog = '';
     let nativeTurnStep = 0;
     let mockApiUrl = '';
 
@@ -1084,6 +1086,9 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         capturedSystemPrompts.push(sysMsg);
 
         nativeTurnStep += 1;
+        if (nativeTurnStep === 2) {
+          videoCatalog = body.messages.find((m: { tool_call_id?: string }) => m.tool_call_id === 'tc-list-1')?.content ?? '';
+        }
         const toolArgsJson = JSON.stringify({
           replaceExisting: true,
           nodes: [
@@ -1095,9 +1100,12 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
           ],
           edges: [{ sourceKey: 'img', targetKey: 'vid' }],
         });
+        const tool = nativeTurnStep === 1
+          ? { id: 'tc-list-1', type: 'function', function: { name: 'list_models', arguments: JSON.stringify({ modality: 'video' }) } }
+          : { id: 'tc-build-1', type: 'function', function: { name: 'batch_build_workflow', arguments: toolArgsJson } };
         if (body.stream) {
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          if (nativeTurnStep === 1) {
+          if (nativeTurnStep <= 2) {
             res.write(
               `data: ${JSON.stringify({
                 id: 'cmpl-1',
@@ -1107,14 +1115,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
                     index: 0,
                     delta: {
                       role: 'assistant',
-                      tool_calls: [
-                        {
-                          index: 0,
-                          id: 'tc-build-1',
-                          type: 'function',
-                          function: { name: 'batch_build_workflow', arguments: toolArgsJson },
-                        },
-                      ],
+                      tool_calls: [{ index: 0, ...tool }],
                     },
                     finish_reason: null,
                   },
@@ -1154,7 +1155,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        if (nativeTurnStep === 1) {
+        if (nativeTurnStep <= 2) {
           // Simulate LLM still attempting to pass keyless AtlasCloud IDs to batch_build_workflow
           res.end(
             JSON.stringify({
@@ -1166,16 +1167,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
                   message: {
                     role: 'assistant',
                     content: null,
-                    tool_calls: [
-                      {
-                        id: 'tc-build-1',
-                        type: 'function',
-                        function: {
-                          name: 'batch_build_workflow',
-                          arguments: toolArgsJson,
-                        },
-                      },
-                    ],
+                    tool_calls: [tool],
                   },
                   finish_reason: 'tool_calls',
                 },
@@ -1325,7 +1317,10 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     });
 
     assert.ok(capturedSystemPrompts.length >= 1, 'Expected at least 1 opentv-native LLM request');
-    assert.match(capturedSystemPrompts[0]!, /opendesign:happywan/);
+    assert.match(capturedSystemPrompts[0]!, /OpenDesign.*list_models/);
+    assert.doesNotMatch(capturedSystemPrompts[0]!, /opendesign:happywan/);
+    assert.match(videoCatalog, /opendesign:happywan/);
+    assert.doesNotMatch(videoCatalog, /minimax\/h3-developer/);
     assert.doesNotMatch(capturedSystemPrompts[0]!, /minimax\/h3-developer/);
 
     const builtCanvas = await handle.store.getCanvas(project.id, canvas.id);
@@ -1371,7 +1366,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     assert.equal(mcpBody.result.structuredContent.node.data.providerId, 'opendesign-account');
 
     // Run full multimodal workflow via HTTP API (image -> video + TTS + SFX + BGM) with ZERO AtlasCloud errors
-    const runWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run`, {
+    const runWfRes = await fetch(`${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nodeIds: [imgNode.id, vidNode.id, ttsNode.id, sfxNode.id, bgmNode.id] }),
@@ -1439,7 +1434,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       },
     });
     const tv96PinnedRunRes = await fetch(
-      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96PinnedVid.id}/run`,
+      `${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96PinnedVid.id}/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(tv96PinnedRunRes.status, 400);
@@ -1504,7 +1499,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     );
     await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
     const tv96RunRes = await fetch(
-      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run`,
+      `${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(tv96RunRes.status, 400);

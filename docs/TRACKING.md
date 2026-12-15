@@ -68,7 +68,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `work_created` | 业务事实 | Node 服务端 | 项目创建、模板实例化、本地目录关联或 `.opentv.zip` 导入成功 | [`server/index.ts`](../server/index.ts) | 发起创作数、入口来源分布、模板复用率 |
 | `generation_finished` | 业务事实 | Node 服务端 | 单个画布节点执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../nodes/:nid/run`） | 节点生成成功率、模型分布、耗时与估算成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
-| `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `GET .../export`） | 成片导出成功率与交付转化 |
+| `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `POST .../export 或 GET .../export?wait=1`） | 成片导出成功率与交付转化 |
 | `turn_finished` | 业务事实 | Node 服务端 | Agent 实际执行的一轮任务结束时上报一次（`success` / `failure`） | [`server/index.ts`](../server/index.ts) 接收 `/turn`、`/messages`、`/queue`，[AgentRuntime.executeTurn](../server/agents/runtime.ts) 统一上报 | Agent 对话成功率与各 Agent/模式占比 |
 | `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 全部 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
 
@@ -135,7 +135,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 - **`export_finished`**
   - `export_kind`: `'video_stitch' | 'project_zip'`（必填）
   - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure'`（必填）
+  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
   - `clip_count`: `number`（可选，仅 `video_stitch`）
   - `has_subtitles`: `boolean`（可选，仅 `video_stitch`）
   - `error_category`: `string`（可选，同上）

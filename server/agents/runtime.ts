@@ -2682,6 +2682,7 @@ ${choiceHint}
           return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
         }
         const jobId = String(args.jobId);
+        if (this.executor.getJob(jobId)?.projectId !== projectId) return { result: { ok: false, jobId, cancelled: false } };
         const cancelled = this.executor.cancelJob(jobId);
         const job = this.executor.getJob(jobId);
         return { result: { ok: true, jobId, cancelled, job } };
@@ -3268,6 +3269,12 @@ ${choiceHint}
     }
   }
 
+  async validateSessionCanvas(projectId: string, sessionId: string, canvasId?: string): Promise<void> {
+    // Check a snapshot before accepting the job. startTurn rechecks and binds the live session when the job runs.
+    const session = await this.getMutableSession(projectId, sessionId);
+    if (session) await this.assertAndBindSessionCanvas(projectId, { ...session }, canvasId);
+  }
+
   private async assertAndBindSessionCanvas(
     projectId: string,
     session: AgentSession,
@@ -3823,6 +3830,7 @@ ${choiceHint}
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
             : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
         ].join('\n');
+        abortController.signal.throwIfAborted();
         this.activeTurns.set(key, context.guard);
         const revoke = () => this.activeTurns.delete(key);
         abortController.signal.addEventListener('abort', revoke, { once: true });

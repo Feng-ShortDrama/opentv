@@ -30,6 +30,7 @@ export function HomeView() {
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const createProject = useAppStore((s) => s.createProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -163,8 +164,8 @@ export function HomeView() {
                 <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
-                <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
-                  <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
+                <DropdownItem data-testid="home-import-zip" disabled={!!importing} onClick={() => zipInputRef.current?.click()}>
+                  <FileArchive size={15} aria-hidden="true" />{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}
                 </DropdownItem>
               </DropdownContent>
             </Dropdown>

@@ -195,9 +195,19 @@ test('canvas and workflow requests require an explicit target and the captured r
   const { api } = await loadUi(t);
   const calls: unknown[] = [];
   const scopes: (string | null)[] = [];
-  t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+  const polls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const job = { id: 'job-' + (polls.length + 1), projectId: 'p', canvasId: 'c' };
+    if (url.startsWith('/api/jobs/')) {
+      polls.push(url);
+      assert.equal(init.body, undefined);
+      return Response.json({ job: { ...job, status: 'completed' }, result: { canvas: {} } });
+    }
     scopes.push(new Headers(init.headers).get('X-OpenTV-Account-Scope'));
     calls.push(JSON.parse(String(init.body)));
+    if (url.endsWith('/run')) {
+      return Response.json({ jobId: job.id, job: { ...job, status: 'queued' } }, { status: 202 });
+    }
     return Response.json({ canvas: {} });
   });
   await api.saveCanvas('p', { id: 'c', revision: 'r0' }, 'page');
@@ -205,6 +215,7 @@ test('canvas and workflow requests require an explicit target and the captured r
   await api.runWorkflow('p', 'c', { all: true }, 'r2', 'account-2');
   await api.runWorkflow('p', 'c', { nodeIds: ['shot'] }, 'r3');
   await api.selectNodeTake('p', 'c', 'shot', 0, 'r4');
+  assert.deepEqual(polls, [1, 2, 3].map(id => '/api/jobs/job-' + id + '?projectId=p'));
   assert.deepEqual(scopes.slice(1, 4), ['account-1', 'account-2', 'local']);
   assert.deepEqual(calls, [
     { id: 'c', revision: 'r0', clientSaveId: 'page', expectedRevision: 'r0' },
@@ -213,6 +224,58 @@ test('canvas and workflow requests require an explicit target and the captured r
     { nodeIds: ['shot'], expectedRevision: 'r3' },
     { expectedRevision: 'r4' },
   ]);
+});
+
+test('a late job cancellation does not overwrite a pending local edit', async t => {
+  const { store, api, canvasSaves } = await loadUi(t);
+  const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas } });
+  api.saveCanvas = async (_: string, doc: unknown) => doc;
+  const job = { id: 'j', projectId: 'p', canvasId: 'a', nodeId: 'shot', progress: 0 };
+  let draft: unknown;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/run')) return Response.json({ jobId: job.id, job: { ...job, status: 'queued' } }, { status: 202 });
+    assert.equal(url, '/api/jobs/j?projectId=p');
+    store.getState().updateNode('shot', { prompt: 'New draft', status: 'completed' });
+    draft = store.getState().canvases['p:a'];
+    return Response.json({ job: { ...job, status: 'cancelled' } });
+  });
+  await store.getState().runNode('shot');
+  assert.equal(store.getState().jobs[0].status, 'cancelled');
+  assert.equal(store.getState().canvases['p:a'], draft);
+  await canvasSaves.flushAll();
+});
+
+test('a polled Agent rejection keeps the exact draft without submitting again', async t => {
+  const { store, api } = await loadUi(t);
+  const canvas = canvasFixture();
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas }, pushToast: () => {},
+    sessions: { p: [{ id: 's', projectId: 'p', canvasId: 'a', messages: [] }] },
+  });
+  api.getCanvas = async () => ({ ...canvas, revision: 'r1' });
+  const draft = {
+    canvasId: 'a', content: '  要保留的原文。  ', selectedNodeIds: ['shot'],
+    explicitSettings: { executionScope: 'selected', requiredProviderId: 'atlascloud' },
+  };
+  const calls: string[] = [];
+  const job = { id: 'j', projectId: 'p', kind: 'agent-message', progress: 0 };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    if (url.endsWith('/messages')) {
+      assert.deepEqual(JSON.parse(String(init.body)), { ...draft, expectedRevision: 'r0' });
+      return Response.json({ jobId: job.id, job: { ...job, status: 'queued' } }, { status: 202 });
+    }
+    return Response.json({
+      job: { ...job, status: 'error', error: 'Canvas changed' },
+      result: { status: 409, code: 'CANVAS_REVISION_CONFLICT' },
+    });
+  });
+  assert.equal(await store.getState().sendAgentMessage('p', 's', draft), false);
+  assert.deepEqual(calls, ['/api/projects/p/agent/sessions/s/messages', '/api/jobs/j?projectId=p']);
+  assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], draft);
+  assert.deepEqual(store.getState().sessions.p[0].messages, []);
+  assert.equal(store.getState().jobs[0].status, 'error');
 });
 
 test('advance our own queued edit from the last PUT, never from an external write', async (t) => {

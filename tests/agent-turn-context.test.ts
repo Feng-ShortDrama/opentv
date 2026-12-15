@@ -111,7 +111,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
 
   await t.test('invalid and stale selections never become prior requests', async () => {
     const session = await agentRuntime.createSession(project.id);
-    const url = `/api/projects/${project.id}/agent/sessions/${session.id}/messages`;
+    const url = `/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`;
     const send = (selectedNodeIds: unknown) => app.request(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content, selectedNodeIds }),
@@ -138,7 +138,7 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     await t.test(agentId, async () => {
       const session = await agentRuntime.createSession(project.id, { agentId, modelId: 'default' });
       await agentRuntime.sendMessage(project.id, session.id, { content: prior });
-      const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+      const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           agentId, canvasId: canvas.id, modelId: 'default', content, selectedNodeIds: ['shot-two'],

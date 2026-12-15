@@ -952,8 +952,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
     first.resolve();
     await waitForCondition(() => turns().length >= 2);
-    assert.equal((await post('/messages', 'blocking')).status, 200);
-    assert.equal((await post('/messages', 'optout', {}, { 'Sec-GPC': '1' })).status, 200);
+    assert.equal((await post('/messages?wait=1', 'blocking')).status, 200);
+    assert.equal((await post('/messages?wait=1', 'optout', {}, { 'Sec-GPC': '1' })).status, 200);
     assert.equal((await post('/turn', 'stale', { expectedRevision: 'old' })).status, 409);
     await handle.tracker.flush();
     const all = turns();
@@ -987,8 +987,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(stopped.properties?.error_category, 'cancelled');
 
     const broken = t.mock.method(handle.tracker, 'trackTurnFinished', () => { throw new Error('offline'); });
-    assert.equal((await post('/messages', 'broken')).status, 200);
-    assert.equal((await post('/messages', 'next')).status, 200);
+    assert.equal((await post('/messages?wait=1', 'broken')).status, 200);
+    assert.equal((await post('/messages?wait=1', 'next')).status, 200);
     assert.equal(broken.mock.callCount(), 2, 'reporting failures must not leave the session busy');
     assert.doesNotMatch(JSON.stringify(requests), /trace-|anon-|source-|account-first|account-second|RAW_HEADER/);
     assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_PROMPT|PRIVATE_PROVIDER_ERROR|RAW_HEADER/);
@@ -1056,7 +1056,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const created = (await createRes.json()) as { project: { id: string } };
 
       // 3. Project ZIP export triggers export_finished
-      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export`, {
+      const exportRes = await fetch(`${url}/api/projects/${created.project.id}/export?wait=1`, {
         headers: {
           'X-Tracert-Session-Id': 'sess-corr-1',
           'X-Tracert-Anonymous-Id': 'anon-corr-1',
@@ -1064,6 +1064,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       });
       assert.equal(exportRes.status, 200);
       await exportRes.arrayBuffer();
+      handle.tracker.trackExportFinished({
+        exportKind: 'video_stitch', outcome: 'cancelled', durationMs: 1,
+      });
 
       // 4. MCP HTTP tool call triggers tool_call_finished
       const mcpRes = await fetch(`${url}/mcp`, {
@@ -1189,6 +1192,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.ok(exportEvt, 'Expected export_finished event');
       assert.equal(exportEvt.properties?.export_kind, 'project_zip');
       assert.equal(exportEvt.properties?.outcome, 'success');
+      await waitForCondition(() => collector.events.some(e => e.event === 'export_finished'
+        && e.properties?.export_kind === 'video_stitch' && e.properties.outcome === 'cancelled'));
 
       const mcpEvt = collector.events.find((e) => e.event === 'tool_call_finished');
       assert.ok(mcpEvt, 'Expected tool_call_finished event');
