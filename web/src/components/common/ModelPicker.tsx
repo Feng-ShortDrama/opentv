@@ -121,7 +121,6 @@ export function ModelPicker({
               <Combobox.List className="otv-model-results" aria-label={ariaLabel}>
                 {(item: SelectDropdownOption, index) => (
                   <Fragment key={item.value}>
-                    {overview && item === defaultModel && <div className="otv-model-heading">{t.defaultModel}</div>}
                     {overview && index === 1 && shortcuts.length > 1 && <div className="otv-model-heading">{t.recentModels}</div>}
                     {overview && index === shortcuts.length && <div className="otv-model-heading">{t.allModels}</div>}
                     <Combobox.Item
@@ -131,7 +130,8 @@ export function ModelPicker({
                       title={item.label}
                     >
                       <span className="otv-select-option-label">{item.label}</span>
-                      {(overview || term) && groups.size > 1 && (
+                      {overview && item === defaultModel && <span className="otv-model-default">{t.defaultModel}</span>}
+                      {term && groups.size > 1 && (
                         <span className="otv-model-source">{item.provider}</span>
                       )}
                       <Combobox.ItemIndicator><Check size={14} aria-hidden="true" /></Combobox.ItemIndicator>

@@ -71,7 +71,7 @@ export const zh = {
     linkFolder: '连接本地文件夹',
     importZip: '导入项目包 (.opentv.zip)',
     exportProject: '导出项目',
-    defaultModel: '默认模型',
+    defaultModel: '默认',
     recentModels: '最近使用',
     allModels: '全部模型',
     backToModels: '返回模型列表',

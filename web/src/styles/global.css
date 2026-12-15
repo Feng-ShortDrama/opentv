@@ -815,6 +815,16 @@ select optgroup {
   gap: var(--od-space-8);
 }
 
+.otv-model-option:has(.otv-model-default) .otv-select-option-label {
+  flex-grow: 0;
+}
+
+.otv-model-default {
+  flex: none;
+  margin-inline-end: auto;
+}
+
+.otv-model-default,
 .otv-model-source {
   max-width: 38%;
   overflow: hidden;

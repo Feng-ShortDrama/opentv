@@ -71,7 +71,7 @@ export const en = {
     linkFolder: 'Link Local Folder',
     importZip: 'Import Bundle (.opentv.zip)',
     exportProject: 'Export project',
-    defaultModel: 'Default model',
+    defaultModel: 'Default',
     recentModels: 'Recently used',
     allModels: 'All models',
     backToModels: 'Back to models',

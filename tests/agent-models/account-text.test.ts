@@ -620,6 +620,9 @@ test('model picker keeps search visible and restores the selected model in a lon
   await open('home-model');
   await checkSelected();
   assert.equal(await page.$$eval(option, els => els.length), 1);
+  const defaultLabel = '[data-testid="home-model-option-opendesign:one"] .otv-model-default';
+  assert.match(await page.$eval(defaultLabel, el => el.textContent!), /^(Default|默认)$/);
+  assert.equal(await page.$('.otv-model-results .otv-model-heading'), null);
   assert.equal(await page.$eval('.otv-model-count', el => el.textContent), '122');
   await page.click('.otv-model-provider');
   await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
@@ -639,6 +642,8 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector(popup, { hidden: true });
   await open('home-model');
   await checkSelected();
+  assert.ok(await page.$(defaultLabel));
+  assert.equal(await page.$('.otv-model-option[data-selected] .otv-model-default'), null);
   await page.keyboard.type('two');
   await page.keyboard.press('Escape');
   await page.waitForSelector(popup, { hidden: true });
