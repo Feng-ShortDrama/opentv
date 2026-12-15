@@ -4,7 +4,7 @@ type Save = (signal?: AbortSignal) => Promise<void>;
 // to reach the backend before releasing the product.
 export function createCanvasSaves() {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Save | undefined;
+  let pending: { key: string; save: Save } | undefined;
 
   function cancelTimer() {
     clearTimeout(timer);
@@ -13,17 +13,22 @@ export function createCanvasSaves() {
   }
 
   return {
-    async schedule(save: Save, immediate: boolean) {
+    cancel(key: string) {
+      if (pending?.key !== key) return false;
+      cancelTimer();
+      return true;
+    },
+    async schedule(key: string, save: Save, immediate: boolean) {
       cancelTimer();
       if (immediate) return save();
-      pending = save;
+      pending = { key, save };
       timer = setTimeout(() => {
         cancelTimer();
         void save();
       }, 250);
     },
     async flush() {
-      const save = pending;
+      const save = pending?.save;
       cancelTimer();
       if (save) await save(AbortSignal.timeout(2000));
     },

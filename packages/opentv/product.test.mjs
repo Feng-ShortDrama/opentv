@@ -4,8 +4,11 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Window } from 'happy-dom';
+import { productApiPrefix } from '@opendesignai/contracts';
 import { assertContract, checkProduct, createFakeHost, formatReport } from '@opendesignai/contracts/testing';
 import manifest from '@opendesignai/opentv/open-design.json' with { type: 'json' };
+
+const prefix = productApiPrefix(manifest.name);
 
 function setupWindow(t, path) {
   const window = new Window({ url: `http://localhost${path}` });
@@ -15,23 +18,34 @@ function setupWindow(t, path) {
     'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
-  let connections = 0;
+  const release = 'sha256:' + 'a'.repeat(64);
+  window.document.head.innerHTML = `<meta name="od-release" content="${release}">`;
+  const requests = [];
   const streams = new Set();
-  globalThis.EventSource = class extends window.EventTarget {
-    constructor() {
-      super();
-      connections++;
-      streams.add(this);
-    }
-    close() { streams.delete(this); }
+  globalThis.EventSource = class {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor() { assert.fail("Mounted events must use shell fetch"); }
   };
-  globalThis.fetch = window.fetch = async () => Response.json([]);
-  return { window, streams, connectionCount: () => connections };
+  globalThis.fetch = window.fetch = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    requests.push({ url, release: headers.get('x-od-release') });
+    if (url !== prefix + '/events') return Response.json([]);
+    const body = new ReadableStream({
+      start(controller) {
+        streams.add(controller);
+        init.signal.addEventListener('abort', () => streams.delete(controller), { once: true });
+      },
+    });
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  return { window, streams, requests, release };
 }
 
 test('the built product mounts twice below the supplied basename and releases its resources', async (t) => {
   const basePath = '/studios/test-tv';
-  const { window, streams, connectionCount } = setupWindow(t, basePath + '/projects?hostChrome=1');
+  const { window, streams, requests, release } = setupWindow(t, basePath + '/projects?hostChrome=1');
   const css = (await readdir(new URL('./dist/', import.meta.url))).find(name => name.endsWith('.css'));
   const style = window.document.createElement('style');
   style.textContent = await readFile(new URL('./dist/' + css, import.meta.url), 'utf8');
@@ -63,13 +77,21 @@ test('the built product mounts twice below the supplied basename and releases it
       await delay(50);
       assert.ok(element.querySelector('[data-opentv-portals] .otv-od-positioner'));
       // Leave one cycle connected and the other waiting for the reconnect timer.
-      streams.values().next().value.onerror();
+      if (requests.filter(r => r.url === prefix + '/events').length === 2) {
+        streams.values().next().value.close();
+        await waitFor(() => streams.size === 0);
+      }
     },
   });
   console.log(formatReport(report));
   assertContract(report);
   assert.equal(report.checks.find(check => check.id === 'globals.styles').status, 'pass');
-  assert.equal(connectionCount(), 2);
+  assert.equal(requests.filter(r => r.url === prefix + '/events').length, 2);
+  assert.ok(requests.some(r => r.url === prefix + '/projects'));
+  for (const request of requests) {
+    assert.ok(request.url.startsWith(prefix + '/'), request.url);
+    assert.equal(request.release, release, request.url);
+  }
   assert.equal(streams.size, 0);
   for (const id of ['mount.remount', 'unmount.releases-listeners', 'unmount.releases-timers']) {
     assert.equal(report.runtimeChecks.find((check) => check.id === id).status, 'pass', id);
@@ -150,8 +172,8 @@ test('home previews use the product API and ship no media files', async (t) => {
       const button = await waitFor(() => el.querySelector(`[data-testid="home-poster-${card}"]`));
       button.click();
       const video = await waitFor(() => el.querySelector('dialog video'));
-      assert.equal(video.getAttribute('poster'), `/api/opentv/examples/${id}/poster.png`);
-      assert.equal(video.getAttribute('src'), `/api/opentv/examples/${id}/preview.mp4`);
+      assert.equal(video.getAttribute('poster'), `${prefix}/examples/${id}/poster.png`);
+      assert.equal(video.getAttribute('src'), `${prefix}/examples/${id}/preview.mp4`);
       video.closest('dialog').close();
       await waitFor(() => !el.querySelector('dialog video'));
     }

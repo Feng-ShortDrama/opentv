@@ -42,8 +42,8 @@ test('unmount flushes only the latest edit and waits for its bounded save', asyn
   const saves = createCanvasSaves();
   const pending = Promise.withResolvers<void>();
   let calls = 0;
-  await saves.schedule(async () => assert.fail('superseded save'), false);
-  await saves.schedule(async (signal) => {
+  await saves.schedule('canvas', async () => assert.fail('superseded save'), false);
+  await saves.schedule('canvas', async (signal) => {
     assert.ok(signal instanceof AbortSignal);
     calls++;
     await pending.promise;
@@ -58,4 +58,16 @@ test('unmount flushes only the latest edit and waits for its bounded save', asyn
   await saves.flush();
   assert.equal(calls, 1);
   assert.equal(disposed, true);
+});
+
+test('deleting a canvas cancels only its own pending save, including on unmount', async () => {
+  const saves = createCanvasSaves();
+  const saved: string[] = [];
+  await saves.schedule('keep', async () => { saved.push('keep'); }, false);
+  assert.equal(saves.cancel('other'), false);
+  await saves.flush();
+  await saves.schedule('delete', async () => { saved.push('delete'); }, false);
+  assert.equal(saves.cancel('delete'), true);
+  await saves.flush();
+  assert.deepEqual(saved, ['keep']);
 });

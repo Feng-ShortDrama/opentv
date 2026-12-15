@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
+import { mountApi } from '@/api/transport';
+import manifest from '../open-design.json';
 import { PortalContainer } from '@/productRoot';
 import { createAppRouter } from '@/router';
 import { initializeStore } from '@/store/useAppStore';
@@ -34,7 +36,12 @@ export const mount: ProductMount = async (el, ctx) => {
 
   try {
     const sdk = await connectShell(ctx.bridge);
-    const preferences = await shellPreferences(sdk.storage);
+    const [preferences, account] = await Promise.all([
+      shellPreferences(sdk.storage),
+      sdk.session.getAccount(),
+    ]);
+    // Keep the API alive until the store has flushed its last canvas edit.
+    cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
     const viewport = doc.createElement('div');

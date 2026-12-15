@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
+import { hostedApiPrefix } from '../shared/api-prefix.ts';
 import { registerExamplePreviews } from '../server/example-previews.ts';
 
-const prefix = '/api/opentv/examples';
+const prefix = hostedApiPrefix + '/examples';
 const ids = ['short-drama-neon-rain', 'comic-drama-cyber-changan'];
 
 test('mounted previews use only the four bundled files and support byte ranges', async () => {

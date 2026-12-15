@@ -1,0 +1,107 @@
+.otv-canvas-switcher-popover {
+  width: min(272px, calc(100vw - var(--od-space-24)));
+  padding: var(--od-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+}
+
+.otv-canvas-switcher-row {
+  gap: var(--od-space-4);
+}
+
+.otv-canvas-switcher-item {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  gap: var(--od-space-6);
+}
+
+.otv-canvas-switcher-name-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.otv-canvas-switcher-ordinal {
+  flex-shrink: 0;
+  font-size: var(--od-text-xs);
+  font-weight: var(--od-weight-medium);
+  color: var(--otv-text-3);
+  padding: 0 var(--od-space-4);
+  border-radius: var(--otv-radius-xs);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-canvas-switcher-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  flex-shrink: 0;
+}
+
+.otv-canvas-switcher-active-pill {
+  font-size: var(--od-text-xs);
+  font-weight: var(--od-weight-medium);
+  color: var(--otv-accent-text);
+  background: var(--otv-accent-soft);
+  padding: var(--od-space-2) var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  line-height: var(--od-leading-tight);
+}
+
+.otv-canvas-switcher-count {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.otv-canvas-delete-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  padding: var(--od-space-12);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-canvas-delete-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  min-width: 0;
+}
+
+.otv-canvas-delete-name {
+  font-size: var(--od-text-md);
+  font-weight: var(--od-weight-semibold);
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-canvas-delete-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-2);
+}
+
+.otv-canvas-delete-meta-sep {
+  color: var(--otv-text-3);
+}
+
+.otv-canvas-delete-note {
+  margin: 0;
+  font-size: var(--od-text-xs);
+  line-height: var(--od-leading-body);
+  color: var(--otv-text-2);
+}
