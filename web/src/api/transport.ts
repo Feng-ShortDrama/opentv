@@ -1,7 +1,7 @@
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
-import { abortJobRequests } from './job-poll';
+import { abortJobRequests } from './job-poll.ts';
 
 interface ApiMount {
   manifest: { name: string };

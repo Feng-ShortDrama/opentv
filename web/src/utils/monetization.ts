@@ -8,6 +8,7 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     if (status === 429) return 'rate_limited';
     if (typeof status === 'number' && status >= 500) return undefined;
     const body = (error as { body?: Record<string, unknown> }).body;
+    if (body?.code === 'link_forbidden') return undefined;
     const billingCode = (body?.billing as { code?: unknown } | undefined)?.code;
     if (billingCode === 'insufficient_balance') return 'insufficient_balance';
     if (billingCode === 'tier_limit_exceeded') return 'tier_limit_exceeded';
