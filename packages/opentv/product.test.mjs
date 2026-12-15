@@ -15,7 +15,7 @@ function setupWindow(t, path) {
   t.after(() => window.happyDOM.close());
   for (const key of [
     'window', 'document', 'location', 'history', 'HTMLElement', 'Element', 'Node',
-    'MutationObserver', 'ResizeObserver', 'Event', 'MessageEvent', 'MouseEvent',
+    'MutationObserver', 'ResizeObserver', 'EventTarget', 'Event', 'MessageEvent', 'MouseEvent',
     'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
   ]) globalThis[key] = window[key];
   // The mounted renderer must use the supplied bridge even inside Electron.
@@ -214,6 +214,9 @@ test('home previews use the product API and ship no media files', async (t) => {
     host.emit('billing@1', 'summaryChanged', { available: false });
     const disabled = await waitFor(() => el.querySelector('[data-testid="sidebar-pricing-btn"]:disabled'));
     assert.ok(disabled.title);
+    const banner = el.querySelector('.otv-announcement-content button');
+    assert.equal(banner.disabled, true);
+    assert.equal(banner.title, disabled.title);
     // The home module constructs the URLs at runtime. Check what the player receives.
     for (const [card, id] of [
       ['case-neon-rain', 'short-drama-neon-rain'],
@@ -282,6 +285,54 @@ test('a host without chrome or billing access explains unavailable actions witho
     await waitFor(() => el.querySelector('button[title="Host sign-out unavailable"]:disabled'));
     assert.ok(!requests.some(r => r.url.startsWith(prefix + '/account/')));
     assert.equal(host.state.billingFlows.length, 0);
+  } finally {
+    await handle.unmount();
+  }
+});
+
+test('resuming a guest home launch clears the mounted draft only after project creation succeeds', async t => {
+  const basePath = '/studios/test-tv';
+  const { window } = setupWindow(t, basePath + '/');
+  const key = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.homeDraft`;
+  const host = createFakeHost({
+    product: manifest.name, basePath,
+    state: {
+      account: { state: 'signed-out', guestMode: true },
+      storage: { local: new Map(), session: new Map([[key, 'Guest draft']]) },
+    },
+  });
+  const fetch = window.fetch;
+  const canvas = { id: 'canvas-1', projectId: 'test', nodes: [], edges: [] };
+  const project = { id: 'test', name: 'Guest draft', activeCanvasId: canvas.id, canvases: [canvas] };
+  const session = { id: 's1', projectId: project.id, canvasId: canvas.id, messages: [] };
+  let attempts = 0;
+  globalThis.fetch = window.fetch = async (url, init) => {
+    if (url === prefix + '/providers') return Response.json([{ kind: 'opendesign-account', enabled: true }]);
+    if (url === prefix + '/projects' && init.method === 'POST') {
+      if (++attempts === 1) return Response.json({ error: 'offline' }, { status: 503 });
+      return Response.json({ project, canvas });
+    }
+    if (url.endsWith('/agent/sessions') && init.method === 'POST') return Response.json({ session });
+    if (url.endsWith('/turn')) return Response.json({ session, queued: false });
+    return fetch(url, init);
+  };
+  const { mount } = await import('@opendesignai/opentv/App');
+  const el = window.document.body.appendChild(window.document.createElement('div'));
+  const handle = await mount(el, host.context());
+  const button = id => waitFor(() => el.querySelector(`[data-testid="${id}"]:not(:disabled)`));
+  try {
+    (await button('home-composer-launch')).click();
+    (await button('provider-setup-signin-btn')).click();
+    await waitFor(() => host.state.chrome.some(call => call.method === 'requestSignIn'));
+    host.state.account = { state: 'signed-in', user: { id: 'test' } };
+    host.emit('session@1', 'accountChanged', host.state.account);
+    (await button('provider-setup-continue-btn')).click();
+    await waitFor(() => attempts === 1);
+    const retry = await button('provider-setup-continue-btn');
+    assert.equal(host.state.storage.session.get(key), 'Guest draft');
+    retry.click();
+    await waitFor(() => window.location.pathname.includes('/projects/test/canvas/'));
+    assert.equal(host.state.storage.session.has(key), false);
   } finally {
     await handle.unmount();
   }

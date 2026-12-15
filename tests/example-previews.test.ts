@@ -71,3 +71,20 @@ test('product media serves only the named covers and project stills', async () =
   }
   assert.equal((await api.request('/stills/neon-rain.webp')).status, 404);
 });
+
+test('product media refuses links outside the distribution and non-files', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-covers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dist = path.join(dir, 'dist');
+  await mkdir(path.join(dist, 'covers'), { recursive: true });
+  await writeFile(path.join(dir, 'neon-rain.jpg'), 'outside');
+  await symlink(path.join(dir, 'neon-rain.jpg'), path.join(dist, 'covers', 'neon-rain.jpg'), 'file');
+  await mkdir(path.join(dist, 'covers', 'ab-compare.jpg'));
+  await writeFile(path.join(dir, 'project-studio.webp'), 'outside');
+  await symlink(dir, path.join(dist, 'stills'), 'junction');
+  const api = new Hono();
+  registerProductCovers(api, dist);
+  for (const file of ['/covers/neon-rain.jpg', '/stills/project-studio.webp', '/covers/ab-compare.jpg']) {
+    assert.equal((await api.request(file)).status, 404, file);
+  }
+});
