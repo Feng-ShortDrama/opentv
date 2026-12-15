@@ -128,7 +128,9 @@ async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installati
   const { path, home, local, env } = paths(ctx);
   const windows = ctx.platform === 'win32';
   const dirs = [
-    ...(env.PATH ?? '').split(path.delimiter).filter(dir => path.isAbsolute(dir)),
+    ...(env.PATH ?? '').split(path.delimiter)
+      .map(dir => windows ? dir.trim().replace(/^"(.*)"$/, '$1') : dir)
+      .filter(dir => path.isAbsolute(dir)),
     ...(windows ? [path.join(local, 'agy/bin')] : [home('.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']),
     home('.gemini/bin'),
   ];

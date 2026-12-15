@@ -84,6 +84,13 @@ test('Windows paths, per-user desktop, bundled agy, policy and environment overr
   await assert.rejects(adapter.planEnable(ctx, target), /admin_settings/);
 });
 
+test('Windows finds agy in a quoted PATH entry surrounded by whitespace', async t => {
+  const { ctx, system } = await fixture(t, 'win32');
+  ctx.env.Path = 'C:\\Other;  "D:\\Agent Tools\\bin"  ;C:\\Last';
+  system.set('D:\\Agent Tools\\bin\\agy.exe', '');
+  assert.equal((await adapter.detect(ctx)).installed, true);
+});
+
 test('Linux ignores the IDE and rejects a pre-2.15 desktop', async t => {
   const { ctx, system } = await fixture(t);
   system.set('/opt/Antigravity/antigravity', '');

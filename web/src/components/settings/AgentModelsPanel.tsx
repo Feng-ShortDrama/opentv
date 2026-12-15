@@ -44,6 +44,9 @@ function describeError(code: string | undefined, zh: boolean) {
     case 'link_failed': return zh ? '拉取 GO 模型失败，请检查网络后重试。' : 'Could not load GO models. Check your connection and try again.';
     case 'forbidden': return zh ? '仅允许从本机 OpenTV 页面操作。' : 'Use the OpenTV page on this computer to make changes.';
     case 'invalid_request': return zh ? '请求无效，请刷新页面后重试。' : 'Invalid request. Refresh the page and try again.';
+    case 'invalid_state': return zh ? '切换记录已损坏或版本不受支持。' : 'The saved switching data is damaged or uses an unsupported version.';
+    case 'recovery_failed': return zh ? '部分配置文件恢复失败，请检查备份后重试。' : 'Some configuration files could not be recovered. Check the backups and try again.';
+    case 'lock_lost': return zh ? '配置文件锁已失效，请刷新状态后重试。' : 'The configuration lock was lost. Refresh the status and try again.';
     case 'write_failed': return zh ? '无法写入配置，请检查文件权限或配置文件格式。' : 'Could not save changes. Check file permissions or the configuration format.';
     default: return zh ? '操作失败，请刷新状态后重试。' : 'Operation failed. Refresh the status and try again.';
   }
@@ -330,7 +333,7 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
       ) : (
         <label className="otv-sc-field">
           <span>{zh ? 'OpenDesign GO 模型' : 'OpenDesign GO model'}</span>
-          <select className="otv-sc-select" value={model} disabled={busy || !models.length}
+          <select className="otv-sc-input" value={model} disabled={busy || !models.length}
             onChange={(event) => setModel(event.target.value)}>
             {!models.length && <option value="">{error ? '—' : zh ? '加载中…' : 'Loading…'}</option>}
             {models.map((m) => (

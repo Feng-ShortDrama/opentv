@@ -145,6 +145,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
   for (const [code, message] of [
     ['link_failed', '拉取 GO 模型失败'], ['forbidden', '仅允许从本机'],
     ['invalid_request', '请求无效'], ['write_failed', '文件权限或配置文件格式'],
+    ['invalid_state', '切换记录已损坏'], ['recovery_failed', '请检查备份后重试'], ['lock_lost', '配置文件锁已失效'],
   ]) {
     modelError = code;
     await page.click(drifted + ':last-child');
@@ -162,6 +163,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
   await page.click(action);
   await page.waitForSelector('dialog select:enabled');
   assert.equal(await page.$eval('dialog select', (el) => el.value), 'model-b');
+  assert.ok(await page.$eval('dialog select', el => parseFloat(getComputedStyle(el).borderRadius) > 0));
   assert.match(await text(), /OpenDesign GO 模型/);
   await page.$eval('dialog', dialog => dialog.close());
   await page.waitForSelector('dialog', { hidden: true });
