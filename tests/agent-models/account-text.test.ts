@@ -435,15 +435,23 @@ test('browser login selects Link for the agent and canvas and both billing error
   await page.type('[data-testid="home-composer-input"]', 'Hello');
   const submitted = page.waitForRequest(req => req.url().endsWith('/turn') && req.method() === 'POST');
   await page.keyboard.press('Enter');
-  assert.equal(JSON.parse((await submitted).postData()!).modelId, 'opendesign:two');
+  const turn = await submitted;
+  assert.equal(JSON.parse(turn.postData()!).modelId, 'opendesign:two');
   await page.waitForSelector(`a[href="${rechargeUrl}"]`, { visible: true });
   assert.match(await page.$eval(`a[href="${rechargeUrl}"]`, a => a.parentElement?.textContent ?? ''), /2026/);
+  const route = new URL(turn.url()).pathname.match(/\/projects\/([^/]+)\/agent\/sessions\/([^/]+)\/turn$/);
+  assert.ok(route);
+  const [, projectId, sessionId] = route;
+  const payload = { billing: { code: 'insufficient_balance', rechargeUrl } };
+  eventBus.emit({ type: 'agent:error', projectId, sessionId: 'background-session', payload });
+  eventBus.emit({ type: 'agent:error', projectId: 'background-project', sessionId, payload });
   state.status = 400;
   state.error = { code: 'tier_limit_exceeded', details: { recharge_url: 'https://not-open-design.ai/' } };
   await page.waitForSelector('.otv-agent-composer textarea');
   await page.type('.otv-agent-composer textarea', 'Again');
   await page.keyboard.press('Enter');
   await page.waitForSelector('a[href="https://go.open-design.ai/"]', { visible: true });
+  assert.equal(await page.$$eval(`a[href="${rechargeUrl}"]`, links => links.length), 1);
   assert.equal(state.chats, 2);
 
   await page.waitForSelector('.react-flow__pane');
@@ -607,11 +615,11 @@ test('model picker keeps search visible and restores the selected model in a lon
   const open = async (id: string) => {
     await page.click('[data-testid="' + id + '"]');
     await page.waitForSelector(search + ':focus');
-    await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+    await page.waitForSelector('.otv-model-scroll .otv-model-provider');
   };
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
   const checkSelected = () => page.waitForFunction(() => {
-    const list = document.querySelector('.otv-model-results')!.getBoundingClientRect();
+    const list = document.querySelector('.otv-model-scroll')!.getBoundingClientRect();
     const row = document.querySelector('.otv-model-option[data-selected]')?.getBoundingClientRect();
     return row && row.top >= list.top && row.bottom <= list.bottom + 1;
   });
@@ -628,19 +636,31 @@ test('model picker keeps search visible and restores the selected model in a lon
   };
   await open('home-model');
   await checkSelected();
+  assert.equal(await page.$$eval(option, els => els.length), 1);
+  const defaultLabel = '[data-testid="home-model-option-opendesign:one"] .otv-model-default';
+  assert.match(await page.$eval(defaultLabel, el => el.textContent!), /^(Default|默认)$/);
+  assert.equal(await page.$('.otv-model-results .otv-model-heading'), null);
+  assert.equal(await page.$eval('.otv-model-count', el => el.textContent), '122');
+  await page.click('.otv-model-provider');
+  await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+  await page.$eval('.otv-model-scroll', el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await page.$eval(search, el => el.getBoundingClientRect().top > 0));
+  await page.click('.otv-model-picker > .otv-model-provider');
+  await page.waitForSelector(search + ':focus');
   await checkUnavailable('home-model');
-  assert.equal(await page.$eval(popup, el => el.getBoundingClientRect().height), 360);
   await page.keyboard.type('mOdEL oNE');
   assert.equal(await page.$$eval(option, els => els.length), 1);
   await page.keyboard.type('xyz');
   await page.waitForSelector('.otv-model-empty:not(:empty)');
   await page.click(popup + ' button');
-  await page.waitForFunction(() => document.querySelectorAll('.otv-model-option').length === 122);
+  await page.waitForSelector('.otv-model-count');
   await page.keyboard.type('OPENDESIGN:example-59');
   await page.click('[data-testid="home-model-option-opendesign:example-59"]');
   await page.waitForSelector(popup, { hidden: true });
   await open('home-model');
   await checkSelected();
+  assert.ok(await page.$(defaultLabel));
+  assert.equal(await page.$('.otv-model-option[data-selected] .otv-model-default'), null);
   await page.keyboard.type('two');
   await page.keyboard.press('Escape');
   await page.waitForSelector(popup, { hidden: true });
@@ -649,6 +669,20 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.click('h1');
   await page.waitForSelector(popup, { hidden: true });
   assert.ok(await page.$('[data-testid="home-model"][data-value="opendesign:example-59"]'));
+
+  for (const id of ['example-19', 'example-29', 'example-39', 'example-19']) {
+    await open('home-model');
+    await page.keyboard.type(id);
+    await page.click(`[data-testid="home-model-option-opendesign:${id}"]`);
+    await page.waitForSelector(popup, { hidden: true });
+  }
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:one"]');
+  await open('home-model');
+  assert.deepEqual(await page.$$eval(option, els => els.map(el => el.getAttribute('data-testid'))),
+    ['one', 'example-19', 'example-39', 'example-29'].map(id => 'home-model-option-opendesign:' + id));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(popup, { hidden: true });
 
   await page.click('[data-testid="nav-projects"]');
   await page.waitForSelector('[data-testid="projects-new-btn"]:enabled');
