@@ -1345,7 +1345,7 @@ svg.otv-subtle {
 
 .otv-page-title {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--od-text-title);
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -1679,12 +1679,6 @@ svg.otv-subtle {
   justify-content: space-between;
   gap: var(--od-space-12);
   flex-wrap: wrap;
-}
-
-.otv-featured-page-title {
-  margin: 0;
-  font-size: var(--od-text-heading);
-  font-weight: 700;
 }
 
 .otv-featured-page-subtitle {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Award, BookOpen, Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
@@ -263,14 +263,11 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   if (mode === 'challenge') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <h1 className="otv-page-title">{t.community.challengeTitle}</h1>
         <div
           className="otv-card otv-card-pad"
-          style={{ background: 'var(--otv-grad-promo)', padding: 24, gap: 10 }}
+          style={{ background: 'var(--otv-grad-promo)', padding: 'var(--od-space-24)' }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Award size={20} style={{ color: 'var(--otv-gold)' }} />
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>{t.community.challengeTitle}</h1>
-          </div>
           <p className="otv-muted" style={{ margin: 0, maxWidth: 680 }}>
             {locale === 'zh-CN'
               ? '使用 OpenTV + MiniMax H3 ($0.015/s) / HappyWan ($0.045/s) 制作 30 秒以上完整短剧或漫剧，单集成本控制在 $0.5 以内即可参赛。'
@@ -330,10 +327,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <BookOpen size={20} style={{ color: 'var(--otv-cyan)' }} />
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.community.academyTitle}</h1>
-        </div>
+        <h1 className="otv-page-title">{t.community.academyTitle}</h1>
         <div className="otv-grid-3">
           {lessons.map((l) => (
             <div key={l.title} className="otv-card otv-card-pad" style={{ gap: 8 }}>

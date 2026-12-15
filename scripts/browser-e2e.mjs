@@ -234,15 +234,25 @@ async function main() {
       elements.map(el => [el.textContent, el.getAttribute('aria-label'), el.getBoundingClientRect().toJSON()]),
     );
     const homeHeader = await sidebarHeader();
+    const checkPageTitle = async () => {
+      await page.waitForSelector('main h1.otv-page-title', { visible: true });
+      const title = await page.$eval('main h1', el => [
+        getComputedStyle(el).fontSize, getComputedStyle(el).fontWeight, el.closest('div').querySelectorAll(':scope > svg, h1 svg').length,
+      ]);
+      assert.deepEqual(title, ['20px', '700', 0]);
+    };
     for (const [navId, expectedTestId] of [
       ['nav-projects', '[data-testid="projects-view"]'],
       ['nav-assets', '[data-testid="assets-view"]'],
       ['nav-mcp', '[data-testid="mcp-hub-view"]'],
       ['nav-plugins', '[data-testid="plugins-view"]'],
+      ['nav-academy', 'main h1.otv-page-title'],
+      ['nav-challenge', 'main h1.otv-page-title'],
     ]) {
       await page.click(`[data-testid="${navId}"]`);
       await page.waitForSelector(expectedTestId, { timeout: 10_000 });
       await checkCampaignPosition();
+      await checkPageTitle();
       assert.deepEqual(await sidebarHeader(), homeHeader, navId);
       const gap = await page.evaluate(() => {
         const banner = document.querySelector('.otv-announcement');
@@ -257,6 +267,7 @@ async function main() {
     // Usage & Cost Analytics view
     await page.click('[data-testid="nav-usage"]');
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
+    await checkPageTitle();
     await sleep(450);
     await assertNoHorizontalOverflow(page, 'Usage Analytics 1440px');
     await capture(
@@ -269,6 +280,7 @@ async function main() {
     // Featured Templates Remix -> opens real multi-node template project
     await page.click('[data-testid="nav-featured"]');
     await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
+    await checkPageTitle();
     const remixBtn = await page.waitForSelector('[data-testid="remix-template-tpl-comic-changan-16x9"]:enabled', {
       timeout: 10_000,
     });
