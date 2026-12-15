@@ -53,7 +53,9 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts tests/agents/*.test.ts",
     "test:e2e": "node --experimental-strip-types scripts/browser-e2e.mjs",
     "test:scenarios": "node --experimental-strip-types --test tests/reference-scenarios.test.ts",
-    "verify:release": "node --experimental-strip-types scripts/verify-all.ts"
+    "verify:release": "node --experimental-strip-types scripts/verify-all.ts",
+    "lint:harness": "oxlint --deny-warnings",
+    "verify": "od-harness verify"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -80,6 +82,7 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@opendesignai/harness": "0.7.0-alpha.4",
     "@types/node": "^22.19.1",
     "@types/proper-lockfile": "^4.1.4",
     "@types/react": "^19.2.7",
@@ -88,6 +91,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "concurrently": "^10.1.0",
     "open-design-ui-lint": "^2.0.0",
+    "oxlint": "1.96.0",
     "puppeteer-core": "^26.1.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.5"
