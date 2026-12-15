@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
-import { CURATED_MODELS } from '../shared/model-presets.ts';
+import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
 import { agentSelection, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
@@ -69,6 +69,18 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.equal(selectTextModels(models, [], true, cloud.id, byok.id).selectedModelId, byok.id);
   assert.equal(selectTextModels(models, [], true, cloud.id, byok.id, modelKey(linkDefault)).selectedModelId, linkDefault.id);
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
+});
+
+test('signed-out standalone pickers preview keyless presets without mutating the live catalog', () => {
+  const preset = { ...byok, id: DEFAULT_MODEL_BY_MODALITY.text, providerId: 'atlascloud', providerKind: 'atlascloud', available: false } as const;
+  const other = { ...preset, id: 'other' };
+  const preview = selectTextModels([other, preset, cloud], [], false);
+  assert.equal(preview.selectedKey, modelKey(preset));
+  assert.equal(preview.unavailable, false);
+  assert.equal(preview.textModels.length, 2);
+  assert.equal(preset.available, false);
+  assert.equal(selectTextModels([other, preset], [], false, other.id).selectedKey, modelKey(other));
+  assert.equal(selectTextModels([other, preset, byok], [], false).selectedKey, modelKey(byok));
 });
 
 test('filtered account and AtlasCloud text nodes keep their saved model', () => {
