@@ -815,7 +815,9 @@ export function OpenTvWorkspacePanel({
       return;
     }
     const effectiveWidth = state.expanded
-      ? Math.max(640, Math.round((typeof window !== 'undefined' ? window.innerWidth : 1440) - 64))
+      ? typeof window !== 'undefined'
+        ? window.innerWidth
+        : 1440
       : splitWidthPx;
     root.dataset.opentvSplit = '1';
     root.style.setProperty('--opentv-split-width', `${effectiveWidth}px`);

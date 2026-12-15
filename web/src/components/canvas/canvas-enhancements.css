@@ -496,6 +496,11 @@
   color: var(--otv-text-3);
 }
 
+.otv-edge-delete-btn > svg {
+  width: var(--od-space-12);
+  height: var(--od-space-12);
+}
+
 .otv-edge-delete-btn:hover {
   background: var(--otv-danger-soft);
   color: var(--otv-danger);
