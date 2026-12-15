@@ -1,4 +1,5 @@
 import { getHost } from '../host.ts';
+import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
 import {
   buildOpenDesignOutboundUrl,
@@ -301,7 +302,7 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
       try {
-        const res = await fetch('/api/tracking/config', {
+        const res = await apiFetch('/tracking/config', {
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) return null;
@@ -463,7 +464,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             httpPropagation: origin
               ? {
                   targets: [origin],
-                  exclude: ['/api/events', '/api/tracking/config'],
+                  exclude: [apiUrl('/events'), apiUrl('/tracking/config')],
                 }
               : false,
             // Keep privacy-first curated events; disable wildcard DOM auto-capture so local project titles never leak.
