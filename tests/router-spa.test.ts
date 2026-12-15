@@ -360,9 +360,27 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.setViewport({ width: 1520, height: 900 });
       const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
       const endpoint = `/api/projects/${project.id}/canvases/${canvas.id}`;
+      await page.evaluateOnNewDocument(() => {
+        Object.assign(window, {
+          __OPENTV_DESKTOP__: {
+            subscribeMenuActions(callback: (action: string) => void) {
+              const listener = (event: Event) => callback((event as CustomEvent).detail);
+              window.addEventListener('test-menu', listener);
+              return () => window.removeEventListener('test-menu', listener);
+            },
+          },
+        });
+      });
+      const menu = (detail: string) => page.evaluate(action => {
+        window.dispatchEvent(new CustomEvent('test-menu', { detail: action }));
+      }, detail);
+      let failCreate = false;
       let offline = true;
       await page.setRequestInterception(true);
       page.on('request', request => {
+        if (failCreate && request.method() === 'POST' && request.url().endsWith('/api/projects')) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
         if (offline && request.method() === 'PUT' && request.url().endsWith(endpoint)) {
           void request.respond({ status: 503, body: '{}' });
         } else void request.continue();
@@ -391,6 +409,18 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.keyboard.type('QA CHANGED');
       await page.waitForSelector(retry);
       await expectPrompt(switchTab);
+      await expectPrompt(async () => {
+        await page.keyboard.down('Control');
+        await page.keyboard.press(',');
+        await page.keyboard.up('Control');
+      });
+      await expectPrompt(() => menu('open-settings'));
+      await expectPrompt(() => menu('new-project'));
+      await menu('link-folder');
+      await page.waitForSelector('[data-testid="link-folder-modal"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="link-folder-modal"]', { hidden: true });
+      assert.equal(new URL(page.url()).pathname, path);
       await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
       await expectPrompt(() => page.evaluate(() => location.reload()));
       await expectPrompt(() => page.close({ runBeforeUnload: true }));
@@ -399,7 +429,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         prompts.push(dialog.type());
         void (discard ? dialog.accept() : dialog.dismiss());
       });
-      assert.deepEqual(prompts, ['confirm', 'confirm', 'beforeunload', 'beforeunload']);
+      assert.deepEqual(prompts, [...Array(5).fill('confirm'), 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
       offline = false;
       await page.click(retry);
@@ -418,7 +448,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector(input, { hidden: true });
       const persisted = await handle.store.getCanvas(project.id, canvas.id);
       assert.equal(persisted.nodes[0].data.prompt, 'final');
-      assert.equal(prompts.length, 4);
+      assert.equal(prompts.length, 7);
 
       // Closing the newly created project reactivates the old tab from cache.
       await switchTab();
@@ -428,14 +458,102 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.keyboard.type('discard me');
       await page.waitForSelector(retry);
       discard = true;
+      failCreate = true;
+      const failed = page.waitForResponse(r => r.url().endsWith('/api/projects') && r.status() === 503);
+      await menu('new-project');
+      await failed;
+      await page.waitForFunction(() =>
+        document.querySelector<HTMLTextAreaElement>('.otv-node-clean-textarea')?.value === 'final');
+      assert.equal(new URL(page.url()).pathname, path);
+      failCreate = false;
+      await page.click(input);
+      await page.keyboard.type('discard again');
+      await page.waitForSelector(retry);
       await page.click('[data-testid="tab-add-project-btn"]');
       await page.waitForSelector('.otv-tab-pill:not(.active)');
       await page.waitForSelector(input, { hidden: true });
       await page.click('.otv-tab-pill.active .otv-tab-close');
+      await page.waitForFunction(id => location.pathname.includes('/' + id + '/'), {}, project.id);
       await page.waitForSelector(input);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
-      assert.deepEqual(prompts.slice(4), ['confirm']);
+      assert.deepEqual(prompts.slice(7), ['confirm', 'confirm']);
     } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('serializes overlapping edits, automatically recovers after 1/2/4 s and closes silently', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-interleave-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Interleaved edits' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'old' },
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
+    const release = Promise.withResolvers<void>();
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const endpoint = `/api/projects/${project.id}/canvases/${canvas.id}`;
+      const attempts: string[] = [];
+      const timestamps: number[] = [];
+      const dialogs: string[] = [];
+      page.on('dialog', dialog => {
+        dialogs.push(dialog.type());
+        void dialog.accept();
+      });
+      await page.setRequestInterception(true);
+      page.on('request', async request => {
+        if (request.method() !== 'PUT' || !request.url().endsWith(endpoint)) {
+          return void request.continue();
+        }
+        const attempt = attempts.push(JSON.parse(request.postData()!).nodes[0].data.prompt);
+        timestamps.push(Date.now());
+        if (attempt === 1) return void release.promise.then(() => request.continue());
+        if (attempt > 1 && attempt < 5) await request.respond({ status: 503, body: '{}' });
+        else await request.continue();
+      });
+      await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+      const input = '.otv-node-clean-textarea';
+      await page.waitForSelector(input);
+      await page.click(input);
+      const edit = async (value: string) => {
+        await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+        await page.keyboard.type(value);
+      };
+      const first = page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith(endpoint));
+      await edit('first');
+      await first;
+      await edit('intermediate');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await edit('latest');
+      assert.deepEqual(attempts, ['first']);
+      release.resolve();
+      const retry = '[data-testid="retry-canvas-save"]';
+      await page.waitForSelector(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      assert.deepEqual(attempts, ['first', 'latest', 'latest', 'latest', 'latest']);
+      for (const [i, delay] of [1000, 2000, 4000].entries()) {
+        assert.ok(timestamps[i + 2] - timestamps[i + 1] >= delay - 100);
+      }
+      assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'latest');
+      assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, 'latest');
+      const closed = new Promise<void>(resolve => page.once('close', () => resolve()));
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      assert.deepEqual(dialogs, []);
+    } finally {
+      release.resolve();
       await browser.close();
       await handle.close();
     }

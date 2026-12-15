@@ -406,13 +406,31 @@ export function confirmCanvasLeave() {
     if (!discard) return false;
 
     // Closing another project tab can reactivate this one directly from cache.
-    // Drop only discarded documents and their undo stacks before switching.
+    // Clear the undo history immediately, but evict the active snapshot only on departure.
+    const { activeProjectId, activeCanvasId } = state;
     const canvases = { ...state.canvases };
     const historyPast = { ...state.historyPast };
     const historyFuture = { ...state.historyFuture };
     for (const key of Object.keys(canvases)) {
       if (!hasUnsavedChanges(key)) continue;
-      delete canvases[key];
+      if (activeProjectId && activeCanvasId && key === canvasKey(activeProjectId, activeCanvasId)) {
+        // Creating/linking the next workspace can fail. Keep the editor mounted
+        // until a reload replaces this snapshot or navigation actually commits.
+        const discarded = canvases[key];
+        const unsubscribe = useAppStore.subscribe(next => {
+          if (next.canvases[key] !== discarded) {
+            unsubscribe();
+          } else if (next.activeProjectId !== activeProjectId || next.activeCanvasId !== activeCanvasId) {
+            unsubscribe();
+            const remaining = { ...next.canvases };
+            delete remaining[key];
+            useAppStore.setState({ canvases: remaining });
+          }
+        });
+        queueMicrotask(() => refreshRemoteCanvas(activeProjectId, activeCanvasId, true));
+      } else {
+        delete canvases[key];
+      }
       delete historyPast[key];
       delete historyFuture[key];
     }
@@ -431,15 +449,29 @@ function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDo
   useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
 }
 
-function refreshRemoteCanvas(projectId: string, canvasId: string) {
+function refreshRemoteCanvas(projectId: string, canvasId: string, discard = false) {
   const key = canvasKey(projectId, canvasId);
   if (hasUnsavedChanges(key)) return;
   const original = useAppStore.getState().canvases[key];
   void api.getCanvas(projectId, canvasId).then(canvas => {
-    if (useAppStore.getState().canvases[key] === original) {
-      applyRemoteCanvas(projectId, canvasId, canvas);
+    if (useAppStore.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
+      if (discard) useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+      else applyRemoteCanvas(projectId, canvasId, canvas);
     }
   }).catch(() => {});
+}
+
+async function flushBeforeMutation(projectId: string, canvasId: string, saveCurrent = false) {
+  const key = canvasKey(projectId, canvasId);
+  if (saveCurrent) await useAppStore.getState().saveActiveCanvas(true);
+  else await canvasSaves.flush(key);
+  const state = useAppStore.getState();
+  if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return false;
+  if (!hasUnsavedChanges(key)) return true;
+  state.pushToast(state.locale === 'zh-CN'
+    ? '画布保存失败，操作已取消。请先重试保存。'
+    : 'Canvas save failed. Retry saving before continuing.', 'error');
+  return false;
 }
 
 let modelRequest = 0;
@@ -1306,6 +1338,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
+          projects: state.projects.map(p => p.id === projectId ? { ...p, activeCanvasId: canvasId } : p),
           viewMode: 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
@@ -2218,9 +2251,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const prevStaleSince = targetNode?.data.staleSince;
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
-    await get().saveActiveCanvas(true);
-    if (hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId)) ||
-        get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId, true)) return;
     get().updateNode(
       nodeId,
       {
@@ -2301,9 +2332,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
-    await get().saveActiveCanvas(true);
-    if (hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId)) ||
-        get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId, true)) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
@@ -2380,6 +2409,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectNodeTake: async (nodeId, index) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return;
     try {
       const res = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index);
       if (res.canvas) {
@@ -2395,6 +2425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   extractEntities: async (opts) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId) return [];
+    if (activeCanvasId && !await flushBeforeMutation(activeProjectId, activeCanvasId)) return [];
     try {
       const res = await api.extractEntities(activeProjectId, {
         text: opts.text,
@@ -2925,23 +2956,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openSettings: (section) => {
-    workspaceNavSeq += 1;
-    const currentRoute = get().route;
-    const nextSection = normalizeSettingsSection(section ?? get().settingsSection);
-    set({
-      route: 'settings',
-      returnRoute: currentRoute === 'settings' ? get().returnRoute : currentRoute,
-      settingsSection: nextSection,
-      modal: null,
-    });
-    navigateApp(buildSettingsPath(nextSection));
-    if (nextSection === 'usage') {
-      void get().refreshUsageAnalytics();
-    } else if (nextSection === 'mcp') {
-      void get().refreshMcpConfig();
-    } else if (nextSection === 'local') {
-      void get().refreshAgents();
-    }
+    // SettingsPage commits route state only once navigation succeeds.
+    navigateApp(buildSettingsPath(normalizeSettingsSection(section ?? get().settingsSection)));
   },
 
   setSettingsSection: (section) => {

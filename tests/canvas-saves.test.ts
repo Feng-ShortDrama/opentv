@@ -81,3 +81,59 @@ test('cancel keeps edits protected on navigation and unload until explicit disca
   assert.equal(attempts, 2);
   assert.equal(unload(), false);
 });
+
+test('take selection and entity extraction wait for the latest save and stop on failure', async t => {
+  // Load the real store with the same aliases as the renderer. No HTTP listener,
+  // account, provider or workflow is needed for the two mutation boundaries.
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    configFile: 'web/vite.config.ts',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(async () => {
+    await server.close();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  Object.assign(globalThis, {
+    document: { documentElement: { setAttribute() {}, style: {} } },
+    window: { matchMedia: () => ({ matches: false }), setTimeout() {} },
+  });
+  const { useAppStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
+  const { api } = await server.ssrLoadModule('/src/api/client.ts');
+  const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
+  const doc = { projectId: 'p', id: 'a', nodes: [], edges: [], updatedAt: '1' };
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
+  const calls: string[] = [];
+  api.selectNodeTake = async () => {
+    calls.push('take');
+    return { canvas: { ...doc, updatedAt: '2' } };
+  };
+  api.extractEntities = async () => {
+    calls.push('entities');
+    return { canvas: { ...doc, updatedAt: '3' }, entities: [] };
+  };
+  const state = useAppStore.getState();
+  for (const [name, version, act] of [
+    ['take', '2', () => state.selectNodeTake('node', 1)],
+    ['entities', '3', () => state.extractEntities({ text: 'test', createCharacterNodes: true })],
+  ] as const) {
+    calls.length = 0;
+    canvasSaves.enqueue('p:a', async () => { throw new Error('503'); });
+    await act();
+    assert.equal(calls.length, 0);
+    assert.equal(useAppStore.getState().toasts.at(-1)?.kind, 'error');
+    assert.ok(canvasSaves.hasUnsavedChanges('p:a'));
+
+    const gate = Promise.withResolvers<void>();
+    canvasSaves.enqueue('p:a', () => { calls.push('first'); return gate.promise; });
+    const pending = act();
+    assert.deepEqual(calls, ['first']);
+    canvasSaves.enqueue('p:a', async () => calls.push('latest'));
+    gate.resolve();
+    await pending;
+    assert.deepEqual(calls, ['first', 'latest', name]);
+    assert.equal(useAppStore.getState().getActiveCanvas().updatedAt, version);
+  }
+});
