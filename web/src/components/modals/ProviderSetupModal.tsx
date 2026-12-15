@@ -323,7 +323,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       variant="primary"
                       size="lg"
                       disabled={!canLogin}
-                      title={canLogin ? undefined : isZh ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+                      title={canLogin ? undefined : t.app.hostSignInUnavailable}
                       loading={signingIn}
                       icon={signingIn ? undefined : <LogIn size={14} aria-hidden="true" />}
                       onClick={() => void handleOpenDesignSignIn()}

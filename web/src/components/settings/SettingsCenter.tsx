@@ -33,7 +33,7 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey, pinnedKey } from '../../platform/models';
-import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { showAccountAction, showPricing, planLabel, useAppStore, useI18n, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
@@ -149,6 +149,7 @@ const NAV_GROUPS: NavGroupDef[] = [
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
+  const t = useI18n();
   const isZh = locale === 'zh-CN';
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore((s) => s.settingsSection);
@@ -877,7 +878,7 @@ export function SettingsCenter() {
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
-                        pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
+                        pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={
                         list.length === 0

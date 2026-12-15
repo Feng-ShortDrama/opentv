@@ -226,7 +226,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
               icon={<LogIn size={13} aria-hidden="true" />}
               disabled={!accountAction}
-              title={accountAction ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+              title={accountAction ? undefined : t.app.hostSignInUnavailable}
               data-testid="sidebar-quick-signin-btn"
               onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
             >

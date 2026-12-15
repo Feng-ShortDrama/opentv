@@ -3013,11 +3013,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setDefaultModel: async (model) => {
-    const target = model;
-    if (target && !isModelAvailable(target)) {
+    if (!isModelAvailable(model)) {
       const isZh = get().locale === 'zh-CN';
       get().pushToast(
-        target.disabledReason
+        model.disabledReason
           || (isZh ? '该模型当前不可用，无法设为默认。' : 'This model is unavailable and cannot be set as default.'),
         'warning',
       );
@@ -3566,7 +3565,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void source.billing.openUpgrade({ mode, hookId: 'opentv_pricing' }).then((result) => {
         if (source !== capabilities) return;
         if (!result.ok) reportCapabilityError(result.error);
-        else if (!result.data.opened) get().pushToast(get().locale === 'zh-CN' ? '无法打开套餐页面' : 'Cannot open pricing', 'error');
+        else if (!result.data.opened) get().pushToast(getTranslations(get().locale).app.pricingUnavailable, 'error');
       });
     } else if (kind === 'export') {
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
@@ -3847,9 +3846,7 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   function canUseModel() {
     if (!native || !selection.unavailable) return true;
     const { pushToast, locale } = useAppStore.getState();
-    pushToast(locale === 'zh-CN'
-      ? '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。'
-      : 'This model is unavailable or has multiple providers. Choose another model.', 'error');
+    pushToast(getTranslations(locale).app.modelSelectionUnavailable, 'error');
     return false;
   }
   if (!native) {

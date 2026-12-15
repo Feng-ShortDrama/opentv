@@ -356,8 +356,10 @@ test('Link billing details survive extraction while invalid fields and oversized
   });
 });
 
+const chromePath = process.env.CHROME_PATH;
+
 test('browser login selects Link for the agent and canvas and both billing errors offer plans', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -450,7 +452,7 @@ test('browser login selects Link for the agent and canvas and both billing error
 });
 
 test('a live BYOK choice stays selected when login adds an account default', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -509,7 +511,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -614,7 +616,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
 });
 
 test('model picker keeps search visible and restores the selected model in a long list', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
@@ -1044,7 +1046,7 @@ test('MCP graph creation binds account models, reports blocked nodes and never s
 });
 
 test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and Cyber Changan', async t => {
-  const executablePath = process.env.CHROME_PATH;
+  const executablePath = chromePath;
   const screenshots = process.env.OPENTV_SCREENSHOTS;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
