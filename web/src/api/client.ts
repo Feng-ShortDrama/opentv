@@ -421,8 +421,12 @@ export const api = {
     });
   },
 
-  async listTemplates(): Promise<WorkflowTemplate[]> {
-    const data = await request<unknown>('/templates');
+  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+    const params = new URLSearchParams();
+    if (opts?.locale) params.set('locale', opts.locale);
+    if (opts?.refresh) params.set('refresh', '1');
+    const qs = params.toString();
+    const data = await request<unknown>(qs ? `/templates?${qs}` : '/templates');
     return unwrap<WorkflowTemplate[]>(data, 'templates');
   },
 
