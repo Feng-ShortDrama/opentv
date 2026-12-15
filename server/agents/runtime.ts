@@ -1596,8 +1596,24 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (binding.model !== undefined) nodeData.model = binding.model;
         if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
         if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
-        // Let account defaults win and leave dedicated modes to the executor.
-        if (!nodeData.model && modality && !requiresSpecializedModel(nodeData)) {
+        const modeLower = (typeof nodeData.mode === 'string' ? nodeData.mode : '').trim().toLowerCase();
+        const hasNonDefaultSubMode =
+          nodeData.audioTrackKind === 'bgm' ||
+          nodeData.audioTrackKind === 'sfx' ||
+          (modality === 'audio' &&
+            (modeLower.includes('music') || modeLower.includes('sfx') || modeLower.includes('sound'))) ||
+          (modality === 'video' &&
+            Boolean(modeLower) &&
+            modeLower !== 'auto' &&
+            modeLower !== 'image-to-video' &&
+            modeLower !== 'i2v') ||
+          (modality === 'image' &&
+            Boolean(modeLower) &&
+            modeLower !== 'auto' &&
+            modeLower !== 'text-to-image' &&
+            modeLower !== 't2i');
+        // Let account defaults win and leave dedicated/non-default sub-modes to the executor.
+        if (!nodeData.model && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {

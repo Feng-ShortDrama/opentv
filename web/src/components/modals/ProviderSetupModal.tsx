@@ -70,10 +70,18 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [wasSignedInOnOpen] = useState(() => isOpenDesignAccountEnabled(accountStatus, providers));
+  const [initialCheckedAt] = useState(() => accountStatus?.checkedAt);
+  const [signInInitiated, setSignInInitiated] = useState(false);
 
   const forceSetup =
     pendingAction && 'forceSetup' in pendingAction && Boolean(pendingAction.forceSetup);
-  const isSignedIn = !forceSetup && isOpenDesignAccountEnabled(accountStatus, providers);
+  const openDesignReady = isOpenDesignAccountEnabled(accountStatus, providers);
+  const reauthenticated =
+    openDesignReady &&
+    (!wasSignedInOnOpen ||
+      (signInInitiated && !signingIn && accountStatus?.checkedAt !== initialCheckedAt));
+  const isSignedIn = (!forceSetup || reauthenticated) && openDesignReady;
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
@@ -81,6 +89,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const handleOpenDesignSignIn = async () => {
     setWaitingOAuth(false);
+    setSignInInitiated(true);
     setSigningIn(true);
     try {
       await loginOpenDesign();

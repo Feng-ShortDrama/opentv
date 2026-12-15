@@ -636,9 +636,14 @@ export function pickPreferredOpenDesignModel(
     );
   }
 
+  const wantsTts =
+    modeLower.includes('speech') ||
+    modeLower.includes('tts') ||
+    opts.audioTrackKind === 'voiceover';
   const ttsPool = available.filter(
     (m) => m.categories.includes('TEXT-TO-SPEECH') || m.supportedModes?.includes('text-to-speech'),
   );
+  if (wantsTts && ttsPool.length === 0) return undefined;
   const pool = ttsPool.length > 0 ? ttsPool : available;
   return (
     (opts.preferredModelId ? pool.find((m) => m.id === opts.preferredModelId) : undefined) ??

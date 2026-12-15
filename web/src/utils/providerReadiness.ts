@@ -144,7 +144,12 @@ export function needsProviderSetupForAgent(
   if (!bootstrapped) return false;
   if (providers.length === 0 || !accountStatus) return false;
   const normalized = (agentId ?? '').trim().toLowerCase();
-  const isBuiltInAgent = !normalized || normalized === 'opentv-native' || normalized === 'builtin';
+  const isBuiltInAgent =
+    !normalized ||
+    normalized === 'opentv-native' ||
+    normalized === 'builtin' ||
+    normalized === 'native';
   if (!isBuiltInAgent) return false;
-  return !hasConfiguredRemoteProvider(accountStatus, providers);
+  if (isOpenDesignAccountEnabled(accountStatus, providers)) return false;
+  return !providers.some((provider) => providerCoversNodeType('text', provider));
 }

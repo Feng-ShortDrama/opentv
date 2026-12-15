@@ -218,5 +218,15 @@ test('needsProviderSetupForAgent gates unconfigured built-in agent and never blo
     { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
   ];
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, withByok, true), false);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, withByok, true), false);
   assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, UNCONFIGURED_PROVIDERS, false), false);
+
+  // Media-only fal BYOK does not satisfy built-in agent text/LLM requirement (OPEND-7131 / TV-95)
+  const falOnly: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true },
+  ];
+  assert.equal(needsProviderSetupForAgent('opentv-native', SIGNED_OUT, falOnly, true), true);
+  assert.equal(needsProviderSetupForAgent('native', SIGNED_OUT, falOnly, true), true);
 });

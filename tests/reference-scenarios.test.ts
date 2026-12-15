@@ -304,7 +304,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await executor.runNode(project.id, 'canvas-1', extendNode.id);
     const extCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
     assert.equal(extCall.payload.model, undefined);
-    assert.equal(extCall.payload.mode, 'extend');
+    assert.equal(extCall.payload.mode, 'video-extend');
     assert.ok(extCall.payload.videoPath);
 
     const { node: imgEndNode } = await store.addNode(project.id, 'canvas-1', {
@@ -320,7 +320,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await executor.runNode(project.id, 'canvas-1', flfNode.id);
     const flfCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
     assert.equal(flfCall.payload.model, undefined);
-    assert.equal(flfCall.payload.mode, 'first_last_frame');
+    assert.equal(flfCall.payload.mode, 'first-last-frame');
     assert.ok(flfCall.payload.firstFramePath);
     assert.ok(flfCall.payload.lastFramePath);
 

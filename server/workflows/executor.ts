@@ -1257,8 +1257,6 @@ export class WorkflowExecutor {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isExtend = videoMode === 'video-extend';
-        const isFirstLast = videoMode === 'first-last-frame';
-        const isRef2V = videoMode === 'reference-to-video';
         const isTextToVideo = videoMode === 'text-to-video';
 
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
@@ -1295,7 +1293,7 @@ export class WorkflowExecutor {
               : upstream.referenceImagePaths,
           videoPath: usesVideoInput ? upstreamVideoPath : undefined,
           audioPath: isLipsync ? upstreamAudioPath : undefined,
-          mode: effectiveNode.data.mode && effectiveNode.data.mode !== 'auto' ? effectiveNode.data.mode : videoMode,
+          mode: videoMode,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
