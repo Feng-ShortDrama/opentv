@@ -1,5 +1,7 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
+import { selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { pollBrowserLogin } from './login-poll';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
@@ -297,6 +299,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
 let loginAttempt = 0;
+let stopLoginPoll: (() => void) | undefined;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -328,6 +331,7 @@ export interface AppState {
   models: ModelDescriptor[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
+  customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
   jobs: WorkflowJob[];
@@ -581,6 +585,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   models: CURATED_MODELS,
   accountStatus: null,
   localAgents: [],
+  customAgents: [],
   sessions: {},
   activeSessionId: {},
   jobs: [],
@@ -662,9 +667,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
         get().refreshModels(),
-        api.listLocalAgents().then((localAgents) => {
-          set({ localAgents });
-        }).catch(() => undefined),
+        get().refreshAgents(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
@@ -1954,6 +1957,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_id: entryId,
       entry_occurred_at: entryOccurredAt,
     });
+    stopLoginPoll?.();
     const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin({
       hookId,
@@ -1967,24 +1971,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().refreshModels({ refresh: true });
     } else if (!accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      const deadline = Date.now() + 180_000;
-      const checkLogin = async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+      stopLoginPoll = pollBrowserLogin(async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         const status = await api.getAccountStatus(true).catch(() => null);
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
-        if (status?.signedIn) {
-          set({ accountStatus: status });
-          syncTrackingIdentity(status);
-          await get().refreshModels({ refresh: true });
-        } else if (!status?.error && Date.now() < deadline) {
-          window.setTimeout(checkLogin, 2500);
-        }
-      };
-      window.setTimeout(checkLogin, 2500);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
+        if (!status?.signedIn) return Boolean(status?.error);
+        set({ accountStatus: status });
+        syncTrackingIdentity(status);
+        await get().refreshModels({ refresh: true });
+        return true;
+      });
     }
   },
 
   logoutOpenDesign: async () => {
+    stopLoginPoll?.();
     ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
@@ -2000,19 +2001,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshAgents: async (refresh) => {
     try {
       const localAgents = await api.listLocalAgents(refresh);
-      set({ localAgents });
+      set({ localAgents: selectableAgents(localAgents), customAgents: localAgents.filter(a => a.isCustom) });
     } catch {
       // ignore
     }
   },
 
   addCustomAgent: async (agent) => {
-    const agents = await api.saveCustomAgent(agent);
-    if (Array.isArray(agents) && agents.length > 0) {
-      set({ localAgents: agents });
-    } else {
-      await get().refreshAgents(true);
-    }
+    await api.saveCustomAgent(agent);
+    await get().refreshAgents();
   },
 
   deleteCustomAgent: async (agentId) => {
@@ -2484,14 +2481,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
+export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
+export function useAgentTextModels(agentId: string, selected?: string): {
+  textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
+  selectedModelId: string;
+};
 export function useAgentTextModels(agentId: string, selected?: string) {
+  const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
+  const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
   return useMemo(
-    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
-    [models, providers, signedIn, preferred, selected, agentId],
+    () => agentId === 'opentv-native'
+      ? selectTextModels(models, providers, signedIn, preferred, selected)
+      : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
+    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent],
   );
 }
 
@@ -2506,7 +2512,7 @@ function selectTextModels(
   const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const textModels = atlas ? text : text.filter((m) => m.providerKind !== 'atlascloud');
   const model = textModels.find((m) => m.id === selected)
     ?? textModels.find((m) => m.id === preferred)
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))

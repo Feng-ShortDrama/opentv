@@ -332,6 +332,12 @@ test('browser login selects Link for the agent and canvas and both billing error
   page.on('request', async request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
+    if (target.pathname === '/api/agents') {
+      const agents = ['codex', 'claude', 'hermes', 'opencode'].map(id => ({
+        id, label: id, installed: true, models: id === 'hermes' ? [] : [id, id + '/second'],
+      }));
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({ agents }) });
+    }
     if (target.pathname === '/api/account/login') {
       await signIn();
       return request.respond({ contentType: 'application/json', body: JSON.stringify({
@@ -351,6 +357,23 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   await page.click('[data-testid="home-settings"]');
   await page.waitForFunction(() => document.querySelector('[data-testid="home-model"]')?.textContent?.includes('Model One'));
+  const choose = async (field: string, id: string) => {
+    await page.click(`[data-testid="home-${field}"]`);
+    const option = `[data-testid="home-${field}-option-${id}"]`;
+    await page.waitForSelector(option, { visible: true });
+    assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
+    await page.click(option);
+    await page.waitForSelector(`[data-testid="home-${field}"][data-value="${id}"]`);
+  };
+  await choose('agent', 'codex');
+  await choose('model', 'codex/second');
+  await choose('agent', 'claude');
+  await page.waitForSelector('[data-testid="home-model"][data-value="claude"]');
+  await choose('agent', 'hermes');
+  await page.waitForSelector('[data-testid="home-model"]:disabled[data-value=""]');
+  await choose('agent', 'codex');
+  await page.waitForSelector('[data-testid="home-model"][data-value="codex/second"]');
+  await choose('agent', 'opentv-native');
   await page.keyboard.press('Escape');
   state.status = 402;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };

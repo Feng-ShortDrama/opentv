@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, mkdtemp, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { normalizeAgentId } from '../../shared/agent-selection.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -39,9 +40,17 @@ import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
-function normalizeAgentId(value?: string): string {
-  const id = value?.trim();
-  return !id || id === 'builtin' ? NATIVE_AGENT_ID : id;
+function cliFailureSummary(agentId: string, diagnostic: string): string {
+  if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
+    return 'DeepSeek Harness 缺少凭据。请在启动 OpenTV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenTV 后重试。';
+  }
+  if (agentId === 'hermes' && /--toolsets/i.test(diagnostic)) {
+    return '请在 Hermes 的 config.yaml 中配置并启用 mcp_servers.opentv 后重试。';
+  }
+  if (agentId === 'hermes') {
+    return 'Hermes 执行失败。请在终端运行 hermes setup 检查模型和登录配置，再用 hermes -z "hello" 验证。';
+  }
+  return '本地 Agent 执行失败。请在终端检查 CLI 版本、登录状态和模型配置后重试。';
 }
 
 export interface AgentRuntimeDeps {
@@ -488,7 +497,7 @@ export async function readSwitchedAgentModel(
   home = process.env.HOME || process.env.USERPROFILE || homedir(),
 ): Promise<string | undefined> {
   const id = agentId === 'agy' ? 'antigravity' : agentId;
-  if (id !== 'codex' && id !== 'claude' && id !== 'antigravity') return;
+  if (id !== 'codex' && id !== 'claude' && id !== 'antigravity' && id !== 'hermes') return;
   const model = await readCommittedModel(home, id);
   if (model && id === 'antigravity') {
     try {
@@ -514,7 +523,7 @@ export function buildLocalCliInvocation(options: {
   baseEnv?: NodeJS.ProcessEnv;
 }): LocalCliInvocation {
   const {
-    agentId,
+    agentId: rawAgentId,
     mode,
     modelId,
     agentInfo,
@@ -523,10 +532,11 @@ export function buildLocalCliInvocation(options: {
     latestUserMsg,
     mcpUrl,
   } = options;
+  const agentId = normalizeAgentId(rawAgentId);
   const fullPrompt = `${instructions}\n\nUser request:\n${latestUserMsg}`;
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
-    !options.switchedModel && modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+    !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
   const env: NodeJS.ProcessEnv = {
     ...(options.baseEnv ?? process.env),
     ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
@@ -568,7 +578,7 @@ export function buildLocalCliInvocation(options: {
     };
   }
 
-  if (agentId === 'agy' || agentId === 'antigravity') {
+  if (agentId === 'agy') {
     const agyModel =
       requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
         ? requestedModel
@@ -623,15 +633,31 @@ export function buildLocalCliInvocation(options: {
     };
   }
 
+  if (agentId === 'hermes') {
+    // One-shot uses the profile's enabled tools without interactive approvals.
+    // Limit plan mode to todos and canvas mode to the configured OpenTV MCP server.
+    const toolset = mode === 'plan' ? 'todo' : mode === 'canvas-only' ? 'opentv' : undefined;
+    return {
+      args: [
+        ...(requestedModel ? ['--model', requestedModel] : []),
+        ...(toolset ? ['--toolsets', toolset] : []),
+        '-z', fullPrompt,
+      ],
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
   if (agentId === 'dsh') {
     const dshModel =
       requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
         ? requestedModel
-        : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+        : undefined;
     return {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
+        env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -744,6 +770,7 @@ export class AgentRuntime {
         const raw = await readFile(path.join(dir, file), 'utf8');
         const parsed = JSON.parse(raw) as AgentSession;
         if (parsed && typeof parsed.id === 'string') {
+          parsed.agentId = normalizeAgentId(parsed.agentId);
           sessions.push(parsed);
         }
       } catch {
@@ -757,7 +784,9 @@ export class AgentRuntime {
     try {
       const file = await this.sessionFilePath(projectId, sessionId);
       const raw = await readFile(file, 'utf8');
-      return JSON.parse(raw) as AgentSession;
+      const session = JSON.parse(raw) as AgentSession;
+      session.agentId = normalizeAgentId(session.agentId);
+      return session;
     } catch {
       return null;
     }
@@ -786,7 +815,7 @@ export class AgentRuntime {
       canvasId: opts.canvasId ?? project.activeCanvasId,
       title: opts.title?.trim() || '新创作会话',
       agentId,
-      modelId: modelId || DEFAULT_MODEL_BY_MODALITY.text,
+      modelId: modelId || (agentId === NATIVE_AGENT_ID ? DEFAULT_MODEL_BY_MODALITY.text : 'default'),
       mode: opts.mode ?? 'auto',
       messages: [],
       createdAt: now,
@@ -1684,7 +1713,9 @@ export class AgentRuntime {
     const instructions = [
       `You are operating inside OpenTV project "${project.name}" (id=${project.id}, rootDir=${project.rootDir}, activeCanvasId=${session.canvasId ?? project.activeCanvasId}).`,
       `Project files: project.json, canvases/*.canvas.json, assets/{characters,images,videos,audio,scripts}/*, sessions/*.json.`,
-      `OpenTV MCP Server URL: ${mcpUrl} (you can inspect or mutate canvases, run nodes, and stitch video via OpenTV MCP tools or directly edit the project files cleanly).`,
+      session.mode === 'plan'
+        ? 'Plan only. Do not modify files or call mutating tools.'
+        : `OpenTV MCP Server URL: ${mcpUrl} (you can inspect or mutate canvases, run nodes, and stitch video via OpenTV MCP tools or directly edit the project files cleanly).`,
       resolved.preferredMediaModels.length
         ? `Preferred @mentioned models: ${resolved.preferredMediaModels.join(', ')}`
         : '',
@@ -1694,7 +1725,11 @@ export class AgentRuntime {
       .join('\n');
 
     const switchedModel = await readSwitchedAgentModel(session.agentId);
-    if (switchedModel) assistantMsg.modelId = switchedModel;
+    const models = switchedModel ? [switchedModel] : agentInfo?.models;
+    if (models?.length && session.modelId && session.modelId !== 'default' && !models.includes(session.modelId)) {
+      throw new Error('当前 Agent 的模型列表已更新，请刷新并重新选择模型。');
+    }
+    if (switchedModel) session.modelId = assistantMsg.modelId = switchedModel;
     const invocation = buildLocalCliInvocation({
       agentId: session.agentId,
       mode: session.mode,
@@ -1740,7 +1775,17 @@ export class AgentRuntime {
       });
     };
 
+    let patchDir: string | undefined;
     try {
+      // DSH reads the actual model from agent-default-model, not the task text.
+      if (session.agentId === 'dsh' && session.modelId && session.modelId !== 'default') {
+        patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
+        const patch = path.join(patchDir, 'model.patch.yml');
+        const [provider, ...rest] = session.modelId.split('/');
+        const config = rest.length ? { provider, model: rest.join('/') } : { model: session.modelId };
+        await writeFile(patch, JSON.stringify([{ id: 'agent-default-model', config }]), { mode: 0o600 });
+        args.splice(-1, 0, '--patch', patch);
+      }
       await new Promise<void>((resolve, reject) => {
         const child = spawn(bin, args, {
           cwd: project.rootDir,
@@ -1752,6 +1797,7 @@ export class AgentRuntime {
       let buffer = '';
       let stderr = '';
       let lastCliError = '';
+      let missingCredential = false;
       let settled = false;
 
       const onAbort = () => {
@@ -1882,6 +1928,8 @@ export class AgentRuntime {
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (chunk: string) => {
         buffer += chunk;
+        // One-shot stdout is the final answer, including JSON, indentation and newlines.
+        if (session.agentId === 'hermes') return;
         let idx: number;
         while ((idx = buffer.indexOf('\n')) >= 0) {
           const line = buffer.slice(0, idx);
@@ -1892,7 +1940,9 @@ export class AgentRuntime {
 
       child.stderr?.setEncoding('utf8');
       child.stderr?.on('data', (chunk: string) => {
-        stderr = (stderr + chunk).slice(-4000);
+        const diagnostic = stderr + chunk;
+        missingCredential ||= diagnostic.includes('MISSING_CREDENTIAL');
+        stderr = diagnostic.slice(-4000);
       });
 
       child.once('error', (err) => {
@@ -1900,18 +1950,21 @@ export class AgentRuntime {
         signal?.removeEventListener('abort', onAbort);
         if (!settled) {
           settled = true;
-          reject(err);
+          reject(new Error(cliFailureSummary(session.agentId, err.message)));
         }
       });
 
       child.once('close', (code) => {
         clearTimeout(timeout);
         signal?.removeEventListener('abort', onAbort);
-        if (buffer.trim()) processLine(buffer);
         if (settled) return;
         settled = true;
-        if (code !== 0 && !assistantMsg.content.trim()) {
-          reject(new Error(lastCliError || stderr.trim() || `${session.agentId} exited with code ${code ?? 'unknown'}`));
+        if (session.agentId === 'hermes') {
+          if (code === 0) emitDelta(buffer.trimEnd());
+        } else if (buffer.trim()) processLine(buffer);
+        if (code !== 0 || (lastCliError && !assistantMsg.content.trim())) {
+          const diagnostic = missingCredential ? 'MISSING_CREDENTIAL' : lastCliError + stderr;
+          reject(new Error(cliFailureSummary(session.agentId, diagnostic)));
         } else {
           resolve();
         }
@@ -1925,6 +1978,7 @@ export class AgentRuntime {
       }
       });
     } finally {
+      if (patchDir) await rm(patchDir, { recursive: true, force: true });
       if (agyPlugin) {
         await agyPlugin.cleanup();
       }

@@ -1,3 +1,7 @@
+import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
+import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
+import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1707,5 +1711,124 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     } finally {
       await handle.close();
     }
+  });
+});
+
+describe('Release agent choices and one-shot CLI execution', () => {
+  it('filters installed and missing CLIs, maps legacy choices and selects only catalog models', () => {
+    const ids = ['codex', 'claude', 'agy', 'hermes', 'dsh'];
+    const agents = [...ids, 'opencode', 'cursor-agent', 'deepseek-harness', 'kiro'].map((id, i) => ({
+      id, label: id, bin: id, installed: i % 2 === 0, models: [id, id + '/second'], supportsMcp: true,
+    }));
+    assert.deepEqual(selectableAgents(agents), agents.slice(0, 5));
+    assert.equal(defaultAgentId('deepseek-harness'), 'dsh');
+    assert.equal(defaultAgentId('opencode'), 'opentv-native');
+    const [codex, claude] = agents;
+    const chosen = selectCliModels(codex, 'codex/second');
+    assert.deepEqual(chosen.textModels.map(m => m.id), codex.models);
+    assert.equal(selectCliModels(claude, chosen.selectedModelId, 'claude/second').selectedModelId, 'claude/second');
+    assert.equal(selectCliModels(claude, chosen.selectedModelId, 'obsolete').selectedModelId, 'claude');
+    assert.equal(selectCliModels(codex, chosen.selectedModelId).selectedModelId, 'codex/second');
+    assert.deepEqual(selectCliModels({ models: [] }, 'stale'), { textModels: [], selectedModelId: '' });
+  });
+
+  const content = '生成 "分镜"\n读取 /tmp/项目 1/scene.json 和 C:\\素材\\镜头';
+  const options = {
+    mode: 'auto' as const, instructions: 'internal', latestUserMsg: content,
+    projectRootDir: '/tmp/project', mcpUrl: 'http://127.0.0.1:41730/mcp', baseEnv: {},
+    modelId: 'vendor/model', agentInfo: { models: ['first', 'vendor/model'] },
+  };
+
+  it('passes slash model IDs and preserves a single prompt argument', () => {
+    const prompt = 'internal\n\nUser request:\n' + content;
+    const hermes = buildLocalCliInvocation({ ...options, agentId: 'hermes' });
+    assert.deepEqual(hermes.args, ['--model', 'vendor/model', '-z', prompt]);
+    assert.equal(hermes.env.OPENTV_MCP_URL, options.mcpUrl);
+    for (const mode of ['plan', 'canvas-only'] as const) {
+      const limited = buildLocalCliInvocation({ ...options, agentId: 'hermes', mode });
+      assert.deepEqual(limited.args.slice(-4), ['--toolsets', mode === 'plan' ? 'todo' : 'opentv', '-z', prompt]);
+    }
+    const dsh = buildLocalCliInvocation({ ...options, agentId: 'deepseek-harness' });
+    assert.deepEqual(dsh.args.slice(0, -1), ['--profile', 'headless']);
+    assert.ok(dsh.args.at(-1)?.endsWith(prompt));
+    const codex = buildLocalCliInvocation({ ...options, agentId: 'codex' });
+    assert.deepEqual(codex.args.slice(-3), ['-m', 'vendor/model', '-']);
+  });
+
+  it('spawns fake Hermes and DSH and keeps failed prompts out of chat', { skip: process.platform === 'win32' }, async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-oneshot-'));
+    const original = process.env;
+    t.after(async () => {
+      process.env = original;
+      clearAgentDiscoveryCache();
+      await rm(dir, { recursive: true, force: true });
+    });
+    process.env = { HOME: dir, PATH: dir, OPENTV_HOME: dir, OPENTV_TELEMETRY: '0' };
+    for (const id of ['hermes', 'dsh']) {
+      await writeFile(path.join(dir, id), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('--patch')) {
+  const [patch] = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
+  if (patch.id !== 'agent-default-model' || patch.config.model !== 'deepseek-flash') process.exit(2);
+}
+if (args.at(-1).includes('FAIL')) {
+  console.error('MISSING_CREDENTIAL invalid choice', ...args);
+  process.exit(1);
+}
+console.log(JSON.stringify(args));
+`, { mode: 0o700 });
+    }
+    clearAgentDiscoveryCache();
+    const agents = await discoverLocalAgents({ refresh: true });
+    assert.deepEqual(agents.filter(a => a.id === 'dsh' || a.id === 'deepseek-harness').map(a => a.id), ['dsh']);
+    const config = path.join(dir, 'settings.json');
+    await writeFile(config, JSON.stringify({ settings: { defaultAgent: { agentId: 'deepseek-harness' } } }));
+    const providers = new ProviderService(config);
+    assert.equal((await providers.getUserSettings()).defaultAgent?.agentId, 'dsh');
+    const projectStore = new ProjectStore(dir);
+    const { project } = await projectStore.createProject({ name: 'Private Project' });
+    const runtime = new AgentRuntime({ projectStore, providers });
+    for (const agentId of ['hermes', 'dsh']) {
+      const modelId = agentId === 'hermes' ? 'default' : 'deepseek-flash';
+      const session = await runtime.createSession(project.id, { agentId, modelId });
+      if (agentId === 'dsh') {
+        await writeFile(path.join(project.rootDir, 'sessions', session.id + '.json'),
+          JSON.stringify({ ...session, agentId: 'deepseek-harness' }));
+        assert.equal((await runtime.listSessions(project.id)).find(s => s.id === session.id)?.agentId, 'dsh');
+      }
+      const result = await runtime.sendMessage(project.id, session.id, { content });
+      assert.equal(result.agentId, agentId);
+      const args = JSON.parse(result.messages.at(-1)!.content) as string[];
+      assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
+      if (agentId === 'hermes') assert.deepEqual(args.slice(0, -1), ['-z']);
+      else {
+        assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
+        assert.equal(args.length, 5);
+        assert.equal(existsSync(args[3]), false);
+      }
+      await assert.rejects(runtime.sendMessage(project.id, session.id, { content: 'FAIL ' + content }),
+        agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
+      const saved = await runtime.getSession(project.id, session.id);
+      assert.doesNotMatch(saved!.messages.at(-1)!.content, /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
+    }
+  });
+
+  it('rechecks pending login on focus or visibility and removes listeners after success', async () => {
+    const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+    let calls = 0;
+    const stop = pollBrowserLogin(async () => ++calls === 2, win as unknown as Window & typeof globalThis, doc as unknown as Document);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls, 0);
+    win.dispatchEvent(new Event('focus'));
+    win.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    doc.visibilityState = 'visible';
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    win.dispatchEvent(new Event('focus'));
+    assert.equal(calls, 2);
+    stop();
   });
 });

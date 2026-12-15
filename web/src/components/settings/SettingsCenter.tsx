@@ -593,6 +593,7 @@ export function SettingsCenter() {
                     },
                     ...localAgents.map((a) => ({
                       value: a.id,
+                      disabled: !a.installed,
                       label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
                     })),
                   ]}

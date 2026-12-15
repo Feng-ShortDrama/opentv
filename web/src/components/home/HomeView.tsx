@@ -33,9 +33,11 @@ export function HomeView() {
   const [prompt, setPrompt] = useState('');
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
-  const [modelChoice, setSelectedModelId] = useState<string>();
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
+  const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -64,6 +66,7 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
     try {
       const shortTitle = finalPrompt.replace(/\s+/g, ' ').slice(0, 18);
@@ -136,13 +139,15 @@ export function HomeView() {
                 ariaLabel="Agent" testId="home-agent"
                 options={[
                   { value: 'opentv-native', label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent' },
-                  ...localAgents.filter(a => a.installed).map(a => ({
-                    value: a.id, label: `${a.label} (${a.version ?? 'CLI'})`,
+                  ...localAgents.map(a => ({
+                    value: a.id, disabled: !a.installed,
+                    label: a.installed ? a.label : `${a.label} ${locale === 'zh-CN' ? '(未安装)' : '(Not installed)'}`,
                   })),
                 ]}
               />
               <span>{t.home.model}</span>
               <SelectDropdown
+                disabled={!textModels.length} placeholder={noModels}
                 value={selectedModelId} onValueChange={setSelectedModelId}
                 ariaLabel={t.home.model} testId="home-model"
                 options={textModels.map(m => ({

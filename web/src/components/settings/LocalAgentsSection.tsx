@@ -30,7 +30,9 @@ function getAgentBadge(agent: LocalAgentInfo): string {
 export function LocalAgentsSection() {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
-  const localAgents = useAppStore((s) => s.localAgents);
+  const supportedAgents = useAppStore((s) => s.localAgents);
+  const customAgents = useAppStore((s) => s.customAgents);
+  const localAgents = useMemo(() => [...supportedAgents, ...customAgents], [supportedAgents, customAgents]);
   const userSettings = useAppStore((s) => s.userSettings);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
@@ -82,12 +84,14 @@ export function LocalAgentsSection() {
   const goSelected = goStatus?.enabled && selectedId === null;
   const followsGo = goStatus?.enabled && goStatus.agents.some(a => a.id === goId && a.state === 'switched' && !!a.model);
 
-  const activeAgentSelectedModel = activeAgent
+  const requestedModel = activeAgent
     ? selectedModelByAgent[activeAgent.id] ??
       (userSettings.defaultAgent?.agentId === activeAgent.id
         ? userSettings.defaultAgent.modelId ?? ''
         : '')
     : '';
+
+  const activeAgentSelectedModel = activeAgent?.models.includes(requestedModel) ? requestedModel : '';
 
   const filteredAgentModels = useMemo(() => {
     if (!activeAgent) return [];
@@ -609,6 +613,7 @@ export function LocalAgentsSection() {
                     type="button"
                     variant="primary"
                     size="lg"
+                    disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleSetDefault()}
                   >
                     {isZh ? '设为默认 Agent' : 'Set as default Agent'}
@@ -618,6 +623,7 @@ export function LocalAgentsSection() {
                     variant="secondary"
                     size="lg"
                     icon={<FolderOpen size={13} aria-hidden="true" />}
+                    disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleUseInProject()}
                   >
                     <span>{isZh ? '在当前项目中使用' : 'Use in this project'}</span>

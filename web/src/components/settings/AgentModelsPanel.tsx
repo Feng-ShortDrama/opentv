@@ -89,6 +89,7 @@ export function AgentModelsPanel({ status, setStatus }: {
   }, [refresh, zh, setStatus]);
 
   function updateAgents(updates: AgentStatus[]) {
+    void useAppStore.getState().refreshAgents();
     // A single-agent restore can return only the affected row.
     setStatus((prev) => prev && ({
       ...prev,

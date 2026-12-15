@@ -1,3 +1,4 @@
+import { defaultAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -365,7 +366,7 @@ async function saveOutputIfRequested(
 }
 
 function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
-  return !agent || agent.agentId === 'builtin' ? { ...agent, agentId: 'opentv-native' } : agent;
+  return { ...agent, agentId: defaultAgentId(agent?.agentId) };
 }
 
 export class ProviderService {

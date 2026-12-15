@@ -32,7 +32,7 @@ import {
   discoverLocalAgents,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime } from './agents/runtime.ts';
+import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/hosts.ts';
@@ -1818,7 +1818,10 @@ export async function createServer(
   app.get('/api/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
-    return c.json({ agents });
+    return c.json({ agents: await Promise.all(agents.map(async agent => {
+      const model = await readSwitchedAgentModel(agent.id);
+      return model ? { ...agent, models: [model] } : agent;
+    })) });
   });
 
   app.post('/api/agents/custom', async (c) => {

@@ -72,6 +72,7 @@ const SLASH_COMMANDS = [
 
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
@@ -95,9 +96,11 @@ export const AgentPanel: React.FC = () => {
   const [input, setInput] = useState('');
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
-  const [modelChoice, setSelectedModelId] = useState<string>();
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
+  const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const noModels = isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [attachments, setAttachments] = useState<AssetRef[]>([]);
@@ -115,8 +118,6 @@ export const AgentPanel: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
 
-  const isZh = locale === 'zh-CN';
-
   useEffect(() => {
     setFloatPos({ x: Math.max(24, window.innerWidth - 416), y: 96 });
   }, []);
@@ -126,12 +127,12 @@ export const AgentPanel: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   useEffect(() => {
-    setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
-    setSelectedModelId(activeSession?.modelId);
+    setSelectedAgentId(activeSession?.agentId);
+    setModelChoices(activeSession?.modelId ? { [activeSession.agentId]: activeSession.modelId } : {});
     if (activeSession) {
       if (activeSession.mode) setExecMode(activeSession.mode);
     }
-  }, [activeSession?.id]);
+  }, [activeProjectId, activeSession?.id]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -354,6 +355,7 @@ export const AgentPanel: React.FC = () => {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || !activeProjectId || sending) return;
+    if (!selectedModelId) return pushToast(noModels, 'warning');
     if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
       pushToast(nativeModelCheck.reason, 'warning');
       return;
@@ -412,7 +414,7 @@ export const AgentPanel: React.FC = () => {
         : 'Native Agent'
       : localAgents.find((a) => a.id === selectedAgentId)?.label ?? selectedAgentId;
   const activeModelLabel =
-    textModels.find((m) => m.id === selectedModelId)?.displayName ?? selectedModelId;
+    textModels.find((m) => m.id === selectedModelId)?.displayName ?? (selectedModelId || noModels);
 
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const panelStyle: React.CSSProperties | undefined =
@@ -541,6 +543,7 @@ export const AgentPanel: React.FC = () => {
               size="md"
               placement="bottom-end"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
+              disabled={!textModels.length} placeholder={noModels}
               value={selectedModelId}
               onValueChange={setSelectedModelId}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
