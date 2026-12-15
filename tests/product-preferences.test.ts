@@ -38,36 +38,29 @@ test('standalone can still read the original value if migration cannot write', (
   assert.equal(preferences.get('theme'), 'light');
 });
 
-test('unmount flushes only the latest edit and waits for its bounded save', async () => {
+test('unmount waits for the latest canvas edit and cancels failed retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const saves = createCanvasSaves();
   const pending = Promise.withResolvers<void>();
   let calls = 0;
-  await saves.schedule('canvas', async () => assert.fail('superseded save'), false);
-  await saves.schedule('canvas', async (signal) => {
-    assert.ok(signal instanceof AbortSignal);
+  saves.enqueue('canvas', async () => assert.fail('superseded save'));
+  saves.enqueue('canvas', async () => {
     calls++;
     await pending.promise;
-  }, false);
+  });
   let disposed = false;
-  const done = saves.flush().then(() => { disposed = true; });
+  const done = saves.dispose().then(() => { disposed = true; });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
   assert.equal(disposed, false);
   pending.resolve();
   await done;
-  await saves.flush();
-  assert.equal(calls, 1);
   assert.equal(disposed, true);
-});
 
-test('deleting a canvas cancels only its own pending save, including on unmount', async () => {
-  const saves = createCanvasSaves();
-  const saved: string[] = [];
-  await saves.schedule('keep', async () => { saved.push('keep'); }, false);
-  assert.equal(saves.cancel('other'), false);
-  await saves.flush();
-  await saves.schedule('delete', async () => { saved.push('delete'); }, false);
-  assert.equal(saves.cancel('delete'), true);
-  await saves.flush();
-  assert.deepEqual(saved, ['keep']);
+  const offline = createCanvasSaves();
+  offline.enqueue('canvas', async () => { calls++; throw new Error('offline'); });
+  await assert.rejects(offline.dispose(), /Failed to save canvas/);
+  t.mock.timers.tick(60_000);
+  assert.equal(calls, 2);
+  assert.ok(offline.hasUnsavedChanges());
 });

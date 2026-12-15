@@ -38,8 +38,8 @@ test('product CSS handles document roots and rejects ambiguous root semantics', 
   assert.throws(() => transform('@page { margin: 0 }'), /Unsupported/);
 });
 
-test('all mounted popovers, dropdowns and comboboxes specify a portal container', () => {
-  const overlays = new Set(['PopoverContent', 'DropdownContent', 'Combobox.Portal']);
+test('all mounted popovers, dropdowns, comboboxes and dialogs specify a portal container', () => {
+  const overlays = new Set(['PopoverContent', 'DropdownContent', 'Combobox.Portal', 'Dialog.Portal']);
   for (const file of globSync('web/src/**/*.tsx')) {
     const source = readFileSync(file, 'utf8');
     if (![...overlays].some(name => source.includes(name))) continue;

@@ -2,7 +2,7 @@ import { projectShortcut } from '../../utils/projectShortcuts';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
 
 function useProjectActionState() {
   const navigate = useNavigate();
@@ -22,7 +22,7 @@ function useProjectActionState() {
   };
 
   const handleQuickNew = async () => {
-    if (busy) return;
+    if (busy || !await confirmCanvasLeave()) return;
     setCreating(true);
     try {
       const num = projects.length + 1;
