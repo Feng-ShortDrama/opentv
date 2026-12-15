@@ -62,10 +62,13 @@ export function RootLayout() {
       setTheme(initialTheme);
     }
 
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string) => {
+    const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
       if (targetProjectId) {
         const res = await openProject(targetProjectId).catch(() => null);
-        void navigate(buildWorkspacePath(targetProjectId, 'canvas', res?.canvasId), { replace: true });
+        void navigate(
+          buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+          { replace: true },
+        );
         return;
       }
       const state = useAppStore.getState();
@@ -93,10 +96,11 @@ export function RootLayout() {
 
     void bootstrap().then(async () => {
       const pid = initialParams?.get('projectId');
+      const cid = initialParams?.get('canvasId') ?? undefined;
       const tplId = initialParams?.get('templateId');
       const initialView = initialParams?.get('view');
       if (pid) {
-        await openOrCreateDefaultCanvas(pid);
+        await openOrCreateDefaultCanvas(pid, cid);
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
@@ -120,6 +124,17 @@ export function RootLayout() {
 
     const unsub = subscribeEvents((evt) => {
       handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
     });
 
     const onHostMessage = (event: MessageEvent) => {
@@ -129,6 +144,7 @@ export function RootLayout() {
         source?: string;
         view?: string;
         projectId?: string;
+        canvasId?: string;
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
@@ -138,7 +154,7 @@ export function RootLayout() {
       if (data.type === 'opentv:navigate') {
         const nextView = data.view;
         if (nextView === 'canvas') {
-          void openOrCreateDefaultCanvas(data.projectId);
+          void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
           const state = useAppStore.getState();
           void createProject({

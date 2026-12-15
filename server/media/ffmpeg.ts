@@ -677,10 +677,55 @@ export async function alignSequentialAudioTracks(
   return aligned;
 }
 
+export async function extractVideoPosterFrame(
+  videoPath: string,
+  outputPath: string,
+): Promise<boolean> {
+  try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg || !existsSync(videoPath)) {
+      return false;
+    }
+    await mkdir(path.dirname(outputPath), { recursive: true });
+    const trySeek = async (seekSec: string): Promise<boolean> => {
+      try {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-ss',
+            seekSec,
+            '-i',
+            videoPath,
+            '-frames:v',
+            '1',
+            '-q:v',
+            '3',
+            outputPath,
+          ],
+          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+        );
+        const info = await stat(outputPath);
+        return info.isFile() && info.size > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    if (await trySeek('0.1')) {
+      return true;
+    }
+    return await trySeek('0');
+  } catch {
+    return false;
+  }
+}
+
 export const ffmpegMedia = {
   resolveMediaBinaries,
   getMediaToolStatus,
   probeMedia,
+  extractVideoPosterFrame,
   stitchClips,
   alignSequentialAudioTracks,
   buildSrtFromCues,

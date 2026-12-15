@@ -542,6 +542,7 @@ export type AppEventType =
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'
   | 'agent:done'
