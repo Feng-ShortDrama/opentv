@@ -53,6 +53,11 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
+          // The model picker and canvas share this static catalog. Cache it
+          // independently of changes to the application entry point.
+          if (normalized.endsWith('/shared/model-presets.ts')) {
+            return 'model-presets';
+          }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }
