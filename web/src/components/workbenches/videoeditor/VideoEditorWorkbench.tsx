@@ -50,7 +50,8 @@ import {
   splitClipAtTime,
   type SubtitleStyleKind,
 } from './timelineUtils';
-import './video-editor.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import videoEditorCss from './video-editor.css?inline';
 
 export interface VideoEditorWorkbenchProps {
   nodeId?: string;
@@ -767,6 +768,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       aria-label={isZh ? '多轨剪辑工作台' : 'Video Editor Workbench'}
       data-testid="video-editor-workbench"
     >
+      <LazyStyle id="video-editor" css={videoEditorCss} />
       {/* Top Workbench Header */}
       <header className="otv-ve-header">
         <div className="otv-ve-header-left">

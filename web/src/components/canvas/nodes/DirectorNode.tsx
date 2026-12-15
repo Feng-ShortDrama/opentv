@@ -124,7 +124,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       )}
 
       {entities.length > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
           {entities.slice(0, 6).map((ent) => (
             <span key={ent.id} className="otv-node-entity-tag" title={ent.description}>
               {ent.name}
@@ -140,7 +140,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           size="sm"
           loading={isRunning}
           onClick={() => void runNode(id, { autoCreateWorkflow: nodeData.autoCreateWorkflow !== false })}
-          style={{ flex: '1 1 0', height: 30, fontSize: 'var(--od-text-sm)' }}
+          style={{ flex: '1 1 0', height: 32, fontSize: 'var(--od-text-sm)' }}
         >
           {!isRunning && <Sparkles size={13} aria-hidden="true" />}
           <span>{isZh ? '拆解分镜工作流' : 'Build Workflow'}</span>
@@ -152,7 +152,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           size="sm"
           loading={extracting}
           disabled={!nodeData.prompt?.trim() && !nodeData.outputText?.trim() && !upstreamText}
-          style={{ flex: '0 0 auto', height: 30, fontSize: 'var(--od-text-xs)' }}
+          style={{ flex: '0 0 auto', height: 32, fontSize: 'var(--od-text-xs)' }}
           onClick={() => void handleExtract()}
           title={isZh ? '提取角色三视图与场景设定' : 'Extract characters & scenes'}
         >

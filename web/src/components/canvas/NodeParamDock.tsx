@@ -5,6 +5,7 @@ import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { animateSpinner } from '@/utils/animateSpinner';
 import {
   ArrowUpRight,
   AtSign,
@@ -14,6 +15,7 @@ import {
   ChevronDown,
   Clapperboard,
   Link2,
+  Loader2,
   Lock,
   LogIn,
   Mic,
@@ -21,6 +23,7 @@ import {
   Music,
   Palette,
   Plus,
+  RotateCcw,
   Scissors,
   Search,
   SlidersHorizontal,
@@ -28,6 +31,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -326,12 +330,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const pushToast = useAppStore((s) => s.pushToast);
+  const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
 
   const [openPop, setOpenPop] = useState<DockPopover>(null);
   const [showNegative, setShowNegative] = useState(Boolean(node.data.negativePrompt));
   const [modelTab, setModelTab] = useState<ModelModality>(() => getModalityForNode(node.type));
   const [modelSearch, setModelSearch] = useState('');
   const [atQuery, setAtQuery] = useState('');
+  const [optimizing, setOptimizing] = useState(false);
+  const [preOptimizePrompt, setPreOptimizePrompt] = useState<string | null>(null);
 
   const uploadRef = useRef<HTMLInputElement>(null);
   const promptEditorRef = useRef<PromptMentionEditorHandle>(null);
@@ -1200,6 +1207,89 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     );
   };
 
+  const handleOptimizePrompt = async () => {
+    const rawPrompt =
+      node.type === 'stage3d'
+        ? (node.data.stage3d?.scenePrompt ?? node.data.prompt ?? '').trim()
+        : promptValue.trim();
+    if (!rawPrompt) {
+      pushToast(
+        isZh ? '请先输入一段想法或提示词，再进行优化' : 'Enter a draft prompt first to optimize it',
+        'info',
+      );
+      return;
+    }
+    if (optimizing) return;
+    setOptimizing(true);
+    try {
+      const styleHints = [selectedStylePreset, selectedPalettePreset, selectedThirdPreset]
+        .filter((p): p is MaterialPreset => Boolean(p))
+        .map((p) => (isZh ? p.name : p.nameEn));
+      const res = await api.optimizePrompt({
+        prompt: rawPrompt,
+        nodeType: node.type,
+        mode: node.data.mode,
+        aspectRatio: node.data.aspectRatio,
+        locale,
+        styleHints,
+      });
+      const next = res.optimizedPrompt?.trim();
+      if (!next) return;
+      pushHistorySnapshot();
+      setPreOptimizePrompt(rawPrompt);
+      if (node.type === 'stage3d') {
+        const s3d = node.data.stage3d;
+        updateNode(node.id, {
+          prompt: next,
+          stage3d: {
+            cameras: s3d?.cameras ?? [],
+            actors: s3d?.actors ?? [],
+            ...s3d,
+            scenePrompt: next,
+          },
+        });
+      } else if (isAudioNode) {
+        updateNode(node.id, { prompt: next, dialogueText: next });
+      } else {
+        updateNode(node.id, { prompt: next });
+      }
+      pushToast(
+        isZh
+          ? res.source === 'llm'
+            ? '已按当前节点场景优化提示词'
+            : '已按当前节点场景润色提示词'
+          : 'Prompt refined for this node',
+        'success',
+      );
+    } catch {
+      pushToast(isZh ? '提示词优化失败，请稍后重试' : 'Prompt optimization failed. Try again.', 'error');
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
+  const handleRevertOptimize = () => {
+    if (preOptimizePrompt === null) return;
+    const prev = preOptimizePrompt;
+    setPreOptimizePrompt(null);
+    if (node.type === 'stage3d') {
+      const s3d = node.data.stage3d;
+      updateNode(node.id, {
+        prompt: prev,
+        stage3d: {
+          cameras: s3d?.cameras ?? [],
+          actors: s3d?.actors ?? [],
+          ...s3d,
+          scenePrompt: prev,
+        },
+      });
+    } else if (isAudioNode) {
+      updateNode(node.id, { prompt: prev, dialogueText: prev });
+    } else {
+      updateNode(node.id, { prompt: prev });
+    }
+  };
+
   if (node.type === 'stage3d') {
     const s3d = node.data.stage3d;
     const actorCount = s3d?.actors?.length ?? 0;
@@ -1236,6 +1326,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             </div>
 
             <div className="otv-dock-workbench-actions">
+              <Button
+                type="button"
+                variant="plain"
+                size="xs"
+                className="otv-dock-optimize-btn"
+                data-loading={optimizing ? 'true' : 'false'}
+                data-testid="dock-optimize-prompt-btn"
+                disabled={optimizing}
+                onClick={() => void handleOptimizePrompt()}
+                title={isZh ? '按 3D 片场场景优化提示词' : 'Optimize prompt for 3D stage'}
+              >
+                {optimizing ? (
+                  <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Wand2 size={12} aria-hidden="true" />
+                )}
+                <span>{isZh ? '优化提示词' : 'Optimize'}</span>
+              </Button>
               <Button
                 type="button"
                 variant="primary"
@@ -1480,6 +1588,43 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
 
           <div className="otv-dock-mini-tools">
+            {/* Scenario-aware Prompt Optimizer */}
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-optimize-btn"
+              data-loading={optimizing ? 'true' : 'false'}
+              data-testid="dock-optimize-prompt-btn"
+              disabled={optimizing}
+              onClick={() => void handleOptimizePrompt()}
+              title={
+                isZh
+                  ? '根据当前节点场景智能润色与丰富提示词'
+                  : 'Enhance prompt for this node scenario'
+              }
+            >
+              {optimizing ? (
+                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Wand2 size={12} aria-hidden="true" />
+              )}
+              <span>{optimizing ? (isZh ? '优化中…' : 'Refining…') : isZh ? '优化提示词' : 'Optimize'}</span>
+            </Button>
+
+            {preOptimizePrompt !== null && (
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-dock-ghost-pill"
+                data-testid="dock-revert-optimize-btn"
+                onClick={handleRevertOptimize}
+                title={isZh ? '恢复优化前的提示词' : 'Restore previous prompt'}
+                aria-label={isZh ? '撤销提示词优化' : 'Revert prompt optimization'}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+              </Button>
+            )}
+
             {/* Unified Visual Presets (hidden for audio nodes so visual styles never pollute TTS/audio) */}
             {!isAudioNode && (
               <div className="otv-popover-anchor">
@@ -1853,16 +1998,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             >
               <MaterialVisualPreview preset={selectedStylePreset} category="style" size="xs" />
               <span className="otv-dock-visual-card-text">
-                <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
-                <span className="otv-dock-visual-card-value">
-                  {selectedStylePreset
-                    ? isZh
-                      ? selectedStylePreset.name
-                      : selectedStylePreset.nameEn
-                    : isZh
-                      ? '选择风格'
-                      : 'Pick style'}
-                </span>
+                {selectedStylePreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">{isZh ? '风格' : 'Style'}</span>
+                )}
               </span>
             </Button>
 
@@ -1880,16 +2025,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             >
               <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="xs" />
               <span className="otv-dock-visual-card-text">
-                <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
-                <span className="otv-dock-visual-card-value">
-                  {selectedPalettePreset
-                    ? isZh
-                      ? selectedPalettePreset.name
-                      : selectedPalettePreset.nameEn
-                    : isZh
-                      ? '选择配色'
-                      : 'Pick palette'}
-                </span>
+                {selectedPalettePreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">{isZh ? '配色' : 'Palette'}</span>
+                )}
               </span>
             </Button>
 
@@ -1912,22 +2057,20 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 size="xs"
               />
               <span className="otv-dock-visual-card-text">
-                <span className="otv-dock-visual-card-kicker">
-                  {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
-                </span>
-                <span className="otv-dock-visual-card-value">
-                  {selectedThirdPreset
-                    ? isZh
-                      ? selectedThirdPreset.name
-                      : selectedThirdPreset.nameEn
-                    : node.type === 'video'
-                      ? isZh
-                        ? '选择运镜'
-                        : 'Pick camera'
-                      : isZh
-                        ? '选择构图'
-                        : 'Pick framing'}
-                </span>
+                {selectedThirdPreset ? (
+                  <>
+                    <span className="otv-dock-visual-card-kicker">
+                      {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
+                    </span>
+                    <span className="otv-dock-visual-card-value">
+                      {isZh ? selectedThirdPreset.name : selectedThirdPreset.nameEn}
+                    </span>
+                  </>
+                ) : (
+                  <span className="otv-dock-visual-card-value">
+                    {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
+                  </span>
+                )}
               </span>
             </Button>
           </div>

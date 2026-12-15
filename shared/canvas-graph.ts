@@ -15,20 +15,23 @@ export function getDefaultNodeDimensions(
   aspectRatio?: AspectRatio,
 ): { width: number; height: number } {
   if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
-    if (aspectRatio === '9:16') return { width: 236, height: 468 };
-    if (aspectRatio === '3:4') return { width: 256, height: 390 };
-    if (aspectRatio === '1:1') return { width: 280, height: 328 };
-    if (aspectRatio === '4:3') return { width: 312, height: 282 };
-    if (aspectRatio === '16:9') return { width: 344, height: 242 };
-    if (aspectRatio === 'auto') return { width: 288, height: 228 };
+    if (aspectRatio === '9:16') return { width: 300, height: 534 };
+    if (aspectRatio === '3:4') return { width: 344, height: 459 };
+    if (aspectRatio === '1:1') return { width: 400, height: 400 };
+    if (aspectRatio === '4:3') return { width: 460, height: 345 };
+    if (aspectRatio === '16:9') return { width: 520, height: 293 };
+    if (aspectRatio === 'auto') return { width: 500, height: 282 };
+    return { width: 500, height: 282 };
   }
   const width =
     nodeType === 'stage3d'
       ? 424
-      : nodeType === 'director' || nodeType === 'editor' || nodeType === 'script'
-        ? 320
-        : 280;
-  return { width, height: 220 };
+      : nodeType === 'director' || nodeType === 'script'
+        ? 420
+        : nodeType === 'audio'
+          ? 380
+          : 360;
+  return { width, height: 240 };
 }
 
 function getNodeDimensions(

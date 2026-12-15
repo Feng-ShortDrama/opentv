@@ -31,7 +31,8 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { McpClientAvatar } from '../common/BrandIcons';
-import './mcp-hub.css';
+import { LazyStyle } from '../common/LazyStyle';
+import mcpHubCss from './mcp-hub.css?inline';
 
 type ToolFilterCategory = 'all' | McpToolCategory;
 
@@ -734,6 +735,7 @@ export function McpView() {
 
   return (
     <div className="otv-mcp-page" data-testid="mcp-hub-view">
+      <LazyStyle id="mcp-hub" css={mcpHubCss} />
       {/* Minimal Header */}
       <div className="otv-mcp-header">
         <h1 className="otv-page-title">

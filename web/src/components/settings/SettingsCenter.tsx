@@ -54,7 +54,8 @@ import { SelectDropdown } from '../common/SelectDropdown';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
-import './settings-center.css';
+import { LazyStyle } from '../common/LazyStyle';
+import settingsCenterCss from './settings-center.css?inline';
 
 interface NavItemDef {
   id: SettingsSection;
@@ -1528,6 +1529,7 @@ export function SettingsCenter() {
 
   return (
     <div className="otv-sc" data-testid="settings-modal">
+      <LazyStyle id="settings-center" css={settingsCenterCss} />
       {/* Left Settings Navigation Rail */}
       <aside className="otv-sc-nav" aria-label={isZh ? '设置导航' : 'Settings navigation'}>
         <Button

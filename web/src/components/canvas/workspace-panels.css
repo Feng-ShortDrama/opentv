@@ -568,7 +568,7 @@
 
 /* ==================== Immersive LibTV-Style Canvas Nodes ==================== */
 .otv-node {
-  width: 288px;
+  width: 360px;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -576,20 +576,20 @@
 }
 
 .otv-node.wide {
-  width: 320px;
+  width: 420px;
 }
 
 /* Floating Eyebrow Header outside the card */
 .otv-node-eyebrow {
   position: absolute;
-  bottom: calc(100% + var(--od-space-6));
+  bottom: calc(100% + var(--od-space-8));
   left: var(--od-space-2);
   right: var(--od-space-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-8);
-  height: 22px;
+  height: 24px;
   pointer-events: auto;
   user-select: none;
 }
@@ -681,9 +681,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-8);
-  padding: var(--od-space-12);
-  border-radius: var(--otv-radius-md);
+  gap: var(--od-space-12);
+  padding: var(--od-space-16);
+  border-radius: var(--otv-radius-lg);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border);
   box-shadow: var(--otv-shadow-sm);
@@ -803,17 +803,17 @@
 /* Clean Empty Frame for Image / Video / Editor */
 .otv-media-empty {
   width: 100%;
-  min-height: 148px;
-  max-height: 196px;
-  padding: var(--od-space-16) var(--od-space-14);
+  min-height: 210px;
+  padding: var(--od-space-20) var(--od-space-24);
   background:
-    radial-gradient(circle at 50% 45%, var(--otv-surface-2) 0%, var(--otv-surface-1) 100%);
+    radial-gradient(circle at 50% 42%, var(--otv-surface-2) 0%, var(--otv-surface-1) 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--od-space-8);
+  gap: var(--od-space-12);
   text-align: center;
+  box-sizing: border-box;
 }
 
 .otv-media-empty-prompt[data-has-prompt="true"] {
@@ -870,8 +870,8 @@
 .otv-node-footer-actions {
   display: flex;
   align-items: center;
-  gap: var(--od-space-6);
-  padding-top: var(--od-space-2);
+  gap: var(--od-space-8);
+  padding-top: var(--od-space-4);
 }
 
 .otv-node-subtle-btn {
@@ -999,17 +999,17 @@
 
 /* Subtle Handles: Hidden at rest, reveal on hover/select/connect */
 .otv-handle.react-flow__handle {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: var(--otv-radius-pill);
   background: var(--otv-elevated);
-  border: 1px solid var(--otv-border);
+  border: 1.5px solid var(--otv-border);
   color: var(--otv-text-2);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--od-text-xs);
-  font-weight: 600;
+  font-size: var(--od-text-sm);
+  font-weight: 500;
   line-height: 1;
   opacity: 0;
   transition: opacity 140ms ease, background 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -1029,12 +1029,12 @@
 }
 
 .otv-handle-left.react-flow__handle {
-  left: -13px;
+  left: -14px;
   transform: translate(-50%, -50%);
 }
 
 .otv-handle-right.react-flow__handle {
-  right: -13px;
+  right: -14px;
   transform: translate(50%, -50%);
 }
 
@@ -1080,7 +1080,7 @@
   left: 50%;
   bottom: var(--od-space-64);
   transform: translateX(-50%);
-  width: min(540px, calc(100% - var(--od-space-32)));
+  width: min(560px, calc(100% - var(--od-space-32)));
   z-index: 25;
   pointer-events: auto;
 }
@@ -1090,10 +1090,10 @@
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-lg);
   box-shadow: var(--otv-shadow-lg);
-  padding: var(--od-space-10) var(--od-space-12);
+  padding: var(--od-space-14) var(--od-space-16);
   display: flex;
   flex-direction: column;
-  gap: var(--od-space-8);
+  gap: var(--od-space-10);
 }
 
 .otv-dock-top-strip {
@@ -1236,22 +1236,23 @@
 
 .otv-dock-prompt-input {
   width: 100%;
-  min-height: 48px;
-  max-height: 120px;
-  padding: var(--od-space-4) var(--od-space-2) var(--od-space-14);
+  min-height: 62px;
+  max-height: 140px;
+  padding: var(--od-space-6) var(--od-space-2) var(--od-space-18);
   border: 0;
   background: transparent;
   color: var(--otv-text-1);
   font-size: var(--od-text-sm);
-  line-height: 1.55;
+  line-height: 1.6;
   resize: none;
   outline: none;
+  box-sizing: border-box;
 }
 
 .otv-dock-char-count {
   position: absolute;
   right: var(--od-space-2);
-  bottom: 0;
+  bottom: var(--od-space-2);
   font-size: var(--od-text-xs);
   color: var(--otv-description);
   pointer-events: none;
@@ -1262,7 +1263,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-8);
-  padding-top: var(--od-space-8);
+  padding-top: var(--od-space-10);
   border-top: 1px solid var(--otv-border-subtle);
   flex-wrap: wrap;
 }
@@ -1323,8 +1324,8 @@
 }
 
 .otv-dock-run-btn {
-  height: 30px;
-  padding: 0 var(--od-space-12);
+  height: 32px;
+  padding: 0 var(--od-space-14);
   font-size: var(--od-text-sm);
 }
 
@@ -1786,7 +1787,7 @@
   align-self: stretch;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--od-space-8);
   font-size: var(--od-text-sm);
   line-height: 1.6;
   color: var(--otv-text-1);
@@ -2099,4 +2100,36 @@
   display: grid;
   place-items: center;
   min-height: 362px;
+}
+
+.otv-editor-empty-summary {
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-2);
+  line-height: 1.45;
+  max-width: 240px;
+}
+.otv-editor-templates {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-4);
+}
+.otv-editor-tpl-pill {
+  height: 24px;
+  font-size: var(--od-text-xs);
+}
+.otv-editor-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-6);
+  width: 100%;
+}
+.otv-editor-hud-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  flex-shrink: 0;
 }

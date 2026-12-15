@@ -15,6 +15,7 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
+import { optimizeNodePrompt } from './prompt-optimizer.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentChoiceCardResponse,
@@ -32,6 +33,7 @@ import type {
   MaterialCategory,
   MentionItem,
   ModelModality,
+  NodeType,
   ProjectMetadata,
   ProviderConfig,
   UserSettingsConfig,
@@ -650,6 +652,49 @@ export async function createServer(
 
   api.patch('/projects/:id', handleProjectUpdate);
   api.put('/projects/:id', handleProjectUpdate);
+
+  api.post('/prompt/optimize', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      nodeType?: NodeType;
+      mode?: string;
+      aspectRatio?: AspectRatio;
+      locale?: string;
+      styleHints?: string[];
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return c.json({ error: 'Prompt is required' }, 400);
+    }
+    const validNodeTypes: NodeType[] = [
+      'text',
+      'script',
+      'image',
+      'video',
+      'director',
+      'editor',
+      'audio',
+      'stage3d',
+    ];
+    const nodeType: NodeType = validNodeTypes.includes(body.nodeType as NodeType)
+      ? (body.nodeType as NodeType)
+      : 'text';
+    const result = await optimizeNodePrompt(
+      createWorkflowProviderAdapter(providers),
+      {
+        prompt,
+        nodeType,
+        mode: typeof body.mode === 'string' ? body.mode : undefined,
+        aspectRatio: body.aspectRatio,
+        locale: typeof body.locale === 'string' ? body.locale : undefined,
+        styleHints: Array.isArray(body.styleHints)
+          ? body.styleHints.filter((h): h is string => typeof h === 'string' && h.trim().length > 0).slice(0, 6)
+          : undefined,
+      },
+      c.req.raw.signal,
+    );
+    return c.json(result);
+  });
 
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');

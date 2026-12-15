@@ -82,7 +82,8 @@ import {
 import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
-import './agent-panel.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import agentPanelCss from './agent-panel.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
@@ -1026,6 +1027,7 @@ export const AgentPanel: React.FC = () => {
         });
       }}
     >
+      <LazyStyle id="agent-panel" css={agentPanelCss} />
       {draggingFiles && (
         <div className="otv-agent-drop-overlay" aria-hidden="true">
           <Upload size={24} />

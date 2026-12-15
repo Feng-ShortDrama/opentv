@@ -548,6 +548,20 @@ export const api = {
     });
   },
 
+  async optimizePrompt(input: {
+    prompt: string;
+    nodeType: CanvasNode['type'];
+    mode?: string;
+    aspectRatio?: AspectRatio;
+    locale?: string;
+    styleHints?: string[];
+  }): Promise<{ optimizedPrompt: string; source: 'llm' | 'local'; model?: string }> {
+    return request('/prompt/optimize', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
     const params = new URLSearchParams();
     if (opts?.locale) params.set('locale', opts.locale);

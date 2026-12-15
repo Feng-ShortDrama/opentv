@@ -90,7 +90,8 @@ import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import './workspace-panels.css';
-import './canvas-enhancements.css';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasEnhancementsCss from './canvas-enhancements.css?inline';
 
 const NODE_TYPES: NodeTypes = {
   text: TextNode,
@@ -256,20 +257,82 @@ const CanvasInner: React.FC = () => {
   const blockedNodes = useMemo(() => canvasNodes.filter(n => missingAccountModel(n)), [canvasNodes, missingAccountModel]);
   const canvasEdges = canvas?.edges ?? [];
 
+  const schedule = useScopedTimeout();
+
+  const centerOnNode = useCallback(
+    (target: CanvasNode, opts?: { duration?: number }) => {
+      const measured = measuredRef.current[target.id];
+      const fallback = getDefaultNodeDimensions(target.type, target.data.aspectRatio);
+      const nodeW = measured?.width ?? fallback.width;
+      const nodeH = measured?.height ?? fallback.height;
+      const hasDock = target.type !== 'stage3d';
+      const dockExtraH =
+        target.type === 'image' || target.type === 'video'
+          ? 248
+          : target.type === 'editor'
+            ? 88
+            : hasDock
+              ? 196
+              : 0;
+      const dockShiftY = dockExtraH / 2;
+
+      const rect = stageRef.current?.getBoundingClientRect();
+      const stageW = stageSize.w || rect?.width || 1000;
+      const stageH = stageSize.h || rect?.height || 700;
+      const fitW = (stageW - 112) / Math.max(nodeW, 560);
+      const fitH = (stageH - 132) / (nodeH + dockExtraH + 40);
+      const targetZoom = Math.max(0.55, Math.min(1, fitW, fitH));
+
+      void reactFlow.setCenter(
+        target.position.x + nodeW / 2,
+        target.position.y + nodeH / 2 + dockShiftY,
+        {
+          zoom: targetZoom,
+          duration: opts?.duration ?? 280,
+        },
+      );
+    },
+    [reactFlow, stageSize.h, stageSize.w],
+  );
+
+  const spawnNodeAtCenter = useCallback(
+    (nodeType: NodeType) => {
+      const ar = previewDefaultNodeAspectRatio(nodeType);
+      const dim = getDefaultNodeDimensions(nodeType, ar);
+      const rect = stageRef.current?.getBoundingClientRect();
+      const hasDock = nodeType !== 'stage3d';
+      const dockShiftY =
+        nodeType === 'image' || nodeType === 'video' ? 110 : hasDock ? 80 : 0;
+
+      let pos = { x: 240, y: 120 };
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const center = reactFlow.screenToFlowPosition({
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        });
+        pos = {
+          x: Math.round(center.x - dim.width / 2),
+          y: Math.round(center.y - dim.height / 2 - dockShiftY),
+        };
+      }
+      const created = addNode(nodeType, { position: pos });
+      if (created) {
+        schedule(() => centerOnNode(created, { duration: 260 }), 40);
+      }
+      return created;
+    },
+    [addNode, centerOnNode, reactFlow, schedule],
+  );
+
   useEffect(() => {
     if (!focusNodeId) return;
     const target = canvasNodes.find((n) => n.id === focusNodeId);
     if (target) {
       selectNode(focusNodeId);
-      void reactFlow.fitView({
-        nodes: [{ id: focusNodeId }],
-        duration: 350,
-        maxZoom: 1.15,
-        padding: 0.35,
-      });
+      centerOnNode(target, { duration: 300 });
     }
     requestFocusNode(null);
-  }, [focusNodeId, canvasNodes, selectNode, reactFlow, requestFocusNode]);
+  }, [focusNodeId, canvasNodes, selectNode, centerOnNode, requestFocusNode]);
 
   const nodesById = useMemo(
     () => new Map(canvasNodes.map((n) => [n.id, n])),
@@ -534,7 +597,6 @@ const CanvasInner: React.FC = () => {
     [connectNodes],
   );
 
-  const schedule = useScopedTimeout();
   const handleConnectStart = useCallback(
     (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
       setQuickConnect(null);
@@ -1021,23 +1083,13 @@ const CanvasInner: React.FC = () => {
       if (!detail?.nodeId) return;
       const target = canvasNodes.find((n) => n.id === detail.nodeId);
       if (!target) return;
-      void reactFlow.setCenter(target.position.x + 140, target.position.y + 100, {
-        zoom: 1,
-        duration: 280,
-      });
+      centerOnNode(target, { duration: 280 });
     };
 
     const onAddCenter = (ev: Event) => {
       const detail = (ev as CustomEvent<{ nodeType?: NodeType }>).detail;
-      if (!detail?.nodeType || !stageRef.current) return;
-      const rect = stageRef.current.getBoundingClientRect();
-      const center = reactFlow.screenToFlowPosition({
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      });
-      addNode(detail.nodeType, {
-        position: { x: Math.round(center.x - 140), y: Math.round(center.y - 90) },
-      });
+      if (!detail?.nodeType) return;
+      spawnNodeAtCenter(detail.nodeType);
     };
 
     const onAutoLayoutEv = () => handleAutoLayout();
@@ -1195,6 +1247,8 @@ const CanvasInner: React.FC = () => {
     canvasNodes,
     reactFlow,
     addNode,
+    centerOnNode,
+    spawnNodeAtCenter,
     handleAutoLayout,
     copySelectedNodes,
     pasteClipboardNodes,
@@ -1326,10 +1380,14 @@ const CanvasInner: React.FC = () => {
     if (lastFittedCanvasRef.current === canvasIdentity) return;
     const raf = window.requestAnimationFrame(() => {
       lastFittedCanvasRef.current = canvasIdentity;
-      void reactFlow.fitView({ padding: 0.16, maxZoom: 1, duration: 240 });
+      if (canvasNodes.length === 1) {
+        centerOnNode(canvasNodes[0], { duration: 240 });
+      } else {
+        void reactFlow.fitView({ padding: 0.18, maxZoom: 1, duration: 240 });
+      }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [canvasIdentity, canvasNodes.length, nodesInitialized, reactFlow]);
+  }, [canvasIdentity, canvasNodes, nodesInitialized, reactFlow, centerOnNode]);
 
   // Keep stage dimensions reactive so anchored overlays re-clamp on window/sidebar resize
   useEffect(() => {
@@ -1365,32 +1423,31 @@ const CanvasInner: React.FC = () => {
       return { style: undefined, placement: 'bottom', popoverDirection: 'up' };
     }
     const measured = measuredRef.current[singleSelectedNode.id];
-    const fallbackWidth =
-      singleSelectedNode.type === 'stage3d'
-        ? 424
-        : singleSelectedNode.type === 'director' ||
-            singleSelectedNode.type === 'editor' ||
-            singleSelectedNode.type === 'script'
-          ? 320
-          : singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
-            ? 300
-            : 292;
-    const nodeWidth = measured?.width ?? fallbackWidth;
-    const nodeHeight = measured?.height ?? 240;
+    const fallbackDim = getDefaultNodeDimensions(
+      singleSelectedNode.type,
+      singleSelectedNode.data.aspectRatio,
+    );
+    const nodeWidth = measured?.width ?? fallbackDim.width;
+    const nodeHeight = measured?.height ?? fallbackDim.height;
 
     const nodeCenterX =
       singleSelectedNode.position.x * viewport.zoom + viewport.x + (nodeWidth / 2) * viewport.zoom;
     const nodeTopY = singleSelectedNode.position.y * viewport.zoom + viewport.y;
     const nodeBottomY = nodeTopY + nodeHeight * viewport.zoom;
 
-    const dockHalfW = Math.min(276, (stageW - 32) / 2);
+    const dockHalfW = Math.min(280, (stageW - 32) / 2);
     const clampedLeft = Math.min(
       Math.max(nodeCenterX, dockHalfW + 16),
       stageW - dockHalfW - 16,
     );
 
-    const estimatedDockH = 186;
-    const bottomSafeEdge = stageH - 68;
+    const estimatedDockH =
+      singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video'
+        ? 236
+        : singleSelectedNode.type === 'editor'
+          ? 76
+          : 190;
+    const bottomSafeEdge = stageH - 64;
     const gap = 14;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
     // and the 36px NodeActions toolbar so a flipped dock never obscures them.
@@ -1475,6 +1532,7 @@ const CanvasInner: React.FC = () => {
 
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
+      <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
         className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
@@ -1622,7 +1680,7 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '文生图、图生图与角色参考图' : 'Text-to-image, edits & reference frames'}
-                  onClick={() => addNode('image', { position: { x: 240, y: 140 } })}
+                  onClick={() => spawnNodeAtCenter('image')}
                 >
                   <span className="otv-empty-card-icon">
                     <ImagePlus size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -1637,7 +1695,7 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '首帧、首尾帧与参考图生成视频' : 'Animate keyframes and references into video'}
-                  onClick={() => addNode('video', { position: { x: 240, y: 140 } })}
+                  onClick={() => spawnNodeAtCenter('video')}
                 >
                   <span className="otv-empty-card-icon">
                     <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -1652,7 +1710,7 @@ const CanvasInner: React.FC = () => {
                   variant="plain"
                   className="otv-empty-card"
                   title={isZh ? '角色配音、环境音效与背景配乐' : 'Voiceover, sound effects & background music'}
-                  onClick={() => addNode('audio', { position: { x: 240, y: 140 } })}
+                  onClick={() => spawnNodeAtCenter('audio')}
                 >
                   <span className="otv-empty-card-icon">
                     <AudioLines size={20} strokeWidth={1.5} aria-hidden="true" />

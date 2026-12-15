@@ -54,7 +54,8 @@ import {
   type MediaSortMode,
   type VideoCategoryFilter,
 } from './storyboardItems';
-import './storyboard-browser.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import storyboardCss from './storyboard-browser.css?inline';
 
 export const StoryboardView: React.FC = () => {
   const navigate = useNavigate();
@@ -697,6 +698,7 @@ export const StoryboardView: React.FC = () => {
 
   return (
     <div ref={setRootEl} className="otv-storyboard" data-testid="storyboard-browser">
+      <LazyStyle id="storyboard" css={storyboardCss} />
       <input
         ref={fileInputRef}
         type="file"

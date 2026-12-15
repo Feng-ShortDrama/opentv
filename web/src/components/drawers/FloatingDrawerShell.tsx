@@ -4,7 +4,8 @@ import { Badge } from 'open-design-ui/badge';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '@/store/useAppStore';
-import './floating-drawers.css';
+import { LazyStyle } from '../common/LazyStyle';
+import floatingDrawersCss from './floating-drawers.css?inline';
 
 export interface FloatingDrawerShellProps {
   ariaLabel: string;
@@ -98,6 +99,7 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
       aria-label={ariaLabel}
       data-drawer-mode={drawerPinned ? 'pinned' : 'floating'}
     >
+      <LazyStyle id="floating-drawers" css={floatingDrawersCss} />
       <div className="otv-drawer-header">
         <div className="otv-drawer-title-group">
           <h3 className="otv-drawer-title">{title}</h3>

@@ -2,6 +2,8 @@ import React, { Component, Fragment, Suspense, type CSSProperties, type ErrorInf
 import { AlertTriangle, Home, RefreshCw, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { PortalContainer } from '../../productRoot';
+import { navigateApp } from '../../router/navigation';
 import { useAppStore } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
@@ -349,6 +351,9 @@ interface RouteErrorBoundaryState {
 }
 
 export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  static contextType = PortalContainer;
+  declare context: React.ContextType<typeof PortalContainer>;
+
   constructor(props: RouteErrorBoundaryProps) {
     super(props);
     this.state = {
@@ -418,6 +423,8 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
     });
     if (this.props.onGoHome) {
       this.props.onGoHome();
+    } else if (this.context) {
+      navigateApp('/');
     } else {
       window.location.assign('/');
     }
@@ -436,6 +443,9 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
     const { variant = 'page', onClose } = this.props;
     const isZh = useAppStore.getState().locale === 'zh-CN';
     const chunkError = isChunkLoadError(error);
+    const chunkHint = onClose
+      ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
+      : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.');
 
     const card = (
       <div
@@ -468,7 +478,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
         </div>
         <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-md)' }}>
           {chunkError
-            ? isZh
+            ? this.context ? chunkHint : isZh
               ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
               : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
             : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
@@ -484,15 +494,17 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             <RefreshCw size={13} aria-hidden="true" />
             <span>{isZh ? '重试' : 'Retry'}</span>
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            onClick={this.handleReload}
-            data-testid="route-error-reload"
-          >
-            <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
-          </Button>
+          {!this.context && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={this.handleReload}
+              data-testid="route-error-reload"
+            >
+              <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
+            </Button>
+          )}
           {onClose ? (
             <Button type="button" variant="ghost" size="lg" onClick={this.handleClose}>
               <span>{isZh ? '关闭' : 'Close'}</span>

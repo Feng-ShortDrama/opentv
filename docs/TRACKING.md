@@ -215,9 +215,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 - **隐私退化规则**：当用户关闭遥测开关、开启 DNT/GPC、或环境强制关闭遥测时，`AttributedOutboundLink` 响应退化为干净目标 URL（不附带任何 `od_*` / `utm_*` 追踪参数），且点击不发送任何埋点。
 - **闭集 `OPENTV_HOOK_IDS` 清单**：
-  - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
-  - 定价弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`
-  - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
+  - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`（独立定价弹窗及侧边栏定价入口已移除，统一收敛至设置中心账号页与宿主计费能力）
   - MCP 登录入口：`mcp_account_signin`（`surface=external_mcp`）。`opentv_account_login` 和 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`。仅发起登录的调用绑定 `account_sign_in_result`，已登录、复用流程及轮询不重复计数。授权链接、凭据和 vela 输出不得上报。
   - 其他登录入口：`sidebar_signin`、`canvas_avatar_signin`、`model_manager_signin`、`session_expired_401`（节点或恢复条，复用 `account/signin_click`）
   - 多模态转化的 area / element（element 与 hook_id 相同）为 `canvas_node_error/node_402_topup`、`canvas_node_error/node_403_upgrade`、`model_picker/model_picker_upgrade`、`export_modal/export_first_upgrade`

@@ -531,7 +531,7 @@ export class ProjectStore {
       kind: input.kind ?? 'short-drama',
       rootDir,
       linkedExternal: false,
-      aspectRatio: input.aspectRatio ?? '9:16',
+      aspectRatio: input.aspectRatio ?? '16:9',
       activeCanvasId: canvasId,
       canvases: [
         {
@@ -722,7 +722,7 @@ export class ProjectStore {
         kind: opts.kind ?? 'short-drama',
         rootDir: resolvedDir,
         linkedExternal: true,
-        aspectRatio: opts.aspectRatio ?? '9:16',
+        aspectRatio: opts.aspectRatio ?? '16:9',
         activeCanvasId: canvasId,
         canvases: [
           {

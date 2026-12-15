@@ -172,7 +172,6 @@ export type ExportModalTab = 'video' | 'bundle';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
-  | { kind: 'pricing' }
   | { kind: 'export'; tab?: ExportModalTab }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
@@ -1061,7 +1060,7 @@ export interface AppState {
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
   openModal: (
-    kind: NonNullable<ModalState>['kind'],
+    kind: NonNullable<ModalState>['kind'] | 'pricing',
     section?: string,
     hookId?: OpenTvHookId,
   ) => void;
@@ -1306,7 +1305,7 @@ function createAppStore(
 
   const standalone = createStandaloneCapabilities(
     api,
-    () => store.setState({ modal: { kind: 'pricing' } }),
+    () => store.setState({ modal: { kind: 'settings', section: 'account' } }),
     () => store.getState().userSettings.defaultModels,
   );
 
@@ -1428,7 +1427,7 @@ function createAppStore(
     followUpBehavior: 'steer',
     autoGenerateMultimodal: true,
     telemetryEnabled: true,
-    defaultAspectRatio: '9:16',
+    defaultAspectRatio: '16:9',
     defaultResolution: '720p',
     customAgentModels: {},
   },
@@ -1490,7 +1489,7 @@ function createAppStore(
   sessionExpired: false,
   pendingCheckoutRefresh: false,
 
-  defaultAspectRatio: '9:16',
+  defaultAspectRatio: '16:9',
   defaultResolution: '720p',
   announcementDismissed: false,
 

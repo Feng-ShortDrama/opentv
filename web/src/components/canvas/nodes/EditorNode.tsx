@@ -19,7 +19,6 @@ import {
   buildInitialTimelineFromCanvas,
   rippleCompactVideoTrack,
 } from '@/components/workbenches/videoeditor/timelineUtils';
-import '@/components/workbenches/videoeditor/video-editor.css';
 import { useAppStore } from '@/store/useAppStore';
 import { getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
@@ -208,7 +207,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       selected={selected}
       onPreview={finalUrl ? preview : undefined}
       mediaFrameless
-      widthOverride={Math.max(width, 296)}
+      widthOverride={Math.max(width, 440)}
       eyebrowRight={
         savedTimeline ? `${savedTimeline.aspectRatio} · ${savedTimeline.resolution}` : undefined
       }

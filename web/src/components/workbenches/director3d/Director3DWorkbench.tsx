@@ -79,7 +79,8 @@ import {
   type DirectorFormationId,
   type DirectorLightingPreset,
 } from './sceneBuilder';
-import './director3d.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import director3dCss from './director3d.css?inline';
 
 export interface Director3DWorkbenchProps {
   nodeId: string;
@@ -1230,6 +1231,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
 
   return (
     <div className="otv-d3d-shell" data-testid="director-3d-workbench">
+      <LazyStyle id="director3d" css={director3dCss} />
       {/* Top Header */}
       <header className="otv-d3d-header">
         <div className="otv-d3d-header-left">

@@ -199,12 +199,9 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       ) : (
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
-          <div className="otv-empty-header">
-            <span className="otv-empty-icon-badge otv-empty-icon-badge--video" aria-hidden="true">
-              <Film size={17} strokeWidth={1.7} />
-            </span>
-            <span className="otv-empty-title">
-              {isZh ? '连接首帧或描述运镜' : 'Animate keyframe or motion'}
+          <div className="otv-empty-stage-center">
+            <span className="otv-empty-stage-glyph" aria-hidden="true">
+              <Film size={44} strokeWidth={1.3} />
             </span>
             {nodeData.prompt && (
               <div className="otv-media-empty-prompt" data-has-prompt="true">
@@ -213,25 +210,28 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             )}
           </div>
 
-          <div className="otv-empty-try-list nodrag">
-            {quickTryItems.map((item) => (
-              <Button
-                key={item.mode}
-                type="button"
-                variant="plain"
-                size="xs"
-                className="otv-empty-try-row"
-                data-active={nodeData.mode === item.mode ? 'true' : 'false'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  applyQuickMode(item.mode, item.model);
-                }}
-              >
-                {item.icon}
-                <span className="otv-empty-try-label">{item.label}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
-              </Button>
-            ))}
+          <div className="otv-empty-try-section nodrag">
+            <span className="otv-empty-try-kicker">{isZh ? '尝试：' : 'Try:'}</span>
+            <div className="otv-empty-try-list">
+              {quickTryItems.map((item) => (
+                <Button
+                  key={item.mode}
+                  type="button"
+                  variant="plain"
+                  size="xs"
+                  className="otv-empty-try-row"
+                  data-active={nodeData.mode === item.mode ? 'true' : 'false'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    applyQuickMode(item.mode, item.model);
+                  }}
+                >
+                  {item.icon}
+                  <span className="otv-empty-try-label">{item.label}</span>
+                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                </Button>
+              ))}
+            </div>
           </div>
         </div>
       )}

@@ -20,7 +20,8 @@ import { AssetLibraryDrawer } from './AssetLibraryDrawer';
 import { MaterialSquareDrawer } from './MaterialSquareDrawer';
 import { NodeListDrawer } from './NodeListDrawer';
 import '../canvas/workspace-panels.css';
-import './floating-drawers.css';
+import { LazyStyle } from '../common/LazyStyle';
+import floatingDrawersCss from './floating-drawers.css?inline';
 
 export { NodeListDrawer, MaterialSquareDrawer, AssetLibraryDrawer, AddNodeDrawer, AllToolsDrawer };
 
@@ -59,6 +60,7 @@ export const LeftToolRail: React.FC = () => {
 
   return (
     <>
+      <LazyStyle id="floating-drawers" css={floatingDrawersCss} />
       <nav className="otv-rail" aria-label={isZh ? '画布工具栏' : 'Canvas Tools'}>
         <div className="otv-rail-group">
           {topItems.map((item) => {

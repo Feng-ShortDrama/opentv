@@ -34,7 +34,8 @@ import { useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import './agent-panel.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import agentPanelCss from './agent-panel.css?inline';
 
 const FAVORITES_KEY = 'agent.favorites.v1';
 const MEMORY_KEY = 'agent.memory.v1';
@@ -503,6 +504,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 
   return (
     <div ref={rootRef} className={`otv-picker-root ${compact ? 'is-compact' : ''}`}>
+      <LazyStyle id="agent-panel" css={agentPanelCss} />
       <Button
         variant="plain"
         ref={triggerRef}

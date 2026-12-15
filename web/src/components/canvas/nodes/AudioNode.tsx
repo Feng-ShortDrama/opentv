@@ -139,7 +139,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       nodeType="audio"
       data={nodeData}
       selected={selected}
-      widthOverride={292}
+      widthOverride={380}
       eyebrowRight={eyebrowRight}
     >
       {audioUrl ? (
@@ -226,25 +226,28 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             )}
           </div>
 
-          <div className="otv-empty-try-list nodrag">
-            {quickTryItems.map((item) => (
-              <Button
-                key={item.mode}
-                type="button"
-                variant="plain"
-                size="xs"
-                className="otv-empty-try-row"
-                data-active={activeAudioMode === item.mode ? 'true' : 'false'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  applyQuickAudioMode(item.mode, item.audioTrackKind, item.model);
-                }}
-              >
-                {item.icon}
-                <span className="otv-empty-try-label">{item.label}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
-              </Button>
-            ))}
+          <div className="otv-empty-try-section nodrag">
+            <span className="otv-empty-try-kicker">{isZh ? '尝试：' : 'Try:'}</span>
+            <div className="otv-empty-try-list">
+              {quickTryItems.map((item) => (
+                <Button
+                  key={item.mode}
+                  type="button"
+                  variant="plain"
+                  size="xs"
+                  className="otv-empty-try-row"
+                  data-active={activeAudioMode === item.mode ? 'true' : 'false'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    applyQuickAudioMode(item.mode, item.audioTrackKind, item.model);
+                  }}
+                >
+                  {item.icon}
+                  <span className="otv-empty-try-label">{item.label}</span>
+                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                </Button>
+              ))}
+            </div>
           </div>
         </div>
       )}

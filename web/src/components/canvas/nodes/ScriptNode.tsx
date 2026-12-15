@@ -216,7 +216,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
       {shots.length > 0 && (
         <div className="otv-node-footer-actions nodrag">
-          <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 28 }}>
+          <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 32 }}>
             <Plus size={12} aria-hidden="true" />
             <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
           </Button>
@@ -225,7 +225,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="secondary"
             size="sm"
             loading={extracting}
-            style={{ flex: '0 0 auto', height: 28 }}
+            style={{ flex: '0 0 auto', height: 32 }}
             onClick={() => void handleExtract()}
           >
             {!extracting && <Users size={12} aria-hidden="true" />}

@@ -119,7 +119,7 @@ test('the built product mounts twice below the supplied basename and releases it
   shell.emit('billing@1', 'summaryChanged', { available: true, plan: 'studio', balance: '42 credits' });
   await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test member'));
   assert.match(el.querySelector('[data-testid="account-usage"]').textContent, /42 credits/);
-  assert.match(el.querySelector('[data-testid="sidebar-pricing-btn"]').textContent, /studio/);
+  assert.match(el.querySelector('[data-testid="sidebar-user-btn"]').textContent, /studio/i);
   assert.ok(calls('getSummary') > summaries);
   assert.ok(calls('listModels') > catalogs);
   const refreshed = calls('listModels');

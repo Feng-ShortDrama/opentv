@@ -22,7 +22,7 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import '@/components/workbenches/director3d/director3d.css';
+import './Stage3DNode.css';
 import { NodeFrame } from './NodeFrame';
 
 const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {

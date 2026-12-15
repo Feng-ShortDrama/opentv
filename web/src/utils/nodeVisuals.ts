@@ -40,16 +40,16 @@ export function formatShortModelName(modelId?: string, models?: ModelDescriptor[
 export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: number; cssAspect: string } {
   switch (aspectRatio) {
     case '16:9':
-      return { width: 344, cssAspect: '16 / 9' };
+      return { width: 520, cssAspect: '16 / 9' };
     case '4:3':
-      return { width: 312, cssAspect: '4 / 3' };
+      return { width: 460, cssAspect: '4 / 3' };
     case '1:1':
-      return { width: 280, cssAspect: '1 / 1' };
+      return { width: 400, cssAspect: '1 / 1' };
     case '3:4':
-      return { width: 256, cssAspect: '3 / 4' };
+      return { width: 344, cssAspect: '3 / 4' };
     case '9:16':
-      return { width: 236, cssAspect: '9 / 16' };
+      return { width: 300, cssAspect: '9 / 16' };
     default:
-      return { width: 288, cssAspect: '16 / 10' };
+      return { width: 500, cssAspect: '16 / 9' };
   }
 }
