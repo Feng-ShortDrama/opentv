@@ -269,7 +269,7 @@ test('missing secret snapshot keeps the entire file and its state for retry', as
   await rm(tx.backup(original.agents.codex!.files[0].baseline!));
   const changed = '{"model":"go","user":true}';
   await writeFile(file, changed);
-  assert.deepEqual((await restore(home, 'all')).map(c => c.written), ['go', '••••••']);
+  assert.deepEqual((await restore(home, 'all')).map(c => c.written), ['••••••']);
   assert.equal(await readFile(file, 'utf8'), changed);
   assert.deepEqual(await tx.readState(), original);
 });

@@ -108,6 +108,7 @@ async function restoreFields(tx: Transaction, saved: SavedFile, input: string, i
   const parsed = parseConfig(format, after);
   const fields: Entry[] = [];
   const conflicts: RestoreResult['conflicts'] = [];
+  let unavailable = false;
   const parents: { path: Entry['path']; value: null | undefined }[] = [];
   for (const field of saved.fields) {
     const current = lookup(parsed, field.path);
@@ -118,18 +119,26 @@ async function restoreFields(tx: Transaction, saved: SavedFile, input: string, i
       continue;
     }
     // Missing secret snapshots must also prevent restoring routing in this file.
-    const value = await original(tx, saved, field);
+    let value: unknown;
+    try {
+      value = await original(tx, saved, field);
+    } catch {
+      conflicts.push({ agent: id, file, field: field.path.join('.'), written: '••••••' });
+      unavailable = true;
+      continue;
+    }
     after = patch(format, after, [{ path: field.path, value }]);
     for (const path of field.createdParents) parents.push({ path, value: undefined });
     for (const path of field.nullParents ?? []) parents.push({ path, value: null });
   }
+  if (unavailable) return { unavailable: true as const, conflicts };
   for (const parent of parents.sort((a, b) => b.path.length - a.path.length)) {
     const value = lookup(parseConfig(format, after), parent.path);
     if (value && typeof value === 'object' && !Object.keys(value).length) {
       after = patch(format, after, [parent]);
     }
   }
-  return { fields, after, conflicts };
+  return { unavailable: false as const, fields, after, conflicts };
 }
 
 export function restore(home: string, agent: AgentId | 'all') {
@@ -142,7 +151,7 @@ export function restore(home: string, agent: AgentId | 'all') {
       if (!state || (agent !== 'all' && agent !== id)) continue;
       const remaining: SavedFile[] = [];
       for (const saved of state.files) {
-        const { file, format, baseline } = saved;
+        const { file, baseline } = saved;
         const existing = changes.get(file);
         const before = existing ? existing.before : await readBytes(file);
         const input = existing ? existing.after : before;
@@ -159,8 +168,12 @@ export function restore(home: string, agent: AgentId | 'all') {
         try {
           if (input === null) throw new SwitchError('conflict');
           const result = await restoreFields(tx, saved, typeof input === 'string' ? input : decode(input), id);
-          const { fields, after } = result;
           conflicts.push(...result.conflicts);
+          if (result.unavailable) {
+            remaining.push(saved);
+            continue;
+          }
+          const { fields, after } = result;
           if (fields.length) remaining.push({ ...saved, fields, partial: true, baseline: undefined });
           if (fields.length < saved.fields.length) changes.set(file, { file, before, after, private: isPrivate });
         } catch {
