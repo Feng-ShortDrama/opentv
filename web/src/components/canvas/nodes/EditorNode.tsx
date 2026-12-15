@@ -105,7 +105,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 if (v.paused) void v.play().catch(() => {});
                 else v.pause();
               }}
-              aria-label={playing ? 'Pause' : 'Play'}
+              aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
               {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
             </Button>

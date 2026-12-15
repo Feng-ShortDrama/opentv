@@ -548,6 +548,8 @@ export const AgentPanel: React.FC = () => {
               placement="bottom-end"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               disabled={!textModels.length} placeholder={noModels}
+              searchableModel
+              testId="agent-model"
               value={selectedModelId}
               onValueChange={setSelectedModelId}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
@@ -728,7 +730,7 @@ export const AgentPanel: React.FC = () => {
                   type="button"
                   variant="plain"
                   style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
-                  aria-label="Detach node"
+                  aria-label={isZh ? '移除节点引用' : 'Detach node'}
                   onClick={() => selectNode(null)}
                 >
                   <X size={11} aria-hidden="true" />

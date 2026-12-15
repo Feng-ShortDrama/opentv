@@ -1,0 +1,128 @@
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight, FolderOpen, GitBranch, Plus } from 'lucide-react';
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownGroup,
+  DropdownGroupLabel,
+  DropdownItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from 'open-design-ui/dropdown';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '../../router/paths';
+import { useAppStore, useI18n } from '../../store/useAppStore';
+
+function useProjectActionState() {
+  const navigate = useNavigate();
+  const locale = useAppStore((s) => s.locale);
+  const projects = useAppStore((s) => s.projects);
+  const createProject = useAppStore((s) => s.createProject);
+  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [creating, setCreating] = useState(false);
+  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
+  const busy = creating || openingCaseId !== null || !projectsLoaded;
+
+  const navigateToProject = (projectId: string, canvasId?: string | null) => {
+    const proj = projects.find((p) => p.id === projectId);
+    const targetCanvas = canvasId ?? proj?.activeCanvasId ?? proj?.canvases?.[0]?.id;
+    void navigate(buildWorkspacePath(projectId, 'canvas', targetCanvas));
+  };
+
+  const handleQuickNew = async () => {
+    if (busy) return;
+    setCreating(true);
+    try {
+      const num = projects.length + 1;
+      const created = await createProject({
+        name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      });
+      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : (locale === 'zh-CN' ? '新建项目失败' : 'Failed to create project'), 'error');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew, navigateToProject };
+}
+
+const ProjectActions = createContext<ReturnType<typeof useProjectActionState> | null>(null);
+
+export function ProjectActionsProvider({ children }: { children: ReactNode }) {
+  const actions = useProjectActionState();
+  return <ProjectActions.Provider value={actions}>{children}</ProjectActions.Provider>;
+}
+
+export function useProjectActions() {
+  const actions = useContext(ProjectActions);
+  if (!actions) throw new Error('Missing ProjectActionsProvider');
+  return actions;
+}
+
+export function ProjectSwitcher({ sidebar }: { sidebar?: boolean }) {
+  const t = useI18n();
+  const openModal = useAppStore((s) => s.openModal);
+  const { projects, busy, handleQuickNew, navigateToProject } = useProjectActions();
+  const Chevron = sidebar ? ChevronRight : ChevronDown;
+
+  return (
+    <Dropdown>
+      <DropdownTrigger
+        render={
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={t.app.projectSwitcher}
+            icon={<Chevron size={14} strokeWidth={1.7} aria-hidden="true" />}
+            data-testid="tab-switcher-btn"
+          />
+        }
+      />
+      <DropdownContent
+        placement={sidebar ? 'right-start' : 'bottom-end'}
+        sideOffset={sidebar ? 12 : 4}
+        positionerClassName="otv-od-positioner"
+        style={{ width: 240 }}
+      >
+        <DropdownItem
+          disabled={busy}
+          icon={<Plus size={14} aria-hidden="true" />}
+          onClick={() => void handleQuickNew()}
+        >
+          {t.app.newProject}
+        </DropdownItem>
+        <DropdownItem
+          icon={<FolderOpen size={14} aria-hidden="true" />}
+          onClick={() => openModal('link-folder')}
+        >
+          {t.home.linkFolder}
+        </DropdownItem>
+        {projects.length > 0 && (
+          <>
+            <DropdownSeparator />
+            <DropdownGroup>
+              <DropdownGroupLabel>{t.home.recentProjects}</DropdownGroupLabel>
+              {projects.slice(0, 8).map((p) => (
+                <DropdownItem
+                  key={p.id}
+                  icon={<GitBranch size={13} aria-hidden="true" />}
+                  onClick={() => navigateToProject(p.id)}
+                >
+                  <span className="otv-tab-label">{p.name}</span>
+                </DropdownItem>
+              ))}
+            </DropdownGroup>
+          </>
+        )}
+      </DropdownContent>
+    </Dropdown>
+  );
+}

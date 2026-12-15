@@ -114,7 +114,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="plain"
               className="otv-video-hud-btn"
               onClick={togglePlay}
-              aria-label={playing ? 'Pause' : 'Play'}
+              aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
               {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
             </Button>
@@ -135,7 +135,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="plain"
               className="otv-video-hud-btn"
               onClick={toggleMute}
-              aria-label={muted ? 'Unmute' : 'Mute'}
+              aria-label={muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
             >
               {muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
             </Button>

@@ -1,20 +1,21 @@
 import { useRef, useState } from 'react';
+import { isHostChromeMode } from '../../utils/hostChrome';
 import {
-  ChevronDown,
   ArrowUp,
+  Bot,
+  Box,
   FileArchive,
   FolderOpen,
   Plus,
-  SlidersHorizontal,
-  Upload,
+  SquarePen,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -22,8 +23,7 @@ export function HomeView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
-  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
+  const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const localAgents = useAppStore((s) => s.localAgents);
   const createProject = useAppStore((s) => s.createProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
@@ -38,30 +38,7 @@ export function HomeView() {
   const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
   const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
   const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
-  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-
-  const busy = creating || openingCaseId !== null || !projectsLoaded;
   const zipInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleNewCanvas = async () => {
-    if (busy) return;
-    setCreating(true);
-    try {
-      const idx = projects.length + 1;
-      const created = await createProject({
-        name: locale === 'zh-CN' ? `新建短剧画布 ${idx}` : `New Canvas ${idx}`,
-        kind: 'short-drama',
-        aspectRatio: '9:16',
-      });
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to create project', 'error');
-    } finally {
-      setCreating(false);
-    }
-  };
 
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
@@ -107,7 +84,8 @@ export function HomeView() {
 
   return (
     <div className="otv-home-view" data-testid="home-view">
-      <section className="otv-composer-card" aria-label={t.home.composerTitle}>
+      <h1 className="otv-composer-title" id="home-composer-title">{t.home.composerTitle}</h1>
+      <section className="otv-composer-card" aria-labelledby="home-composer-title">
         <textarea
           rows={2}
           aria-label={t.home.composerPlaceholder}
@@ -123,41 +101,74 @@ export function HomeView() {
           data-testid="home-composer-input"
         />
         <div className="otv-composer-controls">
-          <Popover onOpenChange={(open) => {
-            if (open) void useAppStore.getState().refreshAgents();
-          }}>
-            <PopoverTrigger render={
-              <Button type="button" variant="ghost" size="md" data-testid="home-settings"
-                icon={<SlidersHorizontal size={14} aria-hidden="true" />}>
-                {t.home.creationSettings}
-              </Button>
-            } />
-            <PopoverContent placement="bottom-start" positionerClassName="otv-od-positioner"
-              className="otv-composer-settings">
-              <PopoverTitle>{t.home.creationSettings}</PopoverTitle>
-              <span>Agent</span>
-              <SelectDropdown
-                value={selectedAgentId} onValueChange={setSelectedAgentId}
-                ariaLabel="Agent" testId="home-agent"
-                options={[
-                  { value: 'opentv-native', label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent' },
-                  ...localAgents.map(a => ({
-                    value: a.id, disabled: !a.installed,
-                    label: a.installed ? a.label : `${a.label} ${locale === 'zh-CN' ? '(未安装)' : '(Not installed)'}`,
-                  })),
-                ]}
-              />
-              <span>{t.home.model}</span>
-              <SelectDropdown
-                disabled={!textModels.length} placeholder={noModels}
-                value={selectedModelId} onValueChange={setSelectedModelId}
-                ariaLabel={t.home.model} testId="home-model"
-                options={textModels.map(m => ({
-                  value: m.id, label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
-                }))}
-              />
-            </PopoverContent>
-          </Popover>
+          <div className="otv-composer-settings" role="group" aria-label={t.home.creationSettings}>
+            <Dropdown>
+              <DropdownTrigger render={
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="lg"
+                  className="rounded-full"
+                  disabled={busy}
+                  title={t.home.importLocalTitle}
+                  aria-label={t.home.importLocalTitle}
+                  data-testid="home-import-menu"
+                  icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
+                />
+              } />
+              <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+                <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
+                  <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
+                </DropdownItem>
+                <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
+                  <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
+                </DropdownItem>
+              </DropdownContent>
+            </Dropdown>
+            <input ref={zipInputRef} type="file" accept=".zip,.opentv.zip" hidden
+              onChange={(e) => {
+                void handleZipChange(e.currentTarget.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+            <SelectDropdown
+              size="md"
+              variant="ghost"
+              icon={<Bot size={16} aria-hidden="true" />}
+              value={selectedAgentId}
+              onValueChange={setSelectedAgentId}
+              ariaLabel="Agent"
+              testId="home-agent"
+              onOpen={() => void useAppStore.getState().refreshAgents()}
+              options={[
+                {
+                  value: 'opentv-native',
+                  label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent',
+                  shortLabel: 'OpenTV Agent',
+                },
+                ...localAgents.filter(a => a.installed).map(a => ({
+                  value: a.id, label: `${a.label} (${a.version ?? 'CLI'})`, shortLabel: a.label,
+                })),
+              ]}
+            />
+            <SelectDropdown
+              size="md"
+              variant="ghost"
+              icon={<Box size={15} aria-hidden="true" />}
+              searchableModel
+              value={selectedModelId}
+              onValueChange={setSelectedModelId}
+              ariaLabel={t.home.model}
+              placeholder={noModels}
+              disabled={!textModels.length}
+              testId="home-model"
+              options={textModels.map(m => ({
+                value: m.id,
+                label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
+                shortLabel: m.displayName,
+              }))}
+            />
+          </div>
           <IconButton type="button" variant="primary" size="lg" className="rounded-full"
             disabled={busy || !prompt.trim()} onClick={() => void handleComposerLaunch()}
             title={t.home.composerLaunch} aria-label={t.home.composerLaunch}
@@ -167,35 +178,14 @@ export function HomeView() {
         </div>
       </section>
 
-      <div className="otv-home-actions">
-        <Button type="button" variant="secondary" size="lg" data-testid="new-canvas-card"
-          disabled={busy} onClick={() => void handleNewCanvas()} icon={<Plus size={15} aria-hidden="true" />}>
-          {t.home.newCanvasTitle}
-        </Button>
-        <Dropdown>
-          <DropdownTrigger render={
-            <Button type="button" variant="secondary" size="lg" disabled={busy}
-              data-testid="home-import-menu" icon={<Upload size={15} aria-hidden="true" />}>
-              {t.home.importLocalTitle}
-              <ChevronDown size={13} aria-hidden="true" />
-            </Button>
-          } />
-          <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
-            <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
-              <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
-            </DropdownItem>
-            <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
-              <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
-            </DropdownItem>
-          </DropdownContent>
-        </Dropdown>
-        <input ref={zipInputRef} type="file" accept=".zip,.opentv.zip" hidden
-          onChange={(e) => {
-            void handleZipChange(e.currentTarget.files?.[0]);
-            e.currentTarget.value = '';
-          }}
-        />
-      </div>
+      {isHostChromeMode() && (
+        <div className="otv-home-actions">
+          <Button type="button" variant="secondary" size="lg" data-testid="new-canvas-card"
+            disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>
+            {t.app.newProject}
+          </Button>
+        </div>
+      )}
 
       <FeaturedTemplateWall busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
     </div>

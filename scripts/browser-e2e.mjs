@@ -230,15 +230,27 @@ async function main() {
     await sleep(250);
 
     // 2. Verify Home subviews: Projects, Assets, Plugins, Usage Analytics, Featured Templates Remix
+    const sidebarHeader = () => page.$$eval('.otv-row1-start > *', elements =>
+      elements.map(el => [el.textContent, el.getAttribute('aria-label'), el.getBoundingClientRect().toJSON()]),
+    );
+    const homeHeader = await sidebarHeader();
     for (const [navId, expectedTestId] of [
       ['nav-projects', '[data-testid="projects-view"]'],
       ['nav-assets', '[data-testid="assets-view"]'],
+      ['nav-mcp', '[data-testid="mcp-hub-view"]'],
       ['nav-plugins', '[data-testid="plugins-view"]'],
     ]) {
       await page.click(`[data-testid="${navId}"]`);
       await page.waitForSelector(expectedTestId, { timeout: 10_000 });
       await checkCampaignPosition();
-      assert.ok(await page.$('[data-testid="tab-home-btn"]'));
+      assert.deepEqual(await sidebarHeader(), homeHeader, navId);
+      const gap = await page.evaluate(() => {
+        const banner = document.querySelector('.otv-announcement');
+        const content = document.querySelector('.otv-home-container');
+        return content.getBoundingClientRect().top - banner.getBoundingClientRect().bottom;
+      });
+      assert.equal(gap, 16, navId);
+      assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
       await sleep(200);
     }
 

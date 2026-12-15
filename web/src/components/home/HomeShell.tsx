@@ -12,6 +12,7 @@ import {
   Languages,
   LogIn,
   LogOut,
+  MessageSquare,
   Palette,
   Plug,
   Puzzle,
@@ -28,6 +29,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
+import { ProjectSwitcher } from '../chrome/ProjectSwitcher';
 import { LazyBoundary } from '../common/RouteBoundary';
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
@@ -83,7 +85,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         <div className="otv-nav-group">
           {mainNav.map((item) => {
             const Icon = item.icon;
-            return (
+            const link = (
               <NavLink
                 key={item.id}
                 to={homeTabToPath(item.id)}
@@ -94,6 +96,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
               </NavLink>
+            );
+            if (item.id !== 'projects') return link;
+            return (
+              <div key={item.id} className="otv-project-nav">
+                {link}
+                <ProjectSwitcher sidebar />
+              </div>
             );
           })}
 
@@ -251,6 +260,19 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               >
                 <Keyboard size={14} aria-hidden="true" />
                 <span>{t.app.shortcuts}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                data-testid="sidebar-feedback-btn"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  openModal('settings', 'feedback');
+                }}
+              >
+                <MessageSquare size={14} aria-hidden="true" />
+                <span>{t.app.feedback}</span>
               </Button>
               {accountStatus?.signedIn ? (
                 <Button
