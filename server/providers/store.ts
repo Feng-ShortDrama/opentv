@@ -149,6 +149,7 @@ export interface ImageGenerationRequest {
 export interface VideoGenerationRequest {
   model?: string;
   mode?: string;
+  nodeMode?: string;
   providerId?: string;
   prompt: string;
   image?: string | Buffer;
@@ -1090,7 +1091,7 @@ export class ProviderService {
     }
     const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
     const now = Date.now();
-    if (!opts.refresh) {
+    if (!opts.refresh && !opts.signal) {
       const cached = this.modelCatalogCache.get(cacheKey);
       if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
         return { models: cached.result.models, warnings: cached.result.warnings };
@@ -2426,6 +2427,7 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         model: model.id,
+        mode: req.nodeMode ?? req.mode,
         prompt: req.prompt,
         image: req.image,
         lastImage: req.lastImage,
@@ -2782,6 +2784,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       videoPath?: string;
       audioPath?: string;
       mode?: string;
+      nodeMode?: string;
       seed?: number;
       idempotencyKey?: string;
       signal?: AbortSignal;
@@ -2789,6 +2792,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const res = await service.generateVideo({
         model: input.model,
         mode: input.mode,
+        nodeMode: input.nodeMode,
         providerId: input.providerId,
         prompt: input.prompt,
         image: input.firstFramePath,

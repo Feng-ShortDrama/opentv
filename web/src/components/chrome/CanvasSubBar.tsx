@@ -721,7 +721,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
+          onClick={() =>
+            openModal(
+              standalone ? 'settings' : 'pricing',
+              standalone ? 'account' : undefined,
+              'canvas_header_pricing',
+            )
+          }
           disabled={!pricing}
           title={pricing ? t.workspace.openMembership : t.app.hostBillingUnavailable}
           aria-label={t.workspace.openMembership}

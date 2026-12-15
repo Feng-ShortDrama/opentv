@@ -779,6 +779,60 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
 });
 
+test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
+  const { home, providers, state, signIn } = await createCatalogFixture(context);
+  state.mediaModels = [{
+    model: 'happywan',
+    kind: 'video',
+    capabilities: { max_input_videos: 10 },
+    input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
+  }];
+  await signIn();
+  await assert.rejects(() => generateOpenDesignVideo({
+    model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train',
+  }), /source video/);
+  assert.deepEqual(state.requests, []);
+
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  context.after(() => studio.close());
+  const { project, canvas } = await studio.store.createProject({ name: 'Video extension' });
+  const source = await studio.store.saveAssetBuffer(project.id, {
+    buffer: Buffer.from('source'), filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
+  });
+  const upstream: CanvasNode = {
+    id: 'source', type: 'video', position: { x: 0, y: 0 },
+    data: { nodeType: 'video', label: 'Source', status: 'completed', outputAssets: [source] },
+  };
+  for (const [model, mode] of [
+    ['alibaba/happywan/video-extend', 'video-to-video'],
+    ['alibaba/happywan/video-extend', undefined],
+    ['alibaba/happywan/video-extend', 'video-extend'],
+    ['opendesign:happywan', 'video-extend'],
+    ['opendesign:happywan', 'video-to-video'],
+  ] as const) {
+    state.uploads.clear();
+    state.videoTasks.length = 0;
+    await studio.store.updateCanvas(project.id, canvas.id, {
+      nodes: [upstream, {
+        id: 'video', type: 'video', position: { x: 500, y: 0 },
+        data: { nodeType: 'video', label: 'Train', status: 'idle', model, mode, prompt: 'train' },
+      }],
+      edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
+    });
+    await studio.executor.runNode(project.id, canvas.id, 'video');
+    assert.deepEqual([...state.uploads.values()], ['source']);
+    const [assetId] = state.uploads.keys();
+    assert.deepEqual(state.videoTasks, [{
+      model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
+      duration: 5, resolution: '720p', ratio: project.aspectRatio, generate_audio: false,
+      ...(mode === 'video-extend' ? { omni_reference_task_type: 'extend' } : {}),
+    }], `${model} / ${mode}`);
+  }
+});
+
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
   const { home, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels.push({ model: 'happywan', kind: 'video', capabilities: { max_input_images: 50 } });

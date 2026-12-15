@@ -2029,7 +2029,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       )}
 
       {/* General failure / timeout recovery card */}
-      {!session.turnError && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
+      {!(session.state === 'failed' && session.turnError) && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
         <div
           className={`otv-recovery-card is-${session.state === 'cancelled' ? 'cancelled' : 'failed'}`}
           role="alert"

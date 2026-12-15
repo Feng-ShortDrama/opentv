@@ -457,6 +457,23 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(klingPayload.ratio, 'adaptive');
   });
 
+  it('OPEND-7190: gates extend on the task type enum, independently of the video model name', () => {
+    const request = {
+      modelId: 'video-input', prompt: 'train', mode: 'video-extend',
+      videos: [{ asset_id: 'source', role: 'reference' }],
+    };
+    const descriptor = (taskType?: unknown) => normalizeOpenDesignRow({
+      model: request.modelId, kind: 'video', capabilities: { max_input_videos: 1 },
+      input_schema: { properties: taskType ? { omni_reference_task_type: taskType } : {} },
+    })!;
+    for (const model of [undefined, descriptor(), descriptor({ type: 'string' }), descriptor({ enum: ['auto', 'edit'] })]) {
+      assert.equal('omni_reference_task_type' in buildOpenDesignVideoPayload(request, model), false);
+    }
+    const supported = descriptor({ enum: ['extend'] });
+    assert.equal(buildOpenDesignVideoPayload(request, supported).omni_reference_task_type, 'extend');
+    assert.equal('omni_reference_task_type' in buildOpenDesignVideoPayload({ ...request, mode: undefined }, supported), false);
+  });
+
   it('exposes video-to-video mode and forwards videos array for AMR video-input models (e.g. happywan)', () => {
     const happywanDesc = normalizeOpenDesignRow({
       model: 'happywan',

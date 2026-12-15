@@ -80,6 +80,12 @@ export default defineConfig({
           if (normalized.startsWith(apiDir)) {
             return 'opentv-api';
           }
+          if (
+            normalized.includes('/web/src/components/settings/') &&
+            !normalized.endsWith('/SettingsModal.tsx')
+          ) {
+            return 'SettingsCenter';
+          }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }
