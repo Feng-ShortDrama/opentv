@@ -14,7 +14,7 @@ import { createServer as createStudio } from '../../server/index.ts';
 import { apiUrl } from '../../web/src/api/transport.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import { createLink } from '../../server/agent-models/link.ts';
-import { LinkError } from '../../server/providers/link.ts';
+import { LinkError, storedLinkBilling } from '../../server/providers/link.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
@@ -278,13 +278,19 @@ test('missing runtime credentials never use control credentials and Link errors 
 });
 
 test('catalog metadata survives validation and caller cancellation stops discovery', async t => {
-  const { signIn } = await fixture(t);
+  const { signIn, state } = await fixture(t);
   await signIn();
+  const malformed = { id: 'three', enabled: 'false', context_length: '42', extra: true };
+  state.models.push(malformed);
   const link = createLink();
   await assert.rejects(link.loadCatalog(AbortSignal.abort()), { name: 'AbortError' });
   const { data } = await link.loadCatalog();
   assert.deepEqual(data[0], firstModel);
   assert.deepEqual(data[1], { id: 'two' });
+  assert.equal(data[2].id, 'three');
+  assert.equal(data[2].enabled, undefined);
+  assert.equal(data[2].context_length, undefined);
+  assert.equal('extra' in data[2], false);
 });
 
 test('a final stream error interrupts the native turn without exposing diagnostics', async t => {
@@ -460,6 +466,10 @@ test('Link billing details survive extraction while invalid fields and oversized
     assert.equal(error.billing?.rechargeUrl, 'https://open-design.ai/plans');
     return true;
   });
+  const resetOnly = new LinkError(402, { error: { details: { reset_at: resetAt } } });
+  assert.equal(resetOnly.billing?.resetAt, resetAt);
+  assert.equal(resetOnly.billing?.rechargeUrl, 'https://go.open-design.ai/');
+  assert.deepEqual(storedLinkBilling.parse({ code: 'insufficient_balance', resetAt }), resetOnly.billing);
   for (const url of ['http://open-design.ai', 'https://open-design.ai.evil.test/', 'https://evilopen-design.ai',
     'https://open-design.ai@evil.test', 'https://user@go.open-design.ai', 'javascript:alert(1)', 123]) {
     const error = new LinkError(402, { error: { details: { recharge_url: url, reset_at: '2026-02-31T00:00:00Z' } } });
