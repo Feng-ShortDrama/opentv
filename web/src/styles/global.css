@@ -785,6 +785,17 @@ select option {
   margin-top: calc(-1 * var(--od-space-8));
 }
 
+.otv-home-actions > button {
+  background-color: var(--otv-surface-3);
+  border-color: transparent;
+  color: var(--otv-text-1);
+}
+
+.otv-home-actions > button:enabled:hover,
+.otv-home-actions > button[aria-expanded='true'] {
+  background-color: var(--otv-active);
+}
+
 .otv-composer-card {
   display: grid;
   gap: var(--od-space-12);
@@ -1509,6 +1520,17 @@ select option {
   max-width: 480px;
   gap: 12px;
   border: 1px solid var(--otv-border);
+}
+
+/* Keep the floating help control clear of the rightmost template action. */
+@media (max-width: 1440px) {
+  .otv-home-main:has(.otv-home-templates) {
+    padding-right: var(--od-space-48);
+  }
+
+  .otv-home-main:has(.otv-home-templates) + .otv-home-help-fab {
+    right: var(--od-space-8);
+  }
 }
 
 /* Home templates */

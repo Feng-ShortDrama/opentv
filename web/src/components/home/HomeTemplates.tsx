@@ -67,18 +67,18 @@ export function HomeTemplates({ busy, openingCaseId, onUse }: HomeTemplatesProps
     <section className="otv-home-templates" data-testid="home-featured-wall">
       <div className="otv-featured-header">
         <h2>{t.home.featuredTemplates}</h2>
-        <div className="otv-featured-tabs">
-          {categories.map(tab => (
-            <Button key={tab.id} type="button" variant="plain"
-              className={`otv-featured-tab ${category === tab.id ? 'active' : ''}`}
-              aria-pressed={category === tab.id} onClick={() => setCategory(tab.id)}>
-              {zh ? tab.zh : tab.en}
-            </Button>
-          ))}
-        </div>
         <Button type="button" variant="ghost" size="md" onClick={() => void navigate('/featured')}>
           {zh ? '全部模板' : 'All templates'} <ArrowRight size={13} aria-hidden="true" />
         </Button>
+      </div>
+      <div className="otv-featured-tabs">
+        {categories.map(tab => (
+          <Button key={tab.id} type="button" variant="plain"
+            className={`otv-featured-tab ${category === tab.id ? 'active' : ''}`}
+            aria-pressed={category === tab.id} onClick={() => setCategory(tab.id)}>
+            {zh ? tab.zh : tab.en}
+          </Button>
+        ))}
       </div>
       <div className="otv-featured-grid">
         {items.map(item => {
