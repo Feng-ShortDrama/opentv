@@ -76,3 +76,17 @@ export function needsProviderSetupForWorkflow(
 
   return aiNodes.some((node) => !isCoveredByLocalVideoProvider(node, providers));
 }
+
+export function needsProviderSetupForAgent(
+  agentId: string | undefined,
+  accountStatus: AccountStatus | null | undefined,
+  providers: readonly ProviderConfig[],
+  bootstrapped: boolean,
+): boolean {
+  if (!bootstrapped) return false;
+  if (providers.length === 0 || !accountStatus) return false;
+  const normalized = (agentId ?? '').trim().toLowerCase();
+  const isBuiltInAgent = !normalized || normalized === 'opentv-native' || normalized === 'builtin';
+  if (!isBuiltInAgent) return false;
+  return !hasConfiguredRemoteProvider(accountStatus, providers);
+}

@@ -186,6 +186,20 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </span>
           </Button>
 
+          {!accountStatus?.signedIn && (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
+              icon={<LogIn size={13} aria-hidden="true" />}
+              data-testid="sidebar-quick-signin-btn"
+              onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
+            >
+              <span>{t.app.signIn}</span>
+            </Button>
+          )}
+
           <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
