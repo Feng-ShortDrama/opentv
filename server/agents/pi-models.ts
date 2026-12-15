@@ -38,11 +38,11 @@ function modelInfo(row: LinkModel): AgentModelInfo {
 }
 
 // One source per turn. Bind the URL and credential to the same profile snapshot.
-export function createVelaModelSource(): AgentModelSource {
-  const profile = getAgentLinkProfile();
+export function createVelaModelSource(profile = getAgentLinkProfile()): AgentModelSource {
   const link = createLink(() => profile);
   return {
     id: 'opentv-vela',
+    async workspaceId() { return (await profile)?.workspaceId; },
     async apiKey() { return (await profile)?.runtimeKey || undefined; },
     async baseUrl() {
       const url = (await profile)?.linkBaseUrl;
@@ -88,7 +88,7 @@ async function compatibleSources(providers: ProviderService): Promise<AgentModel
 
 export async function selectAgentModel(
   providers: ProviderService, requested: string, signal: AbortSignal,
-  account = createVelaModelSource(),
+  account = createVelaModelSource(providers.getAgentLinkProfile()),
 ) {
   const signedIn = Boolean(await account.apiKey());
   const accountId = requested.replace(/^opendesign:/, '');

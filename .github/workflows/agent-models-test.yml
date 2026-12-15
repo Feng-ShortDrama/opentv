@@ -2,48 +2,42 @@ name: Agent models
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'server/agent-models/**'
-      - 'server/agents/**'
-      - 'server/index.ts'
-      - 'server/mcp/**'
-      - 'server/providers/**'
-      - 'server/media/**'
-      - 'server/projects/**'
-      - 'server/workflows/**'
+      - 'server/**'
       - 'shared/**'
-      - 'skills/opentv-director/**'
-      - 'web/src/components/settings/**'
-      - 'web/src/components/agent/**'
-      - 'web/src/components/home/**'
-      - 'web/src/api/**'
-      - 'web/src/store/**'
+      - 'web/**'
       - 'tests/agent-models/**'
       - 'tests/agents/**'
-      - 'tests/pi-embedded.test.ts'
-      - 'tests/pi-agent-browser.test.ts'
-      - 'package.json'
-      - 'package-lock.json'
+      - 'tests/pi-*.test.ts'
+      - 'scripts/test-*.mjs'
+      - 'package*.json'
+      - 'tsconfig*.json'
       - '.github/workflows/agent-models-test.yml'
+      - '.github/actions/setup-test-browser/**'
+      - '!**/*.md'
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: agent-models-${{ github.ref }}
-  cancel-in-progress: true
+  group: agent-models-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   test:
-    env:
-      OPENTV_AGENT_MODELS: '1'
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,17 +45,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          package-manager-cache: false
+          cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run typecheck
-      - name: Build the UI for browser tests
+      - run: |
+          echo "OPENTV_AGENT_MODELS=1" >> "$GITHUB_ENV"
+        shell: bash
+      - if: runner.os != 'Linux'
+        run: npm run typecheck
+      - name: Build settings UI for the browser test
         if: runner.os == 'Linux'
-        run: |
-          npm run build
-          chrome="$(command -v google-chrome)"
-          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
-      - name: Test agent models, tools and embedded sessions with a temporary home
+        run: npm run build
+      - uses: ./.github/actions/setup-test-browser
+        if: runner.os == 'Linux'
+      - name: Test agent models with a temporary home
         env:
+          OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
           HOME: ${{ runner.temp }}/opentv-home
           USERPROFILE: ${{ runner.temp }}/opentv-home
           APPDATA: ${{ runner.temp }}/opentv-home/AppData/Roaming
@@ -86,4 +84,12 @@ jobs:
           NO_PROXY: localhost,127.0.0.1,[::1]
         run: |
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
-          node --experimental-strip-types --test "tests/agent-models/**/*.test.ts" "tests/agents/*.test.ts" tests/pi-embedded.test.ts tests/pi-agent-browser.test.ts
+          node scripts/test-offline.mjs --agents
+      - name: Upload test log and browser screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

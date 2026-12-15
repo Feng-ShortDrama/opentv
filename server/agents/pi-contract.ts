@@ -59,5 +59,6 @@ export interface AgentModelSource {
   /** 例如 https://amr-link.open-design.ai/v1 */
   baseUrl(): Promise<string | undefined>;
   apiKey(): Promise<string | undefined>;
+  workspaceId?(): Promise<string | undefined>;
   listModels(signal?: AbortSignal): Promise<AgentModelInfo[]>;
 }

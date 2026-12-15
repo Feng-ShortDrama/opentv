@@ -61,7 +61,11 @@ async function waitForResult(result: Promise<OpenTvToolResult>, signal?: AbortSi
   }
 }
 
-const workspaceTools = new Set(['opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview']);
+// Account handoff URLs belong to the external MCP client, never to model context.
+const workspaceTools = new Set([
+  'opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview',
+  'opentv_account_login', 'opentv_account_status',
+]);
 const projectDescriptions: Record<string, string> = {
   opentv_export_project: 'Save a new ZIP archive in this project’s exports folder.',
   opentv_import_asset: 'Attach an existing project asset by assetRelativePath or create a media node for it.',

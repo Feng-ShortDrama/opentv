@@ -53,6 +53,10 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+          cache: ${{ !inputs.sign && 'npm' || '' }}
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
       - name: Install locked dependencies and check the desktop
         shell: bash
         run: |
@@ -60,29 +64,78 @@ jobs:
           npm --prefix desktop ci
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
+      # media.sh pins the archives, patches and build flags. Keep signed
+      # releases on their original clean build path.
+      - name: Restore native media tools
+        id: media
+        if: '!inputs.sign'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            desktop/.media
+            desktop/media.sha256
+          key: media-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
       - name: Prepare MinGW
-        if: runner.os == 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
+          cache: ${{ !inputs.sign }}
           install: >-
             make diffutils patch tar gzip xz curl perl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
       - name: Build Windows media tools
-        if: runner.os == 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           set -e
           sed -i 's/\r$//' desktop/scripts/media.sh
           bash desktop/scripts/media.sh
       - name: Build Unix media tools
-        if: runner.os != 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]] && ! command -v pkg-config; then
             brew install pkgconf
           fi
           npm --prefix desktop run media
+      - name: Verify native media tools and bundled sources
+        if: '!inputs.sign'
+        shell: bash
+        working-directory: desktop
+        env:
+          CACHE_HIT: ${{ steps.media.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const files = readdirSync('.media', { recursive: true, withFileTypes: true });
+          const hashes = files.filter(file => !file.isDirectory()).map(file => {
+            assert(file.isFile());
+            const path = file.parentPath + '/' + file.name;
+            return createHash('sha256').update(readFileSync(path)).digest('hex') + '  ' + path;
+          }).sort().join('\n');
+          if (process.env.CACHE_HIT === 'true') {
+            assert.equal(hashes, readFileSync('media.sha256', 'utf8'), 'Media cache checksum mismatch');
+          } else {
+            writeFileSync('media.sha256', hashes);
+          }
+          assert.equal(readFileSync('.media/platform', 'utf8').trim(), process.platform + '-' + process.arch);
+          assert.deepEqual(readFileSync('.media/MEDIA.txt'), readFileSync('scripts/MEDIA.txt'));
+          assert.deepEqual(readFileSync('.media/sources/media.sh'), readFileSync('scripts/media.sh'));
+          JS
+          .media/ffmpeg -hide_banner -encoders | grep libopenh264
+          .media/ffprobe -version
+      - name: Cache verified media before packaging
+        if: "!inputs.sign && steps.media.outputs.cache-hit != 'true'"
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            desktop/.media
+            desktop/media.sha256
+          key: ${{ steps.media.outputs.cache-primary-key }}
       - name: Build application
         run: npm --prefix desktop run build
       - name: Package AppImage
@@ -111,7 +164,9 @@ jobs:
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}"
           ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=false --publish never
-      - name: Sign and notarize macOS app
+      - name: Sign and notarize macOS app and DMG
+        id: notarize
+        shell: bash
         if: runner.os == 'macOS' && inputs.sign && inputs.notarize
         working-directory: desktop
         env:
@@ -122,7 +177,52 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=true --publish never
+          # @electron/notarize appends the full Apple log to rejection errors.
+          # Keep it local for ID lookup and print only the filtered issues below.
+          capture_notarization() {
+            tee -a "$RUNNER_TEMP/notarize.log" | sed '/Diagnostics from notarytool log:/,$d'
+          }
+          # Stapling changes the DMG checksum. Keep the ZIP as the updater payload.
+          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true \
+            -c.mac.notarize=true -c.dmg.sign=true -c.dmg.writeUpdateInfo=false --publish never 2>&1 | capture_notarization
+          shopt -s nullglob
+          images=("$PWD"/release/*.dmg)
+          if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
+            echo "::error::Expected exactly one non-empty DMG in desktop/release"
+            exit 1
+          fi
+          # notarize() resolves relative paths in a temporary directory and runs
+          # xcrun stapler staple (with retries) after Apple accepts the image.
+          node --input-type=module - "${images[0]}" <<'NODE' 2>&1 | capture_notarization
+          import { notarize } from '@electron/notarize';
+          await notarize({
+            appPath: process.argv[2],
+            appleId: process.env.APPLE_ID,
+            appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD,
+            teamId: process.env.APPLE_TEAM_ID,
+          });
+          NODE
+          xcrun stapler validate "${images[0]}"
+      - name: Diagnose rejected macOS submission
+        if: failure() && steps.notarize.outcome == 'failure'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +x
+          notary() {
+            xcrun notarytool "$@" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          }
+          # Both architectures share a team and archive name. Never dump another job's log.
+          [[ -s "$RUNNER_TEMP/notarize.log" ]] || exit 0
+          id=$(sed -nE 's/.*"id":[[:space:]]*"([0-9a-fA-F-]{36})".*/\1/p' "$RUNNER_TEMP/notarize.log" | tail -1)
+          if [[ -n "$id" ]]; then
+            notary history --output-format json | jq --arg id "$id" \
+              '.history[] | select(.id == $id) | {status}' || true
+            notary log "$id" | jq '{status, statusSummary, issues: [.issues[]? | {path, message, severity}]}'
+          fi
       - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
         working-directory: desktop
@@ -135,6 +235,8 @@ jobs:
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
+            codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
+            ls -l release/*.dmg release/*.zip
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
@@ -142,6 +244,40 @@ jobs:
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
           node scripts/smoke-pi.cjs "$app"
+      - name: Verify candidate files and update metadata
+        shell: bash
+        working-directory: desktop/release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          require_file() {
+            local pattern=$1
+            shift
+            for file in "$@"; do
+              if [[ -f "$file" && -s "$file" ]]; then return 0; fi
+            done
+            echo "::error::Missing or empty $RUNNER_OS artifact matching $pattern"
+            exit 1
+          }
+          case "$RUNNER_OS" in
+            macOS)
+              require_file '*.dmg' ./*.dmg
+              require_file '*.zip' ./*.zip
+              # Notarized DMGs may omit update info. The ZIP supplies the blockmap.
+              require_file '*.zip.blockmap' ./*.zip.blockmap
+              require_file latest-mac.yml latest-mac.yml
+              ;;
+            Windows)
+              require_file '*-setup.exe' ./*-setup.exe
+              require_file '*.blockmap' ./*.blockmap
+              require_file latest.yml latest.yml
+              ;;
+            Linux)
+              require_file '*.AppImage' ./*.AppImage
+              require_file latest-linux.yml latest-linux.yml
+              ;;
+            *) echo "::error::Unexpected platform $RUNNER_OS"; exit 1 ;;
+          esac
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

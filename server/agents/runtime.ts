@@ -1,6 +1,5 @@
 import { importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { LinkError } from '../providers/link.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -63,6 +62,7 @@ import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { LinkError } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -3433,7 +3433,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       if (!native) emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId, payload: { error: message } });
       else emitEvent({ projectId, sessionId, canvasId: session.canvasId, type: 'agent:error', payload: {
         messageId, error: session.error, code: aborted ? 'aborted' : billing?.code ?? failure.code,
-        details: session.turnError?.details,
+        details: session.turnError?.details, ...(billing ? { billing } : {}),
       } });
       throw error;
     } finally {

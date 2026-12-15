@@ -2,6 +2,7 @@ name: OpenTV CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,14 +11,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: opentv-ci-${{ github.event.pull_request.number || github.ref }}
+  group: opentv-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
+  checks:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     name: Typecheck, build & tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,14 +37,6 @@ jobs:
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "run_core=true" >> "$GITHUB_OUTPUT"
-            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
-            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
-            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           BASE_SHA=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
@@ -50,75 +44,73 @@ jobs:
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
 
-          if [ -z "$BASE_SHA" ] || ! git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
-            echo "run_core=true" >> "$GITHUB_OUTPUT"
-            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
-            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
-            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
+          # Only skip work on a successful diff with an explicit false output.
+          if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
+            echo "::warning::No usable diff. Running all checks."
+            printf '%s\n' run_core=true run_desktop=true run_ui_lint=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
-          changed=$(git diff --name-only "$BASE_SHA" HEAD || true)
-          echo "Changed files:"
-          echo "$changed"
 
-          run_core=false
-          run_desktop=false
-          run_ui_lint=false
+          detect_scope() {
+            run_core=false
+            run_desktop=false
+            run_ui_lint=false
 
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              *.md|docs/*|.github/CODEOWNERS|.github/pull_request_template.md|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
-                ;;
-              *)
-                run_core=true
-                ;;
-            esac
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
+                  run_core=true
+                  ;;
+                *.md|docs/*) continue ;;
+                .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml|.github/workflows/harness-advice.yml)
+                  ;;
+                *)
+                  run_core=true
+                  ;;
+              esac
 
-            case "$file" in
-              desktop/*|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_desktop=true
-                ;;
-            esac
+              case "$file" in
+                desktop/*|shared/*|server/media/*|server/executables.ts|server/providers/opendesign.ts|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_desktop=true
+                  ;;
+              esac
 
-            case "$file" in
-              web/*|package.json|package-lock.json|.github/workflows/ci.yml)
-                run_ui_lint=true
-                ;;
-            esac
-          done <<< "$changed"
+              case "$file" in
+                web/*|odui-lint.config.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_ui_lint=true
+                  ;;
+              esac
+            done <<< "$1"
+          }
 
-          echo "run_core=$run_core" >> "$GITHUB_OUTPUT"
-          echo "run_desktop=$run_desktop" >> "$GITHUB_OUTPUT"
-          echo "run_ui_lint=$run_ui_lint" >> "$GITHUB_OUTPUT"
+          # Guard README-only PRs even when this workflow changes alongside code.
+          for doc in README.md README.zh-CN.md README.ja.md README.ko.md install.md; do
+            detect_scope "$doc"
+            echo "$doc alone: run_core=$run_core"
+            [[ "$run_core" == true ]]
+          done
+
+          detect_scope "$changed"
+          printf '%s\n' "run_core=$run_core" "run_desktop=$run_desktop" "run_ui_lint=$run_ui_lint" >> "$GITHUB_OUTPUT"
           echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint"
 
-      - name: Setup Node.js
-        if: steps.scope.outputs.run_core == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.run_core != 'false'
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
-
-      - name: Install locked root dependencies
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm ci --include=optional
-
-      - name: Typecheck server and web
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm run typecheck
-
-      - name: Build web frontend
-        if: steps.scope.outputs.run_core == 'true'
-        run: npm run build
-
+      - id: install
+        if: steps.scope.outputs.run_core != 'false'
+        run: npm ci --include=optional --no-audit --no-fund
+      - run: npm run typecheck
+        if: steps.scope.outputs.run_core != 'false'
       - name: Run OpenDesign UI lint (diff)
-        if: steps.scope.outputs.run_ui_lint == 'true'
+        if: steps.scope.outputs.run_ui_lint != 'false'
         env:
           BASE_REF: ${{ steps.scope.outputs.base_ref }}
         run: |
@@ -137,42 +129,41 @@ jobs:
           fi
           exit "$lint_exit"
 
-      - name: Ensure FFmpeg is available
-        if: steps.scope.outputs.run_core == 'true'
+      - name: Build web app
+        if: steps.scope.outputs.run_core != 'false'
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+          npm run build
+          test -s web/dist/index.html
+      - name: Ensure FFmpeg is available
+        if: steps.scope.outputs.run_core != 'false'
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           fi
-
-      - name: Run offline unit, MCP, router, tracking, SEO, and feature tests
-        if: steps.scope.outputs.run_core == 'true'
+      - uses: ./.github/actions/setup-test-browser
+        if: steps.scope.outputs.run_core != 'false'
+      - name: Run offline core tests
+        if: steps.scope.outputs.run_core != 'false'
+        env:
+          OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
+        run: npm run test:offline
+      - name: Desktop checks
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.scope.outputs.run_desktop != 'false' }}
         run: |
-          node --experimental-strip-types --test \
-            tests/provider-setup-gate.test.ts \
-            tests/multimodal-node-validation.test.ts \
-            tests/unit.test.ts \
-            tests/templates-cms.test.ts \
-            tests/opendesign-media-contract.test.ts \
-            tests/tracert-tracking.test.ts \
-            tests/router-spa.test.ts \
-            tests/node-param-dock-popovers.test.ts \
-            tests/agent-composer-layout.test.ts \
-            tests/mcp-agent.test.ts \
-            tests/seo-brand.test.ts \
-            tests/asset-urls.test.ts \
-            tests/project-schema.test.ts \
-            tests/sculta.test.ts \
-            tests/local-h3.test.ts \
-            tests/dsh-integration.test.ts
-
-      - name: Install and check desktop package (only when desktop or root lockfiles changed)
-        if: steps.scope.outputs.run_desktop == 'true'
-        run: |
-          npm --prefix desktop ci
+          npm --prefix desktop ci --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
+
+      - name: Upload test log and browser screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-ubuntu-24.04-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   secret-scan:
     name: Secret scan

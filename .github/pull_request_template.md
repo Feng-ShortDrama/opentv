@@ -12,6 +12,8 @@ List the checks actually run and their results (mark unrun checks explicitly; at
 
 - [ ] `npm run typecheck`
 - [ ] `npm run build`
+- [ ] `npm run lint:ui` for UI changes
+- [ ] `npm run storage:check` and `npm run templates:check` for media or template changes
 - [ ] Offline unit / integration tests (`node --experimental-strip-types --test ...`)
 - [ ] Desktop checks (`npm --prefix desktop run typecheck && npm --prefix desktop run test:updates && npm --prefix desktop run test:tools`) — if `desktop/` changed
 
@@ -22,5 +24,5 @@ List the checks actually run and their results (mark unrun checks explicitly; at
 
 ## Review follow-up
 
-- [ ] Every review thread (including Looper Review) has an addressed outcome or a clearly reported blocker.
+- [ ] Every review thread has an addressed outcome or a clearly reported blocker.
 - [ ] Required CI checks are green and merge conflicts are resolved on the latest commit.

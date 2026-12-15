@@ -1,7 +1,7 @@
 <!-- opentv-utm-source-supported -->
 # Install OpenTV
 
-Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its 28-tool Headless MCP server and Director Skills to your local Coding Agent.
+Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its Headless MCP server and Director Skills to your local Coding Agent.
 
 ## Prerequisites
 
@@ -51,7 +51,7 @@ npm run mcp:check -- --transport both
 ## 4. First Agent verification
 
 After refreshing MCP in your host (or opening a new chat):
-1. Call `opentv_doctor` to verify local workspace, FFmpeg/FFprobe, and configured model providers.
+1. Call `opentv_doctor` to verify local workspace, FFmpeg/FFprobe, and configured model providers. If needed, call `opentv_account_login`, open the link, and check `opentv_account_status`. See [MCP sign-in](docs/MCP.md).
 2. Read `opentv://skills/director` before orchestrating multi-shot canvas workflows.
 3. Use `opentv_import_asset` to pull local media into `assets/` and attach to nodes in one step, `opentv_get_job`/`opentv_list_jobs` to track active runs, and `opentv_inspect_media` to verify final MP4 outputs with FFprobe.
 4. For concurrent canvas edits alongside the UI, read `canvasRevision` from `opentv_get_canvas` / `opentv_get_node` and pass `expectedRevision` on writes; re-read on `CANVAS_REVISION_CONFLICT`.

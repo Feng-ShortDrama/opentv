@@ -277,10 +277,13 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 44
+      "count": 50
+    },
+    "od/no-error-message-match": {
+      "count": 2
     },
     "od/no-process-env": {
-      "count": 6
+      "count": 5
     },
     "od/no-swallowed-catch": {
       "count": 19
@@ -684,12 +687,15 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 3
+      "count": 2
     }
   },
   "tests/agent-models/account-text.test.ts": {
     "od/no-process-env": {
       "count": 12
+    },
+    "od/no-raw-storage": {
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 2
@@ -698,6 +704,11 @@
   "tests/agent-models/antigravity.test.ts": {
     "od/no-swallowed-catch": {
       "count": 2
+    }
+  },
+  "tests/agent-models/catalog-api.test.ts": {
+    "od/no-process-env": {
+      "count": 3
     }
   },
   "tests/agent-models/codex-claude.test.ts": {
@@ -740,7 +751,7 @@
   },
   "tests/mcp-agent.test.ts": {
     "od/no-process-env": {
-      "count": 15
+      "count": 17
     }
   },
   "tests/node-param-dock-popovers.test.ts": {
@@ -820,10 +831,10 @@
   },
   "web/src/components/agent/AgentModelPicker.tsx": {
     "od/no-cjk-literal": {
-      "count": 18
+      "count": 19
     },
     "od/no-locale-branch": {
-      "count": 18
+      "count": 19
     },
     "od/no-raw-storage": {
       "count": 4
@@ -834,10 +845,10 @@
   },
   "web/src/components/agent/AgentPanel.tsx": {
     "od/no-cjk-literal": {
-      "count": 51
+      "count": 52
     },
     "od/no-locale-branch": {
-      "count": 46
+      "count": 47
     }
   },
   "web/src/components/agent/ChangedFilesTree.tsx": {

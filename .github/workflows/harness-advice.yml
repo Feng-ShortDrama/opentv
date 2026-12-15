@@ -2,13 +2,19 @@ name: Harness advice
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: harness-advice-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   harness-advice:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -22,25 +28,53 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          package-manager-cache: false
+          cache: npm
 
       - name: Install locked dependencies
         id: install
         continue-on-error: true
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Report harness unavailable
         if: steps.install.outcome == 'failure'
         run: |
           echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
-          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY"
+          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Run advisory checks
         if: steps.install.outcome == 'success'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! node_modules/.bin/od-harness verify --ci --base "$BASE" --format json; then
+          report="$RUNNER_TEMP/harness-advice.json"
+          status=0
+          node_modules/.bin/od-harness verify --ci --base "$BASE" --format json > "$report" 2> "$report.stderr" || status=$?
+
+          # Keep both output streams inert, even if the last line lacks a newline.
+          token=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$token"
+          cat "$report" "$report.stderr" || true
+          printf '\n::%s::\n' "$token"
+
+          if (( status != 0 )); then
             echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
+            if summary="$(jq -er '
+              def nonempty: strings | select(length > 0);
+              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
+              .diagnostics | select(length > 0)
+              | map({
+                  rule: ((.rule | nonempty) // (.kind | nonempty) // "unknown"),
+                  file: ((.file | nonempty) // "(repository)")
+                })
+              | (group_by(.rule, .file) | sort_by(-length)) as $groups
+              | "### Harness advice (\(length) findings)\n",
+                "| Rule | File | Count |", "| --- | --- | ---: |",
+                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
+                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
+            ' "$report")"; then
+              printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
+            else
+              echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY" || true
+            fi
           fi
           exit 0

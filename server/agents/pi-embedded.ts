@@ -6,6 +6,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
+import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
 import { safeRechargeUrl } from '../../shared/link-billing.ts';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
@@ -195,6 +196,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   });
   runtime.registerProvider(source.id, {
     baseUrl, api: 'openai-completions', authHeader: true,
+    headers: buildOpenDesignWorkspaceHeaders(await source.workspaceId?.()),
     models: [{
       id: info.id, name: info.name, reasoning: info.reasoning, input: info.input,
       contextWindow: info.contextWindow ?? 32768, maxTokens: info.maxTokens ?? 4096,
