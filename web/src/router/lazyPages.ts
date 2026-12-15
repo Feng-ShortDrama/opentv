@@ -1,6 +1,10 @@
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import type { HomeTab } from './paths';
 
+export const HomeShell = lazyWithRetry(
+  () => import('../components/home/HomeShell').then((m) => ({ default: m.HomeShell })),
+  { name: 'HomeShell' },
+);
 export const HomePage = lazyWithRetry(() => import('../pages/HomePage'), { name: 'HomePage' });
 export const ProjectsPage = lazyWithRetry(() => import('../pages/ProjectsPage'), {
   name: 'ProjectsPage',
