@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,8 +7,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
+import {
+  parseOpenTvHookId,
+  parseTrackingUuid,
+  type OpenTvHookId,
+} from '../../shared/tracking-config.ts';
 import type { AccountStatus, ModelDescriptor, ModelModality } from '../../shared/types.ts';
-import type { ChatMessage, ChatToolDefinition, AtlasTextResponse } from './atlascloud.ts';
+import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
+import { createLinkCatalog, LinkError, linkRoot } from './link.ts';
 import { mimeTypeFromPath } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
@@ -37,15 +44,36 @@ interface VelaConfigFile {
   profiles?: Record<string, VelaProfile>;
 }
 
+export interface AccountLoginAttribution {
+  readonly hookId?: string;
+  readonly entryId?: string;
+  readonly entryOccurredAt?: string;
+}
+
+export interface AccountLoginFinishRecord {
+  readonly outcome: 'success' | 'failure' | 'cancelled';
+  readonly hookId: OpenTvHookId;
+  readonly entryId: string;
+  readonly entryOccurredAt: string;
+  readonly durationMs: number;
+  readonly error?: unknown;
+}
+
+export interface StartLoginOptions {
+  readonly attribution?: AccountLoginAttribution;
+  readonly onFinish?: (record: AccountLoginFinishRecord) => void;
+}
+
 interface PendingLoginState {
   child: ChildProcess;
   authUrl?: string;
   userCode?: string;
   startedAt: number;
   error?: string;
+  finish: (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => void;
 }
 
-let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; runtimeKey?: string; apiUrl: string } | null = null;
+let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -181,7 +209,6 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
 
 export async function getOpenDesignBearer(): Promise<{
   token: string;
-  runtimeKey?: string;
   apiUrl: string;
   email?: string;
   userId?: string;
@@ -190,7 +217,6 @@ export async function getOpenDesignBearer(): Promise<{
   if (!status.signedIn || !cachedStatus?.token) return null;
   return {
     token: cachedStatus.token,
-    runtimeKey: cachedStatus.runtimeKey,
     apiUrl: cachedStatus.apiUrl,
     email: status.email,
     userId: status.userId,
@@ -222,7 +248,6 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
       fetchedAt: Date.now(),
       status,
       token: signedIn ? profile?.controlKey : undefined,
-      runtimeKey: signedIn ? profile?.runtimeKey : undefined,
       apiUrl: (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, ''),
     };
     return status;
@@ -257,21 +282,48 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
     fetchedAt: Date.now(),
     status,
     token: signedIn ? profile?.controlKey : undefined,
-    runtimeKey: signedIn ? profile?.runtimeKey : undefined,
     apiUrl,
   };
   return status;
 }
 
-export async function startLogin(): Promise<AccountStatus> {
+export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  const hookId = parseOpenTvHookId(options?.attribution?.hookId) ?? 'settings_account_signin';
+  const entryId = parseTrackingUuid(options?.attribution?.entryId) ?? randomUUID();
+  const rawEntryAt = options?.attribution?.entryOccurredAt;
+  const entryOccurredAt =
+    typeof rawEntryAt === 'string' && Number.isFinite(Date.parse(rawEntryAt))
+      ? new Date(rawEntryAt).toISOString()
+      : new Date().toISOString();
+  const startedAt = Date.now();
+  let reported = false;
+  const finishOnce = (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => {
+    if (reported) return;
+    reported = true;
+    try {
+      options?.onFinish?.({
+        outcome,
+        hookId,
+        entryId,
+        entryOccurredAt,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...(error !== undefined ? { error } : {}),
+      });
+    } catch {
+      // Never affect login flow on telemetry callback error.
+    }
+  };
+
   const current = await getAccountStatus(true);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
   if (!bin) {
+    const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
+    finishOnce('failure', errorMsg);
     return {
       ...current,
-      error: 'OpenDesign connector (@powerformer/vela-cli) was not found.',
+      error: errorMsg,
     };
   }
 
@@ -294,7 +346,7 @@ export async function startLogin(): Promise<AccountStatus> {
     windowsHide: true,
   });
 
-  const state: PendingLoginState = { child, startedAt: Date.now() };
+  const state: PendingLoginState = { child, startedAt, finish: finishOnce };
   pendingLogin = state;
 
   let output = '';
@@ -329,6 +381,21 @@ export async function startLogin(): Promise<AccountStatus> {
     clearOpenDesignCaches();
     resolvedInitialUrl?.();
     resolvedInitialUrl = null;
+    if (code === 0) {
+      void getAccountStatus(true)
+        .then((after) => {
+          if (after.signedIn) {
+            finishOnce('success');
+          } else {
+            finishOnce('failure', 'credentials_not_persisted');
+          }
+        })
+        .catch((err) => {
+          finishOnce('failure', err);
+        });
+    } else {
+      finishOnce('failure', state.error ?? `vela login exited with status ${code ?? 'unknown'}`);
+    }
   });
 
   child.once('error', (err) => {
@@ -336,17 +403,23 @@ export async function startLogin(): Promise<AccountStatus> {
     if (pendingLogin === state) {
       pendingLogin = null;
     }
+    finishOnce('failure', err);
     resolvedInitialUrl?.();
     resolvedInitialUrl = null;
   });
 
   // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
-  await Promise.race([
-    new Promise<void>((resolve) => {
-      resolvedInitialUrl = resolve;
-    }),
-    delay(2_500),
-  ]);
+  const waitAbort = new AbortController();
+  try {
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        resolvedInitialUrl = resolve;
+      }),
+      delay(2_500, undefined, { signal: waitAbort.signal }).catch(() => undefined),
+    ]);
+  } finally {
+    waitAbort.abort();
+  }
 
   const refreshed = await getAccountStatus(true);
   return {
@@ -358,12 +431,14 @@ export async function startLogin(): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   if (pendingLogin) {
+    const activePending = pendingLogin;
+    pendingLogin = null;
+    activePending.finish('cancelled', 'cancelled');
     try {
-      pendingLogin.child.kill('SIGTERM');
+      activePending.child.kill('SIGTERM');
     } catch {
       /* ignore */
     }
-    pendingLogin = null;
   }
   const bin = await resolveVelaBinary();
   if (bin) {
@@ -433,7 +508,45 @@ function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor |
   };
 }
 
-export async function listOpenDesignModels(forceRefresh = false): Promise<ModelDescriptor[]> {
+const loadCatalog = createLinkCatalog();
+
+async function requireLinkProfile() {
+  const profile = await getAgentLinkProfile();
+  if (!profile?.runtimeKey) throw new LinkError(401);
+  return { ...profile, runtimeKey: profile.runtimeKey };
+}
+
+export async function listOpenDesignTextModels(refresh = false, signal?: AbortSignal): Promise<ModelDescriptor[]> {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    return data.map(({ id, name, default: isDefault }) => ({
+      id: 'opendesign:' + id,
+      name: name || id,
+      displayName: name || id,
+      providerId: 'opendesign-account',
+      providerKind: 'opendesign-account',
+      modality: 'text',
+      isDefault,
+      categories: ['LLM'],
+      costTier: 'standard',
+      priceLabel: 'OpenDesign Cloud',
+    }));
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error instanceof LinkError ? error : new LinkError();
+  }
+}
+
+export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
+  const [media, text] = await Promise.all([
+    modality === 'text' ? [] : listOpenDesignMediaModels(forceRefresh),
+    modality && modality !== 'text' ? [] : listOpenDesignTextModels(forceRefresh).catch(() => []),
+  ]);
+  return [...media, ...text];
+}
+
+async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
   if (!forceRefresh && cachedModels && Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS) {
     return cachedModels.models;
   }
@@ -744,42 +857,21 @@ export async function generateOpenDesignAudio(opts: {
   return { urls, taskId: submitted.task_id };
 }
 
-export async function generateOpenDesignText(opts: {
-  model: string;
-  messages: ChatMessage[];
-  tools?: ChatToolDefinition[];
-  temperature?: number;
-  maxTokens?: number;
-  signal?: AbortSignal;
-}): Promise<AtlasTextResponse> {
-  const auth = await getOpenDesignBearer();
-  const key = auth?.runtimeKey || auth?.token;
-  if (!auth || !key) throw new Error('OpenDesign account is not signed in');
-
-  const res = await fetch(`${auth.apiUrl}/v1/chat/completions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+export async function generateOpenDesignText(
+  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'>,
+) {
+  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  try {
+    return await generateCompatibleText({
+      ...opts,
+      baseUrl: linkRoot(linkBaseUrl) + '/v1',
+      apiKey: runtimeKey,
       model: stripProviderPrefix(opts.model),
-      messages: opts.messages,
-      ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
-      ...(opts.maxTokens !== undefined ? { max_tokens: opts.maxTokens } : {}),
-      ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
-    }),
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`OpenDesign text HTTP ${res.status}: ${text.slice(0, 300)}`);
+      redirect: 'error',
+      httpError: (status, body) => new LinkError(status, body),
+    });
+  } catch (error) {
+    if (opts.signal?.aborted || error instanceof LinkError) throw error;
+    throw new LinkError();
   }
-  const json = (await res.json()) as any;
-  const choice = json?.choices?.[0];
-  return {
-    content: choice?.message?.content ?? '',
-    toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
-    finishReason: choice?.finish_reason,
-  };
 }

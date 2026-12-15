@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
 interface ShowcaseTemplate {
   id: string;
@@ -204,7 +205,10 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const setEdges = useAppStore((s) => s.setEdges);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const [openingId, setOpeningId] = useState<string | null>(null);
+
+  const busy = openingId !== null || !projectsLoaded;
 
   useEffect(() => {
     if (mode === 'featured') {
@@ -213,6 +217,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   }, [mode, refreshTemplates]);
 
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
+    if (busy) return;
     setOpeningId(tpl.id);
     try {
       const created = await createProject({
@@ -237,6 +242,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   };
 
   const handleRemixServerTemplate = async (tpl: WorkflowTemplate) => {
+    if (busy) return;
     setOpeningId(tpl.id);
     try {
       const created = await createProjectFromTemplate(tpl.id, tpl.name);
@@ -286,6 +292,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                 type="button"
                 variant="primary"
                 size="lg"
+                disabled={busy}
                 loading={openingId === tpl.id}
                 icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                 onClick={() => void handleOpenTemplate(tpl)}
@@ -339,71 +346,87 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     );
   }
 
+  const customTemplates = templates.filter((tpl) => !tpl.builtin);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="featured-view">
-      <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.community.featuredTitle}</h1>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 4 }}>{t.community.featuredSubtitle}</div>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          icon={<RefreshCw size={14} aria-hidden="true" />}
-          onClick={() => void refreshTemplates()}
-        >
-          <span>{t.app.refresh}</span>
-        </Button>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-24)' }} data-testid="featured-view">
+      <FeaturedTemplateWall
+        variant="page"
+        busy={busy}
+        openingCaseId={openingId}
+        onOpeningChange={setOpeningId}
+        headerRight={
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            icon={<RefreshCw size={14} aria-hidden="true" />}
+            onClick={() => void refreshTemplates()}
+          >
+            <span>{t.app.refresh}</span>
+          </Button>
+        }
+      />
 
-      {templates.length > 0 ? (
-        <div className="otv-grid-2">
-          {templates.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
-              <div className="otv-form-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <Sparkles size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
-                  <strong style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {tpl.name}
-                  </strong>
+      {customTemplates.length > 0 && (
+        <section className="otv-featured-section">
+          <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
+            <h2 className="otv-featured-home-heading">
+              {locale === 'zh-CN' ? '我的自定义模板' : 'My Custom Templates'}
+            </h2>
+          </div>
+
+          <div className="otv-grid-2">
+            {customTemplates.map((tpl) => (
+              <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-12)' }}>
+                <div className="otv-form-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', minWidth: 0 }}>
+                    <Sparkles size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
+                    <strong
+                      style={{
+                        fontSize: 'var(--od-text-body)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {tpl.name}
+                    </strong>
+                  </div>
+                  <span className="otv-badge otv-badge-cyan">
+                    {tpl.nodeCount ?? tpl.nodes.length} {locale === 'zh-CN' ? '节点' : 'nodes'}
+                  </span>
                 </div>
-                <span className="otv-badge otv-badge-cyan">
-                  {tpl.nodes.length} {locale === 'zh-CN' ? '节点' : 'nodes'}
-                </span>
-              </div>
 
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>
-                {tpl.description}
-              </p>
+                <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-sm)' }}>
+                  {tpl.description}
+                </p>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span className="otv-badge">{tpl.aspectRatio}</span>
-                {tpl.tags
-                  .filter((tag) => tag !== tpl.aspectRatio)
-                  .map((tag) => (
-                    <span key={tag} className="otv-badge">{tag}</span>
-                  ))}
-                {!tpl.builtin && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
+                  <span className="otv-badge">{tpl.aspectRatio}</span>
+                  {tpl.tags
+                    .filter((tag) => tag !== tpl.aspectRatio)
+                    .map((tag) => (
+                      <span key={tag} className="otv-badge">{tag}</span>
+                    ))}
                   <span className="otv-badge otv-badge-accent">
                     {locale === 'zh-CN' ? '我的模板' : 'Custom'}
                   </span>
-                )}
-              </div>
+                </div>
 
-              <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  loading={openingId === tpl.id}
-                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
-                  onClick={() => void handleRemixServerTemplate(tpl)}
-                  data-testid={`remix-template-${tpl.id}`}
-                >
-                  <span>{locale === 'zh-CN' ? '一键复用 / Remix' : 'Remix in Canvas'}</span>
-                </Button>
-                {!tpl.builtin && (
+                <div className="otv-form-row" style={{ marginTop: 'var(--od-space-4)' }}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    disabled={busy}
+                    loading={openingId === tpl.id}
+                    icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
+                    onClick={() => void handleRemixServerTemplate(tpl)}
+                    data-testid={`remix-template-${tpl.id}`}
+                  >
+                    <span>{locale === 'zh-CN' ? '一键复用 / Remix' : 'Remix in Canvas'}</span>
+                  </Button>
                   <IconButton
                     type="button"
                     variant="ghost"
@@ -413,52 +436,11 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     aria-label={t.app.delete}
                     icon={<Trash2 size={14} aria-hidden="true" />}
                   />
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="otv-grid-2">
-          {TEMPLATES.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
-              <div className="otv-form-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Sparkles size={16} style={{ color: 'var(--otv-accent-text)' }} />
-                  <strong style={{ fontSize: 14 }}>
-                    {locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}
-                  </strong>
                 </div>
-                <span className="otv-badge otv-badge-cyan">{tpl.compareSavings}</span>
               </div>
-
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>
-                {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
-              </p>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {tpl.tags.map((tag) => (
-                  <span key={tag} className="otv-badge">{tag}</span>
-                ))}
-                <span className="otv-badge otv-badge-gold">{tpl.estCost}</span>
-              </div>
-
-              <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  loading={openingId === tpl.id}
-                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
-                  onClick={() => void handleOpenTemplate(tpl)}
-                  data-testid={`open-template-${tpl.id}`}
-                >
-                  <span>{t.community.oneClickUse}</span>
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

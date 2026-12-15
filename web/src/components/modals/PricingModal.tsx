@@ -1,12 +1,15 @@
-import { Check, Gem, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Check, Gem, LogIn, Sparkles, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { CURATED_MODELS, FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '@shared/model-presets';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 
 export function PricingModal() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const closeModal = useAppStore((s) => s.closeModal);
   const openModal = useAppStore((s) => s.openModal);
 
@@ -93,14 +96,61 @@ export function PricingModal() {
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 与本地 BYOK 模型混合工作流编排</div>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 随时切回本地密钥模式</div>
               </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="lg"
-                onClick={() => openModal('settings', 'models')}
-              >
-                {locale === 'zh-CN' ? '前往登录 OpenDesign' : 'Open Account Settings'}
-              </Button>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
+                {accountStatus?.signedIn ? (
+                  <>
+                    <AttributedOutboundLink
+                      targetKind="billing_plan"
+                      hookId="pricing_modal_upgrade"
+                      area="pricing_modal"
+                      element="open_upgrade"
+                      variant="primary"
+                      size="lg"
+                      testId="pricing-modal-upgrade-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{locale === 'zh-CN' ? '升级 / 管理订阅' : 'Upgrade / Manage Plan'}</span>
+                    </AttributedOutboundLink>
+                    <AttributedOutboundLink
+                      targetKind="billing_recharge"
+                      hookId="pricing_modal_recharge"
+                      area="pricing_modal"
+                      element="open_recharge"
+                      variant="secondary"
+                      size="lg"
+                      testId="pricing-modal-recharge-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{locale === 'zh-CN' ? '充值云端积分' : 'Top up Credits'}</span>
+                    </AttributedOutboundLink>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      data-testid="pricing-modal-signin-btn"
+                      icon={<LogIn size={13} aria-hidden="true" />}
+                      onClick={() => void loginOpenDesign({ hookId: 'pricing_modal_signin' })}
+                    >
+                      <span>{locale === 'zh-CN' ? '登录 OpenDesign' : 'Sign in with OpenDesign'}</span>
+                    </Button>
+                    <AttributedOutboundLink
+                      targetKind="pricing"
+                      hookId="pricing_modal_plans"
+                      area="pricing_modal"
+                      element="open_pricing"
+                      variant="secondary"
+                      size="lg"
+                      testId="pricing-modal-plans-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{locale === 'zh-CN' ? '查看官方套餐' : 'View OpenDesign Pricing'}</span>
+                    </AttributedOutboundLink>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 

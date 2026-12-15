@@ -31,27 +31,52 @@ esac
 mkdir -p "$src" "$prefix"
 rm -rf "$out"
 mkdir -p "$out/sources"
-fetch() {
-  local file="$src/$1" url=$2 digest=$3
-  local archive="$file"
-  if [[ ! -f "$file" ]]; then
-    archive="$work/archive"
-    curl --fail --location --retry 3 --output "$archive" "$url"
-  fi
+verify() {
   if command -v sha256sum >/dev/null; then
-    echo "$digest  $archive" | sha256sum -c -
+    printf '%s  %s\n' "$1" "$2" | sha256sum -c -
   else
-    echo "$digest  $archive" | shasum -a 256 -c -
+    printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c -
   fi
-  if [[ "$archive" != "$file" ]]; then
-    mv "$archive" "$file"
+}
+
+fetch() {
+  local name=$1 digest=$2 url=$3
+  local file="$src/$name" archive="$work/archive"
+  shift 2
+
+  if [[ -f "$file" ]] && ! verify "$digest" "$file"; then
+    echo "Removing cached $name after SHA-256 verification failed" >&2
+    rm -f "$file"
   fi
-  printf '%s  %s  %s\n' "$digest" "$1" "$url" >>"$out/SOURCES.txt"
+  if [[ ! -f "$file" ]]; then
+    for url in "$@"; do
+      if ! curl --fail --location --retry 3 --connect-timeout 15 --max-time 300 --output "$archive" "$url"; then
+        echo "Download failed for $url" >&2
+      elif ! verify "$digest" "$archive"; then
+        echo "SHA-256 verification failed for $url" >&2
+      else
+        mv "$archive" "$file"
+        break
+      fi
+      rm -f "$archive"
+    done
+    if [[ ! -f "$file" ]]; then
+      echo "All download sources failed for $name" >&2
+      return 1
+    fi
+  fi
+  printf '%s  %s  %s\n' "$digest" "$name" "$url" >>"$out/SOURCES.txt"
   tar -xf "$file" -C "$work"
 }
-fetch ffmpeg-8.1.4.tar.xz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
-fetch openh264-2.7.0.tar.gz https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
-fetch zlib-1.4.tar.xz https://zlib.net/zlib-1.4.tar.xz 4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c
+fetch ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac \
+  https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz \
+  https://distfiles.macports.org/ffmpeg/ffmpeg-8.1.4.tar.xz
+fetch openh264-2.7.0.tar.gz 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d \
+  https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0 \
+  https://distfiles.macports.org/openh264/openh264-2.7.0.tar.gz
+fetch zlib-1.4.tar.xz 4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c \
+  https://zlib.net/zlib-1.4.tar.xz \
+  https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz
 cp "$src/ffmpeg-8.1.4.tar.xz" "$src/zlib-1.4.tar.xz" "$out/sources/"
 cp scripts/media.sh "$out/sources/"
 cp scripts/MEDIA.txt "$out/"

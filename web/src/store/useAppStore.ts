@@ -1,3 +1,4 @@
+import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
@@ -28,11 +29,14 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { api, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
+import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
 import {
+  createTrackingEntryId,
   initWebTracking,
   syncTrackingConsent,
   syncTrackingIdentity,
@@ -125,7 +129,28 @@ export type ModalState =
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
-  message: string;
+  message: ReactNode;
+}
+
+function linkBilling(error: unknown): LinkBilling | undefined {
+  if (!(error instanceof ApiError)) return;
+  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
+  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
+  return billing;
+}
+
+function billingNotice(billing: LinkBilling, zh: boolean) {
+  const tier = billing.code === 'tier_limit_exceeded';
+  const reset = billing.resetAt && new Date(billing.resetAt);
+  const resetLabel = reset && Number.isFinite(reset.getTime())
+    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
+  return createElement('span', null,
+    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
+      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
+    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
+    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
+      zh ? '充值或升级套餐' : 'Top up or upgrade'),
+  );
 }
 
 const STORAGE_THEME = 'opentv.theme';
@@ -204,7 +229,8 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: AspectRatio): CanvasNodeData {
+function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+  const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
     ? {
@@ -232,12 +258,13 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
     label: labels[nodeType],
     nodeType,
     status: 'idle',
-    aspectRatio,
-    resolution: '720p',
+    ...(nodeType === 'audio' ? {} : { aspectRatio, resolution: '720p' }),
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    base.model = selectTextModels(
+      models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
+    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
     base.model = DEFAULT_MODEL_BY_MODALITY.image;
     base.mode = 'text-to-image';
@@ -254,6 +281,8 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
 }
 
 let saveCanvasTimer: number | null = null;
+let modelRequest = 0;
+let loginAttempt = 0;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -386,7 +415,7 @@ export interface AppState {
   connectNodes: (source: string, target: string, sourceHandle?: string | null, targetHandle?: string | null) => void;
   selectNode: (nodeId: string | null) => void;
   setSelectedNodeIds: (ids: string[]) => void;
-  saveActiveCanvas: () => Promise<void>;
+  saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
   pushHistorySnapshot: () => void;
   undo: () => void;
@@ -438,7 +467,7 @@ export interface AppState {
   testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<void>;
   refreshAccount: (refresh?: boolean) => Promise<void>;
-  loginOpenDesign: () => Promise<void>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<void>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -480,10 +509,14 @@ export interface AppState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
-  openModal: (kind: NonNullable<ModalState>['kind'], section?: string) => void;
+  openModal: (
+    kind: NonNullable<ModalState>['kind'],
+    section?: string,
+    hookId?: OpenTvHookId,
+  ) => void;
   closeModal: () => void;
 
-  pushToast: (message: string, kind?: ToastItem['kind']) => void;
+  pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
 
   handleAppEvent: (event: AppEvent) => void;
@@ -503,7 +536,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsSection: 'general',
   homeTab: 'home',
   userSettings: {
-    defaultAgent: { agentId: 'builtin' },
+    defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
       text: DEFAULT_MODEL_BY_MODALITY.text,
       image: DEFAULT_MODEL_BY_MODALITY.image,
@@ -606,6 +639,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             settingsR.status === 'fulfilled'
               ? Boolean(settingsR.value.telemetryEnabled)
               : false,
+          clearStoredOnDisable: settingsR.status === 'fulfilled',
           locale: currentState.locale,
           account: currentState.accountStatus,
         });
@@ -613,11 +647,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
-        api.listModels().then((models) => {
-          if (Array.isArray(models) && models.length > 0) {
-            set({ models });
-          }
-        }).catch(() => undefined),
+        get().refreshModels(),
         api.listLocalAgents().then((localAgents) => {
           set({ localAgents });
         }).catch(() => undefined),
@@ -627,7 +657,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.listJobs().then((jobs) => {
           set({ jobs });
         }).catch(() => undefined),
-        api.listTemplates().then((templates) => {
+        api.listTemplates({ locale: get().locale }).then((templates) => {
           set({ templates });
         }).catch(() => undefined),
       ]);
@@ -1191,7 +1221,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   addNode: (nodeType, opts) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, defaultAspectRatio } = get();
+    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
@@ -1205,7 +1235,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, locale, project?.aspectRatio ?? defaultAspectRatio);
+    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -1419,15 +1449,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  saveActiveCanvas: async () => {
+  saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
     if (!targetProjectId || !targetCanvasId) return;
     if (saveCanvasTimer !== null) {
       window.clearTimeout(saveCanvasTimer);
+      saveCanvasTimer = null;
     }
     set({ syncState: 'syncing' });
-    saveCanvasTimer = window.setTimeout(async () => {
-      saveCanvasTimer = null;
+    const persistNow = async () => {
       const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
       if (!doc) return;
       try {
@@ -1436,13 +1466,64 @@ export const useAppStore = create<AppState>((set, get) => ({
       } catch {
         set({ syncState: 'error' });
       }
+    };
+    if (immediate) {
+      await persistNow();
+      return;
+    }
+    saveCanvasTimer = window.setTimeout(() => {
+      saveCanvasTimer = null;
+      void persistNow();
     }, 250);
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
-    const targetNode = get().getActiveCanvas()?.nodes.find((n) => n.id === nodeId);
+    const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
+    const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
+
+    // Block empty text nodes before saving/creating any job
+    if (targetNode?.type === 'text') {
+      const promptText = String(
+        (overrides?.prompt as string | undefined) ?? targetNode.data.prompt ?? '',
+      ).trim();
+      const presets = targetNode.data.presets;
+      const hasPreset = Boolean(
+        presets &&
+          (presets.styleId ||
+            presets.paletteId ||
+            presets.compositionId ||
+            presets.rhythmId ||
+            presets.cameraId ||
+            (presets.characterIds && presets.characterIds.length > 0)),
+      );
+      const upstreamIds = new Set(
+        (currentCanvas?.edges ?? [])
+          .filter((e) => e.target === nodeId)
+          .map((e) => e.source),
+      );
+      const hasUpstreamContent = (currentCanvas?.nodes ?? []).some((n) => {
+        if (!upstreamIds.has(n.id)) return false;
+        if (n.type === 'text' || n.type === 'script' || n.type === 'director') {
+          return Boolean(
+            (n.data.outputText || n.data.prompt || '').trim() ||
+              (n.data.scriptShots && n.data.scriptShots.length > 0),
+          );
+        }
+        return false;
+      });
+      if (!promptText && !hasPreset && !hasUpstreamContent) {
+        get().pushToast(
+          locale === 'zh-CN'
+            ? '请先填写文本内容、选择预设或连接有内容的上游节点'
+            : 'Enter text, choose a preset, or connect an upstream node with content first',
+          'warning',
+        );
+        return;
+      }
+    }
+
     if (needsProviderSetupForNode(targetNode, accountStatus, providers, bootstrapped)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
@@ -1462,7 +1543,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
-    await get().saveActiveCanvas();
+
+    // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
+    await get().saveActiveCanvas(true);
     get().updateNode(nodeId, { status: 'running', errorMessage: undefined }, false);
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
@@ -1484,7 +1567,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Node execution failed';
       get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -1505,6 +1588,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
+    await get().saveActiveCanvas(true);
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
@@ -1523,7 +1607,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
   },
 
@@ -1623,7 +1707,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return res.entities;
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error', linkBilling(err));
       return [];
     }
   },
@@ -1653,7 +1737,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshTemplates: async () => {
     try {
-      const templates = await api.listTemplates();
+      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
       set({ templates });
     } catch {
       // ignore if backend initializing
@@ -1859,9 +1943,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshModels: async (opts) => {
+    const request = ++modelRequest;
     try {
       const models = await api.listModels(opts);
-      if (Array.isArray(models) && models.length > 0) {
+      if (request === modelRequest && Array.isArray(models)) {
         set({ models });
       }
     } catch {
@@ -1874,23 +1959,53 @@ export const useAppStore = create<AppState>((set, get) => ({
       const accountStatus = await api.getAccountStatus(refresh);
       set({ accountStatus });
       syncTrackingIdentity(accountStatus);
-      await get().refreshModels();
+      await get().refreshModels({ refresh });
     } catch {
       // ignore
     }
   },
 
-  loginOpenDesign: async () => {
-    trackUiClick('account', 'signin_click');
-    const accountStatus = await api.startAccountLogin();
+  loginOpenDesign: async (opts) => {
+    const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
+    const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
+    const entryOccurredAt = new Date().toISOString();
+    trackUiClick('account', 'signin_click', {
+      hook_id: hookId,
+      entry_id: entryId,
+      entry_occurred_at: entryOccurredAt,
+    });
+    const attempt = ++loginAttempt;
+    const accountStatus = await api.startAccountLogin({
+      hookId,
+      entryId,
+      entryOccurredAt,
+    });
+    if (attempt !== loginAttempt) return;
     set({ accountStatus });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
-      await get().refreshModels();
+      await get().refreshModels({ refresh: true });
+    } else if (!accountStatus.error && accountStatus.connectorInstalled) {
+      // Browser authorization often finishes after the login endpoint returns.
+      const deadline = Date.now() + 180_000;
+      const checkLogin = async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        const status = await api.getAccountStatus(true).catch(() => null);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        if (status?.signedIn) {
+          set({ accountStatus: status });
+          syncTrackingIdentity(status);
+          await get().refreshModels({ refresh: true });
+        } else if (!status?.error && Date.now() < deadline) {
+          window.setTimeout(checkLogin, 2500);
+        }
+      };
+      window.setTimeout(checkLogin, 2500);
     }
   },
 
   logoutOpenDesign: async () => {
+    ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
@@ -1956,7 +2071,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (patch.telemetryEnabled !== undefined) {
+      if (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false) {
         syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
       }
     } catch (err) {
@@ -2172,7 +2287,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
@@ -2217,8 +2332,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ canvasScrollbarMode });
   },
 
-  openModal: (kind, section) => {
-    trackUiClick('overlay', 'open_modal', { modal_kind: kind });
+  openModal: (kind, section, hookId) => {
+    trackUiClick('overlay', 'open_modal', {
+      modal_kind: kind,
+      ...(hookId ? { hook_id: hookId } : {}),
+    });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
     } else if (kind === 'sculta-3d') {
@@ -2229,9 +2347,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeModal: () => set({ modal: null }),
 
-  pushToast: (message, kind = 'info') => {
+  pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message }] }));
+    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
+    if (billing) return;
     window.setTimeout(() => {
       get().dismissToast(id);
     }, 4200);
@@ -2383,6 +2503,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+
+export function useAgentTextModels(agentId: string, selected?: string) {
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
+  const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
+  return useMemo(
+    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
+    [models, providers, signedIn, preferred, selected, agentId],
+  );
+}
+
+function selectTextModels(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn?: boolean,
+  preferred?: string,
+  selected?: string,
+) {
+  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
+  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? text.find((m) => m.providerKind === 'opendesign-account');
+  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const model = textModels.find((m) => m.id === selected)
+    ?? textModels.find((m) => m.id === preferred)
+    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+    ?? account ?? textModels[0];
+  return { textModels, selectedModelId: model?.id ?? '' };
+}
 
 export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);
