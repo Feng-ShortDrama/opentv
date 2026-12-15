@@ -26,7 +26,8 @@ import {
   resolveReasoningForModel,
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '@/store/useAppStore';
 import { AgentAvatar, ModelAvatar } from '@/components/common/BrandIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';

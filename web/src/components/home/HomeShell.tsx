@@ -25,7 +25,8 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -37,10 +38,12 @@ function SidebarUsage({
   balance?: number;
   workspaceLabel?: string;
 }) {
+  const standalone = useAppStore(s => s.standalone);
+  const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
   const signedIn = useAppStore(s => Boolean(s.accountStatus?.signedIn));
-  const amount = balance == null ? null : '$' + balance.toLocaleString(locale, {
+  const amount = !standalone ? hostBalance : balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
@@ -74,9 +77,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
+  const plan = useAppStore(planLabel);
+  const standalone = useAppStore(s => s.standalone);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -105,10 +111,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : t.app.byokMode;
-  const memberPillText = accountStatus?.signedIn
-    ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
-    : '1/10';
+    : standalone ? t.app.byokMode : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -160,6 +163,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               size="md"
               style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
               icon={<LogIn size={13} aria-hidden="true" />}
+              disabled={!accountAction}
+              title={accountAction ? undefined : t.app.hostSignInUnavailable}
               data-testid="sidebar-quick-signin-btn"
               onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
             >
@@ -181,8 +186,11 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   >
                     <Avatar size={28} variant="accent" fallback={avatarInitial} alt="" />
                     <span className="otv-sidebar-name" title={userLabel}>
-                      {accountStatus?.signedIn ? userLabel : t.app.localKeys}
+                      {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
                     </span>
+                    {accountStatus?.signedIn && plan && (
+                      <span className="otv-member-micro-pill">{plan.toUpperCase()}</span>
+                    )}
                   </Button>
                 }
               />
@@ -299,7 +307,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <span>{t.app.feedback}</span>
               </Button>
               <Divider hairline="subtle" />
-              {accountStatus?.signedIn ? (
+              {accountAction && (accountStatus?.signedIn ? (
                 <Button
                   type="button"
                   variant="plain"
@@ -325,7 +333,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <LogIn size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
                 </Button>
-              )}
+              ))}
             </PopoverContent>
           </Popover>
         </div>

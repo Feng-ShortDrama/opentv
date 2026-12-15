@@ -263,7 +263,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--od-space-6);
+  gap: var(--od-space-4);
   min-width: 0;
 }
 
@@ -274,18 +274,21 @@
   padding: var(--od-space-2);
   border-radius: var(--otv-radius-sm);
   background: var(--otv-inset);
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
 }
 
-.otv-scope-tab {
+.otv-session-scope-tabs .otv-scope-tab {
   border: 0;
   background: transparent;
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
   font-weight: 500;
   padding: var(--od-space-4) var(--od-space-6);
+  height: auto;
+  min-height: 24px;
   border-radius: var(--otv-radius-xs);
   cursor: pointer;
   white-space: nowrap;
@@ -301,6 +304,7 @@
   box-shadow: var(--otv-shadow-sm);
 }
 
+.otv-agent-head-btns,
 .otv-session-head-btns {
   display: inline-flex;
   align-items: center;

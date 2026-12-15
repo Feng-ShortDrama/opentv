@@ -578,21 +578,26 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         await page.screenshot({ path: path.join(screenshotDir, '02-canvas2-empty-agent.png') });
       }
 
-      // 2b. Verify empty-canvas draft mode (/plan) and permission toggle work before any session exists
-      const modeValBefore = await page.$eval('.otv-composer-ctrl-select', (el) => (el as HTMLSelectElement).value);
+      // 2b. Verify empty-canvas draft mode (/plan) and settings popover mode toggle work before any session exists
+      const modeValBefore = await page.$eval('.otv-agent-composer-box', (el) =>
+        el.getAttribute('data-composer-mode'),
+      );
       assert.equal(modeValBefore, 'auto');
       await page.type('.otv-agent-composer-box textarea', '/');
-      await page.waitForSelector('.otv-mention-popover', { timeout: 5_000 });
-      await page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('.otv-mention-popover button'));
-        const planBtn = btns.find((b) => b.textContent?.includes('/plan'));
-        (planBtn as HTMLButtonElement | undefined)?.click();
-      });
+      await page.waitForSelector('.otv-slash-popover [data-slash-cmd="/plan"]', { timeout: 5_000 });
+      await page.click('.otv-slash-popover [data-slash-cmd="/plan"]');
       await page.waitForFunction(
-        () => (document.querySelector('.otv-composer-ctrl-select') as HTMLSelectElement | null)?.value === 'plan',
+        () => document.querySelector('.otv-agent-composer-box')?.getAttribute('data-composer-mode') === 'plan',
         { timeout: 5_000 },
       );
-      await page.select('.otv-composer-ctrl-select', 'auto');
+      await page.click('.otv-composer-settings-btn');
+      await page.waitForSelector('.otv-composer-settings-popover [data-composer-mode="auto"]', { timeout: 5_000 });
+      await page.click('.otv-composer-settings-popover [data-composer-mode="auto"]');
+      await page.waitForFunction(
+        () => document.querySelector('.otv-agent-composer-box')?.getAttribute('data-composer-mode') === 'auto',
+        { timeout: 5_000 },
+      );
+      await page.click('.otv-composer-settings-btn');
 
       // 3. Emit an async SSE turn completion for Canvas 1 while viewing Canvas 2 -> MUST NOT leak into Canvas 2
       const updatedC1 = (await handle.agentRuntime.getSession(project.id, c1Session.id))!;
@@ -644,8 +649,8 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       await page.type('.otv-agent-composer-box textarea', '为画布 2 规划赛博雨巷镜头');
       const typedVal = await page.$eval('.otv-agent-composer-box textarea', (el) => (el as HTMLTextAreaElement).value);
       assert.equal(typedVal, '为画布 2 规划赛博雨巷镜头', 'Composer textarea should hold typed prompt');
-      await page.waitForSelector('.otv-agent-composer-right .otv-btn-primary:not([disabled])', { timeout: 5_000 });
-      await page.click('.otv-agent-composer-right .otv-btn-primary');
+      await page.waitForSelector('[data-testid="agent-composer-send-btn"]:not([disabled])', { timeout: 5_000 });
+      await page.click('[data-testid="agent-composer-send-btn"]');
       try {
         await page.waitForFunction(
           () => {

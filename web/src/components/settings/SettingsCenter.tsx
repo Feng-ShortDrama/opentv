@@ -31,7 +31,9 @@ import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
-import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { modelKey, pinnedKey } from '../../platform/models';
+import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
   subscribeTrackingStatus,
@@ -46,6 +48,7 @@ import {
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
 import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
@@ -147,6 +150,7 @@ const NAV_GROUPS: NavGroupDef[] = [
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
+  const t = useI18n();
   const isZh = locale === 'zh-CN';
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore((s) => s.settingsSection);
@@ -157,6 +161,11 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
+  const accountAction = useAppStore(showAccountAction);
+  const summary = useAppStore((s) => s.billing);
+  const standalone = useAppStore((s) => s.standalone);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
@@ -227,7 +236,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      await loginOpenDesign({ hookId: 'settings_account_signin' });
+      if (!(await loginOpenDesign({ hookId: 'settings_account_signin' }))) return;
       pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
@@ -271,7 +280,6 @@ export function SettingsCenter() {
         ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
         : 'L';
       const scope = formatWorkspaceScope(accountStatus, isZh);
-      const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
       const billing = accountStatus?.billing;
       const workspaces = accountStatus?.workspaces ?? [];
       const activeWorkspaceId =
@@ -329,7 +337,7 @@ export function SettingsCenter() {
                             ? '本地 BYOK 模式'
                             : 'Local BYOK'}
                       </span>
-                      {planLabel && <span className="otv-sc-pill">{planLabel}</span>}
+                      {plan && <span className="otv-sc-pill">{plan}</span>}
                     </div>
                     <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
@@ -376,7 +384,7 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountStatus?.signedIn ? (
+                  {accountAction && (accountStatus?.signedIn ? (
                     <Button
                       type="button"
                       variant="secondary"
@@ -399,11 +407,11 @@ export function SettingsCenter() {
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
                     </Button>
-                  )}
+                  ))}
                 </div>
               </div>
 
-              {accountStatus?.signedIn && (
+              {standalone && accountStatus?.signedIn && (
                 <div className="otv-sc-row" data-testid="account-workspace-row">
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
@@ -475,7 +483,10 @@ export function SettingsCenter() {
                 </div>
               )}
 
-              {accountStatus?.signedIn && (
+              {!standalone && accountStatus?.signedIn && (
+                <HostedBillingSummary balanceTestId="account-cloud-balance" />
+              )}
+              {standalone && accountStatus?.signedIn && (
                 <div className="otv-sc-row" data-testid="account-balance-row">
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
@@ -558,6 +569,7 @@ export function SettingsCenter() {
                 </div>
               )}
 
+              {standalone && (
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
@@ -590,6 +602,7 @@ export function SettingsCenter() {
                   </span>
                 </AttributedOutboundLink>
               </div>
+              )}
 
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
@@ -737,13 +750,9 @@ export function SettingsCenter() {
                 const list = [...modelsByModality[row.id]].sort(
                   (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
                 );
-                const availableList = list.filter(isModelAvailable);
-                const savedVal = userSettings.defaultModels?.[row.id];
-                const savedModel = savedVal ? list.find((m) => m.id === savedVal) : undefined;
-                const savedUnavailable = Boolean(savedModel && !isModelAvailable(savedModel));
-                const currentVal = savedUnavailable
-                  ? ''
-                  : savedVal || (availableList[0]?.id ?? '');
+                const saved = userSettings.defaultModels?.[row.id];
+                const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
+                const savedUnavailable = !!currentVal && !list.some(m => modelKey(m) === currentVal && isModelAvailable(m));
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -754,9 +763,9 @@ export function SettingsCenter() {
                       size="sm"
                       placement="bottom-end"
                       style={{ minWidth: 200, maxWidth: 260 }}
-                      value={currentVal}
+                      value={savedUnavailable ? "" : currentVal}
                       placeholder={
-                        availableList.length === 0
+                        !list.some(isModelAvailable)
                           ? isZh
                             ? '暂无可用模型'
                             : 'No available models'
@@ -771,10 +780,9 @@ export function SettingsCenter() {
                       testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
-                        const saved = await setDefaultModel(row.id, val);
-                        if (saved) {
-                          pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
-                        }
+                        const model = list.find((m) => modelKey(m) === val);
+                        if (!model || !(await setDefaultModel(model))) return;
+                        pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={
                         list.length === 0
@@ -791,7 +799,7 @@ export function SettingsCenter() {
                                     : ' · Unavailable'
                                 : '';
                               return {
-                                value: m.id,
+                                value: modelKey(m),
                                 disabled: !available,
                                 icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
                                 label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,

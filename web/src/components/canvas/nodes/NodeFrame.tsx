@@ -11,6 +11,7 @@ import {
 } from '@shared/canvas-ports';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
@@ -44,6 +45,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 }) => {
   const locale = useAppStore((s) => s.locale);
   const openSettings = useAppStore((s) => s.openSettings);
+  const canLogin = useAppStore(s => s.canLogin);
+  const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
   const isMultiSelect = useAppStore((s) => s.selectedNodeIds.length > 1);
@@ -322,6 +325,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     type="button"
                     variant="primary"
                     size="sm"
+                    disabled={!canLogin}
+                    title={canLogin ? undefined : t.app.hostSignInUnavailable}
                     icon={<LogIn size={11} aria-hidden="true" />}
                     onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
                   >

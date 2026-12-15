@@ -1,6 +1,7 @@
 import { Keyboard, X } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { detectClientPlatform, getModKeyLabel } from '../../utils/canvasInput';
 
 export function ShortcutsModal() {

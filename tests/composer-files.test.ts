@@ -58,7 +58,7 @@ describe('Composer file handling & icon hygiene', () => {
         type: 'application/pdf',
       }),
     );
-    const pdfRes = await handle.app.request(`/api/projects/${project.id}/assets`, {
+    const pdfRes = await handle.app.request(`/api/projects/${project.id}/assets?wait=1`, {
       method: 'POST',
       body: pdfForm,
     });
@@ -77,7 +77,7 @@ describe('Composer file handling & icon hygiene', () => {
         type: 'application/yaml',
       }),
     );
-    const yamlRes = await handle.app.request(`/api/projects/${project.id}/assets`, {
+    const yamlRes = await handle.app.request(`/api/projects/${project.id}/assets?wait=1`, {
       method: 'POST',
       body: yamlForm,
     });

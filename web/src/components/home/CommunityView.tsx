@@ -5,7 +5,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import type { WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
 export function CommunityView() {

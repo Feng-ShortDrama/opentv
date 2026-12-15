@@ -612,6 +612,7 @@ export class ProviderService {
     Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }>
   >();
   private modelCatalogEpoch = 0;
+  private lastAccountCacheKey: string | null = null;
 
   constructor(configPath?: string) {
     loadLocalEnvOnce();
@@ -907,9 +908,15 @@ export class ProviderService {
     const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
+    const mode = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    const nextKey = `${status.signedIn ? 1 : 0}|${status.userId ?? ''}|${status.workspaceId ?? ''}|${mode}`;
+    if (refresh || (this.lastAccountCacheKey !== null && this.lastAccountCacheKey !== nextKey)) {
+      this.clearModelCatalogCache();
+    }
+    this.lastAccountCacheKey = nextKey;
     return {
       ...status,
-      mode: status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok',
+      mode,
     };
   }
 

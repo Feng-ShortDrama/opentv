@@ -38,9 +38,11 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { flushCanvasSaves } from '../../store/canvasSaves';
-import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, showAccountAction, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
@@ -93,6 +95,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
@@ -106,6 +109,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const saveTemplate = useAppStore((s) => s.saveTemplate);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
+  const standalone = useAppStore(s => s.standalone);
+  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -218,7 +223,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
-  const cloudBilling = accountStatus?.billing;
+  const cloudBilling = standalone ? accountStatus?.billing : undefined;
   const workspaces = accountStatus?.workspaces ?? [];
   const activeWorkspaceId =
     accountStatus?.workspaceId ??
@@ -227,7 +232,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     '';
   const projectSpendUsd = project.totalCostUsd ?? 0;
   const avatarTitle = accountStatus?.signedIn
-    ? `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
+    ? !standalone ? accountStatus.email ?? accountStatus.displayName ?? t.app.signedIn
+    : `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
     : t.app.byokMode;
   const anyPopoverOpen = canvasMenuOpen || jobsMenuOpen || billingMenuOpen || saveTemplateOpen;
 
@@ -724,7 +730,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 )}
                 data-testid="canvas-cost-pill"
                 title={
-                  accountStatus?.signedIn && cloudBilling
+                  accountStatus?.signedIn && hostBalance
+                    ? `${t.app.balance} · ${hostBalance}`
+                    : accountStatus?.signedIn && cloudBilling
                     ? isZh
                       ? `OpenDesign 云端余额（${scope.kindLabel}：${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}）· 本项目预估花费 ${formatUsd(projectSpendUsd)}`
                       : `OpenDesign Cloud Balance (${scope.kindLabel}: ${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}) · Est. project spend ${formatUsd(projectSpendUsd)}`
@@ -733,7 +741,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       : `Estimated local project spend ${formatUsd(projectSpendUsd)} (not cloud balance)`
                 }
                 aria-label={
-                  accountStatus?.signedIn && cloudBilling
+                  accountStatus?.signedIn && hostBalance
+                    ? `${t.app.balance} · ${hostBalance}`
+                    : accountStatus?.signedIn && cloudBilling
                     ? isZh
                       ? '查看 OpenDesign 云端余额与工作区'
                       : 'Inspect OpenDesign cloud balance and workspace'
@@ -742,7 +752,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       : 'Inspect estimated project spend'
                 }
               >
-                {accountStatus?.signedIn && cloudBilling ? (
+                {accountStatus?.signedIn && hostBalance ? (
+                  <><Wallet size={12} aria-hidden="true" /><span>{hostBalance}</span></>
+                ) : accountStatus?.signedIn && cloudBilling ? (
                   <>
                     <Wallet size={12} aria-hidden="true" />
                     <span
@@ -788,7 +800,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               gap: 'var(--od-space-10)',
             }}
           >
-            {accountStatus?.signedIn && (
+            {!standalone && accountStatus?.signedIn && (
+              <HostedBillingSummary balanceTestId="canvas-popover-cloud-balance" />
+            )}
+            {standalone && accountStatus?.signedIn && (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--od-space-8)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
@@ -978,7 +993,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             className="otv-subbar-signin-btn"
             icon={<LogIn size={13} aria-hidden="true" />}
-            title={locale === 'zh-CN' ? '登录' : 'Sign in'}
+            disabled={!accountAction}
+            title={accountAction ? (locale === 'zh-CN' ? '登录' : 'Sign in') : t.app.hostSignInUnavailable}
             aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
@@ -1018,10 +1034,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               </div>
               {accountStatus?.signedIn && (
                 <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginTop: 'var(--od-space-2)' }}>
-                  {scope.isTeam
+                  {!standalone ? t.app.balance : scope.isTeam
                     ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
                     : scope.kindLabel}
-                  {cloudBilling ? ` · ${formatUsd(cloudBilling.balanceUsd)}` : ''}
+                  {hostBalance ? ` · ${hostBalance}` : cloudBilling ? ` · ${formatUsd(cloudBilling.balanceUsd)}` : ''}
                 </div>
               )}
             </div>
@@ -1038,7 +1054,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             >
               {t.app.settings}
             </DropdownItem>
-            {accountStatus?.signedIn ? (
+            {accountAction && (accountStatus?.signedIn ? (
               <DropdownItem
                 icon={<LogOut size={14} aria-hidden="true" />}
                 onClick={() => void logoutOpenDesign()}
@@ -1052,7 +1068,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               >
                 {t.app.signIn}
               </DropdownItem>
-            )}
+            ))}
           </DropdownContent>
         </Dropdown>
         )}

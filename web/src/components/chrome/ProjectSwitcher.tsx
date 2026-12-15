@@ -14,7 +14,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { projectShortcut } from '../../utils/projectShortcuts';
-import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 function useProjectActionState() {
   const navigate = useNavigate();

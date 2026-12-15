@@ -843,18 +843,18 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
 
   // 4. Open Settings -> Default Agent & Models, check dropdown options, change default, and verify persistence after reload.
   await page.click('[data-testid="settings-nav-defaults"]');
-  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign:glm-5.4"]');
+  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:glm-5.4"]');
   await page.click('[data-testid="default-model-text"]');
-  await page.waitForSelector('[data-testid="default-model-text-option-opendesign:deepseek-v4.1-flash"]', {
+  await page.waitForSelector('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]', {
     visible: true,
   });
 
   const dropdownState = await page.evaluate(() => {
     const opusOpt = document.querySelector<HTMLElement>(
-      '[data-testid="default-model-text-option-opendesign:claude-opus-4.8"]',
+      '[data-testid="default-model-text-option-opendesign-account:opendesign:claude-opus-4.8"]',
     );
     const magiOpt = document.querySelector<HTMLElement>(
-      '[data-testid="default-model-text-option-opendesign:magi-2"]',
+      '[data-testid="default-model-text-option-opendesign-account:opendesign:magi-2"]',
     );
     return {
       opusPresent: Boolean(opusOpt),
@@ -868,11 +868,11 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await capture('02-defaults-text-dropdown');
 
   // Switch default to DeepSeek V4.1 Flash and reload page to verify persistence.
-  await page.click('[data-testid="default-model-text-option-opendesign:deepseek-v4.1-flash"]');
-  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign:deepseek-v4.1-flash"]');
+  await page.click('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]');
+  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
 
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign:deepseek-v4.1-flash"]');
+  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
 
   // 4b. Stale unavailable saved default shows empty value/placeholder so clicking even the first available option persists.
   await providers.updateUserSettings({
@@ -881,11 +881,11 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="default-model-text"][data-value=""]');
   await page.click('[data-testid="default-model-text"]');
-  await page.waitForSelector('[data-testid="default-model-text-option-opendesign:deepseek-v4.1-flash"]', {
+  await page.waitForSelector('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]', {
     visible: true,
   });
-  await page.click('[data-testid="default-model-text-option-opendesign:deepseek-v4.1-flash"]');
-  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign:deepseek-v4.1-flash"]');
+  await page.click('[data-testid="default-model-text-option-opendesign-account:opendesign:deepseek-v4.1-flash"]');
+  await page.waitForSelector('[data-testid="default-model-text"][data-value="opendesign-account:opendesign:deepseek-v4.1-flash"]');
 
   // 5. Missing runtimeKey surfaces visible warning banner in Providers view without breaking media models.
   await signIn({ withRuntimeKey: false });

@@ -61,7 +61,8 @@ import {
   ComposerAttachmentTray,
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
-import { canvasKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
@@ -201,10 +202,11 @@ export const AgentPanel: React.FC = () => {
   const defaultReasoning = persistedDefault?.reasoning;
 
   const currentAgentId = canonicalAgentId(activeSession?.agentId ?? defaultAgentId);
-  const { selectedModelId: currentModelId } = useAgentTextModels(
+  const selection = useAgentTextModels(
     currentAgentId,
     activeSession?.modelId ?? persistedDefault?.modelId,
   );
+  const currentModelId = selection.selectedModelId;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
@@ -1058,12 +1060,12 @@ export const AgentPanel: React.FC = () => {
             <ChevronDown size={12} className="otv-session-trigger-chevron" aria-hidden="true" />
           </Button>
 
-          <div className="otv-session-head-btns">
+          <div className="otv-agent-head-btns">
             <IconButton
               variant="plain"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,
@@ -1473,6 +1475,7 @@ export const AgentPanel: React.FC = () => {
                 key={cmd.cmd}
                 type="button"
                 className="otv-picker-row"
+                data-slash-cmd={cmd.cmd}
                 onClick={() => void applySlashCommand(cmd)}
               >
                 <span className="otv-picker-row-lead">
@@ -1543,6 +1546,7 @@ export const AgentPanel: React.FC = () => {
                     variant="plain"
                     type="button"
                     className="otv-composer-seg-btn"
+                    data-composer-mode={item.id}
                     data-active={currentMode === item.id || undefined}
                     onClick={() => void handleUpdateMode(item.id)}
                   >
@@ -1656,6 +1660,7 @@ export const AgentPanel: React.FC = () => {
 
         <div
           className="otv-agent-composer-box"
+          data-composer-mode={currentMode}
           data-approval-locked={hasPendingApproval || undefined}
         >
           {hasPendingApproval && (

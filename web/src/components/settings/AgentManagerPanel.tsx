@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { AgentAvatar } from '../common/BrandIcons';
 
 export function AgentManagerPanel() {
@@ -128,7 +129,7 @@ export function AgentManagerPanel() {
           style={{ background: 'var(--otv-surface-2)', gap: 6 }}
         >
           <div className="otv-form-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
               <AgentAvatar agentId="opentv-native" size="sm" />
               <strong>{locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Native Creative Agent'}</strong>
             </div>
@@ -148,7 +149,7 @@ export function AgentManagerPanel() {
             style={{ background: 'var(--otv-surface-2)', gap: 6 }}
           >
             <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap', minWidth: 0 }}>
                 <AgentAvatar agent={agent} size="sm" />
                 <strong>{agent.label}</strong>
                 {agent.version && <span className="otv-badge">{agent.version}</span>}

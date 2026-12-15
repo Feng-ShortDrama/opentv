@@ -35,7 +35,9 @@ import {
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { AgentModelPicker } from '../agent/AgentModelPicker';
@@ -121,7 +123,7 @@ export function HomeView() {
       ? persistedAgent?.modelId
       : undefined;
 
-  const { selectedModelId: nativeOrCliFallbackModelId } = useAgentTextModels(
+  const { selectedModelId: nativeOrCliFallbackModelId, canUseModel } = useAgentTextModels(
     selectedAgentId,
     persistedModelId,
   );
@@ -408,6 +410,7 @@ export function HomeView() {
       });
       return;
     }
+    if (!canUseModel()) return;
     if (selectedAgentId === 'opentv-native' && !selectedModelId) {
       return pushToast(noModels, 'warning');
     }
