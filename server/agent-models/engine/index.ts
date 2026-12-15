@@ -15,6 +15,7 @@ function mergeFiles(plan: FileEdit[]) {
     const file = path.normalize(edit.file);
     const merged = files.get(file) ?? { ...edit, file, edits: [] };
     if (merged.format !== edit.format) throw new SwitchError('unsupported');
+    merged.private ||= edit.private;
     merged.edits.push(...edit.edits);
     files.set(file, merged);
   }
@@ -26,17 +27,17 @@ async function prepare(plan: FileEdit[], previous: SavedFile[], key: string) {
   const changes: Change[] = [];
   const files: PreviewResult['files'] = [];
   const inputs: unknown[] = [];
-  for (const { file, format, edits } of mergeFiles(plan).values()) {
+  for (const { file, format, edits, private: isPrivate } of mergeFiles(plan).values()) {
     const before = await readBytes(file);
     const text = decode(before);
     const parsed = parseConfig(format, text);
     const last = saved.get(file);
     const fields = [...last?.fields ?? []];
     const after = patch(format, text, edits);
-    const change: Change = { file, before, after, keep: !last };
+    const change: Change = { file, before, after, private: isPrivate || last?.private };
     const baseline = !last ? (before === null ? null : snapshotName(change))
       : last.written === digest(before) ? last.baseline : undefined;
-    saved.set(file, { file, format, fields, baseline, written: hash(after) });
+    saved.set(file, { file, format, fields, baseline, private: change.private, written: hash(after) });
     const preview: PreviewResult['files'][number] = { path: file, changes: [] };
     for (const edit of edits) {
       const old = lookup(parsed, edit.path);
@@ -52,17 +53,19 @@ async function prepare(plan: FileEdit[], previous: SavedFile[], key: string) {
       });
       // A new switch after manual changes restores to the newly previewed value.
       const reuse = prior && prior.written === fingerprint(old) && !!prior.secret === !!secret;
-      const createdParents = edit.path.slice(1).map((_, i) => edit.path.slice(0, i + 1))
-        .filter(parent => lookup(parsed, parent) === undefined ||
-          fields.some(f => f.createdParents.some(p => fingerprint(p) === fingerprint(parent))));
+      const parents = edit.value === undefined ? [] : edit.path.slice(1).map((_, i) => edit.path.slice(0, i + 1));
+      const createdParents = parents.filter(parent => lookup(parsed, parent) === undefined ||
+        fields.some(f => f.createdParents.some(p => fingerprint(p) === fingerprint(parent))));
+      const nullParents = format === 'yaml' ? parents.filter(parent => lookup(parsed, parent) === null ||
+        fields.some(f => f.nullParents?.some(p => fingerprint(p) === fingerprint(parent)))) : undefined;
       const original = reuse ? prior : {
-        createdParents,
+        createdParents, nullParents,
         existed: old !== undefined,
         original: secret ? undefined : old,
         backup: secret && old !== undefined ? snapshotName(change) : undefined,
       };
-      if (!reuse && original.backup) change.keep = true;
-      const field = { ...original, path: edit.path, secret, written, time: new Date().toISOString() };
+      const field = { ...original, path: edit.path, secret, written,
+        writtenValue: secret ? undefined : display(edit.value) ?? '(deleted)', time: new Date().toISOString() };
       if (index < 0) fields.push(field);
       else fields[index] = field;
     }
@@ -99,6 +102,46 @@ async function original(tx: Transaction, saved: SavedFile, field: Entry) {
   return value;
 }
 
+async function restoreFields(tx: Transaction, saved: SavedFile, input: string, id: AgentId) {
+  const { file, format } = saved;
+  let after = input;
+  const parsed = parseConfig(format, after);
+  const fields: Entry[] = [];
+  const conflicts: RestoreResult['conflicts'] = [];
+  let unavailable = false;
+  const parents: { path: Entry['path']; value: null | undefined }[] = [];
+  for (const field of saved.fields) {
+    const current = lookup(parsed, field.path);
+    if (fingerprint(current) !== field.written) {
+      conflicts.push({ agent: id, file, field: field.path.join('.'), current: display(current, field.secret),
+        written: field.secret ? '••••••' : field.writtenValue });
+      fields.push(field);
+      continue;
+    }
+    // Missing secret snapshots must also prevent restoring routing in this file.
+    let value: unknown;
+    try {
+      value = await original(tx, saved, field);
+    } catch (error) {
+      if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
+      conflicts.push({ agent: id, file, field: field.path.join('.'), current: display(current, true), written: '••••••' });
+      unavailable = true;
+      continue;
+    }
+    after = patch(format, after, [{ path: field.path, value }]);
+    for (const path of field.createdParents) parents.push({ path, value: undefined });
+    for (const path of field.nullParents ?? []) parents.push({ path, value: null });
+  }
+  if (unavailable) return { unavailable: true as const, conflicts };
+  for (const parent of parents.sort((a, b) => b.path.length - a.path.length)) {
+    const value = lookup(parseConfig(format, after), parent.path);
+    if (value && typeof value === 'object' && !Object.keys(value).length) {
+      after = patch(format, after, [parent]);
+    }
+  }
+  return { unavailable: false as const, fields, after, conflicts };
+}
+
 export function restore(home: string, agent: AgentId | 'all') {
   return locked(home, async (tx, agents) => {
     const conflicts: RestoreResult['conflicts'] = [];
@@ -109,61 +152,48 @@ export function restore(home: string, agent: AgentId | 'all') {
       if (!state || (agent !== 'all' && agent !== id)) continue;
       const remaining: SavedFile[] = [];
       for (const saved of state.files) {
-        const { file, format, baseline } = saved;
-        const existing = changes.get(file);
-        const before = existing ? existing.before : await readBytes(file);
-        if (!existing && baseline !== undefined && digest(before) === saved.written) {
-          try {
-            changes.set(file, { file, before, after: baseline === null ? null : await tx.snapshot(baseline) });
-            continue;
-          } catch {
-            // A missing byte snapshot may still allow field restore from state.
+        const { file, baseline } = saved;
+        try {
+          const existing = changes.get(file);
+          const before = existing ? existing.before : await readBytes(file);
+          const input = existing ? existing.after : before;
+          const isPrivate = saved.private || existing?.private;
+          if (!existing && before !== null && baseline !== undefined && digest(before) === saved.written) {
+            try {
+              changes.set(file, { file, before, private: isPrivate,
+                after: baseline === null ? null : await tx.snapshot(baseline) });
+              continue;
+            } catch (error) {
+              if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
+              // A missing byte snapshot may still allow field restore from state.
+            }
           }
-        }
-        let after = existing ? existing.after?.toString() ?? '' : decode(before);
-        const parsed = parseConfig(format, after);
-        const fields: Entry[] = [];
-        let unavailable = false;
-        const parents: Entry['path'][] = [];
-        for (const field of saved.fields) {
-          const current = lookup(parsed, field.path);
-          if (fingerprint(current) !== field.written) {
-            conflicts.push({ agent: id, file, field: field.path.join('.'), current: display(current, field.secret) });
-            fields.push(field);
-            continue;
-          }
-          let value: unknown;
-          try {
-            value = await original(tx, saved, field);
-          } catch {
-            // Never restore routing without its original credentials. Keep this
-            // entire file and its state intact so the user can retry later.
-            conflicts.push({ agent: id, file, field: field.path.join('.') });
-            unavailable = true;
+          if (input === null) throw new SwitchError('conflict');
+          const result = await restoreFields(tx, saved, typeof input === 'string' ? input : decode(input), id);
+          conflicts.push(...result.conflicts);
+          if (result.unavailable) {
+            remaining.push(saved);
             continue;
           }
-          after = patch(format, after, [{ path: field.path, value }]);
-          parents.push(...field.createdParents);
-        }
-        if (unavailable) {
+          const { fields, after } = result;
+          if (fields.length) remaining.push({ ...saved, fields, partial: true, baseline: undefined });
+          if (fields.length < saved.fields.length) changes.set(file, { file, before, after, private: isPrivate });
+        } catch (error) {
+          if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
+          // Nothing from this file has been staged. Keep every entry for retry.
           remaining.push(saved);
-          continue;
-        }
-        for (const parent of parents.sort((a, b) => b.length - a.length)) {
-          const value = lookup(parseConfig(format, after), parent);
-          if (value && typeof value === 'object' && !Object.keys(value).length) {
-            after = patch(format, after, [{ path: parent, value: undefined }]);
+          for (const field of saved.fields) {
+            conflicts.push({ agent: id, file, field: field.path.join('.'),
+              written: field.secret ? '••••••' : field.writtenValue });
           }
         }
-        if (fields.length) remaining.push({ ...saved, fields, partial: true, baseline: undefined });
-        if (fields.length < saved.fields.length) changes.set(file, { file, before, after });
       }
       if (remaining.length) next[id] = { ...state, files: remaining };
       else delete next[id];
     }
     if (changes.size) await tx.commit(agents, next, [...changes.values()]);
     return conflicts;
-  });
+  }, agent === 'all' ? undefined : agent);
 }
 
 export async function drifted(files: SavedFile[]) {
@@ -171,7 +201,9 @@ export async function drifted(files: SavedFile[]) {
     if (!Array.isArray(files) || !files.length) return true;
     for (const { file, format, fields, partial } of files) {
       if (partial || !Array.isArray(fields) || !fields.length) return true;
-      const parsed = parseConfig(format, decode(await readBytes(file)));
+      const bytes = await readBytes(file);
+      if (bytes === null) return true;
+      const parsed = parseConfig(format, decode(bytes));
       if (fields.some(f => fingerprint(lookup(parsed, f.path)) !== f.written)) return true;
     }
     return false;

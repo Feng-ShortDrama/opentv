@@ -27,7 +27,7 @@ export function lookup(root: unknown, path: FieldEdit['path']): unknown {
 
 function yaml(text: string) {
   const doc = parseDocument(text);
-  if (doc.errors.length || doc.warnings.length) throw new Error('Invalid YAML');
+  if (doc.errors.length) throw new Error('Invalid YAML');
   return doc;
 }
 
@@ -84,8 +84,14 @@ export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
     } else if (format === 'yaml') {
       const doc = yaml(text);
       if (value === undefined) doc.deleteIn(path);
-      else doc.setIn(path, value);
-      text = doc.toString({ lineWidth: 0 }).replace(/\n/g, eol);
+      else {
+        for (let i = 1; i < path.length; i++) {
+          const parent = path.slice(0, i);
+          if (doc.getIn(parent) === null) doc.setIn(parent, doc.createNode({}));
+        }
+        doc.setIn(path, value);
+      }
+      text = doc.toString({ lineWidth: 0 }).replace(/\r?\n/g, eol);
     } else if (format === 'jsonc' && value === undefined) {
       text = removeJsonc(text, path);
     } else {

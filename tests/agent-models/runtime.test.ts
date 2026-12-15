@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { hash } from '../../server/agent-models/engine/io.ts';
 import { enable, preview, restore } from '../../server/agent-models/engine/index.ts';
 import { fingerprint } from '../../server/agent-models/engine/patch.ts';
 import { buildLocalCliInvocation, readSwitchedAgentModel } from '../../server/agents/runtime.ts';
@@ -41,9 +42,10 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
     const id = agentId === 'agy' ? 'antigravity' : agentId;
     const config = path.join(home, 'settings.json');
     await writeFile(config, JSON.stringify({ model }));
-    const fields = [{ path: ['model'], written: fingerprint(model) }];
-    const switched = { model, files: [{ file: config, format: 'json', fields }] };
-    const state = JSON.stringify({ agents: { [id]: switched } });
+    const fields = [{ path: ['model'], written: fingerprint(model), existed: false,
+      createdParents: [], time: new Date().toISOString() }];
+    const switched = { model, files: [{ file: config, format: 'json', fields, written: hash(JSON.stringify({ model })) }] };
+    const state = JSON.stringify({ version: 1, agents: { [id]: switched } });
     await writeFile(file, state);
     assert.equal(await readSwitchedAgentModel(agentId, home), switched.model);
     const configured = await invoke(agentId);
@@ -77,8 +79,14 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
       assert.deepEqual(await invoke(agentId), configured);
     }
     assert.equal(await readFile(file, 'utf8'), state);
-    await writeFile(file, JSON.stringify({ agents: { [id]: switched }, pending: [{ file: config }] }));
+    await writeFile(file, JSON.stringify({ version: 1, agents: { [id]: switched }, pending: [{ file: config }] }));
     assert.deepEqual(await invoke(agentId), original);
+    await writeFile(file, JSON.stringify({ agents: { [id]: switched } }));
+    assert.deepEqual(await invoke(agentId), configured);
+    for (const version of [null, 0, 2, '1']) {
+      await writeFile(file, JSON.stringify({ version, agents: { [id]: switched } }));
+      assert.deepEqual(await invoke(agentId), original);
+    }
     await writeFile(file, state);
     await writeFile(config, '{}');
     assert.deepEqual(await invoke(agentId), original);

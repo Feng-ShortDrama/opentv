@@ -125,7 +125,7 @@ export async function getAgentLinkProfile() {
   if (!profile?.controlKey || profile.pendingLogin) return null;
   return {
     runtimeKey: profile.runtimeKey?.trim(),
-    linkBaseUrl: profile.linkBaseUrl || profile.linkUrl || 'https://amr-link.open-design.ai',
+    linkBaseUrl: profile.linkBaseUrl?.trim() || profile.linkUrl?.trim() || 'https://amr-link.open-design.ai',
   };
 }
 

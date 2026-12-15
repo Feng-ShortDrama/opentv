@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hono } from 'hono';
+import lockfile from 'proper-lockfile';
+import { atomicWrite, permissionNotes, withConfigLock } from '../../server/agent-models/engine/io.ts';
+import { Transaction } from '../../server/agent-models/engine/transaction.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { createAgentService } from '../../server/agent-models/service.ts';
 import { agentRoutes } from '../../server/agent-models/routes.ts';
@@ -63,7 +66,7 @@ async function fixture(t: TestContext) {
     const text = JSON.stringify(data);
     assert.ok(!text.includes(old) && !text.includes(runtimeKey));
   }
-  return { service, request, file, profile, old, redacted, home, calls: () => calls, expire: () => time += 121_000 };
+  return { fake, service, request, file, profile, old, redacted, home, calls: () => calls, expire: () => time += 121_000 };
 }
 
 const selection = { agent: 'codex', model: 'gpt-5.4' };
@@ -137,7 +140,7 @@ test('active Vela profile uses linkUrl and never falls back to the control key',
     await rm(home, { recursive: true, force: true });
   });
   const linkUrl = 'http://127.0.0.1:1';
-  const prod = { controlKey: randomUUID(), linkUrl };
+  const prod = { controlKey: randomUUID(), linkBaseUrl: '  ', linkUrl: ' ' + linkUrl + ' ' };
   const file = path.join(home, 'config.json');
   await writeFile(file, JSON.stringify({ profiles: { prod } }));
   const link = createLink();
@@ -147,4 +150,106 @@ test('active Vela profile uses linkUrl and never falls back to the control key',
   const profile = await link.profile();
   assert.equal(profile?.linkBaseUrl, linkUrl);
   assert.ok(profile?.runtimeKey === runtimeKey);
+});
+
+test('invalid and unknown state versions return useful status and reject writes without replacement', async t => {
+  const { request, home } = await fixture(t);
+  const tx = new Transaction(home);
+  await request('status');
+  const badVersions = [null, 0, 2, '1'].map(version => JSON.stringify({ version, agents: {} }));
+  for (const invalid of ['{', ...badVersions,
+    '{"version":1,"agents":{},"pending":[{}]}', '{"version":1,"agents":{"codex":{"model":"test","files":[{}]}}}']) {
+    await writeFile(tx.state, invalid);
+    const response = await request('status');
+    assert.equal(response.status, 200);
+    const [agent] = (await response.json()).agents;
+    assert.equal(agent.state, 'drifted');
+    assert.match(agent.notes.join(' '), /damaged|unsupported version/);
+    const result = await (await request('preview', selection)).json();
+    assert.equal(result.error.code, 'invalid_state');
+    assert.equal(await readFile(tx.state, 'utf8'), invalid);
+  }
+});
+
+test('one malformed agent does not prevent restoring a valid peer or erase the malformed record', async t => {
+  const { service, home, file } = await fixture(t);
+  const tx = new Transaction(home);
+  const original = await readFile(file, 'utf8');
+  const preview = await service.preview('codex', selection.model);
+  await service.enable('codex', selection.model, preview.previewId);
+  const state = JSON.parse(await readFile(tx.state, 'utf8'));
+  assert.equal(state.version, 1);
+  state.agents.hermes = { files: 'damaged' };
+  await writeFile(tx.state, JSON.stringify(state));
+  assert.equal((await service.status()).agents[0].state, 'switched');
+  assert.deepEqual((await service.restore('codex')).conflicts, []);
+  assert.ok(await readFile(file, 'utf8') === original);
+  assert.deepEqual(JSON.parse(await readFile(tx.state, 'utf8')).agents, { hermes: state.agents.hermes });
+});
+
+test('status probes run outside the config lock and hide inactive models', async t => {
+  const { fake, service, home } = await fixture(t);
+  const preview = await service.preview('codex', selection.model);
+  await service.enable('codex', selection.model, preview.previewId);
+  const locks: boolean[] = [];
+  for (const installed of [true, false]) {
+    fake.detect = async () => {
+      locks.push(await lockfile.check(new Transaction(home).dir));
+      return { installed, configFiles: [], notes: [], unsupportedReason: installed ? 'unavailable' : undefined };
+    };
+    const [status] = (await service.status()).agents;
+    assert.equal(status.model, undefined);
+    assert.equal(status.state, installed ? 'unsupported' : 'not-installed');
+  }
+  assert.deepEqual(locks, [false, false]);
+});
+
+test('BOM is invisible to adapter verification and preserved in the config', async t => {
+  const { service, file } = await fixture(t);
+  await writeFile(file, '\uFEFF' + await readFile(file, 'utf8'));
+  const preview = await service.preview('codex', selection.model);
+  assert.equal((await service.enable('codex', selection.model, preview.previewId)).state, 'switched');
+  assert.ok((await readFile(file, 'utf8')).startsWith('\uFEFF'));
+});
+
+test('symlink configurations return an actionable unsupported response', { skip: process.platform === 'win32' }, async t => {
+  const { request, file } = await fixture(t);
+  await rm(file);
+  await symlink(file + '.elsewhere', file);
+  const response = await request('preview', selection);
+  assert.equal(response.status, 400);
+  const { error } = await response.json();
+  assert.equal(error.code, 'unsupported');
+  assert.match(error.message, /symbolic links/i);
+});
+
+test('legacy state supports status and private restore, upgrading only on save', async t => {
+  const { service, home, file } = await fixture(t);
+  const tx = new Transaction(home);
+  const original = await readFile(file, 'utf8');
+  const preview = await service.preview('codex', selection.model);
+  await service.enable('codex', selection.model, preview.previewId);
+  const { agents } = JSON.parse(await readFile(tx.state, 'utf8'));
+  const saved = agents.codex.files[0];
+  delete saved.private;
+  for (const field of saved.fields) delete field.writtenValue;
+  const legacy = JSON.stringify({ agents });
+  await writeFile(tx.state, legacy);
+  assert.equal((await service.status()).agents[0].state, 'switched');
+  assert.equal((await tx.readState()).agents.codex!.files[0].private, true);
+  assert.ok(await readFile(tx.state, 'utf8') === legacy);
+  assert.deepEqual((await service.restore('codex')).conflicts, []);
+  assert.ok(await readFile(file, 'utf8') === original);
+  assert.deepEqual(JSON.parse(await readFile(tx.state, 'utf8')), { version: 1, agents: {} });
+});
+
+test('a failed Windows ACL update surfaces in preview warnings and status notes', async t => {
+  const { service, home } = await fixture(t);
+  assert.deepEqual(permissionNotes(home), []);
+  await withConfigLock(home, () => atomicWrite(path.join(home, 'private.json'), '{}', undefined, true,
+    async () => { throw new Error('ACL unavailable'); }));
+  const warnings = permissionNotes(home);
+  assert.match(warnings.join(' '), /Windows/);
+  assert.deepEqual((await service.preview('codex', selection.model)).warnings, warnings);
+  assert.deepEqual((await service.status()).agents[0].notes, warnings);
 });
