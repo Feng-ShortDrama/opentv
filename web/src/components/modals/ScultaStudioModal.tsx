@@ -14,6 +14,8 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import type {
   AssetItem,
   AssetRef,
@@ -428,12 +430,12 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
       >
         {/* Header */}
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
             <span className="otv-brand-icon" style={{ width: 26, height: 26 }}>
               <Box size={15} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <h2 className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h2 className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
                 <span>
                   {isZh ? 'Sculta 3D 场景白模工作室' : 'Sculta 3D Blocking Studio'}
                 </span>
@@ -464,7 +466,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             {glbAssets.length > 0 && (
               <select
                 className="otv-select"
@@ -492,14 +494,14 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 ))}
               </select>
             )}
-            <button
+            <IconButton
               type="button"
-              className="otv-icon-btn"
+              variant="ghost"
+              size="md"
               onClick={closeModal}
               aria-label="Close"
-            >
-              <X size={16} />
-            </button>
+              icon={<X size={16} aria-hidden="true" />}
+            />
           </div>
         </div>
 
@@ -509,9 +511,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
           style={{
             display: 'grid',
             gridTemplateColumns: 'minmax(350px, 430px) minmax(0, 1fr)',
-            gap: 16,
+            gap: 'var(--od-space-16)',
             overflow: 'hidden',
-            padding: 16,
+            padding: 'var(--od-space-16)',
           }}
         >
           {/* Left Column: Presets + Sculta-Pipe Editor + Build Controls */}
@@ -519,20 +521,20 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 10,
+              gap: 'var(--od-space-10)',
               minHeight: 0,
               overflowY: 'auto',
-              paddingRight: 2,
+              paddingRight: 'var(--od-space-2)',
             }}
           >
             {/* Preset Chips */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)' }}>
               <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  fontSize: 11.5,
+                  fontSize: 'var(--od-text-xs)',
                   color: 'var(--otv-text-2)',
                   fontWeight: 600,
                 }}
@@ -542,21 +544,22 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   Sculta-Pipe
                 </span>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}>
                 {presets.map((preset) => {
                   const active = selectedPresetId === preset.id;
                   return (
-                    <button
+                    <Button
                       key={preset.id}
                       type="button"
+                      variant="plain"
                       className={`otv-pill ${active ? 'active' : ''}`}
-                      style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                      style={{ height: 28, padding: '0 var(--od-space-10)', fontSize: 'var(--od-text-xs)' }}
                       onClick={() => handleSelectPreset(preset)}
                       title={preset.description}
                     >
-                      <Sparkles size={11} />
+                      <Sparkles size={11} aria-hidden="true" />
                       <span>{isZh ? preset.name : preset.nameEn}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -567,7 +570,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               style={{
                 display: 'grid',
                 gridTemplateColumns: '1fr 68px 104px',
-                gap: 8,
+                gap: 'var(--od-space-8)',
               }}
             >
               <input
@@ -609,7 +612,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 flexDirection: 'column',
                 flex: '1 1 200px',
                 minHeight: 190,
-                gap: 6,
+                gap: 'var(--od-space-6)',
               }}
             >
               <textarea
@@ -623,7 +626,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   minHeight: 180,
                   resize: 'none',
                   fontFamily: 'var(--otv-font-mono)',
-                  fontSize: 11.5,
+                  fontSize: 'var(--od-text-xs)',
                   lineHeight: 1.5,
                   whiteSpace: 'pre',
                   overflowWrap: 'normal',
@@ -636,15 +639,15 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 8,
+                  gap: 'var(--od-space-8)',
                 }}
               >
                 <label
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 6,
-                    fontSize: 11.5,
+                    gap: 'var(--od-space-6)',
+                    fontSize: 'var(--od-text-xs)',
                     color: 'var(--otv-text-2)',
                     cursor: 'pointer',
                   }}
@@ -657,18 +660,21 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   <span>{isZh ? '同时导出三视图蓝图 SVG' : 'Export 3-view SVG blueprint'}</span>
                 </label>
 
-                <button
+                <Button
                   type="button"
-                  className="otv-btn otv-btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={building || !project || status?.mode === 'missing'}
+                  icon={
+                    building ? (
+                      <Loader2 size={14} className="otv-spin" aria-hidden="true" />
+                    ) : (
+                      <Play size={13} aria-hidden="true" />
+                    )
+                  }
                   onClick={() => void handleBuild()}
                   data-testid="sculta-build-btn"
                 >
-                  {building ? (
-                    <Loader2 size={14} className="otv-spin" />
-                  ) : (
-                    <Play size={13} />
-                  )}
                   <span>
                     {building
                       ? isZh
@@ -678,7 +684,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                         ? '生成 3D 并预览'
                         : 'Build 3D'}
                   </span>
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -686,11 +692,11 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             {buildError && (
               <div
                 style={{
-                  padding: '8px 10px',
+                  padding: 'var(--od-space-8) var(--od-space-10)',
                   borderRadius: 'var(--otv-radius-sm)',
                   background: 'var(--otv-danger-soft)',
                   color: 'var(--otv-danger)',
-                  fontSize: 11.5,
+                  fontSize: 'var(--od-text-xs)',
                   lineHeight: 1.45,
                   wordBreak: 'break-word',
                 }}
@@ -706,8 +712,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 style={{
                   background: 'var(--otv-surface-2)',
                   border: '1px solid var(--otv-border-subtle)',
-                  padding: 10,
-                  gap: 8,
+                  padding: 'var(--od-space-10)',
+                  gap: 'var(--od-space-8)',
                   flexShrink: 0,
                 }}
               >
@@ -716,7 +722,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 8,
+                    gap: 'var(--od-space-8)',
                   }}
                 >
                   <span className="otv-badge otv-badge-success">
@@ -727,7 +733,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     <span
                       className="otv-subtle"
                       style={{
-                        fontSize: 11,
+                        fontSize: 'var(--od-text-xs)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -740,7 +746,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 </div>
 
                 {lastResult.previewAsset && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
                     <img
                       src={lastResult.previewAsset.url}
                       alt={lastResult.previewAsset.name}
@@ -750,14 +756,14 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                         objectFit: 'cover',
                         borderRadius: 'var(--otv-radius-xs)',
                         border: '1px solid var(--otv-border)',
-                        background: '#0d0e14',
+                        background: 'var(--od-inset)',
                         flexShrink: 0,
                       }}
                     />
-                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--od-space-3)' }}>
                       <div
                         style={{
-                          fontSize: 12,
+                          fontSize: 'var(--od-text-sm)',
                           fontWeight: 600,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -766,7 +772,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                       >
                         {lastResult.glbAsset.name}
                       </div>
-                      <div className="otv-muted" style={{ fontSize: 11 }}>
+                      <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
                         {isZh
                           ? '已保存到项目 assets/3d/ 并渲染棚拍预览图'
                           : 'Saved to assets/3d/ with studio preview PNG'}
@@ -783,7 +789,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 10,
+              gap: 'var(--od-space-10)',
               minHeight: 0,
               minWidth: 0,
             }}
@@ -795,49 +801,52 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
-                gap: 6,
+                gap: 'var(--od-space-6)',
               }}
             >
               {/* Camera Presets */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
                 {cameraButtons.map((cam) => (
-                  <button
+                  <Button
                     key={cam.id}
                     type="button"
+                    variant="plain"
                     className={`otv-pill ${activeCameraLabel === cam.id ? 'active' : ''}`}
-                    style={{ height: 26, padding: '0 9px', fontSize: 11 }}
+                    style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
                     onClick={() => triggerCameraPreset(cam.id)}
                     disabled={!activeGlbUrl}
                   >
                     {isZh ? `${cam.zh} ${cam.en}` : cam.en}
-                  </button>
+                  </Button>
                 ))}
               </div>
 
               {/* Lighting + Grid + Stats */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-5)', flexWrap: 'wrap' }}>
                 {lightingButtons.map((lt) => (
-                  <button
+                  <Button
                     key={lt.id}
                     type="button"
+                    variant="plain"
                     className={`otv-pill ${lightingPreset === lt.id ? 'active' : ''}`}
-                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                    style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
                     onClick={() => setLightingPreset(lt.id)}
                   >
-                    <Sun size={11} />
+                    <Sun size={11} aria-hidden="true" />
                     <span>{isZh ? lt.zh : lt.en}</span>
-                  </button>
+                  </Button>
                 ))}
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className={`otv-pill ${showGrid ? 'active' : ''}`}
-                  style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                  style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
                   onClick={() => setShowGrid((v) => !v)}
                   title={isZh ? '显示/隐藏地面网格' : 'Toggle ground grid'}
                 >
-                  <Grid3x3 size={11} />
+                  <Grid3x3 size={11} aria-hidden="true" />
                   <span>{isZh ? '网格' : 'Grid'}</span>
-                </button>
+                </Button>
                 {meshStats.triangles > 0 && (
                   <span className="otv-badge otv-badge-accent">
                     <Layers size={11} />
@@ -865,11 +874,11 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     position: 'absolute',
                     left: 10,
                     bottom: 10,
-                    padding: '4px 8px',
+                    padding: 'var(--od-space-4) var(--od-space-8)',
                     borderRadius: 'var(--otv-radius-xs)',
-                    background: 'rgba(13, 13, 18, 0.72)',
+                    background: 'var(--od-panel)',
                     color: 'var(--otv-text-2)',
-                    fontSize: 10.5,
+                    fontSize: 'var(--od-text-xs)',
                     pointerEvents: 'none',
                   }}
                 >
@@ -887,74 +896,84 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
-                gap: 8,
-                paddingTop: 2,
+                gap: 'var(--od-space-8)',
+                paddingTop: 'var(--od-space-2)',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+                <Button
                   type="button"
-                  className="otv-btn otv-btn-primary"
+                  variant="primary"
+                  size="md"
                   disabled={!activeGlbUrl || capturing !== null}
+                  icon={
+                    capturing === 'image' ? (
+                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                    ) : (
+                      <Camera size={13} aria-hidden="true" />
+                    )
+                  }
                   onClick={() => void handleCaptureToImageNode()}
                   data-testid="sculta-capture-image-btn"
                 >
-                  {capturing === 'image' ? (
-                    <Loader2 size={13} className="otv-spin" />
-                  ) : (
-                    <Camera size={13} />
-                  )}
                   <span>
                     {isZh ? '截取当前机位 → 图片节点' : 'Capture Angle → Image'}
                   </span>
-                </button>
+                </Button>
 
-                <button
+                <Button
                   type="button"
-                  className="otv-btn"
+                  variant="secondary"
+                  size="md"
                   style={{
                     background: 'var(--otv-cyan-soft)',
                     color: 'var(--otv-cyan)',
                   }}
                   disabled={!activeGlbUrl || capturing !== null}
+                  icon={
+                    capturing === 'video' ? (
+                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                    ) : (
+                      <Film size={13} aria-hidden="true" />
+                    )
+                  }
                   onClick={() => void handleCaptureAndWireVideo()}
                   data-testid="sculta-capture-video-btn"
                 >
-                  {capturing === 'video' ? (
-                    <Loader2 size={13} className="otv-spin" />
-                  ) : (
-                    <Film size={13} />
-                  )}
                   <span>
                     {isZh ? '截机位 + 连线生视频' : 'Capture + Wire Video'}
                   </span>
-                </button>
+                </Button>
 
-                <button
+                <Button
                   type="button"
-                  className="otv-btn"
+                  variant="secondary"
+                  size="md"
                   disabled={(!lastResult?.previewAsset && !activeGlbPath) || capturing !== null}
+                  icon={
+                    capturing === 'sheet' ? (
+                      <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                    ) : (
+                      <ImageIcon size={13} aria-hidden="true" />
+                    )
+                  }
                   onClick={() => void handleAddStudioSheet()}
                   data-testid="sculta-add-sheet-btn"
                 >
-                  {capturing === 'sheet' ? (
-                    <Loader2 size={13} className="otv-spin" />
-                  ) : (
-                    <ImageIcon size={13} />
-                  )}
                   <span>
                     {isZh ? '4 视角图加入画布' : 'Add 4-View Sheet'}
                   </span>
-                </button>
+                </Button>
               </div>
 
-              <button
+              <Button
                 type="button"
-                className="otv-btn otv-btn-ghost"
+                variant="ghost"
+                size="md"
                 onClick={closeModal}
               >
                 {isZh ? '完成返回画布' : 'Done'}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

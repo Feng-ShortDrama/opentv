@@ -672,8 +672,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   {modelTab === 'video' && !filteredModels.some((m) => m.providerId === 'local-minimax-h3') && (
                     <div
                       style={{
-                        marginTop: 8,
-                        paddingTop: 8,
+                        marginTop: 'var(--od-space-8)',
+                        paddingTop: 'var(--od-space-8)',
                         borderTop: '1px solid var(--otv-border-subtle)',
                       }}
                     >
@@ -681,7 +681,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         type="button"
                         variant="ghost"
                         size="sm"
-                        style={{ width: '100%', justifyContent: 'space-between', fontSize: 11.5 }}
+                        style={{ width: '100%', justifyContent: 'space-between', fontSize: 'var(--od-text-xs)' }}
                         onClick={() => {
                           setOpenPop(null);
                           useAppStore.getState().openSettings('local-h3');

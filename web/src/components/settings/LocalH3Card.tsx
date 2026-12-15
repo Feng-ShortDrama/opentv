@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Terminal,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
@@ -102,8 +104,15 @@ export function LocalH3Card() {
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
   const runningService = report?.services.find((s) => s.running);
+  const h3cService = report?.services.find((s) => s.engine === 'h3c');
   const isRunning = Boolean(report?.activeEndpoint || runningService);
   const isLaunching = Boolean(starting || launchState?.running);
+  const isEngineReadyMissingWeights = Boolean(
+    !isRunning && !isLaunching && h3cService?.installed && !h3cService.running,
+  );
+  const isLowDiskForWeights = Boolean(
+    report && report.recommendedEngine === 'h3c' && report.hardware.freeDiskGb < 140,
+  );
   const launchFailed = Boolean(
     !isLaunching && !isRunning && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
@@ -206,15 +215,15 @@ export function LocalH3Card() {
   return (
     <div
       className="otv-card otv-card-pad"
-      style={{ background: 'var(--otv-surface-2)', gap: 12 }}
+      style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-12)' }}
       data-testid="local-h3-card"
     >
       {/* Header Row */}
-      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)', alignItems: 'flex-start' }}>
         <div style={{ flex: '1 1 280px', minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
             <Cpu size={15} className="otv-accent-text" />
-            <strong style={{ fontSize: 14 }}>
+            <strong style={{ fontSize: 'var(--od-text-base)' }}>
               {isZh ? '本地免费部署 MiniMax H3' : 'Local MiniMax H3 (Free)'}
             </strong>
             {report && (
@@ -222,7 +231,7 @@ export function LocalH3Card() {
                 className={`otv-badge ${
                   isRunning
                     ? 'otv-badge-success'
-                    : isLaunching
+                    : isLaunching || isEngineReadyMissingWeights
                       ? 'otv-badge-warning'
                       : launchFailed
                         ? 'otv-badge-danger'
@@ -243,13 +252,21 @@ export function LocalH3Card() {
                       ? isZh
                         ? `启动异常 (code ${launchState?.exitCode})`
                         : `Launch failed (${launchState?.exitCode})`
-                      : report.canRunLocally
-                        ? isZh
-                          ? '硬件达标 · 未启动'
-                          : 'Ready · Stopped'
-                        : isZh
-                          ? '推荐使用云端'
-                          : 'Cloud Recommended'}
+                      : isEngineReadyMissingWeights
+                        ? isLowDiskForWeights
+                          ? isZh
+                            ? '引擎已编译 · 磁盘不足（缺 135 GB 权重）'
+                            : 'Engine Ready · Low Disk (135 GB Weights Missing)'
+                          : isZh
+                            ? '引擎已编译 · 缺模型权重'
+                            : 'Engine Ready · Weights Missing'
+                        : report.canRunLocally
+                          ? isZh
+                            ? '硬件达标 · 未启动'
+                            : 'Ready · Stopped'
+                          : isZh
+                            ? '推荐使用云端'
+                            : 'Cloud Recommended'}
               </span>
             )}
             {localProvider && (
@@ -258,7 +275,7 @@ export function LocalH3Card() {
               </span>
             )}
           </div>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 3, overflowWrap: 'anywhere' }}>
+          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-3)', overflowWrap: 'anywhere' }}>
             {loading && !report
               ? isZh
                 ? '正在检测本机显卡、内存与本地推理服务...'
@@ -270,30 +287,32 @@ export function LocalH3Card() {
         </div>
 
         {/* Action Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+          <Button
             type="button"
-            className="otv-btn"
+            variant="secondary"
+            size="md"
             disabled={loading}
+            icon={<RefreshCw size={13} aria-hidden="true" />}
             onClick={() => {
               void loadStatus(true);
               void loadLaunchLogs();
             }}
             data-testid="local-h3-rescan-btn"
           >
-            <RefreshCw size={13} />
             <span>{isZh ? '重新检测' : 'Re-scan'}</span>
-          </button>
+          </Button>
 
           {report && isRunning && (
-            <button
+            <Button
               type="button"
-              className="otv-btn otv-btn-primary"
+              variant="primary"
+              size="md"
               disabled={connecting}
+              icon={<Plug size={13} aria-hidden="true" />}
               onClick={() => void handleConnect()}
               data-testid="local-h3-connect-btn"
             >
-              <Plug size={13} />
               <span>
                 {connecting
                   ? isZh
@@ -307,22 +326,25 @@ export function LocalH3Card() {
                       ? '一键接入本地服务'
                       : 'Connect Local Service'}
               </span>
-            </button>
+            </Button>
           )}
 
           {report && report.canRunLocally && !isRunning && (
-            <button
+            <Button
               type="button"
-              className="otv-btn otv-btn-primary"
+              variant="primary"
+              size="md"
               disabled={isLaunching}
+              icon={
+                isLaunching ? (
+                  <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Play size={13} aria-hidden="true" />
+                )
+              }
               onClick={() => void handleStartScript()}
               data-testid="local-h3-start-btn"
             >
-              {isLaunching ? (
-                <Loader2 size={13} className="otv-spin" />
-              ) : (
-                <Play size={13} />
-              )}
               <span>
                 {isLaunching
                   ? isZh
@@ -332,18 +354,22 @@ export function LocalH3Card() {
                     ? isZh
                       ? '重试一键启动'
                       : 'Retry Launch'
-                    : isZh
-                      ? '一键启动脚本'
-                      : 'Launch Local H3'}
+                    : isEngineReadyMissingWeights && !isLowDiskForWeights
+                      ? isZh
+                        ? '下载权重并启用'
+                        : 'Download Weights'
+                      : isZh
+                        ? '一键启动脚本'
+                        : 'Launch Local H3'}
               </span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
 
       {/* Hardware & Runtime Badges */}
       {report && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <span className="otv-badge">
             <Cpu size={11} />
             <span>{formatGpuBadge(report)}</span>
@@ -364,20 +390,76 @@ export function LocalH3Card() {
         </div>
       )}
 
+      {/* h3.c engine ready but MiniMax-H3 weights missing (especially when disk < 140 GB) */}
+      {report && isEngineReadyMissingWeights && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 'var(--od-space-8)',
+            padding: 'var(--od-space-10) var(--od-space-12)',
+            borderRadius: 'var(--otv-radius-sm)',
+            background: 'var(--otv-inset)',
+            border: '1px solid var(--otv-border-subtle)',
+            fontSize: 'var(--od-text-sm)',
+            lineHeight: 1.5,
+          }}
+        >
+          <AlertTriangle
+            size={15}
+            style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
+            aria-hidden="true"
+          />
+          <div className="otv-muted" style={{ overflowWrap: 'anywhere' }}>
+            {isLowDiskForWeights ? (
+              isZh ? (
+                <>
+                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenTV，但{' '}
+                  <code>MiniMax-H3 FL2VA</code> 完整权重约需 <strong>135 GB</strong> 硬盘（当前剩余{' '}
+                  <strong>{report.hardware.freeDiskGb} GB</strong>），脚本已自动跳过下载以免撑爆磁盘。
+                  <br />
+                  可选方案：① 清理出约 <strong>140 GB</strong> 空间后再点「一键启动脚本」；② 插外接硬盘执行{' '}
+                  <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>
+                  ；③ 直接使用云端 <code>minimax/h3-developer</code>（$0.015/s）。
+                </>
+              ) : (
+                <>
+                  <strong>Why not Running yet?</strong> Native Metal <code>h3.c</code> is compiled and registered, but{' '}
+                  <code>MiniMax-H3 FL2VA</code> weights require <strong>~135 GB</strong> free disk (currently{' '}
+                  <strong>{report.hardware.freeDiskGb} GB</strong>), so auto-download was skipped safely.
+                  <br />
+                  Free ~<strong>140 GB</strong> and re-run, point an external SSD via{' '}
+                  <code>--offline-dir /Volumes/&lt;SSD&gt;/MiniMax-H3</code>, or use cloud{' '}
+                  <code>minimax/h3-developer</code> ($0.015/s).
+                </>
+              )
+            ) : isZh ? (
+              <>
+                <code>h3.c</code> 原生 Metal 推理引擎已编译就绪，尚缺 <code>MiniMax-H3</code> 模型权重（约 135 GB）。点击上方「下载权重并启用」即可自动断点续传下载。
+              </>
+            ) : (
+              <>
+                Native Metal <code>h3.c</code> binary is compiled and ready; waiting for <code>MiniMax-H3</code> weights (~135 GB). Click Download Weights above to fetch with resume support.
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Hardware insufficient friendly inline fallback note (no modal / no nag) */}
       {report && !report.canRunLocally && (
         <div
           style={{
             display: 'flex',
             alignItems: 'flex-start',
-            gap: 8,
-            padding: '10px 12px',
+            gap: 'var(--od-space-8)',
+            padding: 'var(--od-space-10) var(--od-space-12)',
             borderRadius: 'var(--otv-radius-sm)',
             background: 'var(--otv-inset)',
-            fontSize: 12,
+            fontSize: 'var(--od-text-sm)',
           }}
         >
-          <Cloud size={15} style={{ marginTop: 1, flexShrink: 0 }} className="otv-accent-text" />
+          <Cloud size={15} style={{ marginTop: 'var(--od-space-2)', flexShrink: 0 }} className="otv-accent-text" />
           <div className="otv-muted">
             {isZh ? (
               <>
@@ -402,15 +484,15 @@ export function LocalH3Card() {
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: 6,
-            padding: '10px 12px',
+            gap: 'var(--od-space-6)',
+            padding: 'var(--od-space-10) var(--od-space-12)',
             borderRadius: 'var(--otv-radius-sm)',
             background: 'var(--otv-inset)',
-            fontSize: 11.5,
+            fontSize: 'var(--od-text-xs)',
           }}
         >
-          <div className="otv-form-row" style={{ gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div className="otv-form-row" style={{ gap: 'var(--od-space-8)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
               {launchState.running ? (
                 <Loader2 size={12} className="otv-spin otv-accent-text" />
               ) : (
@@ -426,26 +508,26 @@ export function LocalH3Card() {
                     : 'Latest background launch log'}
               </span>
               {launchState.running && launchState.progressDetail && (
-                <span className="otv-subtle" style={{ fontFamily: 'var(--otv-font-mono)', fontSize: 11 }}>
+                <span className="otv-subtle" style={{ fontFamily: 'var(--otv-font-mono)', fontSize: 'var(--od-text-xs)' }}>
                   {launchState.progressDetail}
                 </span>
               )}
             </div>
-            <button
+            <Button
               type="button"
-              className="otv-btn otv-btn-ghost"
-              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+              variant="ghost"
+              size="sm"
               onClick={() => setShowLogs((v) => !v)}
             >
               <span>{showLogs ? (isZh ? '收起日志' : 'Hide log') : isZh ? '展开日志' : 'Show log'}</span>
-              {showLogs ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-            </button>
+              {showLogs ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+            </Button>
           </div>
           {launchState.running && launchState.progressPercent !== undefined && (
             <div
               style={{
                 height: 4,
-                borderRadius: 999,
+                borderRadius: 'var(--r5)',
                 background: 'var(--otv-border-subtle)',
                 overflow: 'hidden',
               }}
@@ -467,7 +549,7 @@ export function LocalH3Card() {
                 margin: 0,
                 maxHeight: 160,
                 overflowY: 'auto',
-                fontSize: 11,
+                fontSize: 'var(--od-text-xs)',
                 lineHeight: 1.45,
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-all',
@@ -481,28 +563,28 @@ export function LocalH3Card() {
 
       {/* Collapsible inline setup & start commands */}
       {report && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <button
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
+          <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
+            <Button
               type="button"
-              className="otv-btn otv-btn-ghost"
-              style={{ padding: '0 6px', height: 26 }}
+              variant="ghost"
+              size="sm"
+              icon={<Terminal size={12} aria-hidden="true" />}
               onClick={() => setShowCommands((v) => !v)}
               data-testid="local-h3-toggle-cmds"
             >
-              <Terminal size={12} />
               <span>
                 {isZh ? '安装与启动命令' : 'Setup & Start Commands'}
               </span>
-              {showCommands ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
+              {showCommands ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+            </Button>
 
             <label
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 6,
-                fontSize: 11.5,
+                gap: 'var(--od-space-6)',
+                fontSize: 'var(--od-text-xs)',
                 cursor: 'pointer',
               }}
               className="otv-muted"
@@ -518,39 +600,39 @@ export function LocalH3Card() {
           </div>
 
           {showCommands && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-8)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
                 <div className="otv-form-row">
-                  <span className="otv-subtle" style={{ fontSize: 11 }}>
+                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                     {isZh ? '1. 首次一键安装（自动写入 OpenTV 配置）' : '1. One-time setup (auto-registers in OpenTV)'}
                   </span>
-                  <button
+                  <Button
                     type="button"
-                    className="otv-btn otv-btn-ghost"
-                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    variant="ghost"
+                    size="sm"
+                    icon={copiedKey === 'setup' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('setup', setupCmd)}
                   >
-                    {copiedKey === 'setup' ? <Check size={12} /> : <Copy size={12} />}
                     <span>{copiedKey === 'setup' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-                  </button>
+                  </Button>
                 </div>
                 <pre className="otv-code-block">{setupCmd}</pre>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
                 <div className="otv-form-row">
-                  <span className="otv-subtle" style={{ fontSize: 11 }}>
+                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                     {isZh ? '2. 日常一键启动' : '2. Daily start'}
                   </span>
-                  <button
+                  <Button
                     type="button"
-                    className="otv-btn otv-btn-ghost"
-                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    variant="ghost"
+                    size="sm"
+                    icon={copiedKey === 'start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                     onClick={() => void handleCopy('start', report.startCommand)}
                   >
-                    {copiedKey === 'start' ? <Check size={12} /> : <Copy size={12} />}
                     <span>{copiedKey === 'start' ? (isZh ? '已复制' : 'Copied') : isZh ? '复制' : 'Copy'}</span>
-                  </button>
+                  </Button>
                 </div>
                 <pre className="otv-code-block">{report.startCommand}</pre>
               </div>

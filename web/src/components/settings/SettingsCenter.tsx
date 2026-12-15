@@ -22,7 +22,13 @@ import {
   SlidersHorizontal,
   User,
 } from 'lucide-react';
+import { Alert } from 'open-design-ui/alert';
+import { Avatar } from 'open-design-ui/avatar';
+import { Badge } from 'open-design-ui/badge';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { DarkMode } from 'open-design-ui/dark-mode';
+import { Menu } from 'open-design-ui/menu';
+import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
@@ -31,6 +37,7 @@ import {
   subscribeTrackingStatus,
 } from '../../tracking/tracert';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
+import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
@@ -250,6 +257,9 @@ export function SettingsCenter() {
     }
 
     if (section === 'account') {
+      const accountAvatarInitial = accountStatus?.signedIn
+        ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
+        : 'L';
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
@@ -264,38 +274,46 @@ export function SettingsCenter() {
 
             <div className="otv-sc-card">
               <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-detail-title-row">
-                    <span className="otv-sc-row-label">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-12)', minWidth: 0, flex: '1 1 auto' }}>
+                  <Avatar
+                    size="md"
+                    variant={accountStatus?.signedIn ? 'accent' : 'neutral'}
+                    fallback={accountAvatarInitial}
+                    alt={accountStatus?.displayName || accountStatus?.email || 'OpenTV'}
+                  />
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-detail-title-row">
+                      <span className="otv-sc-row-label">
+                        {accountStatus?.signedIn
+                          ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
+                          : isZh
+                            ? '未登录 OpenDesign'
+                            : 'Not signed in'}
+                      </span>
+                      <span
+                        className={
+                          accountStatus?.signedIn
+                            ? 'otv-sc-pill otv-sc-pill--success'
+                            : 'otv-sc-pill'
+                        }
+                      >
+                        {accountStatus?.signedIn
+                          ? isZh
+                            ? '已连接'
+                            : 'Connected'
+                          : isZh
+                            ? '本地 BYOK 模式'
+                            : 'Local BYOK'}
+                      </span>
+                      {accountStatus?.plan && <span className="otv-sc-pill">{accountStatus.plan}</span>}
+                    </div>
+                    <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
-                        ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
+                        ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}`
                         : isZh
-                          ? '未登录 OpenDesign'
-                          : 'Not signed in'}
-                    </span>
-                    <span
-                      className={
-                        accountStatus?.signedIn
-                          ? 'otv-sc-pill otv-sc-pill--success'
-                          : 'otv-sc-pill'
-                      }
-                    >
-                      {accountStatus?.signedIn
-                        ? isZh
-                          ? '已连接'
-                          : 'Connected'
-                        : isZh
-                          ? '本地 BYOK 模式'
-                          : 'Local BYOK'}
-                    </span>
-                    {accountStatus?.plan && <span className="otv-sc-pill">{accountStatus.plan}</span>}
-                  </div>
-                  <div className="otv-sc-row-desc">
-                    {accountStatus?.signedIn
-                      ? `${accountStatus.email ?? ''} · vela CLI ${accountStatus.connectorVersion ?? ''}`
-                      : isZh
-                        ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
-                        : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
+                          ? '使用 OpenDesign 浏览器授权（无需手动复制 API Key）'
+                          : 'Authorize in your browser via OpenDesign OAuth without managing API keys.'}
+                    </div>
                   </div>
                 </div>
 
@@ -488,23 +506,27 @@ export function SettingsCenter() {
                       : 'Choose the built-in Director or any installed local CLI Agent.'}
                   </div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 200, maxWidth: 260 }}
                   value={userSettings.defaultAgent?.agentId ?? 'builtin'}
-                  onChange={async (e) => {
-                    await setDefaultAgent(e.target.value);
+                  ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
+                  onValueChange={async (val) => {
+                    await setDefaultAgent(val);
                     pushToast(isZh ? '已更新默认 Agent' : 'Default Agent updated', 'success');
                   }}
-                >
-                  <option value="builtin">
-                    {isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director'}
-                  </option>
-                  {localAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} {a.installed ? (isZh ? '（已安装）' : '(Installed)') : (isZh ? '（未安装）' : '(Not installed)')}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    {
+                      value: 'builtin',
+                      label: isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director',
+                    },
+                    ...localAgents.map((a) => ({
+                      value: a.id,
+                      label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
+                    })),
+                  ]}
+                />
               </div>
             </div>
 
@@ -538,25 +560,25 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-label">{isZh ? row.titleZh : row.titleEn}</div>
                       <div className="otv-sc-row-desc">{isZh ? row.descZh : row.descEn}</div>
                     </div>
-                    <select
-                      className="otv-sc-select"
-                      style={{ maxWidth: 260 }}
+                    <SelectDropdown
+                      size="lg"
+                      placement="bottom-end"
+                      style={{ minWidth: 200, maxWidth: 260 }}
                       value={currentVal}
-                      onChange={async (e) => {
-                        await setDefaultModel(row.id, e.target.value);
+                      ariaLabel={isZh ? row.titleZh : row.titleEn}
+                      onValueChange={async (val) => {
+                        await setDefaultModel(row.id, val);
                         pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
                       }}
-                    >
-                      {list.length === 0 ? (
-                        <option value={currentVal}>{currentVal || '—'}</option>
-                      ) : (
-                        list.map((m) => (
-                          <option key={`${m.providerId}:${m.id}`} value={m.id}>
-                            {m.name} ({m.providerId})
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      options={
+                        list.length === 0
+                          ? [{ value: currentVal, label: currentVal || '—' }]
+                          : list.map((m) => ({
+                              value: m.id,
+                              label: `${m.name} (${m.providerId})`,
+                            }))
+                      }
+                    />
                   </div>
                 );
               })}
@@ -644,20 +666,22 @@ export function SettingsCenter() {
                   )}
                 </div>
                 <div className="otv-sc-card-pad">
-                  <div className="otv-sc-seg" style={{ alignSelf: 'flex-start' }}>
-                    {clients.map((c) => (
-                      <Button
-                        key={c.id}
-                        type="button"
-                        variant="plain"
-                        className="otv-sc-seg-btn"
-                        data-active={selectedClient?.id === c.id ? 'true' : 'false'}
-                        onClick={() => setActiveMcpClient(c.id)}
-                      >
-                        {c.name}
-                      </Button>
-                    ))}
-                  </div>
+                  <Tabs
+                    variant="pill"
+                    size="sm"
+                    value={selectedClient?.id ?? ''}
+                    onValueChange={(value) => setActiveMcpClient(String(value))}
+                    className="otv-od-tabs-wrap"
+                    style={{ alignSelf: 'flex-start' }}
+                  >
+                    <TabsList aria-label={isZh ? 'MCP 客户端' : 'MCP clients'}>
+                      {clients.map((c) => (
+                        <TabsTrigger key={c.id} value={c.id}>
+                          {c.name}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
                   {selectedClient && <pre className="otv-sc-code">{selectedClient.configText}</pre>}
                 </div>
               </div>
@@ -678,7 +702,7 @@ export function SettingsCenter() {
                         {isZh ? '展开查看画布读写、节点连线、多模态生成与 FFmpeg 合成工具清单' : 'Expand to inspect all canvas, workflow, multimodal, and FFmpeg tools.'}
                       </div>
                     </div>
-                    <span className="otv-sc-pill">{mcpConfig.tools.length}</span>
+                    <Badge count={mcpConfig.tools.length} variant="neutral" size="sm" />
                   </summary>
                   <div
                     className="otv-sc-card-pad"
@@ -715,14 +739,18 @@ export function SettingsCenter() {
                     {isZh ? '工作区与设置界面的显示语言' : 'Display language for the workspace.'}
                   </div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={locale}
-                  onChange={(e) => setLocale(e.target.value as 'zh-CN' | 'en-US')}
-                >
-                  <option value="zh-CN">简体中文</option>
-                  <option value="en-US">English</option>
-                </select>
+                  ariaLabel={isZh ? '界面语言' : 'Language'}
+                  onValueChange={(val) => setLocale(val as 'zh-CN' | 'en-US')}
+                  options={[
+                    { value: 'zh-CN', label: '简体中文' },
+                    { value: 'en-US', label: 'English' },
+                  ]}
+                />
               </div>
 
               <div className="otv-sc-row">
@@ -759,16 +787,20 @@ export function SettingsCenter() {
                       : 'Queue follow-ups while the Agent runs or steer the current run immediately.'}
                   </div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={userSettings.followUpBehavior ?? 'steer'}
-                  onChange={(e) =>
-                    void updateUserSettings({ followUpBehavior: e.target.value as 'steer' | 'queue' })
+                  ariaLabel={isZh ? '运行中发送新指令时' : 'Follow-up behavior'}
+                  onValueChange={(val) =>
+                    void updateUserSettings({ followUpBehavior: val as 'steer' | 'queue' })
                   }
-                >
-                  <option value="steer">{isZh ? '即时转向 (Steer)' : 'Steer'}</option>
-                  <option value="queue">{isZh ? '排队执行 (Queue)' : 'Queue'}</option>
-                </select>
+                  options={[
+                    { value: 'steer', label: isZh ? '即时转向 (Steer)' : 'Steer' },
+                    { value: 'queue', label: isZh ? '排队执行 (Queue)' : 'Queue' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -815,64 +847,80 @@ export function SettingsCenter() {
                     {isZh ? '新建短剧与漫剧项目时默认采用的画面比例' : 'Aspect ratio applied to new drama and comic projects.'}
                   </div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={defaultAspectRatio}
-                  onChange={(e) =>
-                    void updateUserSettings({ defaultAspectRatio: e.target.value as AspectRatio })
+                  ariaLabel={isZh ? '默认画幅比例' : 'Default aspect ratio'}
+                  onValueChange={(val) =>
+                    void updateUserSettings({ defaultAspectRatio: val as AspectRatio })
                   }
-                >
-                  <option value="9:16">9:16 ({isZh ? '竖屏短剧' : 'Vertical Drama'})</option>
-                  <option value="16:9">16:9 ({isZh ? '横屏电影' : 'Widescreen'})</option>
-                  <option value="1:1">1:1 ({isZh ? '方形' : 'Square'})</option>
-                  <option value="4:3">4:3</option>
-                  <option value="3:4">3:4</option>
-                </select>
+                  options={[
+                    { value: '9:16', label: `9:16 (${isZh ? '竖屏短剧' : 'Vertical Drama'})` },
+                    { value: '16:9', label: `16:9 (${isZh ? '横屏电影' : 'Widescreen'})` },
+                    { value: '1:1', label: `1:1 (${isZh ? '方形' : 'Square'})` },
+                    { value: '4:3', label: '4:3' },
+                    { value: '3:4', label: '3:4' },
+                  ]}
+                />
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '默认分辨率' : 'Default resolution'}</div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={defaultResolution}
-                  onChange={(e) =>
-                    void updateUserSettings({ defaultResolution: e.target.value as '720p' | '1080p' })
+                  ariaLabel={isZh ? '默认分辨率' : 'Default resolution'}
+                  onValueChange={(val) =>
+                    void updateUserSettings({ defaultResolution: val as '720p' | '1080p' })
                   }
-                >
-                  <option value="720p">720p ({isZh ? '极速预览' : 'Fast'})</option>
-                  <option value="1080p">1080p ({isZh ? '高清成片' : 'Full HD'})</option>
-                </select>
+                  options={[
+                    { value: '720p', label: `720p (${isZh ? '极速预览' : 'Fast'})` },
+                    { value: '1080p', label: `1080p (${isZh ? '高清成片' : 'Full HD'})` },
+                  ]}
+                />
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '画布交互设备' : 'Canvas input device'}</div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={canvasInputMode}
-                  onChange={(e) => setCanvasInputMode(e.target.value as CanvasInputMode)}
-                  data-testid="canvas-input-mode-select"
-                >
-                  <option value="auto">{isZh ? '自动识别' : 'Auto'}</option>
-                  <option value="trackpad">{isZh ? '触控板优先' : 'Trackpad'}</option>
-                  <option value="mouse">{isZh ? '鼠标滚轮缩放' : 'Mouse'}</option>
-                </select>
+                  ariaLabel={isZh ? '画布交互设备' : 'Canvas input device'}
+                  testId="canvas-input-mode-select"
+                  onValueChange={(val) => setCanvasInputMode(val as CanvasInputMode)}
+                  options={[
+                    { value: 'auto', label: isZh ? '自动识别' : 'Auto' },
+                    { value: 'trackpad', label: isZh ? '触控板优先' : 'Trackpad' },
+                    { value: 'mouse', label: isZh ? '鼠标滚轮缩放' : 'Mouse' },
+                  ]}
+                />
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '画布滚动条' : 'Canvas scrollbars'}</div>
                 </div>
-                <select
-                  className="otv-sc-select"
+                <SelectDropdown
+                  size="lg"
+                  placement="bottom-end"
+                  style={{ minWidth: 170 }}
                   value={canvasScrollbarMode}
-                  onChange={(e) => setCanvasScrollbarMode(e.target.value as CanvasScrollbarMode)}
-                  data-testid="canvas-scrollbar-mode-select"
-                >
-                  <option value="auto">{isZh ? '平移时显示' : 'Show while panning'}</option>
-                  <option value="always">{isZh ? '始终显示' : 'Always show'}</option>
-                  <option value="hidden">{isZh ? '隐藏' : 'Hidden'}</option>
-                </select>
+                  ariaLabel={isZh ? '画布滚动条' : 'Canvas scrollbars'}
+                  testId="canvas-scrollbar-mode-select"
+                  onValueChange={(val) => setCanvasScrollbarMode(val as CanvasScrollbarMode)}
+                  options={[
+                    { value: 'auto', label: isZh ? '平移时显示' : 'Show while panning' },
+                    { value: 'always', label: isZh ? '始终显示' : 'Always show' },
+                    { value: 'hidden', label: isZh ? '隐藏' : 'Hidden' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -926,6 +974,18 @@ export function SettingsCenter() {
                       : 'Choose how the workspace looks, or follow your system preference.'}
                   </p>
                 </div>
+                <DarkMode
+                  size="sm"
+                  showLabels
+                  value={theme}
+                  onValueChange={(mode) => setTheme(mode)}
+                  aria-label={isZh ? '外观模式' : 'Appearance mode'}
+                  labels={
+                    isZh
+                      ? { system: '跟随系统', light: '浅色', dark: '深色' }
+                      : { system: 'System', light: 'Light', dark: 'Dark' }
+                  }
+                />
               </div>
 
               <div className="otv-sc-theme-grid">
@@ -1075,24 +1135,32 @@ export function SettingsCenter() {
                 </div>
               </div>
               {health && (
-                <div className="otv-sc-row">
-                  <div className="otv-sc-row-info">
-                    <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
-                    {!health.ffmpegAvailable && (
-                      <div className="otv-sc-row-desc">
-                        {isZh
-                          ? '请安装 FFmpeg 并重启应用。仍可创建和编辑项目。'
-                          : 'Install FFmpeg and restart the app. You can still create and edit projects.'}
-                      </div>
-                    )}
+                <>
+                  <div className="otv-sc-row">
+                    <div className="otv-sc-row-info">
+                      <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
+                    </div>
+                    <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
+                      <Cpu size={11} />
+                      <span>{health.ffmpegAvailable
+                        ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
+                        : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
+                    </span>
                   </div>
-                  <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
-                    <Cpu size={11} />
-                    <span>{health.ffmpegAvailable
-                      ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
-                      : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
-                  </span>
-                </div>
+                  {!health.ffmpegAvailable && (
+                    <div className="otv-sc-card-pad" style={{ paddingTop: 0 }}>
+                      <Alert
+                        variant="warning"
+                        className="w-full"
+                        description={
+                          isZh
+                            ? '请安装 FFmpeg 并重启应用以启用成片合成；当前仍可正常创建和编辑画布项目。'
+                            : 'Install FFmpeg and restart the app to enable MP4 stitching. You can still create and edit projects.'
+                        }
+                      />
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1251,28 +1319,32 @@ export function SettingsCenter() {
           />
         </div>
 
-        {filteredGroups.map((group) => (
-          <div key={group.id} className="otv-sc-nav-group">
-            <div className="otv-sc-nav-group-label">{isZh ? group.titleZh : group.titleEn}</div>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Button
-                  key={item.id}
-                  type="button"
-                  variant="plain"
-                  className="otv-sc-nav-item"
-                  data-active={section === item.id ? 'true' : 'false'}
-                  data-testid={item.testId ?? `settings-nav-${item.id}`}
-                  onClick={() => setSettingsSection(item.id)}
-                >
-                  <Icon size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
-                  <span>{isZh ? item.labelZh : item.labelEn}</span>
-                </Button>
-              );
-            })}
-          </div>
-        ))}
+        <Menu
+          mode="vertical"
+          variant="subtle"
+          size="md"
+          value={section}
+          onValueChange={(value) => setSettingsSection(value as SettingsSection)}
+          aria-label={isZh ? '设置分区' : 'Settings sections'}
+        >
+          {filteredGroups.map((group) => (
+            <Menu.Group key={group.id} label={isZh ? group.titleZh : group.titleEn}>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Menu.Item
+                    key={item.id}
+                    value={item.id}
+                    icon={<Icon size={14} aria-hidden="true" />}
+                    data-testid={item.testId ?? `settings-nav-${item.id}`}
+                  >
+                    {isZh ? item.labelZh : item.labelEn}
+                  </Menu.Item>
+                );
+              })}
+            </Menu.Group>
+          ))}
+        </Menu>
       </aside>
 
       {/* Main Content Area */}

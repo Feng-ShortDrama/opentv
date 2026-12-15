@@ -704,7 +704,6 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       }
       engineRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Update lighting preset & grid visibility dynamically
@@ -852,7 +851,6 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
   const hasLiveStage = compact || Boolean(actors && actors.length > 0);
@@ -875,7 +873,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         minHeight: resolvedMinHeight,
         borderRadius: 'var(--otv-radius-md)',
         overflow: 'hidden',
-        background: '#101118',
+        background: 'var(--od-inset)',
         border: '1px solid var(--otv-border)',
       }}
     >
@@ -893,12 +891,12 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 8,
+            gap: 'var(--od-space-8)',
             pointerEvents: 'none',
             color: 'var(--otv-text-3)',
-            fontSize: 12.5,
+            fontSize: 'var(--od-text-sm)',
             textAlign: 'center',
-            padding: 20,
+            padding: 'var(--od-space-20)',
           }}
         >
           <div style={{ fontWeight: 600, color: 'var(--otv-text-2)' }}>
@@ -918,9 +916,9 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: 'rgba(10, 11, 18, 0.55)',
+            background: 'var(--od-overlay-scrim, var(--od-inset))',
             color: 'var(--otv-text-1)',
-            fontSize: compact ? 11.5 : 12.5,
+            fontSize: compact ? 'var(--od-text-xs)' : 'var(--od-text-sm)',
             fontWeight: 500,
           }}
         >
@@ -935,11 +933,11 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             left: 10,
             right: 10,
             bottom: 10,
-            padding: '6px 10px',
+            padding: 'var(--od-space-6) var(--od-space-10)',
             borderRadius: 'var(--otv-radius-sm)',
             background: 'var(--otv-danger-soft)',
             color: 'var(--otv-danger)',
-            fontSize: 11.5,
+            fontSize: 'var(--od-text-xs)',
           }}
         >
           {error}

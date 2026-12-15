@@ -39,9 +39,10 @@ import {
   syncTrackingLocale,
   trackUiClick,
 } from '../tracking/tracert';
+import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 
-export type ThemeMode = 'dark' | 'light' | 'system';
+export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
   | 'account'
@@ -178,17 +179,13 @@ function readStoredCanvasScrollbarMode(): CanvasScrollbarMode {
 }
 
 function resolveTheme(theme: ThemeMode): 'dark' | 'light' {
-  if (theme === 'system') {
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    }
-    return 'dark';
-  }
-  return theme;
+  return resolveThemeMode(theme);
 }
 
 function applyThemeToDom(theme: ThemeMode) {
-  document.documentElement.setAttribute('data-theme', resolveTheme(theme));
+  const resolved = resolveTheme(theme);
+  document.documentElement.setAttribute('data-theme', resolved);
+  document.documentElement.style.colorScheme = resolved;
 }
 
 function canvasKey(projectId: string, canvasId: string): string {

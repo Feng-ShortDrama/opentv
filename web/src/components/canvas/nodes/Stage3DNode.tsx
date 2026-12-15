@@ -19,6 +19,9 @@ import {
   Users,
   Video,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { Slider } from 'open-design-ui/slider';
 import type {
   AssetItem,
   AssetRef,
@@ -487,7 +490,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       },
       animate,
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCamSignature]);
 
   const patchStage = (
@@ -978,8 +980,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             style={{
               flex: '1 1 0',
               height: 28,
-              padding: '0 8px',
-              fontSize: 11.5,
+              padding: '0 var(--od-space-8)',
+              fontSize: 'var(--od-text-xs)',
             }}
             value={selectedPresetId}
             onChange={(e) => {
@@ -995,26 +997,29 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             ))}
           </select>
 
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
-            style={{ height: 28, padding: '0 9px', fontSize: 11 }}
+            variant="primary"
+            size="sm"
             disabled={building || !project}
+            icon={
+              building ? (
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles size={12} aria-hidden="true" />
+              )
+            }
             onClick={() => void handleBuildPreset()}
             title={isZh ? '零 GPU 一键生成并加载 3D 场景白模' : 'Build & load Sculta 3D set'}
           >
-            {building ? (
-              <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
-            ) : (
-              <Sparkles size={12} />
-            )}
             <span>{building ? (isZh ? '生成中' : 'Building') : isZh ? '生成白模' : 'Build 3D'}</span>
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="otv-btn"
-            style={{ height: 28, padding: '0 8px', fontSize: 11 }}
+            variant="secondary"
+            size="sm"
+            icon={<Sun size={12} aria-hidden="true" />}
             onClick={handleCycleLighting}
             title={
               isZh
@@ -1022,20 +1027,18 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 : `Cycle lighting (${LIGHTING_LABELS[currentLighting].en})`
             }
           >
-            <Sun size={12} />
             <span>{isZh ? LIGHTING_LABELS[currentLighting].zh : LIGHTING_LABELS[currentLighting].en}</span>
-          </button>
+          </Button>
 
-          <button
+          <IconButton
             type="button"
-            className="otv-icon-btn"
-            style={{ width: 28, height: 28, background: 'var(--otv-surface-2)' }}
+            variant="secondary"
+            size="sm"
             onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
             title={isZh ? '打开 Sculta 3D 代码工作室编辑模型' : 'Open Sculta 3D Code Studio'}
             aria-label={isZh ? '打开 Sculta 3D 工作室' : 'Open Sculta Studio'}
-          >
-            <Code2 size={13} />
-          </button>
+            icon={<Code2 size={13} aria-hidden="true" />}
+          />
         </div>
 
         {/* Live 3D Director Stage Viewport */}
@@ -1064,9 +1067,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               style={{
                 width: 6,
                 height: 6,
-                borderRadius: 999,
-                background: playingMove ? '#22d3ee' : '#22c55e',
-                boxShadow: playingMove ? '0 0 8px #22d3ee' : '0 0 6px #22c55e',
+                borderRadius: 'var(--r5)',
+                background: playingMove ? 'var(--otv-cyan)' : 'var(--otv-success)',
               }}
             />
             <span>
@@ -1086,13 +1088,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               right: 8,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 4,
+              gap: 'var(--od-space-4)',
               zIndex: 3,
             }}
           >
             <span
               className="otv-stage3d-hud"
-              style={{ position: 'static', color: '#c7b8ff' }}
+              style={{ position: 'static', color: 'var(--otv-accent-text)' }}
             >
               {stage.glbRelativePath && meshStats.meshes > 0
                 ? `${meshStats.meshes}m · ${meshStats.triangles.toLocaleString()}Δ`
@@ -1100,24 +1102,23 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   ? '3D 走位舞台'
                   : 'Blocking Stage'}
             </span>
-            <button
+            <IconButton
               type="button"
+              variant="plain"
+              size="sm"
               onClick={() => patchStage({ showGrid: stage.showGrid === false })}
               title={isZh ? '显示/隐藏地格' : 'Toggle ground grid'}
+              aria-label={isZh ? '显示/隐藏地格' : 'Toggle ground grid'}
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
                 width: 22,
                 height: 22,
-                borderRadius: 999,
-                background: 'rgba(11, 12, 18, 0.78)',
-                border: '1px solid rgba(255, 255, 255, 0.14)',
-                color: stage.showGrid !== false ? '#22d3ee' : '#8e92a4',
+                borderRadius: 'var(--r5)',
+                background: 'var(--od-panel)',
+                border: '1px solid var(--otv-border-subtle)',
+                color: stage.showGrid !== false ? 'var(--otv-cyan)' : 'var(--otv-text-3)',
               }}
-            >
-              <Grid3x3 size={11} />
-            </button>
+              icon={<Grid3x3 size={11} aria-hidden="true" />}
+            />
           </div>
 
           {/* Bottom-left Micro Hint */}
@@ -1126,9 +1127,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             style={{
               bottom: 7,
               left: 8,
-              fontSize: 9.5,
-              color: 'rgba(244,244,246,0.72)',
-              padding: '2px 7px',
+              fontSize: 'var(--od-text-xs)',
+              color: 'var(--otv-text-2)',
+              padding: 'var(--od-space-2) var(--od-space-6)',
             }}
           >
             {isZh ? '左键旋转 · 右键平移 · 滚轮缩放' : 'Drag orbit · Right pan · Scroll zoom'}
@@ -1143,7 +1144,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           >
             <div
               className="otv-stage3d-row"
-              style={{ fontSize: 11, fontWeight: 600, color: 'var(--otv-text-2)' }}
+              style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, color: 'var(--otv-text-2)' }}
             >
               <Camera size={12} style={{ color: 'var(--otv-accent-text)' }} />
               <span>{isZh ? '一景多机位' : 'Camera Pins'}</span>
@@ -1153,35 +1154,39 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             </div>
 
             <div className="otv-stage3d-row">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
                 onClick={handleSaveCurrentCamera}
                 title={isZh ? '将当前 3D 镜头视角存为新机位' : 'Save current 3D view as a new pin'}
               >
-                <Plus size={11} />
+                <Plus size={11} aria-hidden="true" />
                 <span>{isZh ? '存当前机位' : 'Pin Cam'}</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
                 onClick={handleUpdateActiveCamera}
                 disabled={!activeCamera}
                 title={isZh ? '用当前 3D 视角覆盖选中机位' : 'Overwrite selected pin with current view'}
               >
-                <RefreshCw size={10} />
+                <RefreshCw size={10} aria-hidden="true" />
                 <span>{isZh ? '重拍此机位' : 'Update'}</span>
-              </button>
+              </Button>
               {stage.cameras.length > 2 && (
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-stage3d-mini-btn"
                   onClick={handleDeleteActiveCamera}
                   title={isZh ? '删除当前机位' : 'Remove selected pin'}
-                  style={{ padding: '0 5px' }}
+                  aria-label={isZh ? '删除当前机位' : 'Remove selected pin'}
+                  style={{ padding: '0 var(--od-space-5)' }}
                 >
-                  <Trash2 size={10} />
-                </button>
+                  <Trash2 size={10} aria-hidden="true" />
+                </Button>
               )}
             </div>
           </div>
@@ -1190,7 +1195,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 5,
+              gap: 'var(--od-space-5)',
               flexWrap: 'wrap',
             }}
           >
@@ -1203,9 +1208,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               const isEnd = pin.id === endCamera?.id;
 
               return (
-                <button
+                <Button
                   key={pin.id}
                   type="button"
+                  variant="plain"
                   className={`otv-stage3d-chip ${isActive ? 'active' : ''}`}
                   onClick={() => handleSelectCamera(pin)}
                   title={
@@ -1221,7 +1227,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                       style={{
                         width: 5,
                         height: 5,
-                        borderRadius: 999,
+                        borderRadius: 'var(--r5)',
                         background: 'var(--otv-success)',
                         flexShrink: 0,
                       }}
@@ -1231,10 +1237,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   {(isStart || isEnd) && (
                     <span
                       style={{
-                        fontSize: 9,
+                        fontSize: 'var(--od-text-xs)',
                         fontWeight: 700,
-                        padding: '0 4px',
-                        borderRadius: 4,
+                        padding: '0 var(--od-space-4)',
+                        borderRadius: 'var(--od-radius-sm)',
                         background: isStart
                           ? 'var(--otv-cyan-soft)'
                           : 'var(--otv-gold-soft)',
@@ -1244,7 +1250,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                       {isStart && isEnd ? 'A/B' : isStart ? 'A' : 'B'}
                     </span>
                   )}
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -1258,55 +1264,62 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           >
             <div
               className="otv-stage3d-row"
-              style={{ fontSize: 11, fontWeight: 600, color: 'var(--otv-text-2)' }}
+              style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600, color: 'var(--otv-text-2)' }}
             >
               <Users size={12} style={{ color: 'var(--otv-cyan)' }} />
               <span>{isZh ? '人物站位' : 'Actors'}</span>
             </div>
 
             <div className="otv-stage3d-row">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
                 onClick={() => handleApplyFormation('dialogue')}
                 title={isZh ? '正反打对话站位' : 'Over-the-shoulder dialogue blocking'}
               >
                 {isZh ? '正反打' : 'OTS'}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
                 onClick={() => handleApplyFormation('chase')}
                 title={isZh ? '前后追逐站位' : 'Chase blocking'}
               >
                 {isZh ? '追逐' : 'Chase'}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
                 onClick={() => handleApplyFormation('standoff')}
                 title={isZh ? '双人对峙站位' : 'Face-off standoff blocking'}
               >
                 {isZh ? '对峙' : 'Standoff'}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
-                style={{ padding: '0 5px' }}
+                style={{ padding: '0 var(--od-space-5)' }}
                 onClick={() => setActorsVisible((v) => !v)}
                 title={isZh ? '显示/隐藏人物白模' : 'Toggle actor pawns'}
+                aria-label={isZh ? '显示/隐藏人物白模' : 'Toggle actor pawns'}
               >
-                {actorsVisible ? <Eye size={11} /> : <EyeOff size={11} />}
-              </button>
-              <button
+                {actorsVisible ? <Eye size={11} aria-hidden="true" /> : <EyeOff size={11} aria-hidden="true" />}
+              </Button>
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
-                style={{ padding: '0 5px' }}
+                style={{ padding: '0 var(--od-space-5)' }}
                 onClick={handleAddActor}
                 title={isZh ? '新增站位人物' : 'Add blocking actor'}
+                aria-label={isZh ? '新增站位人物' : 'Add blocking actor'}
               >
-                <UserPlus size={11} />
-              </button>
+                <UserPlus size={11} aria-hidden="true" />
+              </Button>
             </div>
           </div>
 
@@ -1315,9 +1328,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             {stage.actors.map((actor) => {
               const isSel = actor.id === selectedActor?.id;
               return (
-                <button
+                <Button
                   key={actor.id}
                   type="button"
+                  variant="plain"
                   className={`otv-stage3d-chip ${isSel ? 'active' : ''}`}
                   onClick={() => setSelectedActorId(actor.id)}
                 >
@@ -1325,37 +1339,39 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     style={{
                       width: 7,
                       height: 7,
-                      borderRadius: 999,
+                      borderRadius: 'var(--r5)',
                       background: actor.color,
                       flexShrink: 0,
                     }}
                   />
                   <span>{actor.label}</span>
-                </button>
+                </Button>
               );
             })}
             {selectedActor && stage.actors.length > 1 && (
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-stage3d-mini-btn"
-                style={{ marginLeft: 'auto', padding: '0 5px' }}
+                style={{ marginLeft: 'auto', padding: '0 var(--od-space-5)' }}
                 onClick={handleDeleteSelectedActor}
                 title={isZh ? '移除选中角色' : 'Remove selected actor'}
+                aria-label={isZh ? '移除选中角色' : 'Remove selected actor'}
               >
-                <Trash2 size={10} />
-              </button>
+                <Trash2 size={10} aria-hidden="true" />
+              </Button>
             )}
           </div>
 
           {/* Selected actor X / Z / Facing sliders */}
           {actorsVisible && selectedActor && (
             <div className="otv-stage3d-slider-grid">
-              <label className="otv-stage3d-slider-item">
+              <div className="otv-stage3d-slider-item">
                 <div
                   className="otv-stage3d-row"
                   style={{
                     justifyContent: 'space-between',
-                    fontSize: 10,
+                    fontSize: 'var(--od-text-xs)',
                     color: 'var(--otv-text-3)',
                   }}
                 >
@@ -1364,27 +1380,31 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     {selectedActor.position[0].toFixed(1)}m
                   </span>
                 </div>
-                <input
-                  type="range"
+                <Slider
+                  label="Actor X position"
                   min={-3.5}
                   max={3.5}
                   step={0.1}
                   value={selectedActor.position[0]}
-                  onChange={(e) => {
-                    const nextX = Number(e.target.value);
+                  onPreview={(nextX) =>
                     handleUpdateSelectedActor({
                       position: [nextX, selectedActor.position[1], selectedActor.position[2]],
-                    });
-                  }}
+                    })
+                  }
+                  onCommit={(nextX) =>
+                    handleUpdateSelectedActor({
+                      position: [nextX, selectedActor.position[1], selectedActor.position[2]],
+                    })
+                  }
                 />
-              </label>
+              </div>
 
-              <label className="otv-stage3d-slider-item">
+              <div className="otv-stage3d-slider-item">
                 <div
                   className="otv-stage3d-row"
                   style={{
                     justifyContent: 'space-between',
-                    fontSize: 10,
+                    fontSize: 'var(--od-text-xs)',
                     color: 'var(--otv-text-3)',
                   }}
                 >
@@ -1393,27 +1413,31 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     {selectedActor.position[2].toFixed(1)}m
                   </span>
                 </div>
-                <input
-                  type="range"
+                <Slider
+                  label="Actor Z position"
                   min={-3.5}
                   max={3.5}
                   step={0.1}
                   value={selectedActor.position[2]}
-                  onChange={(e) => {
-                    const nextZ = Number(e.target.value);
+                  onPreview={(nextZ) =>
                     handleUpdateSelectedActor({
                       position: [selectedActor.position[0], selectedActor.position[1], nextZ],
-                    });
-                  }}
+                    })
+                  }
+                  onCommit={(nextZ) =>
+                    handleUpdateSelectedActor({
+                      position: [selectedActor.position[0], selectedActor.position[1], nextZ],
+                    })
+                  }
                 />
-              </label>
+              </div>
 
-              <label className="otv-stage3d-slider-item">
+              <div className="otv-stage3d-slider-item">
                 <div
                   className="otv-stage3d-row"
                   style={{
                     justifyContent: 'space-between',
-                    fontSize: 10,
+                    fontSize: 'var(--od-text-xs)',
                     color: 'var(--otv-text-3)',
                   }}
                 >
@@ -1422,19 +1446,24 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     {radToDeg(selectedActor.rotationY ?? 0)}°
                   </span>
                 </div>
-                <input
-                  type="range"
+                <Slider
+                  label="Actor facing yaw"
                   min={-180}
                   max={180}
                   step={5}
                   value={radToDeg(selectedActor.rotationY ?? 0)}
-                  onChange={(e) => {
+                  onPreview={(deg) =>
                     handleUpdateSelectedActor({
-                      rotationY: degToRad(Number(e.target.value)),
-                    });
-                  }}
+                      rotationY: degToRad(deg),
+                    })
+                  }
+                  onCommit={(deg) =>
+                    handleUpdateSelectedActor({
+                      rotationY: degToRad(deg),
+                    })
+                  }
                 />
-              </label>
+              </div>
             </div>
           )}
         </div>
@@ -1442,24 +1471,24 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         {/* A -> B Move Pair Selector + 3 Flagship Director Actions */}
         <div
           className="nodrag nopan nowheel"
-          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)' }}
         >
           <div
             className="otv-stage3d-row"
             style={{
               justifyContent: 'space-between',
-              fontSize: 10.5,
+              fontSize: 'var(--od-text-xs)',
               color: 'var(--otv-text-3)',
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
               <Film size={11} style={{ color: 'var(--otv-gold)' }} />
               <span>{isZh ? '运镜起止 A → B' : 'Move A → B'}</span>
             </span>
-            <div className="otv-stage3d-row" style={{ gap: 4 }}>
+            <div className="otv-stage3d-row" style={{ gap: 'var(--od-space-4)' }}>
               <select
                 className="otv-select"
-                style={{ height: 22, padding: '0 6px', fontSize: 10.5, maxWidth: 112 }}
+                style={{ height: 22, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', maxWidth: 112 }}
                 value={startCamera?.id ?? ''}
                 onChange={(e) => patchStage({ startCameraId: e.target.value })}
                 title={isZh ? '选择运镜起点机位 A' : 'Start camera A'}
@@ -1473,7 +1502,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               <span>→</span>
               <select
                 className="otv-select"
-                style={{ height: 22, padding: '0 6px', fontSize: 10.5, maxWidth: 112 }}
+                style={{ height: 22, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', maxWidth: 112 }}
                 value={endCamera?.id ?? ''}
                 onChange={(e) => patchStage({ endCameraId: e.target.value })}
                 title={isZh ? '选择运镜终点机位 B' : 'End camera B'}
@@ -1488,8 +1517,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           </div>
 
           <div className="otv-stage3d-actions">
-            <button
+            <Button
               type="button"
+              variant="plain"
               className="otv-stage3d-action-btn otv-btn-primary"
               disabled={busyAny || !project}
               onClick={() => void handleSyncAllCameras()}
@@ -1500,15 +1530,16 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               }
             >
               {syncingCams ? (
-                <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Layers size={12} />
+                <Layers size={12} aria-hidden="true" />
               )}
               <span>{isZh ? '同步全机位' : 'Sync All Cams'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="plain"
               className="otv-stage3d-action-btn"
               style={{
                 background: 'var(--otv-cyan-soft)',
@@ -1523,15 +1554,16 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               }
             >
               {playingMove ? (
-                <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Play size={12} />
+                <Play size={12} aria-hidden="true" />
               )}
               <span>{isZh ? 'A→B 预演' : 'Preview Move'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="plain"
               className="otv-stage3d-action-btn"
               style={{
                 background: 'var(--otv-gold-soft)',
@@ -1546,12 +1578,12 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               }
             >
               {buildingVideo ? (
-                <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Video size={12} />
+                <Video size={12} aria-hidden="true" />
               )}
               <span>{isZh ? '首尾帧→视频' : 'A→B Video'}</span>
-            </button>
+            </Button>
           </div>
         </div>
       </NodeFrame>

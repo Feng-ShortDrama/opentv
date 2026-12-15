@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -18,13 +18,23 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { Avatar } from 'open-design-ui/avatar';
+import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { Divider } from 'open-design-ui/divider';
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
-import { useDismissable } from '../../utils/useDismissable';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
@@ -57,20 +67,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
-  const [openMenu, setOpenMenu] = useState<null | 'canvas' | 'jobs' | 'avatar' | 'save-template'>(null);
+  const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDesc, setTemplateDesc] = useState('');
-
-  const canvasMenuRef = useRef<HTMLDivElement | null>(null);
-  const jobsMenuRef = useRef<HTMLDivElement | null>(null);
-  const avatarMenuRef = useRef<HTMLDivElement | null>(null);
-  const saveTemplateRef = useRef<HTMLDivElement | null>(null);
-  const closeMenu = useCallback(() => setOpenMenu(null), []);
-
-  useDismissable(openMenu === 'canvas', closeMenu, canvasMenuRef);
-  useDismissable(openMenu === 'jobs', closeMenu, jobsMenuRef);
-  useDismissable(openMenu === 'avatar', closeMenu, avatarMenuRef);
-  useDismissable(openMenu === 'save-template', closeMenu, saveTemplateRef);
+  const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setTitleDraft(project?.name ?? '');
@@ -106,9 +108,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
+  const avatarTitle = accountStatus?.email ?? t.app.byokMode;
 
   return (
     <div
+      ref={setRow2El}
       className="otv-row2"
       data-testid="canvas-sub-bar"
       style={hostChrome ? { height: 38, padding: '0 10px' } : undefined}
@@ -144,10 +148,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         )}
 
         {hostChrome ? (
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
             <select
               className="otv-select"
-              style={{ height: 28, fontSize: 12, maxWidth: 180, padding: '0 8px' }}
+              style={{ height: 28, fontSize: 'var(--od-text-sm)', maxWidth: 180, padding: '0 var(--od-space-8)' }}
               value={project.id}
               onChange={(e) => void openProject(e.target.value)}
               aria-label="Switch project"
@@ -158,11 +162,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 </option>
               ))}
             </select>
-            <button
+            <IconButton
               type="button"
-              className="otv-icon-btn"
-              style={{ width: 26, height: 26 }}
+              variant="ghost"
+              size="md"
               title={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              icon={<Plus size={13} aria-hidden="true" />}
               onClick={() =>
                 void createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
@@ -170,9 +176,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   aspectRatio: '9:16',
                 })
               }
-            >
-              <Plus size={13} />
-            </button>
+            />
           </div>
         ) : (
           <input
@@ -188,7 +192,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           />
         )}
 
-        <span className="otv-row1-sep" aria-hidden="true" />
+        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
         <div className="otv-canvas-tabs">
           {canvases.map((c) => {
@@ -228,84 +232,87 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           data-testid="add-canvas-btn"
         />
 
-        <div ref={canvasMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="lg"
-            onClick={() => setOpenMenu((m) => (m === 'canvas' ? null : 'canvas'))}
-            title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-            aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
-            icon={<ChevronDown size={14} aria-hidden="true" />}
+        <Popover open={canvasMenuOpen} onOpenChange={setCanvasMenuOpen}>
+          <PopoverTrigger
+            render={
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="lg"
+                title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
+                aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
+                icon={<ChevronDown size={14} aria-hidden="true" />}
+              />
+            }
           />
-
-          {openMenu === 'canvas' && (
-            <div
-              className="otv-popover"
-              style={{
-                position: 'absolute',
-                top: 38,
-                left: 0,
-                width: 240,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
+          <PopoverContent
+            placement="bottom-start"
+            arrow={false}
+            sideOffset={6}
+            container={row2El}
+            positionerClassName="otv-od-positioner"
+            className="otv-popover"
+            style={{
+              width: 240,
+              padding: 'var(--od-space-8)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-4)',
+            }}
+          >
+            {canvases.map((c) => (
+              <div key={c.id} className="otv-form-row" style={{ gap: 'var(--od-space-4)' }}>
+                <Button
+                  type="button"
+                  variant="plain"
+                  className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    setCanvasMenuOpen(false);
+                    void navigate(buildWorkspacePath(project.id, viewMode, c.id));
+                  }}
+                >
+                  <span className="otv-tab-label">{c.name}</span>
+                </Button>
+                {canvases.length > 1 && (
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    onClick={async () => {
+                      setCanvasMenuOpen(false);
+                      const nextCid = await deleteCanvas(project.id, c.id);
+                      if (c.id === activeCanvasId && nextCid) {
+                        void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
+                          replace: true,
+                        });
+                      }
+                    }}
+                    title={t.app.delete}
+                    aria-label={t.app.delete}
+                    icon={<Trash2 size={13} aria-hidden="true" />}
+                  />
+                )}
+              </div>
+            ))}
+            <Divider hairline="subtle" className="my-1" />
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-nav-item"
+              onClick={async () => {
+                setCanvasMenuOpen(false);
+                const created = await createCanvas(project.id);
+                if (created) {
+                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+                }
               }}
             >
-              {canvases.map((c) => (
-                <div key={c.id} className="otv-form-row" style={{ gap: 4 }}>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
-                    }}
-                  >
-                    <span className="otv-tab-label">{c.name}</span>
-                  </Button>
-                  {canvases.length > 1 && (
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="md"
-                      onClick={async () => {
-                        setOpenMenu(null);
-                        const nextCid = await deleteCanvas(project.id, c.id);
-                        if (c.id === activeCanvasId && nextCid) {
-                          void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
-                            replace: true,
-                          });
-                        }
-                      }}
-                      title={t.app.delete}
-                      aria-label={t.app.delete}
-                      icon={<Trash2 size={13} aria-hidden="true" />}
-                    />
-                  )}
-                </div>
-              ))}
-              <div className="otv-divider" style={{ margin: '4px 0' }} />
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                onClick={async () => {
-                  setOpenMenu(null);
-                  const created = await createCanvas(project.id);
-                  if (created) {
-                    void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-                  }
-                }}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t.workspace.addCanvas}</span>
-              </Button>
-            </div>
-          )}
-        </div>
+              <Plus size={14} aria-hidden="true" />
+              <span>{t.workspace.addCanvas}</span>
+            </Button>
+          </PopoverContent>
+        </Popover>
       </div>
 
       <div className="otv-row2-right">
@@ -337,87 +344,101 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className={`otv-badge otv-hide-narrow ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
           title={project.rootDir}
         >
-          ● {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+          <Badge
+            dot
+            size="sm"
+            variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
+          />
+          <span>{syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}</span>
         </span>
 
-        <div ref={jobsMenuRef} style={{ position: 'relative' }}>
-          <Button
-            type="button"
-            variant="plain"
-            className={cn('otv-badge', activeJobs.length > 0 && 'otv-badge-accent')}
-            style={{ cursor: 'pointer', height: 28, padding: '0 10px' }}
-            onClick={() => setOpenMenu((m) => (m === 'jobs' ? null : 'jobs'))}
+        <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                variant="plain"
+                className={cn('otv-badge', activeJobs.length > 0 && 'otv-badge-accent')}
+                style={{ cursor: 'pointer', height: 28, padding: '0 var(--od-space-10)' }}
+              >
+                <Activity size={12} aria-hidden="true" />
+                <span>
+                  {activeJobs.length > 0
+                    ? t.workspace.runningJobs
+                    : locale === 'zh-CN'
+                      ? '任务队列'
+                      : 'Jobs'}
+                </span>
+                {activeJobs.length > 0 && (
+                  <Badge count={activeJobs.length} variant="brand" size="sm" />
+                )}
+              </Button>
+            }
+          />
+          <PopoverContent
+            placement="bottom-end"
+            arrow={false}
+            sideOffset={6}
+            container={row2El}
+            positionerClassName="otv-od-positioner"
+            className="otv-popover"
+            style={{
+              width: 300,
+              maxHeight: 280,
+              overflowY: 'auto',
+              padding: 'var(--od-space-10)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-6)',
+            }}
           >
-            <Activity size={12} aria-hidden="true" />
-            <span>
-              {activeJobs.length > 0
-                ? `${activeJobs.length} ${t.workspace.runningJobs}`
-                : locale === 'zh-CN'
-                  ? '任务队列'
-                  : 'Jobs'}
-            </span>
-          </Button>
-
-          {openMenu === 'jobs' && (
-            <div
-              className="otv-popover"
-              style={{
-                position: 'absolute',
-                top: 36,
-                right: 0,
-                width: 300,
-                maxHeight: 280,
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ fontWeight: 600, fontSize: 12, padding: '2px 4px' }}>
-                {locale === 'zh-CN' ? '近期任务队列' : 'Recent Jobs'}
+            <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
+              {locale === 'zh-CN' ? '近期任务队列' : 'Recent Jobs'}
+            </PopoverTitle>
+            {jobs.length === 0 ? (
+              <div
+                className="otv-subtle"
+                style={{ padding: 'var(--od-space-6) var(--od-space-2)', fontSize: 'var(--od-text-sm)' }}
+              >
+                {t.app.empty}
               </div>
-              {jobs.length === 0 ? (
-                <div className="otv-subtle" style={{ padding: '8px 4px', fontSize: 12 }}>
-                  {t.app.empty}
-                </div>
-              ) : (
-                jobs.slice(0, 8).map((j) => (
-                  <div
-                    key={j.id}
-                    style={{
-                      padding: '8px 10px',
-                      borderRadius: 'var(--otv-radius-sm)',
-                      background: 'var(--otv-surface-2)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                    }}
-                  >
-                    <div className="otv-form-row">
-                      <span style={{ fontWeight: 600, fontSize: 12 }}>{j.kind.toUpperCase()}</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span className="otv-badge">{j.status} · {j.progress}%</span>
-                        {(j.status === 'running' || j.status === 'queued') && (
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void cancelJob(j.id)}
-                            title={t.workspace.cancelJob}
-                            aria-label={t.workspace.cancelJob}
-                            icon={<X size={12} aria-hidden="true" />}
-                            data-testid={`cancel-job-${j.id}`}
-                          />
-                        )}
-                      </div>
+            ) : (
+              jobs.slice(0, 8).map((j) => (
+                <div
+                  key={j.id}
+                  style={{
+                    padding: 'var(--od-space-8) var(--od-space-10)',
+                    borderRadius: 'var(--otv-radius-sm)',
+                    background: 'var(--otv-surface-2)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 'var(--od-space-4)',
+                  }}
+                >
+                  <div className="otv-form-row">
+                    <span style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>{j.kind.toUpperCase()}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
+                      <span className="otv-badge">{j.status} · {j.progress}%</span>
+                      {(j.status === 'running' || j.status === 'queued') && (
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void cancelJob(j.id)}
+                          title={t.workspace.cancelJob}
+                          aria-label={t.workspace.cancelJob}
+                          icon={<X size={12} aria-hidden="true" />}
+                          data-testid={`cancel-job-${j.id}`}
+                        />
+                      )}
                     </div>
-                    {j.message && <span className="otv-muted" style={{ fontSize: 11 }}>{j.message}</span>}
                   </div>
-                ))
-              )}
-            </div>
-          )}
-        </div>
+                  {j.message && <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>{j.message}</span>}
+                </div>
+              ))
+            )}
+          </PopoverContent>
+        </Popover>
 
         <Button
           type="button"
@@ -461,116 +482,100 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         )}
 
         {!hostChrome && (
-        <div ref={avatarMenuRef} style={{ position: 'relative' }}>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-avatar"
-            onClick={() => setOpenMenu((m) => (m === 'avatar' ? null : 'avatar'))}
-            title={accountStatus?.email ?? t.app.byokMode}
-            aria-label={accountStatus?.email ?? t.app.byokMode}
+        <Dropdown>
+          <DropdownTrigger
+            render={
+              <Avatar
+                interactive
+                size={28}
+                variant="accent"
+                fallback={avatarInitial}
+                title={avatarTitle}
+                aria-label={avatarTitle}
+              />
+            }
+          />
+          <DropdownContent
+            placement="bottom-end"
+            positionerClassName="otv-od-positioner"
+            style={{ width: 240 }}
           >
-            {avatarInitial}
-          </Button>
-
-          {openMenu === 'avatar' && (
-            <div
-              className="otv-popover"
-              style={{
-                position: 'absolute',
-                top: 36,
-                right: 0,
-                width: 240,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ padding: '6px 8px' }}>
-                <div style={{ fontWeight: 600, fontSize: 12 }}>
-                  {accountStatus?.signedIn
-                    ? accountStatus.displayName || accountStatus.email
-                    : t.app.byokMode}
-                </div>
-                <div className="otv-subtle" style={{ fontSize: 11 }}>
-                  {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
-                </div>
+            <div style={{ padding: 'var(--od-space-6) var(--od-space-8)' }}>
+              <div style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>
+                {accountStatus?.signedIn
+                  ? accountStatus.displayName || accountStatus.email
+                  : t.app.byokMode}
               </div>
-              <div className="otv-divider" />
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                onClick={() => {
-                  setOpenMenu(null);
-                  openModal('settings', 'models');
-                }}
-              >
-                <Settings size={14} aria-hidden="true" />
-                <span>{t.app.settings}</span>
-              </Button>
-              {accountStatus?.signedIn ? (
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    void logoutOpenDesign();
-                  }}
-                >
-                  <LogOut size={14} aria-hidden="true" />
-                  <span>{t.app.signOut}</span>
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    void loginOpenDesign();
-                  }}
-                >
-                  <LogIn size={14} aria-hidden="true" />
-                  <span>{t.app.signIn}</span>
-                </Button>
-              )}
+              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
+              </div>
             </div>
-          )}
-        </div>
+            <DropdownSeparator />
+            <DropdownItem
+              icon={<Settings size={14} aria-hidden="true" />}
+              onClick={() => openModal('settings', 'models')}
+            >
+              {t.app.settings}
+            </DropdownItem>
+            {accountStatus?.signedIn ? (
+              <DropdownItem
+                icon={<LogOut size={14} aria-hidden="true" />}
+                onClick={() => void logoutOpenDesign()}
+              >
+                {t.app.signOut}
+              </DropdownItem>
+            ) : (
+              <DropdownItem
+                icon={<LogIn size={14} aria-hidden="true" />}
+                onClick={() => void loginOpenDesign()}
+              >
+                {t.app.signIn}
+              </DropdownItem>
+            )}
+          </DropdownContent>
+        </Dropdown>
         )}
 
-        <div ref={saveTemplateRef} style={{ position: 'relative' }} className="otv-hide-narrow">
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            icon={<BookmarkPlus size={14} aria-hidden="true" />}
-            onClick={() => {
-              setTemplateName(`${project.name} 模板`);
-              setTemplateDesc(project.description ?? '');
-              setOpenMenu((m) => (m === 'save-template' ? null : 'save-template'));
+        <div className="otv-hide-narrow">
+          <Popover
+            open={saveTemplateOpen}
+            onOpenChange={(nextOpen) => {
+              if (nextOpen) {
+                setTemplateName(`${project.name} 模板`);
+                setTemplateDesc(project.description ?? '');
+              }
+              setSaveTemplateOpen(nextOpen);
             }}
-            data-testid="save-template-btn"
           >
-            <span>{t.workspace.saveTemplate}</span>
-          </Button>
-
-          {openMenu === 'save-template' && (
-            <div
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  icon={<BookmarkPlus size={14} aria-hidden="true" />}
+                  data-testid="save-template-btn"
+                >
+                  <span>{t.workspace.saveTemplate}</span>
+                </Button>
+              }
+            />
+            <PopoverContent
+              placement="bottom-end"
+              arrow={false}
+              sideOffset={6}
+              container={row2El}
+              positionerClassName="otv-od-positioner"
               className="otv-popover"
               style={{
-                position: 'absolute',
-                top: 38,
-                right: 0,
                 width: 260,
+                padding: 'var(--od-space-10)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 8,
+                gap: 'var(--od-space-8)',
               }}
             >
-              <strong style={{ fontSize: 12 }}>{t.workspace.saveTemplate}</strong>
+              <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
               <input
                 className="otv-input"
                 value={templateName}
@@ -588,7 +593,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   type="button"
                   variant="secondary"
                   size="lg"
-                  onClick={() => setOpenMenu(null)}
+                  onClick={() => setSaveTemplateOpen(false)}
                 >
                   {t.app.cancel}
                 </Button>
@@ -604,14 +609,14 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       description: templateDesc.trim() || undefined,
                       category: project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama',
                     });
-                    setOpenMenu(null);
+                    setSaveTemplateOpen(false);
                   }}
                 >
                   {t.app.save}
                 </Button>
               </div>
-            </div>
-          )}
+            </PopoverContent>
+          </Popover>
         </div>
 
         <Button

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   ChevronDown,
   FolderOpen,
@@ -14,11 +14,21 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { resolveThemeMode } from 'open-design-ui/dark-mode';
+import { Divider } from 'open-design-ui/divider';
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownGroup,
+  DropdownGroupLabel,
+  DropdownItem,
+  DropdownSeparator,
+  DropdownTrigger,
+} from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
-import { useDismissable } from '../../utils/useDismissable';
 
 interface DesktopHint {
   platform?: 'darwin' | 'win32' | 'linux';
@@ -42,14 +52,11 @@ export function ProjectTabBar() {
   const openModal = useAppStore((s) => s.openModal);
 
   const [creating, setCreating] = useState(false);
-  const [showSwitcher, setShowSwitcher] = useState(false);
-  const switcherRef = useRef<HTMLDivElement | null>(null);
-  const closeSwitcher = useCallback(() => setShowSwitcher(false), []);
-  useDismissable(showSwitcher, closeSwitcher, switcherRef);
 
   const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const isHomeActive = !parsedWorkspace && !location.pathname.startsWith('/settings');
+  const resolvedTheme = resolveThemeMode(theme);
   const isElectron =
     Boolean(desktop) ||
     (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
@@ -69,7 +76,6 @@ export function ProjectTabBar() {
   const handleQuickNew = async () => {
     if (creating) return;
     setCreating(true);
-    setShowSwitcher(false);
     try {
       const num = projects.length + 1;
       const created = await createProject({
@@ -112,7 +118,7 @@ export function ProjectTabBar() {
           data-testid="tab-home-btn"
         />
 
-        <span className="otv-row1-sep" aria-hidden="true" />
+        <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {
@@ -162,80 +168,58 @@ export function ProjectTabBar() {
       </div>
 
       <div className="otv-row1-right">
-        <div ref={switcherRef} style={{ position: 'relative', flexShrink: 0 }}>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="md"
-            onClick={() => setShowSwitcher((v) => !v)}
-            title={t.app.projectSwitcher}
-            aria-label={t.app.projectSwitcher}
-            aria-expanded={showSwitcher}
-            icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
-            data-testid="tab-switcher-btn"
+        <Dropdown>
+          <DropdownTrigger
+            render={
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="md"
+                title={t.app.projectSwitcher}
+                aria-label={t.app.projectSwitcher}
+                icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
+                data-testid="tab-switcher-btn"
+              />
+            }
           />
-
-          {showSwitcher && (
-            <div
-              className="otv-popover"
-              style={{
-                position: 'absolute',
-                top: 34,
-                right: 0,
-                width: 240,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
+          <DropdownContent
+            placement="bottom-end"
+            positionerClassName="otv-od-positioner"
+            style={{ width: 240 }}
+          >
+            <DropdownItem
+              disabled={creating}
+              icon={<Plus size={14} aria-hidden="true" />}
+              onClick={() => void handleQuickNew()}
             >
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                disabled={creating}
-                onClick={() => void handleQuickNew()}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t.app.newProject}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                onClick={() => {
-                  setShowSwitcher(false);
-                  openModal('link-folder');
-                }}
-              >
-                <FolderOpen size={14} aria-hidden="true" />
-                <span>{t.home.linkFolder}</span>
-              </Button>
-              {projects.length > 0 && (
-                <>
-                  <div className="otv-divider" style={{ margin: '4px 0' }} />
-                  <div className="otv-nav-section-label" style={{ paddingTop: 4 }}>
-                    {t.home.recentProjects}
-                  </div>
+              {t.app.newProject}
+            </DropdownItem>
+            <DropdownItem
+              icon={<FolderOpen size={14} aria-hidden="true" />}
+              onClick={() => openModal('link-folder')}
+            >
+              {t.home.linkFolder}
+            </DropdownItem>
+            {projects.length > 0 && (
+              <>
+                <DropdownSeparator />
+                <DropdownGroup>
+                  <DropdownGroupLabel>{t.home.recentProjects}</DropdownGroupLabel>
                   {projects.slice(0, 8).map((p) => (
-                    <Button
+                    <DropdownItem
                       key={p.id}
-                      type="button"
-                      variant="plain"
-                      className="otv-nav-item"
-                      onClick={() => {
-                        setShowSwitcher(false);
-                        navigateToProject(p.id);
-                      }}
+                      icon={<GitBranch size={13} aria-hidden="true" />}
+                      onClick={() => navigateToProject(p.id)}
                     >
-                      <GitBranch size={13} aria-hidden="true" />
                       <span className="otv-tab-label">{p.name}</span>
-                    </Button>
+                    </DropdownItem>
                   ))}
-                </>
-              )}
-            </div>
-          )}
-        </div>
+                </DropdownGroup>
+              </>
+            )}
+          </DropdownContent>
+        </Dropdown>
+
         <Button
           type="button"
           variant="ghost"
@@ -253,10 +237,10 @@ export function ProjectTabBar() {
           variant="ghost"
           size="md"
           onClick={toggleTheme}
-          title={theme === 'dark' ? t.app.lightMode : t.app.darkMode}
-          aria-label={theme === 'dark' ? t.app.lightMode : t.app.darkMode}
+          title={resolvedTheme === 'dark' ? t.app.lightMode : t.app.darkMode}
+          aria-label={resolvedTheme === 'dark' ? t.app.lightMode : t.app.darkMode}
           icon={
-            theme === 'dark' ? (
+            resolvedTheme === 'dark' ? (
               <Sun size={14} strokeWidth={1.7} aria-hidden="true" />
             ) : (
               <Moon size={14} strokeWidth={1.7} aria-hidden="true" />

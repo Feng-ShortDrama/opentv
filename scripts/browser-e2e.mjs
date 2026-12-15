@@ -590,8 +590,12 @@ async function main() {
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-general"]');
     await page.waitForSelector('[data-testid="canvas-input-mode-select"]', { timeout: 5_000 });
-    await page.select('[data-testid="canvas-input-mode-select"]', 'mouse');
-    await page.select('[data-testid="canvas-scrollbar-mode-select"]', 'always');
+    await page.click('[data-testid="canvas-input-mode-select"]');
+    await page.waitForSelector('[data-testid="canvas-input-mode-select-option-mouse"]', { timeout: 5_000 });
+    await page.click('[data-testid="canvas-input-mode-select-option-mouse"]');
+    await page.click('[data-testid="canvas-scrollbar-mode-select"]');
+    await page.waitForSelector('[data-testid="canvas-scrollbar-mode-select-option-always"]', { timeout: 5_000 });
+    await page.click('[data-testid="canvas-scrollbar-mode-select-option-always"]');
     await page.click('[data-testid="settings-go-back"]');
     await page.waitForSelector('.react-flow__pane', { timeout: 10_000 });
     await sleep(250);
@@ -646,7 +650,9 @@ async function main() {
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-general"]');
     await page.waitForSelector('[data-testid="canvas-scrollbar-mode-select"]', { timeout: 5_000 });
-    await page.select('[data-testid="canvas-scrollbar-mode-select"]', 'auto');
+    await page.click('[data-testid="canvas-scrollbar-mode-select"]');
+    await page.waitForSelector('[data-testid="canvas-scrollbar-mode-select-option-auto"]', { timeout: 5_000 });
+    await page.click('[data-testid="canvas-scrollbar-mode-select-option-auto"]');
     await page.click('[data-testid="settings-go-back"]');
     await page.waitForSelector('.react-flow__pane', { timeout: 10_000 });
     await sleep(200);

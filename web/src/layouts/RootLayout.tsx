@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
-import { X } from 'lucide-react';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { subscribeEvents } from '../api/sse';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
@@ -260,19 +259,20 @@ export function RootLayout() {
       <LazyModalHost />
 
       {toasts.length > 0 && (
-        <div className="otv-toast-stack" role="status" aria-live="polite">
+        <div
+          className="otv-toast-stack"
+          role="region"
+          aria-label={locale === 'zh-CN' ? '通知消息' : 'Notifications'}
+        >
           {toasts.map((toast) => (
-            <div key={toast.id} className="otv-toast">
-              <span>{toast.message}</span>
-              <IconButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
-                icon={<X size={12} aria-hidden="true" />}
-                onClick={() => dismissToast(toast.id)}
-              />
-            </div>
+            <Alert
+              key={toast.id}
+              variant={toast.kind}
+              description={toast.message}
+              closable
+              closeLabel={locale === 'zh-CN' ? '关闭提示' : 'Dismiss notification'}
+              onClose={() => dismissToast(toast.id)}
+            />
           ))}
         </div>
       )}
