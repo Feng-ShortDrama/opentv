@@ -7,6 +7,8 @@ import '@/styles/tokens.css';
 import '@/styles/global.css';
 import '@/components/canvas/workspace-panels.css';
 import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
+import { TemplateQuickEdit } from '@/components/canvas/TemplateQuickEdit';
+import { HomeView } from '@/components/home/HomeView';
 import { ProjectTabBar } from '@/components/chrome/ProjectTabBar';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { RouteLoadingFallback } from '@/components/common/RouteBoundary';
@@ -20,7 +22,18 @@ const root = createRoot(viewport);
 const session = 'initializeStore' in store
   ? store.initializeStore({ get: () => null, set: () => {} })
   : undefined;
-const render = (stage: boolean) => root.render(
+// Seed the isolated store before any subscribers mount. Two images make
+// quick edit open a menu instead of navigating directly to a single node.
+const state = store.useAppStore.getState();
+state.projectsLoaded = true;
+const nodes = ['first', 'second'].map(id => ({
+  id, type: 'image', position: { x: 0, y: 0 },
+  data: { label: id, nodeType: 'image', status: 'idle' },
+} as const));
+state.getActiveCanvas = () => ({
+  id: 'example', projectId: 'test', name: 'Example', createdAt: '', updatedAt: '', nodes, edges: [],
+});
+const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.render(
   <MemoryRouter>
     <PortalContainer value={portals}>
       <div className="otv-app">
@@ -28,7 +41,9 @@ const render = (stage: boolean) => root.render(
         <SelectDropdown testId="select" value="test" options={[{ value: 'test', label: 'Test' }]}
           onValueChange={() => {}} />
         <RouteLoadingFallback />
-        {stage && (
+        {view === 'home' && <HomeView />}
+        {view === 'quick-edit' && <TemplateQuickEdit />}
+        {view === 'stage' && (
           <ReactFlowProvider>
             <Stage3DNode id="stage" data={{ label: 'Stage', status: 'idle' }} />
           </ReactFlowProvider>
@@ -37,8 +52,10 @@ const render = (stage: boolean) => root.render(
     </PortalContainer>
   </MemoryRouter>,
 );
-render(false);
+render('initial');
 Object.assign(window, {
-  showStage: () => render(true),
+  showHome: () => render('home'),
+  showQuickEdit: () => render('quick-edit'),
+  showStage: () => render('stage'),
   dispose: () => { root.unmount(); session?.dispose(); },
 });
