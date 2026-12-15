@@ -42,6 +42,16 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     if (!id.success) throw new SwitchError('invalid_request');
     return c.json(await service.models(id.data));
   });
+  app.post('/restore', async c => {
+    const body = restore.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) throw new SwitchError('invalid_request');
+    return c.json(await service.restore(body.data.agent));
+  });
+  if (!service.enabled) {
+    app.on('POST', ['/preview', '/enable'], c =>
+      c.json({ error: { code: 'disabled', message: 'Agent model switching is disabled.' } }, 404));
+    return app;
+  }
   app.post('/preview', async c => {
     const body = selection.safeParse(await c.req.json().catch(() => null));
     if (!body.success) throw new SwitchError('invalid_request');
@@ -51,11 +61,6 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     const body = activation.safeParse(await c.req.json().catch(() => null));
     if (!body.success) throw new SwitchError('invalid_request');
     return c.json(await service.enable(body.data.agent, body.data.model, body.data.previewId));
-  });
-  app.post('/restore', async c => {
-    const body = restore.safeParse(await c.req.json().catch(() => null));
-    if (!body.success) throw new SwitchError('invalid_request');
-    return c.json(await service.restore(body.data.agent));
   });
   return app;
 }

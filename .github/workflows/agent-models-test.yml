@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   test:
+    env:
+      OPENTV_AGENT_MODELS: '1'
     strategy:
       fail-fast: false
       matrix:

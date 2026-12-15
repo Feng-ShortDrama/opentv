@@ -121,6 +121,42 @@ export function AgentModelsPanel({ status, setStatus }: {
     }
   }
 
+  const feedback = (
+    <>
+      {error && <div role="alert" className="otv-go-notice">{error}</div>}
+      {notice && <div role="status" className="otv-go-notice otv-go-success">{notice}</div>}
+      {conflicts.length > 0 && (
+        <div role="alert" className="otv-go-notice">
+          {conflicts.map(({ agent, file, field }) => (
+            <div key={JSON.stringify([agent, file, field])}>
+              <strong>{status?.agents.find((a) => a.id === agent)?.displayName ?? agent}</strong>
+              {' · '}<code>{file} · {field}</code>
+              <div>{zh ? '已保留这个字段的用户修改，未自动恢复。' : 'Your change to this field was kept and was not restored automatically.'}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
+  if (!status?.enabled) {
+    const saved = status?.agents.filter(canRestore);
+    if (!saved?.length) return null;
+    return (
+      <section className="otv-sc-card">
+        {feedback}
+        {saved.map(agent => (
+          <div className="otv-sc-row" key={agent.id} data-agent={agent.id}>
+            <strong className="otv-sc-row-label">{agent.displayName}</strong>
+            <Button variant="secondary" disabled={writing} onClick={() => void restore(agent.id)}>
+              {zh ? '恢复原配置' : 'Restore original'}
+            </Button>
+          </div>
+        ))}
+      </section>
+    );
+  }
+
   const authError = !status?.signedIn ? 'not_signed_in' : !status.keyReady ? 'key_missing' : undefined;
   const refreshLabel = zh ? '刷新状态' : 'Refresh status';
   return (
@@ -140,19 +176,7 @@ export function AgentModelsPanel({ status, setStatus }: {
           </Button>
         </div>
       )}
-      {error && <div role="alert" className="otv-go-notice">{error}</div>}
-      {notice && <div role="status" className="otv-go-notice otv-go-success">{notice}</div>}
-      {conflicts.length > 0 && (
-        <div role="alert" className="otv-go-notice">
-          {conflicts.map(({ agent, file, field }) => (
-            <div key={JSON.stringify([agent, file, field])}>
-              <strong>{status?.agents.find((a) => a.id === agent)?.displayName ?? agent}</strong>
-              {' · '}<code>{file} · {field}</code>
-              <div>{zh ? '已保留这个字段的用户修改，未自动恢复。' : 'Your change to this field was kept and was not restored automatically.'}</div>
-            </div>
-          ))}
-        </div>
-      )}
+      {feedback}
       <section className="otv-sc-card otv-go">
         <div className="otv-sc-card-head">
           <div className="otv-sc-row-actions">
@@ -165,7 +189,6 @@ export function AgentModelsPanel({ status, setStatus }: {
             {zh ? '全部恢复' : 'Restore all'}
           </Button>
         </div>
-        {!status && busy && <div className="otv-sc-empty">{zh ? '正在检测…' : 'Checking Agents…'}</div>}
         {status?.agents.length === 0 && (
           <div className="otv-sc-empty">
             {zh ? '暂无可管理的 Agent。' : 'No Agents available to manage.'}
