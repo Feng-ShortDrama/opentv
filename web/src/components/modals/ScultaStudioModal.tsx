@@ -499,7 +499,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               variant="ghost"
               size="md"
               onClick={closeModal}
-              aria-label="Close"
+              aria-label={isZh ? '关闭' : 'Close'}
               icon={<X size={16} aria-hidden="true" />}
             />
           </div>

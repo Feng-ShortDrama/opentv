@@ -42,7 +42,7 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
     target: 'node22',
     charset: 'utf8',
     sourcemap: false,
-    external: ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-llm'],
+    external: ['@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools'],
   });
 
   await esbuild.build({

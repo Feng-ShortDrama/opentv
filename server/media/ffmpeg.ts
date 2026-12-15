@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -693,10 +693,101 @@ export async function alignSequentialAudioTracks(
   return aligned;
 }
 
+export async function extractVideoPosterFrame(
+  videoPath: string,
+  outputPath: string,
+): Promise<boolean> {
+  try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg || !existsSync(videoPath)) {
+      return false;
+    }
+    await mkdir(path.dirname(outputPath), { recursive: true });
+    const trySeek = async (seekSec: string): Promise<boolean> => {
+      try {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-ss',
+            seekSec,
+            '-i',
+            videoPath,
+            '-frames:v',
+            '1',
+            '-q:v',
+            '3',
+            outputPath,
+          ],
+          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+        );
+        const info = await stat(outputPath);
+        return info.isFile() && info.size > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    if (await trySeek('0.1')) {
+      return true;
+    }
+    return await trySeek('0');
+  } catch {
+    return false;
+  }
+}
+
+export async function transcodeVideoBufferToMp4(
+  inputBuffer: Buffer,
+  inputExt = '.webm',
+): Promise<Buffer | null> {
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) return null;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
+  try {
+    const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
+    const inPath = path.join(tmpDir, `input${safeExt}`);
+    const outPath = path.join(tmpDir, 'output.mp4');
+    await writeFile(inPath, inputBuffer);
+    await execFileAsync(
+      ffmpeg,
+      [
+        '-y',
+        '-i',
+        inPath,
+        '-vf',
+        "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
+        '-c:v',
+        'libx264',
+        '-profile:v',
+        'high',
+        '-crf',
+        '20',
+        '-preset',
+        'fast',
+        '-movflags',
+        '+faststart',
+        '-an',
+        outPath,
+      ],
+      { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const info = await stat(outPath);
+    if (!info.isFile() || info.size <= 0) return null;
+    return await readFile(outPath);
+  } catch {
+    return null;
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export const ffmpegMedia = {
   resolveMediaBinaries,
   getMediaToolStatus,
   probeMedia,
+  extractVideoPosterFrame,
+  transcodeVideoBufferToMp4,
   stitchClips,
   alignSequentialAudioTracks,
   buildSrtFromCues,

@@ -33,6 +33,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       'agent:tool',
       'agent:done',
       'agent:error',
+      'agent:session',
     ];
 
     for (const type of eventTypes) {

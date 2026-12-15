@@ -11,8 +11,8 @@ import {
   mapPrismPublicationToTemplates,
   MAX_TEMPLATE_BUNDLE_BYTES,
   parsePrismTemplatePublication,
-  prismMainUrl,
-  prismManifestUrl,
+  OPENTV_PRISM_PUBLIC_ORIGIN,
+  prismChannelBaseUrl,
   r2TemplateBundleUrl,
   SHA256_PATTERN,
   TEMPLATE_SLUG_PATTERN,
@@ -196,7 +196,7 @@ export class PrismTemplateCatalog {
   readonly cacheDir: string;
   private readonly fetcher: typeof fetch;
   private readonly extraAllowedOrigins: string[];
-  private readonly channelBaseUrlOverride?: string;
+  private readonly channelBaseUrl?: string;
 
   private publication: PrismTemplatePublicationDoc | null = null;
   private lastCheckedAt = 0;
@@ -217,8 +217,20 @@ export class PrismTemplateCatalog {
     this.repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot());
     this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir());
     this.fetcher = options.fetcher ?? globalThis.fetch;
-    this.extraAllowedOrigins = options.extraAllowedOrigins ?? [];
-    this.channelBaseUrlOverride = options.channelBaseUrlOverride?.replace(/\/+$/, '');
+    this.extraAllowedOrigins = [...(options.extraAllowedOrigins ?? [])];
+    if (options.channelBaseUrlOverride) {
+      this.channelBaseUrl = options.channelBaseUrlOverride.replace(/\/+$/, '') + '/';
+      this.extraAllowedOrigins.push(this.channelBaseUrl);
+    } else if (this.mode === 'dev') {
+      const raw = process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
+      const url = raw && URL.canParse(raw) ? new URL(raw) : undefined;
+      if (url?.protocol === 'https:' && url.href === `${url.origin}/`) {
+        this.channelBaseUrl = prismChannelBaseUrl(url.origin, this.resourceId);
+        this.extraAllowedOrigins.push(url.origin);
+      }
+    } else if (this.mode === 'prod') {
+      this.channelBaseUrl = prismChannelBaseUrl(OPENTV_PRISM_PUBLIC_ORIGIN, this.resourceId);
+    }
   }
 
   private snapshotPath(): string {
@@ -227,20 +239,6 @@ export class PrismTemplateCatalog {
 
   private bundleCachePath(sha256: string): string {
     return path.join(this.cacheDir, 'template-bundles', `${sha256}.zip`);
-  }
-
-  private manifestEndpoint(): string {
-    if (this.channelBaseUrlOverride) {
-      return `${this.channelBaseUrlOverride}/manifest.json`;
-    }
-    return prismManifestUrl(this.mode === 'dev' ? 'dev' : 'prod', this.resourceId);
-  }
-
-  private mainEndpoint(): string {
-    if (this.channelBaseUrlOverride) {
-      return `${this.channelBaseUrlOverride}/main.json`;
-    }
-    return prismMainUrl(this.mode === 'dev' ? 'dev' : 'prod', this.resourceId);
   }
 
   private async loadSnapshot(): Promise<PrismTemplatePublicationDoc | null> {
@@ -290,10 +288,14 @@ export class PrismTemplateCatalog {
       }
       try {
         // Check lightweight manifest first to skip re-downloading main.json when publicationId is unchanged
-        let mainTargetUrl = this.mainEndpoint();
+        if (!this.channelBaseUrl) {
+          throw new Error('OPENTV_PRISM_DEV_ORIGIN must be an HTTPS origin in dev mode');
+        }
+        const manifestUrl = `${this.channelBaseUrl}manifest.json`;
+        let mainTargetUrl = `${this.channelBaseUrl}main.json`;
         let manifestPubId: string | undefined;
         try {
-          const manifestRes = await this.fetcher(this.manifestEndpoint(), {
+          const manifestRes = await this.fetcher(manifestUrl, {
             redirect: 'error',
             signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
           });
@@ -316,7 +318,7 @@ export class PrismTemplateCatalog {
                 return;
               }
               if (typeof manifest.mainUrl === 'string' && manifest.mainUrl.trim()) {
-                const base = new URL(this.manifestEndpoint());
+                const base = new URL(manifestUrl);
                 const resolved = new URL(manifest.mainUrl, base);
                 if (resolved.origin === base.origin) {
                   mainTargetUrl = resolved.href;
@@ -374,11 +376,7 @@ export class PrismTemplateCatalog {
     if (this.mode === 'off') return [];
     await this.sync(forceRefresh);
     if (!this.publication) return [];
-    const extraOrigins = [...this.extraAllowedOrigins];
-    if (this.channelBaseUrlOverride) {
-      extraOrigins.push(this.channelBaseUrlOverride);
-    }
-    return mapPrismPublicationToTemplates(this.publication, preferredLocale, extraOrigins);
+    return mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins);
   }
 
   async getStatus(): Promise<PrismTemplateCatalogStatus> {
@@ -418,10 +416,7 @@ export class PrismTemplateCatalog {
       await rm(cachedFile, { force: true }).catch(() => undefined);
     }
 
-    const env: PrismEnvironment = this.mode === 'dev' ? 'dev' : 'prod';
-    const extraOrigins = [...this.extraAllowedOrigins];
-    if (this.channelBaseUrlOverride) extraOrigins.push(this.channelBaseUrlOverride);
-    const trusted = allowedTemplateMediaOrigins(env, extraOrigins);
+    const trusted = allowedTemplateMediaOrigins(this.extraAllowedOrigins);
     const targetUrl = bundleUrl || r2TemplateBundleUrl(bundleSha256);
     if (!isTrustedHttpsUrl(targetUrl, trusted)) {
       throw new Error(`Refused untrusted template bundle URL for "${id}": ${targetUrl}`);

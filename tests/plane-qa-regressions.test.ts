@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,11 +9,24 @@ import { ffmpegMedia } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
+  clearOpenDesignCaches,
+  generateOpenDesignImage,
+  generateOpenDesignVideo,
+  normalizeOpenDesignRow,
+} from '../server/providers/opendesign.ts';
+import { ProviderService } from '../server/providers/store.ts';
+import {
   NodeValidationError,
   WorkflowExecutor,
   type ProviderGatewayLike,
 } from '../server/workflows/executor.ts';
 import { buildAssetUrl } from '../shared/asset-urls.ts';
+import {
+  getAllowedDurations,
+  getAllowedResolutions,
+  matchOpenDesignModel,
+  reconcileNodeParamsForModel,
+} from '../shared/model-capabilities.ts';
 import type { CanvasNode } from '../shared/types.ts';
 
 function makeMockProviders(overrides: Partial<ProviderGatewayLike> = {}): ProviderGatewayLike {
@@ -266,7 +280,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         label: 'Image Node',
         nodeType: 'image',
         status: 'idle',
-        model: 'google/nano-banana-3/text-to-image',
+        model: 'fal:unconfigured-test-image-model',
         prompt: 'cyberpunk alley in rain',
       },
     };
@@ -437,5 +451,336 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     const res = await executor.runNode(project.id, canvas.id, 'aud-1');
     assert.equal(res.node.data.status, 'completed');
     assert.equal(capturedAudioText, '三年前的雨夜，一切都变了。');
+  });
+
+  it('#7076: parses OpenDesign capabilities and reconciles invalid durations & image resolutions', () => {
+    const happywan = normalizeOpenDesignRow({
+      model: 'happywan',
+      kind: 'video',
+      display_name: 'HappyWan',
+      capabilities: {
+        max_input_images: 50,
+        durations: { values: [5, 2, 3, 4], default: 5 },
+        resolutions: { values: ['480p', '720p', '1080p'], default: '480p' },
+        ratios: { values: ['adaptive', '16:9', '9:16', '1:1'], default: 'adaptive' },
+      },
+    });
+    assert.ok(happywan);
+    assert.deepEqual(getAllowedDurations(happywan), [2, 3, 4, 5]);
+    assert.deepEqual(getAllowedResolutions('video', happywan), ['480p', '720p', '1080p']);
+
+    // Stale 8s duration on HappyWan snaps back to 5s default
+    assert.deepEqual(
+      reconcileNodeParamsForModel(
+        'video',
+        { aspectRatio: '9:16', resolution: '720p', durationSec: 8 },
+        happywan,
+      ),
+      { durationSec: 5 },
+    );
+
+    const magi2 = normalizeOpenDesignRow({
+      model: 'magi-2',
+      kind: 'video',
+      display_name: 'Magi-2',
+      capabilities: {
+        durations: { values: [5, 4], default: 5 },
+        resolutions: { values: ['1080p'], default: '1080p' },
+        ratios: { values: ['16:9', '9:16', '1:1'], default: '16:9' },
+      },
+    });
+    assert.ok(magi2);
+    assert.deepEqual(
+      reconcileNodeParamsForModel(
+        'video',
+        { aspectRatio: '9:16', resolution: '720p', durationSec: 10 },
+        magi2,
+      ),
+      { resolution: '1080p', durationSec: 5 },
+    );
+
+    const nanoBanana3 = normalizeOpenDesignRow({
+      model: 'nano-banana-3',
+      kind: 'image',
+      display_name: 'Nano Banana 3',
+      capabilities: {
+        edits: true,
+        sizes: { values: ['1K', '2K', '4K', '8K'], default: '1K' },
+        profiles: {
+          generations: {
+            profiles: [
+              { aspect_ratio: '1:1', resolution: '1K' },
+              { aspect_ratio: '9:16', resolution: '1K' },
+              { aspect_ratio: '9:16', resolution: '2K' },
+              { aspect_ratio: '9:16', resolution: '4K' },
+            ],
+            default: { aspect_ratio: '1:1', resolution: '1K' },
+          },
+        },
+      },
+    });
+    assert.ok(nanoBanana3);
+    assert.deepEqual(getAllowedResolutions('image', nanoBanana3, '9:16'), ['1K', '2K', '4K']);
+    // Video resolution '720p' on an image node must be replaced by valid '1K'
+    assert.deepEqual(
+      reconcileNodeParamsForModel(
+        'image',
+        { aspectRatio: '9:16', resolution: '720p' },
+        nanoBanana3,
+      ),
+      { resolution: '1K' },
+    );
+
+    const gptImage2 = normalizeOpenDesignRow({
+      model: 'gpt-image-2',
+      kind: 'image',
+      display_name: 'GPT Image 2.0',
+      capabilities: {
+        edits: true,
+        profiles: {
+          generations: {
+            profiles: [
+              { aspect_ratio: '1:1', resolution: '1K' },
+              { aspect_ratio: '9:16', resolution: '2K' },
+              { aspect_ratio: '9:16', resolution: '4K' },
+            ],
+            default: { aspect_ratio: '16:9', resolution: '2K' },
+          },
+        },
+      },
+    });
+    assert.ok(gptImage2);
+    // Switching GPT Image 2.0 to 9:16 where 1K is unpublished must snap to 2K
+    assert.deepEqual(
+      reconcileNodeParamsForModel(
+        'image',
+        { aspectRatio: '9:16', resolution: '1K' },
+        gptImage2,
+      ),
+      { resolution: '2K' },
+    );
+  });
+
+  it('#7076 & #7080: OpenDesign submission clamps invalid params and resolveModel routes signed-in templates cleanly', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7076-7080-'));
+    const amrDir = path.join(tmpRoot, 'amr');
+    const prevAmrHome = process.env.AMR_HOME;
+    const prevVelaBin = process.env.OPENTV_VELA_BIN;
+    const prevAtlasKey = process.env.ATLASCLOUD_API_KEY;
+    t.after(async () => {
+      if (prevAmrHome === undefined) delete process.env.AMR_HOME;
+      else process.env.AMR_HOME = prevAmrHome;
+      if (prevVelaBin === undefined) delete process.env.OPENTV_VELA_BIN;
+      else process.env.OPENTV_VELA_BIN = prevVelaBin;
+      if (prevAtlasKey === undefined) delete process.env.ATLASCLOUD_API_KEY;
+      else process.env.ATLASCLOUD_API_KEY = prevAtlasKey;
+      clearOpenDesignCaches();
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    const submittedPayloads: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const controlKey = 'od-qa-control-key';
+
+    const httpServer = createHttpServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      if (req.url === '/api/v1/media/models?include_audio=true') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            models: [
+              {
+                model: 'nano-banana-3',
+                kind: 'image',
+                display_name: 'Nano Banana 3',
+                capabilities: {
+                  edits: true,
+                  sizes: { values: ['1K', '2K', '4K'], default: '1K' },
+                  profiles: {
+                    generations: {
+                      profiles: [
+                        { aspect_ratio: '9:16', resolution: '1K' },
+                        { aspect_ratio: '9:16', resolution: '2K' },
+                        { aspect_ratio: '1:1', resolution: '1K' },
+                      ],
+                      default: { aspect_ratio: '1:1', resolution: '1K' },
+                    },
+                  },
+                },
+              },
+              {
+                model: 'doubao-seedance-2-5-260628',
+                kind: 'video',
+                display_name: 'Seedance 2.5',
+                capabilities: {
+                  durations: { values: [4, 5, 8, 10], default: 5 },
+                  resolutions: { values: ['480p', '720p', '1080p'], default: '720p' },
+                  ratios: { values: ['16:9', '9:16'], default: '16:9' },
+                },
+              },
+              {
+                model: 'happywan',
+                kind: 'video',
+                display_name: 'HappyWan',
+                capabilities: {
+                  durations: { values: [5, 2, 3, 4], default: 5 },
+                  resolutions: { values: ['480p', '720p', '1080p'], default: '480p' },
+                  ratios: { values: ['adaptive', '9:16', '16:9'], default: 'adaptive' },
+                },
+              },
+              {
+                model: 'magi-2',
+                kind: 'video',
+                display_name: 'Magi-2',
+                capabilities: {
+                  durations: { values: [5, 4], default: 5 },
+                  resolutions: { values: ['1080p'], default: '1080p' },
+                  ratios: { values: ['16:9', '9:16'], default: '16:9' },
+                },
+              },
+              {
+                model: 'byteplus-tts-2',
+                kind: 'audio_speech',
+                display_name: 'BytePlus Seed Speech',
+                capabilities: {},
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (req.url === '/api/v1/media/images/generations') {
+        submittedPayloads.push({ path: req.url, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'img-task-1' }));
+        return;
+      }
+      if (req.url === '/api/v1/media/images/tasks/img-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: 'https://example.invalid/out.png' }] }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks') {
+        submittedPayloads.push({ path: req.url, body: parsedBody });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'vid-task-1' }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks/vid-task-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded' }));
+        return;
+      }
+      if (req.url === '/api/v1/media/videos/tasks/vid-task-1/content') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('mp4-bytes'));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => httpServer.close(() => resolve())));
+    const addr = httpServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const apiUrl = `http://127.0.0.1:${addr.port}`;
+
+    await mkdir(amrDir, { recursive: true });
+    await writeFile(
+      path.join(amrDir, 'config.json'),
+      JSON.stringify({
+        profiles: {
+          prod: { apiUrl, controlKey, user: { id: 'u1', email: 'qa@example.com' } },
+        },
+      }),
+    );
+
+    process.env.AMR_HOME = amrDir;
+    process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
+    delete process.env.ATLASCLOUD_API_KEY;
+    clearOpenDesignCaches();
+
+    // 1. Defense-in-depth submission tests (#7076)
+    await generateOpenDesignImage({
+      model: 'opendesign:nano-banana-3',
+      prompt: 'Cyberpunk alley',
+      aspectRatio: '9:16',
+      resolution: '720p',
+    });
+    const imgSubmit = submittedPayloads.find((p) => p.path === '/api/v1/media/images/generations');
+    assert.ok(imgSubmit);
+    assert.deepEqual(imgSubmit.body.output, { aspect_ratio: '9:16', resolution: '1K' });
+
+    await generateOpenDesignVideo({
+      model: 'opendesign:happywan',
+      prompt: 'Smooth dolly',
+      duration: 8,
+      resolution: '720p',
+      aspectRatio: '9:16',
+    });
+    const vidSubmit = submittedPayloads.find((p) => p.path === '/api/v1/media/videos/tasks');
+    assert.ok(vidSubmit);
+    assert.equal(vidSubmit.body.duration, 5);
+    assert.equal(vidSubmit.body.resolution, '720p');
+
+    // 2. ProviderService.resolveModel tests (#7080)
+    const providers = new ProviderService(path.join(tmpRoot, 'providers.json'));
+    await providers.upsertProvider({
+      id: 'atlascloud',
+      kind: 'atlascloud',
+      enabled: true,
+      apiKey: '',
+    });
+
+    // Built-in template image node maps cleanly to opendesign:nano-banana-3 (not keyless AtlasCloud)
+    const resolvedImg = await providers.resolveModel('google/nano-banana-3/text-to-image', 'image', 'atlascloud');
+    assert.equal(resolvedImg.provider.kind, 'opendesign-account');
+    assert.equal(resolvedImg.model.id, 'opendesign:nano-banana-3');
+
+    // Built-in template HappyWan maps to opendesign:happywan (not blind odModels[0] Seedance!)
+    const resolvedHappyWan = await providers.resolveModel('alibaba/happywan/image-to-video', 'video');
+    assert.equal(resolvedHappyWan.provider.kind, 'opendesign-account');
+    assert.equal(resolvedHappyWan.model.id, 'opendesign:happywan');
+
+    // Built-in template Magi-2 maps to opendesign:magi-2
+    const resolvedMagi = await providers.resolveModel('sand-ai/magi-2/image-to-video', 'video');
+    assert.equal(resolvedMagi.provider.kind, 'opendesign-account');
+    assert.equal(resolvedMagi.model.id, 'opendesign:magi-2');
+
+    // Absent model (MiniMax H3 Dev) throws clear Chinese guidance instead of English AtlasCloud error or wrong model
+    await assert.rejects(
+      () => providers.resolveModel('minimax/h3-developer/image-to-video', 'video'),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /OpenDesign 账号目录不含模型/);
+        assert.match(err.message, /AtlasCloud API Key/);
+        assert.doesNotMatch(err.message, /^AtlasCloud API key is missing/);
+        return true;
+      },
+    );
+
+    // Pure matcher sanity check: never matches unrelated models
+    const odVideos = await providers.listModels({ providerId: 'opendesign-account', modality: 'video' });
+    assert.equal(
+      matchOpenDesignModel('minimax/h3-developer/image-to-video', 'minimax/h3-developer/image-to-video', 'video', odVideos),
+      undefined,
+    );
+
+    // When AtlasCloud HAS an API key configured, BYOK stays on AtlasCloud
+    await providers.upsertProvider({
+      id: 'atlascloud',
+      kind: 'atlascloud',
+      enabled: true,
+      apiKey: 'atlas-live-key',
+    });
+    const byokImg = await providers.resolveModel('google/nano-banana-3/text-to-image', 'image');
+    assert.equal(byokImg.provider.kind, 'atlascloud');
+    assert.equal(byokImg.model.id, 'google/nano-banana-3/text-to-image');
   });
 });

@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
+import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
@@ -51,7 +52,52 @@ export function RootLayout() {
   const hostChrome = isHostChromeMode();
 
   useEffect(() => abortJobRequests, []);
-  useEffect(() => subscribeEvents(handleAppEvent, activeProjectId), [handleAppEvent, activeProjectId]);
+  const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
+    if (targetProjectId) {
+      const res = await openProject(targetProjectId).catch(() => null);
+      void navigate(
+        buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+        { replace: true },
+      );
+      return;
+    }
+    const state = useAppStore.getState();
+    if (state.activeProjectId) {
+      void navigate(
+        buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
+        { replace: true },
+      );
+    } else if (state.projects.length > 0) {
+      const first = state.projects[0];
+      void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
+    } else {
+      const created = await createProject({
+        name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      }).catch(() => null);
+      if (created) {
+        void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
+          replace: true,
+        });
+      }
+    }
+  }, [openProject, navigate, createProject]);
+
+  useEffect(() => subscribeEvents((evt) => {
+      handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
+    }, activeProjectId), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -66,41 +112,15 @@ export function RootLayout() {
       setTheme(initialTheme);
     }
 
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string) => {
-      if (targetProjectId) {
-        const res = await openProject(targetProjectId).catch(() => null);
-        void navigate(buildWorkspacePath(targetProjectId, 'canvas', res?.canvasId), { replace: true });
-        return;
-      }
-      const state = useAppStore.getState();
-      if (state.activeProjectId) {
-        void navigate(
-          buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
-          { replace: true },
-        );
-      } else if (state.projects.length > 0) {
-        const first = state.projects[0];
-        void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
-      } else {
-        const created = await createProject({
-          name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
-          kind: 'short-drama',
-          aspectRatio: '9:16',
-        }).catch(() => null);
-        if (created) {
-          void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
-            replace: true,
-          });
-        }
-      }
-    };
+
 
     void bootstrap().then(async () => {
       const pid = initialParams?.get('projectId');
+      const cid = initialParams?.get('canvasId') ?? undefined;
       const tplId = initialParams?.get('templateId');
       const initialView = initialParams?.get('view');
       if (pid) {
-        await openOrCreateDefaultCanvas(pid);
+        await openOrCreateDefaultCanvas(pid, cid);
       } else if (tplId && initialParams?.get('clone') === '1') {
         const cloned = await createProjectFromTemplate(tplId).catch(() => null);
         if (cloned) {
@@ -129,6 +149,7 @@ export function RootLayout() {
         source?: string;
         view?: string;
         projectId?: string;
+        canvasId?: string;
       } | null;
       if (!data || data.source !== 'opentv-dsh') return;
       if (data.type === 'opentv:theme' && (data.theme === 'dark' || data.theme === 'light')) {
@@ -138,7 +159,7 @@ export function RootLayout() {
       if (data.type === 'opentv:navigate') {
         const nextView = data.view;
         if (nextView === 'canvas') {
-          void openOrCreateDefaultCanvas(data.projectId);
+          void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
           const state = useAppStore.getState();
           void createProject({
@@ -167,6 +188,7 @@ export function RootLayout() {
       window.removeEventListener('message', onHostMessage);
     };
   }, [
+    openOrCreateDefaultCanvas,
     bootstrap,
     createProject,
     createProjectFromTemplate,
@@ -246,15 +268,17 @@ export function RootLayout() {
 
   return (
     <div className="otv-app">
-      {!hostChrome && <ProjectTabBar />}
+      <ProjectActionsProvider>
+        {!hostChrome && <ProjectTabBar />}
 
-      <LazyBoundary
-        variant="page"
-        resetKey={location.pathname}
-        onGoHome={() => void navigate('/')}
-      >
-        <Outlet />
-      </LazyBoundary>
+        <LazyBoundary
+          variant="page"
+          resetKey={location.pathname}
+          onGoHome={() => void navigate('/')}
+        >
+          <Outlet />
+        </LazyBoundary>
+      </ProjectActionsProvider>
 
       <LazyModalHost />
 

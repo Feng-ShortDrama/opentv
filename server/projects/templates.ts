@@ -591,6 +591,9 @@ export class TemplateStore {
       data: {
         ...structuredClone(n.data),
         status: 'idle',
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
       },
     }));
     const aspectRatio = input.aspectRatio ?? '9:16';

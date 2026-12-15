@@ -1532,6 +1532,12 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
       });
 
+      // Always exercise the setup gate independently of the host's local credentials.
+      t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
+      t.mock.method(handle.providers, 'listProviders', async () => [
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+      ]);
+
       // 1. First arrival with inbound UTM params persists first_touch & session_utm and stamps page_view
       await page.goto(
         `${url}/?utm_source=xcom&utm_medium=social&utm_campaign=launch_20261216&utm_content=hero&ref=kol_1`,
@@ -1734,6 +1740,24 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         false,
         'Lens wildcard autoClick and page_resource streaming must stay disabled',
       );
+
+      // The setup modal emits once per intent, without any pending node data.
+      const setupClicks = () => collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'overlay' &&
+        e.properties?.element === 'open_modal' && e.properties?.modal_kind === 'provider-setup',
+      );
+      await page.waitForSelector('.otv-empty-card', { visible: true });
+      await page.click('.otv-empty-card:nth-child(2)');
+      await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+      await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
+      await page.click('[data-testid="dock-run-btn"]');
+      await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
+      await page.keyboard.press('Escape');
+      await page.click('.otv-canvas-bottom-bar > button:last-child');
+      await page.waitForSelector('[data-testid="provider-setup-modal"]');
+      await waitForCondition(() => setupClicks().length >= 2, 10_000);
+      assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
+      assert.doesNotMatch(JSON.stringify(setupClicks()), /private-gate-prompt/);
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });

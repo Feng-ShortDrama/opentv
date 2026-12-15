@@ -33,6 +33,7 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -1130,8 +1131,10 @@ export class ProjectStore {
   ): Promise<void> {
     if (!existsSync(dir)) return;
     const entries = await readdir(dir, { withFileTypes: true });
+    const assetsRoot = path.join(projectRoot, 'assets');
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory() && dir === assetsRoot && entry.name === 'thumbnails') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await this.walkAssetFiles(full, projectRoot, out);
@@ -1295,11 +1298,37 @@ export class ProjectStore {
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
 
-    if (kind === 'image' && !project.coverAssetPath) {
-      await this.updateProject(project.id, { coverAssetPath: relativePath });
-    }
+    await this.ensureProjectCover(project, kind, relativePath, absPath);
 
     return item;
+  }
+
+  private async ensureProjectCover(
+    project: ProjectMetadata,
+    kind: AssetKind,
+    relativePath: string,
+    absPath: string,
+  ): Promise<void> {
+    if (project.coverAssetPath) return;
+    if (kind !== 'image' && kind !== 'video') return;
+    try {
+      const latest = await this.getProject(project.id);
+      if (latest.coverAssetPath) return;
+      if (kind === 'image') {
+        await this.updateProject(project.id, { coverAssetPath: relativePath });
+        return;
+      }
+      const rawStem = path.parse(relativePath).name.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'video';
+      const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
+      const posterAbs = path.join(latest.rootDir, posterRel);
+      this.notifyWrite(latest.id);
+      const ok = await extractVideoPosterFrame(absPath, posterAbs);
+      if (ok) {
+        await this.updateProject(latest.id, { coverAssetPath: posterRel });
+      }
+    } catch {
+      // Best-effort cover generation must never fail asset saving.
+    }
   }
 
   async importAssetFile(
@@ -1366,9 +1395,7 @@ export class ProjectStore {
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
 
-    if (kind === 'image' && !project.coverAssetPath) {
-      await this.updateProject(project.id, { coverAssetPath: relativePath });
-    }
+    await this.ensureProjectCover(project, kind, relativePath, absPath);
 
     return item;
   }
@@ -1413,6 +1440,7 @@ export class ProjectStore {
     const index = await this.readAssetIndex(project.rootDir);
     index[normalizedRel] = item;
     await this.writeAssetIndex(project.rootDir, index);
+    await this.ensureProjectCover(project, kind, normalizedRel, absPath);
     return item;
   }
 

@@ -10,8 +10,8 @@ OpenTV is an open-source repository designed for fast cloning without corporate 
 - **Large media and multi-canvas project packs** (`.mp4`, `.glb`, `.zip`, reference images) belong in **Git LFS** (`.lfsconfig` sets `fetchexclude = *`, so regular `git clone` only fetches ~130-byte pointers).
 - After a template PR merges to `main`:
   1. `publish-template-catalog.yml` packs any full template bundle into a deterministic `.opentv.zip`, uploads it to immutable public Cloudflare R2 (`https://releases.open-design.ai/open-tv/templates/objects/<sha256>.zip`), verifies SHA-256 readback, records the lock in `templates/workflow-downloads.json`, and cleans heavy bundle payloads out of `main` via an automated cleanup PR.
-  2. `deploy-templates-dev.yml` syncs the verified catalog into Prism CMS (`dev/default`) via the protected `prism-dev` environment (new templates default to `isVisible: false` until reviewed and promoted to `prod/default` in Prism Admin).
-- **External contributors NEVER need `*.powerformer.net` access, Warp tokens, or R2 keys.** Local clones consume the public Prism CDN (`https://r.open-design.ai`) and public R2 bundles (`https://releases.open-design.ai`), with automatic offline fallback to the lightweight JSON templates in this folder.
+  2. `deploy-templates-dev.yml` stages the catalog for review. New templates stay hidden until approved.
+- **Local development requires no deployment credentials.** Local clones consume the public Prism CDN (`https://r.open-design.ai`) and public R2 bundles (`https://releases.open-design.ai`), with automatic offline fallback to the lightweight JSON templates in this folder.
 
 ## Template Layout
 
@@ -32,9 +32,8 @@ When starting OpenTV locally (`npm run dev` / `npm start`), control which templa
 #    Works for all external open-source users; automatically falls back to local templates offline.
 OPENTV_PRISM_ENV=prod npm run dev
 
-# 2. Internal Prism Dev preview (https://r.powerformer.net — corporate network only)
-#    Preview newly synced dev/default templates before promoting to prod in Prism Admin.
-OPENTV_PRISM_ENV=dev npm run dev
+# 2. Preview a catalog by supplying its HTTPS origin.
+OPENTV_PRISM_ENV=dev OPENTV_PRISM_DEV_ORIGIN=https://preview.example.invalid npm run dev
 
 # 3. Pure local / offline mode (skip Prism network sync; use templates/workflows/ + built-in only)
 OPENTV_PRISM_ENV=off npm run dev
