@@ -553,7 +553,12 @@ const CanvasInner: React.FC = () => {
       className={`otv-flow-wrap ${spacePanning ? 'otv-space-panning' : ''}`}
       onDoubleClick={(e) => {
         const el = e.target as HTMLElement;
-        if (el.closest('.react-flow__node') || el.closest('.otv-param-dock-wrap') || el.closest('.otv-canvas-bottom-bar')) {
+        if (
+          el.closest('.react-flow__node') ||
+          el.closest('.otv-param-dock-wrap') ||
+          el.closest('.otv-dock-popover') ||
+          el.closest('.otv-canvas-bottom-bar')
+        ) {
           return;
         }
         openSpawnPickerAt(e.clientX, e.clientY);

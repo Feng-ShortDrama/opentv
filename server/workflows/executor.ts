@@ -60,6 +60,7 @@ export interface ProviderGatewayLike {
     imagePaths?: string[];
     seed?: number;
     mode?: string;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -84,6 +85,7 @@ export interface ProviderGatewayLike {
     audioPath?: string;
     mode?: string;
     seed?: number;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -100,6 +102,7 @@ export interface ProviderGatewayLike {
     voiceId?: string;
     mode?: string;
     durationSec?: number;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -111,6 +114,7 @@ export interface ProviderGatewayLike {
 
 export interface RunNodeOptions {
   jobId?: string;
+  idempotencyKey?: string;
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
   overrides?: {
@@ -128,6 +132,7 @@ export interface RunNodeOptions {
 }
 
 export interface RunWorkflowOptions {
+  idempotencyKey?: string;
   nodeIds?: string[];
   concurrency?: number;
   stopOnError?: boolean;
@@ -913,6 +918,8 @@ export class WorkflowExecutor {
       let usedProviderId = effectiveNode.data.providerId;
       const updatePatch: Partial<CanvasNode['data']> = {};
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
+      const executionIdempotencyKey =
+        options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
 
       if (effectiveNode.type === 'text') {
         if (!combinedPrompt.trim()) {
@@ -1023,6 +1030,7 @@ export class WorkflowExecutor {
           imagePaths: upstream.referenceImagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode,
+          idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
         usedModel = res.model || model;
@@ -1119,6 +1127,7 @@ export class WorkflowExecutor {
           audioPath: upstreamAudioPath,
           mode: effectiveNode.data.mode,
           seed: effectiveNode.data.seed,
+          idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
         usedModel = res.model || model;
@@ -1192,6 +1201,7 @@ export class WorkflowExecutor {
           voiceId: effectiveVoiceId,
           mode: effectiveNode.data.mode,
           durationSec: effectiveNode.data.durationSec,
+          idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
         usedModel = res.model || model;
@@ -1640,6 +1650,7 @@ export class WorkflowExecutor {
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
 
     const jobId = `wf-${randomUUID().slice(0, 8)}`;
+    const workflowIdempotencyKey = options.idempotencyKey?.trim() || jobId;
     const startedAt = new Date().toISOString();
     const wfController = new AbortController();
     this.abortControllers.set(jobId, wfController);
@@ -1683,6 +1694,7 @@ export class WorkflowExecutor {
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 autoCreateWorkflow: false,
+                idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 signal: wfController.signal,
               }),
             ),

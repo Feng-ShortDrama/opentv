@@ -9,13 +9,14 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   Layers,
-  Loader2,
   Plug,
   RefreshCw,
   Search,
   ShieldCheck,
   Terminal,
+  Unplug,
   Wrench,
 } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
@@ -83,11 +84,45 @@ export function McpView() {
   const [mcpCheckError, setMcpCheckError] = useState<string | null>(null);
   const [setupTransport, setSetupTransport] = useState<'stdio' | 'http'>('stdio');
   const [installingHostId, setInstallingHostId] = useState<string | null>(null);
+  const [deeplinkingHostId, setDeeplinkingHostId] = useState<string | null>(null);
+  const [uninstallingHostId, setUninstallingHostId] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [hostInstallStatus, setHostInstallStatus] = useState<
     Record<string, { ok: boolean; message: string }>
   >({});
   const [toolCategory, setToolCategory] = useState<ToolFilterCategory>('all');
   const [toolSearch, setToolSearch] = useState('');
+
+  const localizeOutdatedReason = (rawReason: string | undefined): string => {
+    if (!rawReason) {
+      return isZh ? '启动器路径或内置 Skills 需要同步更新。' : 'Launcher or bundled skills need sync.';
+    }
+    if (!isZh) return rawReason;
+    const parts: string[] = [];
+    if (rawReason.includes('older OpenTV path')) parts.push('受管启动器指向旧版路径');
+    if (rawReason.includes('no longer exists')) parts.push('运行时路径已失效');
+    if (rawReason.includes('main macOS app binary')) parts.push('需升级为 Helper 静默运行时');
+    if (rawReason.includes('current managed launcher')) parts.push('配置未指向当前受管启动器');
+    if (rawReason.includes('HTTP endpoint')) parts.push('HTTP 端口与当前服务不一致');
+    if (rawReason.includes('skills need sync')) parts.push('内置 Skills 需更新同步');
+    return parts.length > 0 ? `${parts.join('，')}。` : rawReason;
+  };
+
+  const openExternalDeeplink = async (url: string): Promise<{ ok: boolean; error?: string }> => {
+    const desktopBridge = (
+      window as unknown as {
+        __OPENTV_DESKTOP__?: {
+          openExternal?: (targetUrl: string) => Promise<{ ok: boolean; error?: string }>;
+        };
+      }
+    ).__OPENTV_DESKTOP__;
+    if (desktopBridge?.openExternal) {
+      return desktopBridge.openExternal(url);
+    }
+    window.location.assign(url);
+    return { ok: true };
+  };
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -123,40 +158,149 @@ export function McpView() {
         verify: true,
       });
       const verified = res.verification?.ok;
-      const toolCount = res.verification?.toolCount ?? mcpConfig?.tools?.length ?? 28;
+      const toolCount = res.verification?.toolCount ?? mcpConfig?.tools?.length;
+      const verifiedTools = toolCount == null
+        ? ''
+        : isZh ? `，${toolCount} 个工具` : `, ${toolCount} tools`;
       const target = res.setup.configFile ?? res.setup.launcherPath;
       const isHandoff = res.setup.registrationMode === 'agent-handoff';
-      setHostInstallStatus((prev) => ({
-        ...prev,
-        [client.id]: {
-          ok: res.setup.ok && verified !== false,
-          message: isZh
-            ? isHandoff
-              ? verified
-                ? `已生成受管启动器 ${res.setup.launcherPath}（握手通过，${toolCount} 个工具），请复制下方配置粘贴到 ${client.name}`
-                : `已生成受管启动器 ${res.setup.launcherPath}${res.verification?.error ? `；握手提示：${res.verification.error}` : '（请复制下方配置粘贴到客户端）'}`
-              : verified
-                ? `已写入 ${target}（真实握手通过，${toolCount} 个工具）`
-                : `已写入 ${target}${res.verification?.error ? `；握手提示：${res.verification.error}` : ''}`
-            : isHandoff
-              ? verified
-                ? `Generated managed launcher ${res.setup.launcherPath} (${toolCount} tools verified). Paste the snippet below into ${client.name}.`
-                : `Generated managed launcher ${res.setup.launcherPath}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}. Paste the snippet below into ${client.name}.`
-              : verified
-                ? `Configured ${target} (handshake verified, ${toolCount} tools)`
-                : `Configured ${target}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}`,
-        },
-      }));
+      const feedback = {
+        ok: res.setup.ok && verified !== false,
+        message: isZh
+          ? isHandoff
+            ? verified
+              ? `已生成受管启动器 ${res.setup.launcherPath}（握手通过${verifiedTools}），请复制下方配置粘贴到 ${client.name}`
+              : `已生成受管启动器 ${res.setup.launcherPath}${res.verification?.error ? `；握手提示：${res.verification.error}` : '（请复制下方配置粘贴到客户端）'}`
+            : verified
+              ? `已写入 ${target}（真实握手通过${verifiedTools}，已同步 ${res.setup.installedSkills.length} 个 Skill）`
+              : `已写入 ${target}${res.verification?.error ? `；握手提示：${res.verification.error}` : ''}`
+          : isHandoff
+            ? verified
+              ? `Generated managed launcher ${res.setup.launcherPath} (handshake verified${verifiedTools}). Paste the snippet below into ${client.name}.`
+              : `Generated managed launcher ${res.setup.launcherPath}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}. Paste the snippet below into ${client.name}.`
+            : verified
+              ? `Configured ${target} (handshake verified${verifiedTools}, ${res.setup.installedSkills.length} skills synced)`
+              : `Configured ${target}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
+      await refreshMcpConfig();
     } catch (error) {
-      setHostInstallStatus((prev) => ({
-        ...prev,
-        [client.id]: {
-          ok: false,
-          message: error instanceof Error ? error.message : String(error),
-        },
-      }));
+      const feedback = {
+        ok: false,
+        message: `${client.name}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
     } finally {
       setInstallingHostId(null);
+    }
+  };
+
+  const uninstallFromHost = async (client: McpClientConfig) => {
+    const hostId = client.hostId ?? client.id;
+    setUninstallingHostId(client.id);
+    try {
+      const res = await api.uninstallMcpHost({ host: hostId, removeSkills: true });
+      const info = res.uninstall;
+      const feedback = {
+        ok: true,
+        message: isZh
+          ? `已断开 ${client.name}${info.keptSharedSkills ? '（共享目录的 Skill 保留给其他已连宿主）' : info.removedSkills.length ? `，并清理 ${info.removedSkills.length} 个受管 Skill` : ''}`
+          : `Disconnected ${client.name}${info.keptSharedSkills ? ' (kept shared skills for other connected hosts)' : info.removedSkills.length ? ` and removed ${info.removedSkills.length} managed skills` : ''}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
+      await refreshMcpConfig();
+    } catch (error) {
+      const feedback = {
+        ok: false,
+        message: `${client.name}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
+    } finally {
+      setUninstallingHostId(null);
+    }
+  };
+
+  const syncAllHosts = async () => {
+    setSyncingAll(true);
+    setSyncNotice(null);
+    try {
+      const res = await api.syncMcpHosts();
+      const s = res.sync;
+      if (s.skippedTranslocated) {
+        setSyncNotice({
+          ok: false,
+          message: isZh
+            ? '当前运行在 macOS 临时随机路径（App Translocation），请先将 OpenTV.app 移至「应用程序」后重试。'
+            : 'OpenTV is running from macOS App Translocation. Move OpenTV.app to /Applications and relaunch first.',
+        });
+      } else if (s.synced) {
+        setSyncNotice({
+          ok: true,
+          message: isZh
+            ? `已完成同步：启动器${s.launcherUpdated ? '已更新' : '已是最新'}，修复宿主 ${s.updatedHosts.length} 个，同步 Skill ${s.updatedSkills.length} 个。`
+            : `Sync complete: launcher ${s.launcherUpdated ? 'updated' : 'up to date'}, ${s.updatedHosts.length} host(s) healed, ${s.updatedSkills.length} skill(s) refreshed.`,
+        });
+      } else {
+        setSyncNotice({
+          ok: true,
+          message: isZh
+            ? '所有已连接宿主的启动器与内置 Skills 均为最新。'
+            : 'All connected hosts, launcher scripts, and bundled skills are already up to date.',
+        });
+      }
+      await refreshMcpConfig();
+    } catch (error) {
+      setSyncNotice({
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  const openHostDeeplink = async (client: McpClientConfig) => {
+    const deeplink =
+      setupTransport === 'http'
+        ? client.httpDeeplinkUrl ?? client.deeplinkUrl
+        : client.stdioDeeplinkUrl ?? client.deeplinkUrl;
+    if (!deeplink) return;
+    setDeeplinkingHostId(client.id);
+    try {
+      if (setupTransport === 'stdio' && !client.connection?.launcherUpToDate) {
+        await api.setupMcpHost({
+          host: client.hostId ?? client.id,
+          transport: 'stdio',
+          launcherOnly: true,
+          installSkills: true,
+          verify: false,
+        });
+        await refreshMcpConfig();
+      }
+      const res = await openExternalDeeplink(deeplink);
+      const feedback = {
+        ok: res.ok,
+        message: res.ok
+          ? isZh
+            ? `已通过官方协议唤起 ${client.name} 安装确认框（未直接改写其配置文件）。`
+            : `Opened official ${client.name} install prompt without modifying its config directly.`
+          : `${client.name}: ${res.error ?? 'Failed to open deeplink'}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
+    } catch (error) {
+      const feedback = {
+        ok: false,
+        message: `${client.name}: ${error instanceof Error ? error.message : String(error)}`,
+      };
+      setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
+      setSyncNotice(feedback);
+    } finally {
+      setDeeplinkingHostId(null);
     }
   };
 
@@ -240,8 +384,60 @@ export function McpView() {
         (activeClient.setupCommand ? `${activeClient.setupCommand} --transport http` : undefined)
       : activeClient.stdioSetupCommand ?? activeClient.setupCommand
     : undefined;
+  const activeDeeplinkUrl = activeClient
+    ? setupTransport === 'http'
+      ? activeClient.httpDeeplinkUrl ?? activeClient.deeplinkUrl
+      : activeClient.stdioDeeplinkUrl ?? activeClient.deeplinkUrl
+    : undefined;
+
+  const detectedAgentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const agent of localAgents) {
+      if (!agent.installed) continue;
+      ids.add(agent.id);
+      if (agent.id === 'cursor-agent') ids.add('cursor');
+    }
+    return ids;
+  }, [localAgents]);
+
+  const matrixClients = useMemo(() => {
+    const eligible = clients.filter(
+      (c) => c.supportsOneClickSetup === true || Boolean(c.deeplinkUrl),
+    );
+    const rank = (c: McpClientConfig) => {
+      const st = c.connection?.status;
+      if (st === 'outdated') return 0;
+      if (st === 'connected' || st === 'handoff_ready') return 1;
+      if (detectedAgentIds.has(c.hostId ?? '') || detectedAgentIds.has(c.id)) return 2;
+      if (st === 'external_conflict') return 3;
+      return 4;
+    };
+    return [...eligible].sort((a, b) => rank(a) - rank(b));
+  }, [clients, detectedAgentIds]);
+
+  const connectedCount = useMemo(
+    () =>
+      matrixClients.filter(
+        (c) =>
+          c.connection?.status === 'connected' ||
+          c.connection?.status === 'outdated' ||
+          c.connection?.status === 'handoff_ready',
+      ).length,
+    [matrixClients],
+  );
+  const outdatedCount = useMemo(
+    () => matrixClients.filter((c) => c.connection?.status === 'outdated').length,
+    [matrixClients],
+  );
+  const availableSkillCount = mcpConfig?.availableSkills?.length ?? 4;
+  const anyHostBusy =
+    installingHostId !== null ||
+    deeplinkingHostId !== null ||
+    uninstallingHostId !== null ||
+    syncingAll;
 
   const tools = mcpConfig?.tools ?? [];
+  const toolTotal = mcpConfig?.tools?.length ?? '—';
   const resources = mcpConfig?.resources?.length ? mcpConfig.resources : FALLBACK_RESOURCES;
 
   const categoryCounts = useMemo(() => {
@@ -334,6 +530,24 @@ export function McpView() {
         </div>
       </div>
 
+      {/* macOS App Translocation Warning */}
+      {mcpConfig?.translocated && (
+        <Alert
+          variant="warning"
+          className="w-full"
+          title={
+            isZh
+              ? '检测到 macOS 临时随机路径运行（App Translocation）'
+              : 'Running from macOS App Translocation'
+          }
+          description={
+            isZh
+              ? '当前 OpenTV.app 位于下载目录或磁盘映像的临时路径，重启后会失效。请先将 OpenTV.app 拖入「应用程序 (/Applications)」并重新打开，再一键连接本地 Agent。'
+              : 'OpenTV.app is running from a temporary randomized path that disappears after reboot. Move OpenTV.app to /Applications and relaunch before connecting local Agents.'
+          }
+        />
+      )}
+
       {/* Real Handshake Self-Check Result */}
       {(mcpCheck || mcpCheckError) && (
         <div className="otv-card otv-card-pad" style={{ gap: 10 }} data-testid="mcp-self-check-result">
@@ -385,7 +599,7 @@ export function McpView() {
                       <strong>{kind === 'http' ? 'Streamable HTTP (/mcp)' : 'Stdio MCP (mcp/index.ts)'}</strong>
                       <span className={`otv-badge ${probe.ok ? 'otv-badge-success' : ''}`}>
                         {probe.ok
-                          ? `${probe.toolCount ?? 0} tools · ${probe.latencyMs}ms`
+                          ? `${probe.toolCount ?? '—'} tools · ${probe.latencyMs}ms`
                           : probe.code ?? 'FAILED'}
                       </span>
                     </div>
@@ -420,7 +634,7 @@ export function McpView() {
             <Wrench size={13} />
             <span>{isZh ? 'Headless 工具覆盖' : 'Headless Tool Surface'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{tools.length || 28} Tools</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{toolTotal} Tools</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '项目 · 节点 · 资源导入 · 任务 · FFmpeg 导出' : 'Projects · Nodes · Assets · Jobs · FFmpeg'}
           </div>
@@ -430,7 +644,7 @@ export function McpView() {
             <Layers size={13} />
             <span>{isZh ? '兼容外部 Agent 宿主' : 'Supported Agent Hosts'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{clients.length}+ Hosts</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{clients.length}+ Hosts</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             Codex · Claude · Agy · Cursor · WorkBuddy · DeepSeek
           </div>
@@ -440,7 +654,7 @@ export function McpView() {
             <Clock size={13} />
             <span>{isZh ? '长视频超时 & 并发保护' : 'Long Render & Safety'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '零扫码 · 本地无并发限制 · SHA-256 乐观锁' : 'Zero OAuth · Local concurrency · SHA-256 CAS'}
           </div>
@@ -450,12 +664,267 @@ export function McpView() {
             <BookOpen size={13} />
             <span>{isZh ? '内置 MCP 资源' : 'Built-In MCP Resources'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{resources.length} Resources</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{resources.length} Resources</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '导演 / 短剧 / 漫剧剧本与实时画布快照' : 'Director / Drama / Comic playbooks + live canvas'}
           </div>
         </div>
       </div>
+
+      {/* Local Host Connection Matrix (Docker Desktop / Pencil style) */}
+      <section className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-14)' }} data-testid="mcp-host-matrix">
+        <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontSize: 'var(--od-text-heading)', fontWeight: 600 }}>
+                {isZh ? '本机 Agent 宿主连接状态' : 'Local Agent Host Connections'}
+              </h2>
+              <span className={`otv-badge ${connectedCount > 0 ? 'otv-badge-success' : ''}`}>
+                {isZh ? `${connectedCount} 已连接` : `${connectedCount} Connected`}
+              </span>
+              {outdatedCount > 0 && (
+                <span
+                  className="otv-badge"
+                  style={{ background: 'var(--otv-warning-soft, var(--otv-surface-2))', color: 'var(--otv-warning, var(--otv-text-1))' }}
+                >
+                  {isZh ? `${outdatedCount} 需修复同步` : `${outdatedCount} Needs Sync`}
+                </span>
+              )}
+            </div>
+            <div className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-2)' }}>
+              {isZh
+                ? `客户端升级或移动目录后自动自愈同步启动器与全部 ${availableSkillCount} 个内置导演 Skills；支持随时一键断开且不影响其他 MCP。`
+                : `Automatically heals launcher paths and syncs all ${availableSkillCount} bundled Skills on desktop launch/upgrade; disconnect cleanly anytime without affecting sibling MCP servers.`}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+            <Tabs
+              variant="pill"
+              size="sm"
+              value={setupTransport}
+              onValueChange={(value) => setSetupTransport(value as 'stdio' | 'http')}
+            >
+              <TabsList aria-label="Default MCP Transport">
+                <TabsIndicator />
+                <TabsTrigger value="stdio">
+                  {isZh ? '受管 Stdio' : 'Managed Stdio'}
+                </TabsTrigger>
+                <TabsTrigger value="http">HTTP (:{endpointPort})</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {connectedCount > 0 && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={syncingAll}
+                disabled={anyHostBusy}
+                icon={syncingAll ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                onClick={() => void syncAllHosts()}
+                data-testid="mcp-sync-all-btn"
+              >
+                <span>{isZh ? '同步全部宿主' : 'Sync All Hosts'}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {syncNotice && (
+          <Alert
+            variant={syncNotice.ok ? 'success' : 'error'}
+            className="w-full"
+            description={syncNotice.message}
+          />
+        )}
+
+        <div className="otv-grid-3">
+          {matrixClients.map((client) => {
+            const conn = client.connection;
+            const status = conn?.status ?? 'not_installed';
+            const detected =
+              detectedAgentIds.has(client.hostId ?? '') || detectedAgentIds.has(client.id);
+            const deeplink =
+              setupTransport === 'http'
+                ? client.httpDeeplinkUrl ?? client.deeplinkUrl
+                : client.stdioDeeplinkUrl ?? client.deeplinkUrl;
+            const isBusy =
+              installingHostId === client.id ||
+              deeplinkingHostId === client.id ||
+              uninstallingHostId === client.id;
+            const installedSkillCount = conn?.installedSkills?.length ?? 0;
+
+            return (
+              <div
+                key={client.id}
+                data-testid={`mcp-host-card-${client.hostId ?? client.id}`}
+                style={{
+                  padding: 'var(--od-space-12)',
+                  borderRadius: 'var(--od-radius-lg)',
+                  background: 'var(--otv-surface-2)',
+                  border: '1px solid var(--otv-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 'var(--od-space-8)',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-5)' }}>
+                  <div className="otv-form-row" style={{ gap: 'var(--od-space-6)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', minWidth: 0 }}>
+                      <strong style={{ fontSize: 'var(--od-text-md)' }}>{client.name}</strong>
+                      {detected && (
+                        <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                          {isZh ? '本机已装' : 'Detected'}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`otv-badge ${
+                        status === 'connected' || status === 'handoff_ready'
+                          ? 'otv-badge-success'
+                          : ''
+                      }`}
+                      style={
+                        status === 'outdated'
+                          ? {
+                              background: 'var(--otv-warning-soft, var(--otv-surface-3))',
+                              color: 'var(--otv-warning, var(--otv-text-1))',
+                            }
+                          : undefined
+                      }
+                    >
+                      {status === 'connected'
+                        ? isZh
+                          ? `已连接 · ${(conn?.transport ?? 'stdio').toUpperCase()}`
+                          : `Connected · ${(conn?.transport ?? 'stdio').toUpperCase()}`
+                        : status === 'handoff_ready'
+                          ? isZh
+                            ? `已就绪 · ${(conn?.transport ?? 'stdio').toUpperCase()}`
+                            : `Ready · ${(conn?.transport ?? 'stdio').toUpperCase()}`
+                          : status === 'outdated'
+                            ? isZh
+                              ? '需修复同步'
+                              : 'Needs Sync'
+                            : status === 'external_conflict'
+                              ? isZh
+                                ? '外部配置'
+                                : 'External'
+                              : isZh
+                                ? '未连接'
+                                : 'Not Connected'}
+                    </span>
+                  </div>
+
+                  <div
+                    className="otv-subtle"
+                    style={{
+                      fontSize: 'var(--od-text-xs)',
+                      fontFamily: 'var(--otv-font-mono)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={conn?.configFile ?? client.pathHint}
+                  >
+                    {client.pathHint}
+                  </div>
+
+                  <div className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)', lineHeight: 1.4 }}>
+                    {status === 'outdated'
+                      ? localizeOutdatedReason(conn?.reason)
+                      : status === 'external_conflict'
+                        ? isZh
+                          ? '检测到非 OpenTV 托管的同名配置，保留未覆盖。'
+                          : 'Non-managed opentv entry detected; preserved untouched.'
+                        : isZh
+                          ? `内置 Skills：${installedSkillCount}/${availableSkillCount}`
+                          : `Bundled Skills: ${installedSkillCount}/${availableSkillCount}`}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 'var(--od-space-6)', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {client.supportsOneClickSetup !== false && status !== 'external_conflict' && (
+                    <Button
+                      type="button"
+                      variant={status === 'connected' ? 'secondary' : 'primary'}
+                      size="sm"
+                      loading={installingHostId === client.id}
+                      disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
+                      icon={
+                        installingHostId === client.id ? undefined : (
+                          <Download size={12} aria-hidden="true" />
+                        )
+                      }
+                      onClick={() => void installToHost(client)}
+                    >
+                      <span>
+                        {status === 'outdated'
+                          ? isZh
+                            ? '一键修复'
+                            : 'Repair'
+                          : status === 'connected'
+                            ? isZh
+                              ? '重新同步'
+                              : 'Resync'
+                            : isZh
+                              ? '一键连接'
+                              : 'Connect'}
+                      </span>
+                    </Button>
+                  )}
+
+                  {deeplink && status !== 'external_conflict' && (
+                    <Button
+                      type="button"
+                      variant={client.supportsOneClickSetup === false ? 'primary' : 'secondary'}
+                      size="sm"
+                      loading={deeplinkingHostId === client.id}
+                      disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
+                      icon={
+                        deeplinkingHostId === client.id ? undefined : (
+                          <ExternalLink size={12} aria-hidden="true" />
+                        )
+                      }
+                      onClick={() => void openHostDeeplink(client)}
+                    >
+                      <span>{isZh ? `唤起 ${client.name}` : `Open ${client.name}`}</span>
+                    </Button>
+                  )}
+
+                  {(status === 'connected' || status === 'outdated' || status === 'handoff_ready') && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={uninstallingHostId === client.id}
+                      disabled={anyHostBusy}
+                      icon={
+                        uninstallingHostId === client.id ? undefined : (
+                          <Unplug size={12} aria-hidden="true" />
+                        )
+                      }
+                      onClick={() => void uninstallFromHost(client)}
+                    >
+                      <span>{isZh ? '断开' : 'Disconnect'}</span>
+                    </Button>
+                  )}
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => setActiveClientId(client.id)}
+                  >
+                    <span>{isZh ? '详情' : 'Config'}</span>
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Endpoint & Stdio Bar */}
       <div className="otv-grid-2">
@@ -531,7 +1000,7 @@ export function McpView() {
                 variant="primary"
                 size="lg"
                 loading={installingHostId === activeClient.id}
-                disabled={installingHostId !== null}
+                disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
                 icon={installingHostId === activeClient.id ? undefined : <Download size={13} aria-hidden="true" />}
                 onClick={() => void installToHost(activeClient)}
                 data-testid="mcp-install-host-btn"
@@ -550,6 +1019,44 @@ export function McpView() {
                         : 'One-Click Install'}
                 </span>
               </Button>
+              {activeDeeplinkUrl && activeClient.connection?.status !== 'external_conflict' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  loading={deeplinkingHostId === activeClient.id}
+                  disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
+                  icon={
+                    deeplinkingHostId === activeClient.id ? undefined : (
+                      <ExternalLink size={13} aria-hidden="true" />
+                    )
+                  }
+                  onClick={() => void openHostDeeplink(activeClient)}
+                  data-testid="mcp-deeplink-btn"
+                >
+                  <span>{isZh ? `唤起 ${activeClient.name}` : `Install in ${activeClient.name}`}</span>
+                </Button>
+              )}
+              {(activeClient.connection?.status === 'connected' ||
+                activeClient.connection?.status === 'outdated' ||
+                activeClient.connection?.status === 'handoff_ready') && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="lg"
+                    loading={uninstallingHostId === activeClient.id}
+                    disabled={anyHostBusy}
+                    icon={
+                      uninstallingHostId === activeClient.id ? undefined : (
+                        <Unplug size={13} aria-hidden="true" />
+                      )
+                    }
+                    onClick={() => void uninstallFromHost(activeClient)}
+                    data-testid="mcp-uninstall-host-btn"
+                  >
+                    <span>{isZh ? '断开连接' : 'Disconnect'}</span>
+                  </Button>
+                )}
               <Button
                 type="button"
                 variant="secondary"
@@ -593,6 +1100,42 @@ export function McpView() {
             </div>
           )}
 
+          {activeClient.pluginInstallCommand && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
+              <div className="otv-subtle" style={{ fontSize: 'var(--od-text-sm)' }}>
+                {isZh
+                  ? '或通过 2026 Agent Plugin 市场一次安装 MCP + Skills：'
+                  : 'Or install MCP + Skills together via Agent Plugin Marketplace:'}
+              </div>
+              <div className="otv-kv-copy">
+                <code title={activeClient.pluginInstallCommand}>{activeClient.pluginInstallCommand}</code>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  icon={
+                    copiedId === `plugin-${activeClient.id}` ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )
+                  }
+                  onClick={() =>
+                    void copyText(`plugin-${activeClient.id}`, activeClient.pluginInstallCommand!)
+                  }
+                >
+                  <span>
+                    {copiedId === `plugin-${activeClient.id}`
+                      ? t.app.copied
+                      : isZh
+                        ? '复制插件命令'
+                        : 'Copy Plugin'}
+                  </span>
+                </Button>
+              </div>
+            </div>
+          )}
+
           {hostInstallStatus[activeClient.id] && (
             <Alert
               variant={hostInstallStatus[activeClient.id]!.ok ? 'success' : 'error'}
@@ -611,8 +1154,8 @@ export function McpView() {
           <div>
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
               {isZh
-                ? `Headless MCP 能力全景（${tools.length} Tools · ${resources.length} Resources）`
-                : `Headless MCP Tool & Resource Catalog (${tools.length} Tools · ${resources.length} Resources)`}
+                ? `Headless MCP 能力全景（${toolTotal} Tools · ${resources.length} Resources）`
+                : `Headless MCP Tool & Resource Catalog (${toolTotal} Tools · ${resources.length} Resources)`}
             </h2>
             <div className="otv-subtle" style={{ fontSize: 12, marginTop: 2 }}>
               {isZh
@@ -654,7 +1197,7 @@ export function McpView() {
           <TabsList aria-label="MCP Tool Categories">
             {(Object.keys(CATEGORY_LABELS) as ToolFilterCategory[]).map((cat) => (
               <TabsTrigger key={cat} value={cat}>
-                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({categoryCounts[cat]})
+                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({mcpConfig?.tools ? categoryCounts[cat] : '—'})
               </TabsTrigger>
             ))}
           </TabsList>

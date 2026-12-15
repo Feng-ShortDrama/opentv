@@ -17,6 +17,7 @@ import type {
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProjectMetadata,
@@ -58,6 +59,28 @@ export interface HealthResponse {
   ffprobeAvailable?: boolean;
 }
 
+export type McpHostConnectionStatus =
+  | 'connected'
+  | 'outdated'
+  | 'not_installed'
+  | 'external_conflict'
+  | 'handoff_ready';
+
+export interface McpHostStatusSummary {
+  host: string;
+  status: McpHostConnectionStatus;
+  transport?: 'stdio' | 'http';
+  configFile?: string;
+  configExists: boolean;
+  skillsDirectory?: string;
+  installedSkills: string[];
+  availableSkills: string[];
+  skillsUpToDate: boolean;
+  launcherUpToDate: boolean;
+  updatedAt?: string;
+  reason?: string;
+}
+
 export interface McpClientConfig {
   id: string;
   hostId?: string;
@@ -70,7 +93,12 @@ export interface McpClientConfig {
   setupCommand?: string;
   stdioSetupCommand?: string;
   httpSetupCommand?: string;
+  deeplinkUrl?: string;
+  stdioDeeplinkUrl?: string;
+  httpDeeplinkUrl?: string;
+  pluginInstallCommand?: string;
   supportsOneClickSetup?: boolean;
+  connection?: McpHostStatusSummary;
 }
 
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
@@ -98,6 +126,11 @@ export interface McpConfigResponse {
   stdioCommand: string;
   managedLauncherPath?: string;
   recommendedTimeoutSec?: number;
+  translocated?: boolean;
+  appVersion?: string;
+  availableSkills?: string[];
+  lastSyncedAt?: string;
+  hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];
   resources?: McpResourceCatalogItem[];
@@ -143,6 +176,32 @@ export interface McpSetupResponse {
     notes: string[];
   };
   verification: McpProbeResult | null;
+}
+
+export interface McpUninstallResponse {
+  ok: boolean;
+  uninstall: {
+    ok: boolean;
+    host: string;
+    configFile?: string;
+    removedConfig: boolean;
+    removedSkills: string[];
+    keptSharedSkills: boolean;
+    removedLauncher: boolean;
+  };
+}
+
+export interface McpSyncResponse {
+  ok: boolean;
+  sync: {
+    synced: boolean;
+    skippedTranslocated?: boolean;
+    reason?: string;
+    launcherUpdated: boolean;
+    updatedHosts: string[];
+    updatedSkills: string[];
+    skippedSkills: string[];
+  };
 }
 
 export class ApiError extends Error {
@@ -330,12 +389,13 @@ export const api = {
   async uploadAsset(
     projectId: string,
     file: File,
-    opts?: { category?: AssetRef['category']; role?: AssetRef['role'] },
+    opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
   ): Promise<AssetItem> {
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
+    if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
     const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
@@ -515,7 +575,12 @@ export const api = {
     });
   },
 
-  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+  async listModelsWithWarnings(opts?: {
+    modality?: ModelModality;
+    providerId?: string;
+    q?: string;
+    refresh?: boolean;
+  }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
     if (opts?.providerId) params.set('providerId', opts.providerId);
@@ -523,7 +588,17 @@ export const api = {
     if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
     const data = await request<unknown>(`/api/models${qs ? `?${qs}` : ''}`);
-    return unwrap<ModelDescriptor[]>(data, 'models');
+    const models = unwrap<ModelDescriptor[]>(data, 'models');
+    const rawWarnings =
+      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
+        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
+        : [];
+    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+  },
+
+  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+    const { models } = await this.listModelsWithWarnings(opts);
+    return models;
   },
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
@@ -986,11 +1061,30 @@ export const api = {
     transport?: 'stdio' | 'http';
     installSkills?: boolean;
     force?: boolean;
+    launcherOnly?: boolean;
     verify?: boolean;
   }): Promise<McpSetupResponse> {
     return request<McpSetupResponse>('/api/mcp/setup', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async uninstallMcpHost(input: {
+    host: string;
+    removeSkills?: boolean;
+    force?: boolean;
+  }): Promise<McpUninstallResponse> {
+    return request<McpUninstallResponse>('/api/mcp/uninstall', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async syncMcpHosts(): Promise<McpSyncResponse> {
+    return request<McpSyncResponse>('/api/mcp/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

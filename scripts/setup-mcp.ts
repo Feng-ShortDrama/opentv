@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { DEFAULT_MCP_URL } from '../shared/ports.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
-import { setupMcpHost, SUPPORTED_MCP_HOSTS } from '../server/mcp/hosts.ts';
+import {
+  setupMcpHost,
+  SUPPORTED_MCP_HOSTS,
+  syncInstalledMcpHosts,
+  uninstallMcpHost,
+} from '../server/mcp/hosts.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { getOpenTvConfigPath, loadLocalEnvOnce } from '../server/providers/store.ts';
 import { saveInstallationAttribution } from '../server/tracking.ts';
@@ -39,6 +44,8 @@ function printHelp(): void {
       '  --no-check             Skip post-setup real MCP handshake probe',
       '  --dry-run              Preview planned changes without writing files',
       '  --force                Overwrite an existing non-owned `opentv` MCP entry',
+      '  --uninstall            Cleanly remove OpenTV MCP entry (and unshared skills) for --host',
+      '  --sync                 Refresh managed launcher, runtime paths, and skills for all installed hosts',
       '  -h, --help             Show this help message',
     ].join('\n'),
   );
@@ -64,6 +71,8 @@ function parseArgs(argv: string[]) {
     check: boolean;
     dryRun: boolean;
     force: boolean;
+    uninstall: boolean;
+    sync: boolean;
     help: boolean;
   } = {
     host: 'codex',
@@ -73,6 +82,8 @@ function parseArgs(argv: string[]) {
     check: true,
     dryRun: false,
     force: false,
+    uninstall: false,
+    sync: false,
     help: false,
   };
 
@@ -186,6 +197,12 @@ function parseArgs(argv: string[]) {
       case '--force':
         opts.force = true;
         break;
+      case '--uninstall':
+        opts.uninstall = true;
+        break;
+      case '--sync':
+        opts.sync = true;
+        break;
       default:
         throw new Error(`Unknown option: ${arg}`);
     }
@@ -198,6 +215,27 @@ async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     printHelp();
+    return;
+  }
+
+  if (opts.sync) {
+    const sync = await syncInstalledMcpHosts({
+      home: opts.home,
+      projectsDir: opts.projectsDir,
+    });
+    console.log(JSON.stringify({ sync }, null, 2));
+    return;
+  }
+
+  if (opts.uninstall) {
+    const uninstall = await uninstallMcpHost({
+      host: opts.host,
+      home: opts.home,
+      configFile: opts.configFile,
+      removeSkills: opts.installSkills,
+      force: opts.force,
+    });
+    console.log(JSON.stringify({ uninstall }, null, 2));
     return;
   }
 

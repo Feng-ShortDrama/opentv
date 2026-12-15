@@ -13,6 +13,7 @@ import { Button, buttonClasses } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
+import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { api } from '../../api/client';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -22,9 +23,8 @@ export function ProjectsView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
-  const projects = useAppStore((s) => s.projects);
+  const { projects, busy, handleQuickNew } = useProjectActions();
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const createProject = useAppStore((s) => s.createProject);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -98,18 +98,8 @@ export function ProjectsView() {
             variant="primary"
             size="lg"
             icon={<Plus size={14} aria-hidden="true" />}
-            onClick={async () => {
-              const created = await createProject({
-                name: locale === 'zh-CN' ? `新建项目 ${projects.length + 1}` : `Project ${projects.length + 1}`,
-                kind: 'short-drama',
-                aspectRatio: '9:16',
-              });
-              const cid =
-                useAppStore.getState().activeCanvasId ??
-                created.activeCanvasId ??
-                created.canvases?.[0]?.id;
-              void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-            }}
+            disabled={busy}
+            onClick={() => void handleQuickNew()}
           >
             <span>{t.app.newProject}</span>
           </Button>

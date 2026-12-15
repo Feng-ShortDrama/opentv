@@ -21,6 +21,16 @@ import {
   TemplateRecommendationCard,
   type TemplateRecommendationItem,
 } from './TemplateRecommendationCard.tsx';
+import {
+  OpenTv3DResultCard,
+  OpenTvMediaResultCard,
+  OpenTvPanelPill,
+  OpenTvPickTakeCard,
+  OpenTvProgressCapsuleCard,
+  OpenTvQuickBriefCard,
+  OpenTvStoryboardReviewCard,
+  type DshToolViewProps,
+} from './ChatCards.tsx';
 
 export const name = 'opentv-dsh';
 export const inject = ['slots'];
@@ -1577,6 +1587,40 @@ export function apply(ctx: DshClientContextLike): void {
     }
   }
 
+  // 6. Native Inline Conversation Tool Cards (`tool.call.toolview` keyed by tool name)
+  const injectCardStudioContext = () => ({
+    studioOrigin: store.getState().studioOrigin,
+    onOpenStudio: (deepLink?: StudioDeepLink | null) => {
+      void openRightStudioTab(deepLink ?? {});
+    },
+  });
+
+  const toolViewRegistrations: Array<[string, React.ComponentType<DshToolViewProps>]> = [
+    ['mcp__opentv__opentv_run_node', OpenTvMediaResultCard],
+    ['mcp__opentv__opentv_stitch_video', OpenTvMediaResultCard],
+    ['mcp__opentv__opentv_run_workflow', OpenTvProgressCapsuleCard],
+    ['mcp__opentv__opentv_local_h3_status', OpenTvProgressCapsuleCard],
+    ['mcp__opentv__opentv_build_3d_sculta', OpenTv3DResultCard],
+    ['mcp__opentv__opentv_render_3d_views', OpenTv3DResultCard],
+    ['opentv_dsh_quick_brief', OpenTvQuickBriefCard],
+    ['opentv_dsh_storyboard_review', OpenTvStoryboardReviewCard],
+    ['opentv_dsh_pick_take', OpenTvPickTakeCard],
+    ['opentv_dsh_open_panel', OpenTvPanelPill],
+  ];
+
+  for (const [toolKey, CardComponent] of toolViewRegistrations) {
+    registerNativeSlot(
+      ctx,
+      {
+        name: 'tool.call.toolview',
+        key: toolKey,
+        inject: injectCardStudioContext,
+      },
+      CardComponent,
+      disposers,
+    );
+  }
+
   // Fallback slide-over workspace panel for hosts lacking native `sidebarRight` (e.g., DSH 0.1.x).
   // Renders null unless `store.openFallback()` is triggered (which only runs when `sidebarRight` is absent).
   const FallbackOverlay: React.FC = () => <OpenTvWorkspacePanel store={store} />;
@@ -1600,6 +1644,13 @@ export function apply(ctx: DshClientContextLike): void {
 }
 
 export {
+  OpenTv3DResultCard,
+  OpenTvMediaResultCard,
+  OpenTvPanelPill,
+  OpenTvPickTakeCard,
+  OpenTvProgressCapsuleCard,
+  OpenTvQuickBriefCard,
+  OpenTvStoryboardReviewCard,
   OpenTvStudioPane,
   TemplateRecommendationCard,
   buildStandaloneStudioUrl,

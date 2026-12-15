@@ -71,6 +71,27 @@ fetch() {
 fetch ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac \
   https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz \
   https://distfiles.macports.org/ffmpeg/ffmpeg-8.1.4.tar.xz
+# Backport the MMX vertical filter guard from FFmpeg 62285be for 8.1.4.
+# With --disable-x86asm the C yuv2planeX needs the ordinary filter layout.
+# Keep the patch here so the distributed sources/media.sh reproduces it.
+if [[ $platform == *-x64 ]]; then
+  patch -N -d "$work/ffmpeg-8.1.4" -p1 -F 0 <<'PATCH'
+--- a/libswscale/x86/swscale_template.c
++++ b/libswscale/x86/swscale_template.c
+@@ -1358,7 +1358,9 @@
+                     }
+                 }
+             } else {
++#if HAVE_MMXEXT_EXTERNAL
+                 c->use_mmx_vfilter= 1;
++#endif
+                 if (use_mmxext_packed_writers) {
+                     switch (c->opts.dst_format) {
+                     case AV_PIX_FMT_RGB32:   c->yuv2packedX = RENAME(yuv2rgb32_X);   break;
+PATCH
+  verify b8fd8f433607a72f7e91abc8cac13b95a4d58f96fd081b4d07cf1cdb05389d31 \
+    "$work/ffmpeg-8.1.4/libswscale/x86/swscale_template.c"
+fi
 fetch openh264-2.7.0.tar.gz 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d \
   https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0 \
   https://distfiles.macports.org/openh264/openh264-2.7.0.tar.gz

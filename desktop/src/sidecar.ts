@@ -176,15 +176,22 @@ export class DesktopSidecarManager {
   readonly appRoot: string;
   readonly projectsDir: string;
   readonly preferredPort: number;
+  readonly appVersion?: string;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
   private _origin = '';
   private _appUrl = '';
 
-  constructor(options: { appRoot: string; projectsDir: string; preferredPort?: number }) {
+  constructor(options: {
+    appRoot: string;
+    projectsDir: string;
+    preferredPort?: number;
+    appVersion?: string;
+  }) {
     this.appRoot = options.appRoot;
     this.projectsDir = options.projectsDir;
+    this.appVersion = options.appVersion?.trim() || undefined;
     const envPort = Number.parseInt(process.env.OPENTV_PORT || process.env.PORT || '', 10);
     this.preferredPort =
       options.preferredPort ??
@@ -240,6 +247,10 @@ export class DesktopSidecarManager {
       !process.env.OPENTV_INSTALL_ATTRIBUTION_FILE?.trim()
         ? installMarkerCandidates.find((candidate) => existsSync(candidate))
         : undefined;
+    const isTranslocated =
+      process.platform === 'darwin' &&
+      (process.execPath.includes('/AppTranslocation/') ||
+        this.appRoot.includes('/AppTranslocation/'));
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -254,6 +265,8 @@ export class DesktopSidecarManager {
       ...(discoveredInstallMarker
         ? { OPENTV_INSTALL_ATTRIBUTION_FILE: discoveredInstallMarker }
         : {}),
+      ...(this.appVersion ? { OPENTV_APP_VERSION: this.appVersion } : {}),
+      ...(isTranslocated ? { OPENTV_APP_TRANSLOCATED: '1' } : {}),
     };
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });

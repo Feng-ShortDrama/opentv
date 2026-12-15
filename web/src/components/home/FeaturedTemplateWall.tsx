@@ -190,7 +190,7 @@ export function FeaturedTemplateWall({
       {variant === 'page' ? (
         <div className="otv-featured-page-header">
           <div>
-            <h1 className="otv-featured-page-title">{t.community.featuredTitle}</h1>
+            <h1 className="otv-page-title">{t.community.featuredTitle}</h1>
             <div className="otv-muted otv-featured-page-subtitle">{t.community.featuredSubtitle}</div>
           </div>
           {headerRight}
