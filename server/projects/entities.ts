@@ -16,6 +16,7 @@ const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 export interface ExtractEntitiesOptions {
   text?: string;
   canvasId?: string;
+  conversationKey?: string;
   createCharacterNodes?: boolean;
   createMaterialPresets?: boolean;
   model?: string;
@@ -187,6 +188,7 @@ export async function extractProjectEntities(
     const model = opts.model ? resolveModelAlias(opts.model) : undefined;
     const llmRes = await providers.generateText({
       model,
+      conversationKey: opts.conversationKey,
       prompt: `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
 
 ${sourceText}

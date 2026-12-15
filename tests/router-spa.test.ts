@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
+import { eventBus } from '../server/events.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -419,6 +421,352 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await waitForGenerated();
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  async function eventServer() {
+    const dir = await makeTempDir('opentv-sse-shutdown-');
+    return createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      enableWatcher: false, writeRuntimeState: false,
+    });
+  }
+
+  it('immediately releases an event subscription if the client already aborted', async () => {
+    const handle = await eventServer();
+    const initial = eventBus.subscriberCount;
+    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
+    try {
+      assert.equal(response.status, 200);
+      assert.equal(eventBus.subscriberCount, initial);
+      assert.match(await response.text(), /event: connected/);
+    } finally {
+      if (!response.bodyUsed) await response.body?.cancel();
+      await handle.close();
+    }
+  });
+
+  async function assertShutdownWithStreams(
+    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
+  ) {
+    const clients = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { url } = await handle.listen();
+      const readers = await Promise.all(endpoints.map(async endpoint => {
+        const response = await fetch(url + endpoint, { signal: clients.signal });
+        assert.equal(response.status, 200);
+        const reader = response.body!.getReader();
+        assert.ok(!(await reader.read()).done);
+        return reader;
+      }));
+      // A hidden Electron window keeps its HTTP streams open until after
+      // shutdown. They must finish before the 3.5 s forced-stop deadline.
+      await Promise.race([
+        Promise.all([handle.close(), ...readers.map(async reader => {
+          while (!(await reader.read()).done) { /* drain queued events */ }
+        })]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
+        }),
+      ]);
+      assert.equal(handle.server.listening, false);
+    } finally {
+      clearTimeout(timer);
+      clients.abort();
+      if (handle.server.listening) await handle.close();
+    }
+  }
+
+  it('stops the sidecar with project and session event streams still open', async () => {
+    const handle = await eventServer();
+    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
+      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
+    ]));
+  });
+
+  it('stops the sidecar with an external MCP event stream still open', async () => {
+    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
+  });
+
+  it('protects a failed canvas edit on switch, reload and close until retry succeeds', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-save-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1',
+      projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR,
+      enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Save test' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'Local test' },
+    });
+    const other = await handle.store.createCanvas(project.id, { name: 'Second' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
+      await page.evaluateOnNewDocument(() => {
+        Object.assign(window, {
+          __OPENTV_DESKTOP__: {
+            subscribeMenuActions(callback: (action: string) => void) {
+              const listener = (event: Event) => callback((event as CustomEvent).detail);
+              window.addEventListener('test-menu', listener);
+              return () => window.removeEventListener('test-menu', listener);
+            },
+          },
+        });
+      });
+      const menu = (detail: string) => page.evaluate(action => {
+        window.dispatchEvent(new CustomEvent('test-menu', { detail: action }));
+      }, detail);
+      let failRead = false;
+      let failCreate = false;
+      let offline = true;
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (failRead && request.method() === 'GET' && request.url().endsWith(endpoint)) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
+        if (failCreate && request.method() === 'POST' && request.url().endsWith(`${standaloneApiPrefix}/projects`)) {
+          return void request.respond({ status: 503, body: '{}' });
+        }
+        if (offline && request.method() === 'PUT' && request.url().endsWith(endpoint)) {
+          void request.respond({ status: 503, body: '{}' });
+        } else void request.continue();
+      });
+      const prompts: string[] = [];
+      const expectPrompt = async (action: () => Promise<unknown>) => {
+        const dismissed = Promise.withResolvers<void>();
+        const timer = setTimeout(() => dismissed.reject(new Error('Missing leave prompt')), 5000);
+        page.once('dialog', dialog => {
+          prompts.push(dialog.type());
+          void dialog.dismiss().then(dismissed.resolve, dismissed.reject);
+        });
+        try {
+          await Promise.all([action(), dismissed.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const input = '.otv-node-clean-textarea';
+      const retry = '[data-testid="retry-canvas-save"]';
+      const switchTab = () => page.click('.otv-canvas-tab:not(.active)');
+      await page.goto(url + path);
+      await page.waitForSelector(input);
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('QA CHANGED');
+      await page.waitForSelector(retry);
+      // Cancelling the save prompt after confirming deletion must leave
+      // the active canvas and its pending edit intact.
+      await page.click('[data-testid="canvas-switcher-btn"]');
+      const deleteButton = `[data-testid="delete-canvas-btn-${canvas.id}"]`;
+      await page.waitForSelector(deleteButton);
+      await page.click(deleteButton);
+      const confirmDelete = '[data-testid="delete-canvas-confirm-dialog-confirm"]';
+      await page.waitForSelector(confirmDelete);
+      await expectPrompt(() => page.click(confirmDelete));
+      await page.waitForSelector(confirmDelete, { hidden: true });
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      assert.equal((await handle.store.getCanvas(project.id, canvas.id)).id, canvas.id);
+      await expectPrompt(switchTab);
+      await expectPrompt(async () => {
+        await page.keyboard.down('Control');
+        await page.keyboard.press(',');
+        await page.keyboard.up('Control');
+      });
+      await expectPrompt(() => menu('open-settings'));
+      await expectPrompt(() => menu('new-project'));
+      await menu('link-folder');
+      await page.waitForSelector('[data-testid="link-folder-modal"]');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="link-folder-modal"]', { hidden: true });
+      assert.equal(new URL(page.url()).pathname, path);
+      await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
+      await expectPrompt(() => page.evaluate(() => location.reload()));
+      await expectPrompt(() => page.close({ runBeforeUnload: true }));
+      let discard = false;
+      page.on('dialog', dialog => {
+        prompts.push(dialog.type());
+        void (discard ? dialog.accept() : dialog.dismiss());
+      });
+      assert.deepEqual(prompts, [...Array(6).fill('confirm'), 'beforeunload', 'beforeunload']);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      offline = false;
+      await page.click(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      await switchTab();
+      await page.waitForFunction(id => location.pathname.endsWith('/' + id), {}, other.id);
+      await page.waitForSelector(input, { hidden: true });
+      await switchTab();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
+      // A healthy navigation must flush immediately, even before debounce.
+      await page.click(input);
+      await page.$eval(input, e => (e as HTMLTextAreaElement).select());
+      await page.keyboard.type('final');
+      await switchTab();
+      await page.waitForSelector(input, { hidden: true });
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'final');
+      assert.equal(prompts.length, 8);
+
+      // Closing the newly created project reactivates the old tab from cache.
+      await switchTab();
+      await page.waitForSelector(input);
+      await page.click(input);
+      offline = true;
+      await page.keyboard.type('discard me');
+      await page.waitForSelector(retry);
+      discard = true;
+      failCreate = true;
+      const failed = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`) && r.status() === 503);
+      await menu('new-project');
+      await failed;
+      await page.waitForFunction(() =>
+        document.querySelector<HTMLTextAreaElement>('.otv-node-clean-textarea')?.value === 'final');
+      assert.equal(new URL(page.url()).pathname, path);
+      failCreate = false;
+      await page.click(input);
+      await page.keyboard.type('discard again');
+      await page.waitForSelector(retry);
+      await page.click('[data-testid="tab-add-project-btn"]');
+      await page.waitForSelector('.otv-tab-pill:not(.active)');
+      await page.waitForSelector(input, { hidden: true });
+      await page.click('.otv-tab-pill.active .otv-tab-close');
+      await page.waitForFunction(id => location.pathname.includes('/' + id + '/'), {}, project.id);
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
+      assert.deepEqual(prompts.slice(8), ['confirm', 'confirm']);
+
+      // Settings keeps the same active ids. A failed discard GET must not
+      // resurrect the rejected edit on back navigation.
+      await page.click(input);
+      await page.keyboard.type('discard settings');
+      await page.waitForSelector(retry);
+      failRead = true;
+      const rejected = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'GET' && r.status() === 503);
+      await menu('open-settings');
+      await rejected;
+      await page.waitForFunction(() => location.pathname.startsWith('/settings'));
+      await page.waitForSelector(input, { hidden: true });
+      failRead = false;
+      await page.goBack();
+      await page.waitForSelector(input);
+      assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
+  it('serializes overlapping edits, automatically recovers after 1/2/4 s and closes silently', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-interleave-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      webDistDir: WEB_DIST_DIR, enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Interleaved edits' });
+    await handle.store.addNode(project.id, canvas.id, {
+      type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'old' },
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
+    const release = Promise.withResolvers<void>();
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1520, height: 900 });
+      const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
+      const attempts: string[] = [];
+      const timestamps: number[] = [];
+      const dialogs: string[] = [];
+      page.on('dialog', dialog => {
+        dialogs.push(dialog.type());
+        void dialog.accept();
+      });
+      await page.setRequestInterception(true);
+      page.on('request', async request => {
+        if (request.method() !== 'PUT' || !request.url().endsWith(endpoint)) {
+          return void request.continue();
+        }
+        const attempt = attempts.push(JSON.parse(request.postData()!).nodes[0].data.prompt);
+        timestamps.push(Date.now());
+        if (attempt === 1) return void release.promise.then(() => request.continue());
+        if (attempt > 1 && attempt < 5) await request.respond({ status: 503, body: '{}' });
+        else await request.continue();
+      });
+      await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+      const input = '.otv-node-clean-textarea';
+      await page.waitForSelector(input);
+      await page.click(input);
+      const edit = async (value: string) => {
+        await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+        await page.keyboard.type(value);
+      };
+      const first = page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith(endpoint));
+      await edit('first');
+      await first;
+      await edit('intermediate');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await edit('latest');
+      assert.deepEqual(attempts, ['first']);
+      release.resolve();
+      const retry = '[data-testid="retry-canvas-save"]';
+      await page.waitForSelector(retry);
+      await page.waitForSelector(retry, { hidden: true });
+      assert.deepEqual(attempts, ['first', 'latest', 'latest', 'latest', 'latest']);
+      for (const [i, delay] of [1000, 2000, 4000].entries()) {
+        assert.ok(timestamps[i + 2] - timestamps[i + 1] >= delay - 100);
+      }
+      assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'latest');
+      const persisted = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(persisted.nodes[0].data.prompt, 'latest');
+
+      // The server advances independently of SSE before the next PUT. The
+      // existing revision check must preserve both local text and job output.
+      const base = persisted.nodes[0];
+      await handle.store.updateCanvas(project.id, canvas.id, { nodes: [
+        { ...base, data: { ...base.data, outputText: 'job output' } },
+        { ...base, id: 'agent-added', position: { x: 720, y: 175 } },
+      ] });
+      const conflict = page.waitForResponse(r => r.url().endsWith(endpoint) && r.status() === 409);
+      const recovered = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PUT' && r.ok());
+      await edit('local text');
+      await conflict;
+      await recovered;
+      await page.waitForFunction(() => document.querySelectorAll('.otv-node-clean-textarea').length === 2);
+      const merged = await handle.store.getCanvas(project.id, canvas.id);
+      assert.equal(merged.nodes[0].data.prompt, 'local text');
+      assert.equal(merged.nodes[0].data.outputText, 'job output');
+      assert.equal(merged.nodes[1].id, 'agent-added');
+      const closed = new Promise<void>(resolve => page.once('close', () => resolve()));
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      assert.deepEqual(dialogs, []);
+    } finally {
+      release.resolve();
       await browser.close();
       await handle.close();
     }

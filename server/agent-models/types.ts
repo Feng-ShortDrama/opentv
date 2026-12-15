@@ -1,4 +1,6 @@
-export type AgentId = 'codex' | 'claude' | 'antigravity' | 'opencode' | 'hermes';
+import type { AgentId } from '../../shared/agent-models.ts';
+export type * from '../../shared/agent-models.ts';
+
 export type FileFormat = 'toml' | 'json' | 'jsonc' | 'yaml';
 
 /** 对一个配置文件里某个字段的修改。value 为 undefined 表示删除该字段。 */
@@ -56,36 +58,4 @@ export interface AgentAdapter {
   verify(ctx: AgentContext, target: SwitchTarget): Promise<{ ok: boolean; problems: string[] }>;
   /** 给用户看的生效提示，例如「新开一个 Codex 会话后生效」 */
   restartHint: string;
-}
-
-export type AgentState = 'not-installed' | 'unsupported' | 'original' | 'switched' | 'drifted';
-
-export interface AgentStatus {
-  id: AgentId;
-  displayName: string;
-  installed: boolean;
-  version?: string;
-  state: AgentState;
-  model?: string;
-  restartHint: string;
-  notes: string[];
-}
-
-export interface AgentModelsStatus {
-  enabled: boolean;
-  signedIn: boolean;
-  /** 已登录且拿到了运行钥匙 */
-  keyReady: boolean;
-  agents: AgentStatus[];
-}
-
-export interface PreviewResult {
-  previewId: string;
-  files: { path: string; changes: { field: string; before?: string; after?: string }[] }[];
-  warnings: string[];
-}
-
-export interface RestoreResult {
-  agents: AgentStatus[];
-  conflicts: { agent: AgentId; file: string; field: string; current?: string; written?: string }[];
 }
