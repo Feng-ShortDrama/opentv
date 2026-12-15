@@ -624,13 +624,12 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
-async function startAudioCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
-  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+async function startCatalogCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  const { project, canvas } = await studio.store.createProject({ name: 'Audio tracks' });
+  const { project, canvas } = await studio.store.createProject({ name: 'Catalog models' });
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   t.after(async () => {
@@ -665,7 +664,8 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
     speechRows[1],
   ];
   await signIn();
-  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
@@ -703,7 +703,8 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
       providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
     }],
   });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
@@ -775,14 +776,59 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
 });
 
+const extensionModel = {
+  model: 'happywan',
+  kind: 'video',
+  capabilities: {
+    max_input_videos: 10,
+    ratios: { values: ['16:9', '9:16', 'adaptive'], default: '16:9' },
+    resolutions: { values: ['480p', '720p', '1080p'], default: '720p' },
+  },
+  input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
+};
+
+test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel];
+  await signIn();
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [
+      { id: 'source', type: 'video', position: { x: 0, y: 0 }, data: { nodeType: 'video', label: 'Source', status: 'idle' } },
+      { id: 'target', type: 'video', position: { x: 500, y: 0 }, data: {
+        nodeType: 'video', label: 'Train', status: 'idle', model: 'alibaba/happywan/video-extend', mode: 'video-extend', aspectRatio: '16:9',
+      } },
+    ],
+    edges: [{ id: 'clip', source: 'source', target: 'target', targetHandle: 'video' }],
+  });
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', 'Train');
+  await page.click('[data-testid="dock-models-btn"]');
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"model":"opendesign:happywan"') === true),
+    choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:happywan'),
+  ]);
+  const saved = await studio.store.getCanvas(project.id, canvas.id);
+  const target = saved.nodes.find(node => node.id === 'target')!.data;
+  assert.equal(target.mode, 'video-extend');
+  assert.equal(target.aspectRatio, '16:9');
+  assert.deepEqual(saved.edges.map(edge => edge.id), ['clip']);
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /跟随原片/);
+  await page.click('[data-testid="dock-params-btn"]');
+  const params = await page.$eval('[data-testid="dock-params-popover"]', panel => panel.textContent);
+  assert.doesNotMatch(params, /16:9|9:16/);
+  assert.match(params, /1080P/);
+  await page.click('[data-testid="dock-modes-btn"]');
+  await choose('.otv-dock-popover-modes .otv-mention-item', '文生视频');
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /16:9/);
+});
+
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
   const { home, providers, state, signIn } = await createCatalogFixture(context);
-  state.mediaModels = [{
-    model: 'happywan',
-    kind: 'video',
-    capabilities: { max_input_videos: 10 },
-    input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
-  }];
+  state.mediaModels = [extensionModel];
   await signIn();
   await assert.rejects(() => generateOpenDesignVideo({
     model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train',
@@ -802,11 +848,11 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     id: 'source', type: 'video', position: { x: 0, y: 0 },
     data: { nodeType: 'video', label: 'Source', status: 'completed', outputAssets: [source] },
   };
-  for (const [model, mode] of [
+  for (const [model, mode, resolution = '720p'] of [
     ['alibaba/happywan/video-extend', 'video-to-video'],
     ['alibaba/happywan/video-extend', undefined],
-    ['alibaba/happywan/video-extend', 'video-extend'],
-    ['opendesign:happywan', 'video-extend'],
+    ['alibaba/happywan/video-extend', 'video-extend', '480p'],
+    ['opendesign:happywan', 'video-extend', '1080p'],
     ['opendesign:happywan', 'video-to-video'],
   ] as const) {
     state.uploads.clear();
@@ -814,7 +860,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     await studio.store.updateCanvas(project.id, canvas.id, {
       nodes: [upstream, {
         id: 'video', type: 'video', position: { x: 500, y: 0 },
-        data: { nodeType: 'video', label: 'Train', status: 'idle', model, mode, prompt: 'train' },
+        data: { nodeType: 'video', label: 'Train', status: 'idle', model, mode, prompt: 'train', aspectRatio: '16:9', resolution },
       }],
       edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
     });
@@ -823,8 +869,8 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     const [assetId] = state.uploads.keys();
     assert.deepEqual(state.videoTasks, [{
       model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
-      duration: 5, resolution: '720p', ratio: '9:16', generate_audio: false,
-      ...(mode === 'video-extend' ? { omni_reference_task_type: 'extend' } : {}),
+      duration: 5, resolution, generate_audio: false,
+      ...(mode === 'video-extend' ? { omni_reference_task_type: 'extend', ratio: 'adaptive' } : { ratio: '16:9' }),
     }], `${model} / ${mode}`);
   }
 });

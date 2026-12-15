@@ -166,6 +166,8 @@ export const zh = {
     cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
     matchFirstFrame: '跟随首帧',
     firstFrameRatioHint: '输出比例跟随首帧图片。',
+    matchSourceVideo: '跟随原片',
+    sourceVideoRatioHint: '续写视频的画幅与原片一致。',
     synced: '已同步',
     syncing: '同步中',
     syncFailed: '同步失败',

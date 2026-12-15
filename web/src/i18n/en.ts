@@ -166,6 +166,8 @@ export const en = {
     cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
     matchFirstFrame: 'Match first frame',
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
+    matchSourceVideo: 'Match source',
+    sourceVideoRatioHint: 'The extension keeps the source video’s aspect ratio.',
     synced: 'Synced',
     syncing: 'Syncing',
     syncFailed: 'Sync failed',

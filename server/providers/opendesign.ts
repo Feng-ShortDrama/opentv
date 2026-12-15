@@ -1400,7 +1400,11 @@ function buildOpenDesignParamSpecs(
               'Mapped to AMR "ratio" for text-to-video. When a first_frame/last_frame image is provided, output follows the input image ratio ("adaptive").',
           }
         : modality === 'video'
-          ? { description: 'Mapped to AMR "ratio" parameter.' }
+          ? {
+              description: capabilities.supportsOmniReferenceExtend
+                ? 'Video extension follows the source video aspect ratio. Other modes use the selected ratio.'
+                : 'Mapped to AMR "ratio" parameter.',
+            }
           : {}),
     });
   }
@@ -1570,6 +1574,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
     if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (supportsVideoInput && capabilities?.supportsOmniReferenceExtend) supportedModes.push('video-extend');
     if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
       supportedModes.push('reference-to-video');
     }
@@ -2195,14 +2200,13 @@ export function buildOpenDesignVideoPayload(
   }
 
   // AMR /api/v1/media/videos/tasks expects `ratio` (not `aspect_ratio`).
-  // For models whose first-frame geometry controls output dimensions, AMR enforces
-  // omitting `ratio` or sending `ratio: "adaptive"` when frame inputs are attached.
+  const isExtension = videos.length > 0 && caps?.supportsOmniReferenceExtend &&
+    canonicalizeVideoMode(opts.mode) === 'video-extend';
+  const followsFrame = frameCount > 0 && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId);
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
-    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
-  } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -2230,9 +2234,7 @@ export function buildOpenDesignVideoPayload(
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
     ...(videos.length ? { videos } : {}),
-    ...(videos.length && caps?.supportsOmniReferenceExtend && canonicalizeVideoMode(opts.mode) === 'video-extend'
-      ? { omni_reference_task_type: 'extend' }
-      : {}),
+    ...(isExtension ? { omni_reference_task_type: 'extend' } : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
     ...(effectiveRatio ? { ratio: effectiveRatio } : {}),

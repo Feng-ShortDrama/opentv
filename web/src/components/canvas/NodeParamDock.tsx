@@ -52,6 +52,7 @@ import {
   resolveCanvasVideoMode,
 } from '@shared/node-validation';
 import {
+  canonicalizeVideoMode,
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
@@ -882,7 +883,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const selectedMode = arkMode ?? node.data.mode;
   const currentModeLabel = modeOptions.find((mode) => mode.id === selectedMode)?.label ?? modeOptions[0]?.label ?? '';
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
-  const aspectLabel = followsFirstFrame ? translations.workspace.matchFirstFrame : node.data.aspectRatio ?? '9:16';
+  const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
+    canonicalizeVideoMode(selectedMode) === 'video-extend';
+  const aspectLock = followsSourceVideo
+    ? { label: translations.workspace.matchSourceVideo, hint: translations.workspace.sourceVideoRatioHint }
+    : followsFirstFrame
+      ? { label: translations.workspace.matchFirstFrame, hint: translations.workspace.firstFrameRatioHint }
+      : undefined;
+  const aspectLabel = aspectLock?.label ?? node.data.aspectRatio ?? '9:16';
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
@@ -2212,8 +2220,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                           {isZh ? '画幅比例' : 'Aspect Ratio'}
                         </div>
                         <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                          {followsFirstFrame ? (
-                            <span>{translations.workspace.firstFrameRatioHint}</span>
+                          {aspectLock ? (
+                            <span>{aspectLock.hint}</span>
                           ) : allowedAspectRatios.map((ar) => (
                             <Button
                               key={ar}
