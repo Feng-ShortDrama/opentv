@@ -773,9 +773,40 @@ test('native graph tools preserve specialized modes and still bind a matching pr
   assert.equal(single.blockedNodes[0].nodeId, single.addedNode.id);
 });
 
+test('Super Agent omits disabled account models before limiting the tool and prompt catalogs', async t => {
+  const { runtime, project, providers, state, signIn } = await fixture(t);
+  const disabled = Array.from({ length: 36 }, (_, i) => ({
+    model: 'disabled-voice-' + i, kind: 'audio_speech', available: false,
+  }));
+  state.media = [...disabled, { model: 'minimax-tts', kind: 'audio_speech' }];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', enabled: false });
+  const session = await runtime.createSession(project.id);
+  const listed = await runtime.executeNativeTool(session, 'list_models', { modality: 'audio' }) as { id: string }[];
+  const generate = t.mock.method(providers, 'generateText');
+  await runtime.sendMessage(project.id, session.id, { content: 'List available voices' });
+  const prompt = generate.mock.calls[0].arguments[0].messages.find(m => m.role === 'system')?.content ?? '';
+  assert.deepEqual(listed.map(m => m.id), ['opendesign:minimax-tts']);
+  assert.match(prompt, /opendesign:minimax-tts/);
+  assert.doesNotMatch(prompt, /disabled-voice-/);
+});
+
+test('Super Agent leaves an omitted audio model open for a music-only account', async t => {
+  const { runtime, project, state, signIn } = await fixture(t);
+  state.media = [{ model: 'minimax-music', kind: 'audio_music' }];
+  await signIn();
+  const session = await runtime.createSession(project.id);
+  const result = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Score',
+  }) as { model?: string; blockedNodes?: unknown[] };
+  assert.equal(result.model, 'opendesign:minimax-music');
+  assert.equal(result.blockedNodes, undefined);
+});
+
 test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
-  const { runtime, project, store, providers, state, signIn, apiUrl } = await fixture(t);
-  state.media = [magi];
+  const { runtime, project, store, providers, state, signIn, apiUrl, configureAtlas } = await fixture(t);
+  state.media = [magi, { model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'minimax-tts', kind: 'audio_speech' }];
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-tts' } });
   await signIn();
   await providers.upsertProvider({ id: 'atlascloud', enabled: false });
   const session = await runtime.createSession(project.id);
@@ -787,6 +818,13 @@ test('Super Agent creation routes account models, reports blocked nodes and resp
     assert.equal((await create(type)).model, 'opendesign:one');
   }
   assert.equal((await create('video')).model, 'opendesign:magi-2');
+  const audio = await create('audio');
+  assert.equal(audio.model, 'opendesign:minimax-tts');
+  assert.equal(audio.blockedNodes, undefined);
+  const saved = (await store.getCanvas(project.id)).nodes.find(n => n.id === audio.nodeId);
+  assert.equal(saved?.data.providerId, 'opendesign-account');
+  assert.equal((await providers.resolveModel(saved?.data.model, 'audio', saved?.data.providerId)).model.id, audio.model);
+  assert.equal((await create('audio', { model: 'opendesign:elevenlabs-v3' })).model, 'opendesign:elevenlabs-v3');
   const image = await create('image');
   assert.equal(image.blockedNodes?.[0].nodeId, image.nodeId);
   await assert.rejects(providers.resolveModel(image.model, 'image'), NoAccountModelError);
@@ -812,6 +850,8 @@ test('Super Agent creation routes account models, reports blocked nodes and resp
   assert.equal(sync?.data.model, 'veed/lipsync');
   assert.ok(template.blockedNodes?.some(n => n.nodeId === sync?.id));
   assert.ok(nodes.every(n => n.data.status === 'idle'));
+  await configureAtlas(true);
+  assert.equal((await create('audio')).model, DEFAULT_MODEL_BY_MODALITY.audio);
   assert.equal(state.chats + state.atlas, 0);
 });
 

@@ -29,6 +29,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -1278,6 +1279,7 @@ export class AgentRuntime {
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
     const allModels = await this.providers.listModels({}).catch(() => []);
     const modelLines = allModels
+      .filter(isModelAvailable)
       .slice(0, 35)
       .map((m) => `  - ${m.id} (${m.modality}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
       .join('\n');
@@ -1510,10 +1512,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 ? 'audio'
                 : 'image';
         const mode = typeof args.mode === 'string' ? args.mode : undefined;
-        // Leave mode-only requests to the executor's dedicated defaults.
+        // A text node needs a model to distinguish inference from plain text.
         const model = typeof args.model === 'string' && args.model
           ? resolveModelAlias(args.model)
-          : requiresSpecializedModel({ mode }) ? undefined : DEFAULT_MODEL_BY_MODALITY[modality];
+          : type === 'text' ? DEFAULT_MODEL_BY_MODALITY.text : undefined;
 
         const routing = await loadGraphModels(this.providers);
         const data: Partial<CanvasNode['data']> = {
@@ -1532,6 +1534,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 : undefined,
         };
         routing?.bind(type, data);
+        // Let account defaults win and leave dedicated modes to the executor.
+        if (!data.model && !requiresSpecializedModel(data)) {
+          data.model = DEFAULT_MODEL_BY_MODALITY[modality];
+        }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type,
           position: {
@@ -1732,7 +1738,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           query: typeof args.query === 'string' ? args.query : undefined,
         });
         return {
-          result: models.slice(0, 30).map((m) => ({
+          result: models.filter(isModelAvailable).slice(0, 30).map((m) => ({
             id: m.id,
             displayName: m.displayName,
             modality: m.modality,
