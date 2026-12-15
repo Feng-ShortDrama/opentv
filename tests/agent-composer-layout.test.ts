@@ -56,27 +56,24 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
   });
 
   it('keeps semantic composer toolbar overflow, ellipsis, and container-query wrap guards in source', async () => {
-    const [tsx, css] = await Promise.all([
-      readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'agent', 'AgentPanel.tsx'), 'utf8'),
+    const agentDir = path.join(REPO_ROOT, 'web', 'src', 'components', 'agent');
+    const [tsx, picker, css, panel] = await Promise.all([
+      readFile(path.join(agentDir, 'AgentPanel.tsx'), 'utf8'),
+      readFile(path.join(agentDir, 'AgentModelPicker.tsx'), 'utf8'),
       readFile(path.join(REPO_ROOT, 'web', 'src', 'components', 'canvas', 'workspace-panels.css'), 'utf8'),
+      readFile(path.join(agentDir, 'agent-panel.css'), 'utf8'),
     ]);
 
-    for (const cls of [
-      'otv-agent-composer-toolbar',
-      'otv-agent-composer-left',
-      'otv-agent-composer-right',
-      'otv-agent-composer-agent-btn',
-      'otv-agent-composer-mode-trigger',
-      'otv-agent-composer-send-icon',
-    ]) {
+    for (const cls of ['otv-agent-composer-toolbar', 'otv-agent-composer-left',
+      'otv-agent-composer-right', 'otv-composer-ctrl-select', 'otv-turn-action']) {
       assert.ok(tsx.includes(cls), `AgentPanel.tsx must reference .${cls}`);
     }
-
+    assert.ok(picker.includes('otv-picker-trigger'));
     assert.match(css, /\.otv-agent-composer-box\s*\{[^}]*container-type:\s*inline-size;/s);
-    assert.match(css, /\.otv-agent-composer-left\s*\{[^}]*min-width:\s*0;/s);
-    assert.doesNotMatch(css, /\.otv-agent-composer-left\s*\{[^}]*overflow:\s*hidden;/s);
-    assert.match(css, /\.otv-agent-composer-agent-btn\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
-    assert.match(css, /\.otv-agent-composer-mode-trigger\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
+    assert.match(panel, /\.otv-agent-composer-left\s*\{[^}]*min-width:\s*0;/s);
+    assert.doesNotMatch(panel, /\.otv-agent-composer-left\s*\{[^}]*overflow:\s*hidden;/s);
+    assert.match(panel, /\.otv-picker-trigger\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
+    assert.match(panel, /\.otv-composer-ctrl-select\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
     assert.match(css, /@container\s*\(max-width:\s*296px\)\s*\{[^}]*\.otv-agent-composer-toolbar\s*\{[^}]*flex-wrap:\s*wrap;/s);
   });
 
@@ -101,7 +98,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
     });
 
     let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
-    const heldRequests: Array<() => void> = [];
+
 
     try {
       const { project } = await handle.store.createProject({ name: 'Composer Overlap Regression' });
@@ -128,22 +125,13 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               .catch(() => undefined);
             return;
           }
-          if (reqUrl.includes('/agent/sessions/') && reqUrl.endsWith('/messages') && req.method() === 'POST') {
+          if (reqUrl.includes('/agent/sessions/') && reqUrl.endsWith('/turn') && req.method() === 'POST') {
             interceptedSends += 1;
-            heldRequests.push(() => {
-              void req
-                .respond({
-                  status: 200,
-                  contentType: 'application/json',
-                  body: JSON.stringify({
-                    session: {
-                      id: 'mock-session', title: 'Session 1', agentId: 'agy', modelId: 'gemini-3.1-pro-preview',
-                      mode: 'auto', messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-                    },
-                  }),
-                })
-                .catch(() => undefined);
-            });
+            const sid = new URL(reqUrl).pathname.split('/').at(-2)!;
+            void handle.agentRuntime.getSession(project.id, sid).then(session => req.respond({
+              status: 200, contentType: 'application/json',
+              body: JSON.stringify({ session: { ...session, state: 'running' }, queued: false }),
+            }));
             return;
           }
           void req.continue().catch(() => undefined);
@@ -151,60 +139,26 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
 
         await page.evaluateOnNewDocument((loc: string) => localStorage.setItem('opentv.locale', loc), locale);
         await page.goto(`${url}/projects/${project.id}/canvas`, { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('[data-testid="agent-composer-toolbar"]', { timeout: 15_000 });
+        await page.waitForSelector('.otv-agent-composer-toolbar', { timeout: 15_000 });
         await page.evaluate(() => document.fonts.ready);
 
-        const waitMenuClosed = () =>
-          page.waitForFunction(() => !document.querySelector('.otv-select-menu'), { timeout: 5_000 });
-
         const selectAgent = async (label: string) => {
-          await waitMenuClosed();
-          const sel = 'button[aria-label="Select Agent"], button[aria-label="选择 Agent"]';
-          if (!(await page.$(sel))) {
-            await page.click('[data-testid="agent-composer-agent-btn"]');
-            await page.waitForSelector(sel, { timeout: 5_000 });
-          }
-          await page.click(sel);
-          await page.waitForFunction(
-            (target: string) =>
-              [...document.querySelectorAll('.otv-select-menu .otv-select-option')].some(
-                (el) => (el.textContent || '').trim() === target,
-              ),
-            { timeout: 5_000 },
-            label,
-          );
-          const clicked = await page.evaluate((target: string) => {
-            const option = [...document.querySelectorAll('.otv-select-menu .otv-select-option')].find(
-              (el) => (el.textContent || '').trim() === target,
-            ) as HTMLElement | undefined;
-            option?.click();
-            return Boolean(option);
-          }, label);
-          assert.equal(clicked, true, `[${locale}] Expected agent option "${label}"`);
-          await waitMenuClosed();
-          await page.waitForFunction(
-            (target: string) =>
-              (document.querySelector('[data-testid="agent-composer-agent-btn"]')?.textContent || '').trim() === target,
-            { timeout: 5_000 },
-            label,
-          );
-          await page.click('[data-testid="agent-composer-agent-btn"]');
-          await page.waitForFunction((s: string) => !document.querySelector(s), { timeout: 5_000 }, sel);
+          const agent = MOCK_AGENTS.find(a => a.label === label)!;
+          await page.click('.otv-picker-trigger');
+          const option = `[data-agent="${agent.id}"]`;
+          await page.waitForSelector(option, { visible: true });
+          await page.click(option);
+          const model = `[data-model="${agent.models[0]}"]`;
+          await page.waitForSelector(model, { visible: true });
+          await page.click(model);
+          await page.waitForSelector(`.otv-picker-trigger[data-value="${agent.models[0]}"]`);
+          assert.equal(await page.$eval('.otv-picker-agent-name', el => el.textContent), label);
         };
 
-        const selectMode = async (modeValue: 'auto' | 'plan' | 'canvas-only') => {
-          await waitMenuClosed();
-          await page.click('[data-testid="agent-composer-mode"]');
-          const optionSel = `[data-testid="agent-composer-mode-option-${modeValue}"]`;
-          await page.waitForSelector(optionSel, { timeout: 5_000 });
-          await page.click(optionSel);
-          await waitMenuClosed();
-          await page.waitForFunction(
-            (expected: string) =>
-              document.querySelector('[data-testid="agent-composer-mode"]')?.getAttribute('data-value') === expected,
-            { timeout: 5_000 },
-            modeValue,
-          );
+        const selectMode = async (mode: string) => {
+          await page.select('.otv-composer-ctrl-select', mode);
+          await page.waitForFunction(expected =>
+            document.querySelector<HTMLSelectElement>('.otv-composer-ctrl-select')?.value === expected, {}, mode);
         };
 
         const measure = (): Promise<ToolbarSnapshot> =>
@@ -214,11 +168,11 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
             };
             const composerBox = document.querySelector('aside[aria-label="OpenTV Agent"] .otv-agent-composer-box')!;
-            const toolbar = composerBox.querySelector('[data-testid="agent-composer-toolbar"]')!;
-            const agentBtn = toolbar.querySelector('[data-testid="agent-composer-agent-btn"]')!;
-            const agentLabel = agentBtn.querySelector('.otv-tab-label') as HTMLElement;
-            const modeBtn = toolbar.querySelector('[data-testid="agent-composer-mode"]')!;
-            const modeLabel = modeBtn.querySelector('.otv-select-trigger-label') as HTMLElement;
+            const toolbar = composerBox.querySelector('.otv-agent-composer-toolbar')!;
+            const agentBtn = toolbar.querySelector('.otv-picker-trigger')!;
+            const agentLabel = agentBtn.querySelector('.otv-picker-agent-name') as HTMLElement;
+            const modeBtn = toolbar.querySelector('.otv-composer-ctrl-select')!;
+            const modeLabel = modeBtn as HTMLElement;
             return {
               composerBox: box(composerBox),
               leftGroup: box(toolbar.querySelector('.otv-agent-composer-left')!),
@@ -226,7 +180,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
               agentLabel: { ...box(agentLabel), scrollWidth: agentLabel.scrollWidth, clientWidth: agentLabel.clientWidth },
               modeBtn: box(modeBtn),
               modeLabel: { ...box(modeLabel), scrollWidth: modeLabel.scrollWidth, clientWidth: modeLabel.clientWidth },
-              sendBtn: box(toolbar.querySelector('[data-testid="agent-composer-send-btn"]')!),
+              sendBtn: box(toolbar.querySelector('.otv-turn-action')!),
             };
           });
 
@@ -258,17 +212,17 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
 
         const sendsBefore = interceptedSends;
         await page.type('aside[aria-label="OpenTV Agent"] textarea', 'Create a 3-shot storyboard');
-        await page.click('[data-testid="agent-composer-send-btn"]');
+        await page.click('.otv-turn-action');
         await page.waitForFunction(
-          () => Boolean(document.querySelector('[data-testid="agent-composer-send-btn"] svg.animate-spin')),
+          () => Boolean(document.querySelector('.otv-turn-action svg.lucide-square')),
           { timeout: 5_000 },
         );
-        // Wait for createSession to settle and POST /messages to be intercepted before switching controls
+        // Wait for createSession to settle and POST /turn to be intercepted before switching controls
         const waitStart = Date.now();
         while (interceptedSends <= sendsBefore && Date.now() - waitStart < 5_000) {
           await new Promise((r) => setTimeout(r, 30));
         }
-        assert.ok(interceptedSends > sendsBefore, `[${locale}] Expected POST /messages to be intercepted`);
+        assert.ok(interceptedSends > sendsBefore, `[${locale}] Expected POST /turn to be intercepted`);
 
         const sendingSnap = await measure();
         assertClean(sendingSnap, `[${locale}] 1440px Antigravity + Auto sending`, true);
@@ -288,10 +242,10 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
           }
         }
 
-        // 2. Narrow desktop sidebar (1180px -> 308px sidebar -> 256px composer content width)
+        // 2. Narrow desktop sidebar (1180px -> 316px sidebar)
         await page.setViewport({ width: 1180, height: 800, deviceScaleFactor: 2 });
         await page.waitForFunction(
-          () => (document.querySelector('aside[aria-label="OpenTV Agent"]')?.getBoundingClientRect().width ?? 999) <= 310,
+          () => (document.querySelector('aside[aria-label="OpenTV Agent"]')?.getBoundingClientRect().width ?? 999) <= 316,
           { timeout: 5_000 },
         );
         for (const agentLabel of ['Antigravity', 'DeepSeek Harness', 'OpenTV Built-in Director']) {
@@ -306,7 +260,7 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
         await page.close();
       }
     } finally {
-      while (heldRequests.length) heldRequests.pop()?.();
+
       await browser?.close().catch(() => undefined);
       await handle.close().catch(() => undefined);
     }

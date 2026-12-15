@@ -3054,6 +3054,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
     } catch (err) {
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
       get().pushToast(msg, 'error');
     }
@@ -3547,6 +3548,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           }),
         };
       });
+
+      if (incoming.state === 'failed' && incoming.agentId !== 'opentv-native') {
+        const previous = state.sessions[incoming.projectId]?.find(s => s.id === incoming.id);
+        if (previous?.state !== 'failed') void state.refreshAgents();
+      }
 
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
         const sessCanvasId =
