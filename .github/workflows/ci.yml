@@ -158,6 +158,7 @@ jobs:
             tests/node-param-dock-popovers.test.ts \
             tests/agent-context-ui.test.ts \
             tests/agent-turn-context.test.ts \
+            tests/agent-composer-layout.test.ts \
             tests/mcp-agent.test.ts \
             tests/seo-brand.test.ts \
             tests/asset-urls.test.ts \
