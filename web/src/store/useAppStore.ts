@@ -1,3 +1,6 @@
+import type { BillingSummary } from '@opendesignai/contracts';
+import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../platform/capabilities';
+import { modelDefaults, rememberProvider } from '../platform/models';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
@@ -18,7 +21,6 @@ import type {
   MaterialPreset,
   MentionItem,
   ModelDescriptor,
-  ModelModality,
   NodeType,
   ProjectMetadata,
   ProviderConfig,
@@ -248,6 +250,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
 }
 
 let saveCanvasTimer: number | null = null;
+let modelRequest = 0;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -278,6 +281,9 @@ export interface AppState {
   providers: ProviderConfig[];
   models: ModelDescriptor[];
   accountStatus: AccountStatus | null;
+  billing: BillingSummary;
+  modelDefaults: Record<string, string>;
+  catalogLoaded: boolean;
   localAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
@@ -440,7 +446,7 @@ export interface AppState {
   refreshMcpConfig: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<void>;
-  setDefaultModel: (modality: ModelModality, modelId: string) => Promise<void>;
+  setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string) => Promise<void>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
@@ -486,6 +492,12 @@ export interface AppState {
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
 
+const capabilities: Capabilities = createStandaloneCapabilities(
+  api,
+  () => useAppStore.setState({ modal: { kind: 'pricing' } }),
+  () => useAppStore.getState().userSettings.defaultModels,
+);
+
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
   locale: readStoredLocale(),
@@ -526,7 +538,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
+  catalogLoaded: false,
   accountStatus: null,
+  billing: { available: false },
+  modelDefaults: modelDefaults(CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY),
   localAgents: [],
   sessions: {},
   activeSessionId: {},
@@ -579,7 +594,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const fastPromise = Promise.allSettled([
         api.getHealth(),
-        api.getAccountStatus(),
+        accountSnapshot(capabilities, capabilities.session.getAccount()),
         api.getSettings(),
         api.listProviders(),
       ]).then(([healthR, accountR, settingsR, providersR]) => {
@@ -587,7 +602,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextSettings = settingsR.status === 'fulfilled' ? settingsR.value : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
+            ...(accountR.status === 'fulfilled' ? accountR.value : {}),
+            modelDefaults: modelDefaults(state.models, nextSettings.defaultModels),
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -607,11 +623,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
-        api.listModels().then((models) => {
-          if (Array.isArray(models) && models.length > 0) {
-            set({ models });
-          }
-        }).catch(() => undefined),
+        get().refreshModels(),
         api.listLocalAgents().then((localAgents) => {
           set({ localAgents });
         }).catch(() => undefined),
@@ -1819,11 +1831,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshModels: async (opts) => {
+    const request = ++modelRequest;
     try {
-      const models = await api.listModels(opts);
-      if (Array.isArray(models) && models.length > 0) {
-        set({ models });
-      }
+      const { modality: kind, ...filters } = opts ?? {};
+      const catalog = await capabilities.models.listModels({ kind, ...filters });
+      if (request !== modelRequest || catalog.status === 'unavailable') return;
+      // Keep the offline presets on first boot, but never retain a previous
+      // account's live catalog after sign-out returns an empty list.
+      if (!get().catalogLoaded && catalog.status === 'empty') return;
+      set({
+        catalogLoaded: true,
+        models: catalog.models.filter((m) => m.enabled).map((m) => m.descriptor),
+        modelDefaults: catalog.defaults,
+      });
     } catch {
       // keep existing catalog
     }
@@ -1831,8 +1851,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshAccount: async (refresh) => {
     try {
-      const accountStatus = await api.getAccountStatus(refresh);
-      set({ accountStatus });
+      const account = refresh ? capabilities.session.refresh() : capabilities.session.getAccount();
+      const { accountStatus, billing } = await accountSnapshot(capabilities, account);
+      set({ accountStatus, billing });
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch {
@@ -1842,8 +1863,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   loginOpenDesign: async () => {
     trackUiClick('account', 'signin_click');
-    const accountStatus = await api.startAccountLogin();
-    set({ accountStatus });
+    const { accountStatus, billing } = await accountSnapshot(capabilities, capabilities.session.login());
+    set({ accountStatus, billing });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels();
@@ -1853,8 +1874,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   logoutOpenDesign: async () => {
     trackUiClick('account', 'signout_click');
     try {
-      const accountStatus = await api.logoutAccount();
-      set({ accountStatus });
+      const { accountStatus, billing } = await accountSnapshot(capabilities, capabilities.session.logout());
+      set({ accountStatus, billing });
       syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
@@ -1899,6 +1920,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.getSettings();
       set({
         userSettings,
+        modelDefaults: modelDefaults(get().models, userSettings.defaultModels),
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -1913,6 +1935,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const userSettings = await api.updateSettings(patch);
       set({
         userSettings,
+        modelDefaults: modelDefaults(get().models, userSettings.defaultModels),
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -1924,11 +1947,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setDefaultModel: async (modality, modelId) => {
-    const prev = get().userSettings.defaultModels ?? {};
-    await get().updateUserSettings({
-      defaultModels: { ...prev, [modality]: modelId },
-    });
+  setDefaultModel: async (model) => {
+    const defaultModels = { ...get().userSettings.defaultModels, [model.modality]: model.id };
+    try {
+      const userSettings = await api.updateSettings({ defaultModels });
+      rememberProvider(model);
+      set({ userSettings, modelDefaults: modelDefaults(get().models, userSettings.defaultModels) });
+      return true;
+    } catch (err) {
+      get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+      return false;
+    }
   },
 
   setDefaultAgent: async (agentId, modelId) => {
@@ -2181,6 +2210,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     trackUiClick('overlay', 'open_modal', { modal_kind: kind });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
+    } else if (kind === 'pricing') {
+      void capabilities.billing.openUpgrade({ mode: 'upgrade', hookId: 'opentv_pricing' })
+        .catch((err) => get().pushToast(err instanceof Error ? err.message : 'Cannot open pricing', 'error'));
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {

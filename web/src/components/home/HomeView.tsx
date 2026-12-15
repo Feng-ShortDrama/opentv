@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
@@ -20,6 +20,8 @@ import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
+import { modelKey } from '../../platform/models';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 
@@ -29,7 +31,6 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const models = useAppStore((s) => s.models);
   const localAgents = useAppStore((s) => s.localAgents);
   const announcementDismissed = useAppStore((s) => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
@@ -42,22 +43,13 @@ export function HomeView() {
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const textModels = models.filter((m) => m.modality === 'text');
   const [prompt, setPrompt] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const [selectedModelId, setSelectedModelId] = useState(
-    textModels[0]?.id ?? 'deepseek-ai/deepseek-v4.1-flash',
-  );
+  const { textModels, selectedModelId, selectedKey, setModelChoice, canUseModel } = useAgentTextModels();
   const [searchQuery, setSearchQuery] = useState('');
   const [featuredCategory, setFeaturedCategory] = useState<FeaturedCategory>('all');
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    if (textModels.length > 0 && !textModels.some((m) => m.id === selectedModelId)) {
-      setSelectedModelId(textModels[0].id);
-    }
-  }, [textModels, selectedModelId]);
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -79,7 +71,7 @@ export function HomeView() {
 
   const handleComposerLaunch = async (overridePrompt?: string, kind: 'short-drama' | 'comic-drama' | 'video' = 'short-drama') => {
     const finalPrompt = (overridePrompt ?? prompt).trim();
-    if (!finalPrompt) return;
+    if (!finalPrompt || !canUseModel()) return;
     setCreating(true);
     try {
       const shortTitle = finalPrompt.replace(/\s+/g, ' ').slice(0, 18);
@@ -360,11 +352,11 @@ export function HomeView() {
             <SelectDropdown
               size="lg"
               className="otv-composer-select-model"
-              value={selectedModelId}
-              onValueChange={setSelectedModelId}
+              value={selectedKey}
+              onValueChange={setModelChoice}
               ariaLabel="Select Model"
               options={textModels.map((m) => ({
-                value: m.id,
+                value: modelKey(m),
                 label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
               }))}
             />

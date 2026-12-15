@@ -15,6 +15,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
+import { modelKey } from '../../platform/models';
 import { useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -45,7 +46,8 @@ export function ModelProvidersSection() {
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const userSettings = useAppStore((s) => s.userSettings);
+  const billing = useAppStore((s) => s.billing);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const saveProvider = useAppStore((s) => s.saveProvider);
   const deleteProvider = useAppStore((s) => s.deleteProvider);
   const testProvider = useAppStore((s) => s.testProvider);
@@ -409,8 +411,8 @@ export function ModelProvidersSection() {
                       {activeProvider.kind === 'opendesign-account' && (
                         <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
                       )}
-                      {activeProvider.kind === 'opendesign-account' && accountStatus?.plan && (
-                        <span className="otv-sc-pill">{accountStatus.plan}</span>
+                      {activeProvider.kind === 'opendesign-account' && billing.plan && (
+                        <span className="otv-sc-pill">{billing.plan}</span>
                       )}
                       {isConfigured(activeProvider) && (
                         <span className="otv-sc-pill otv-sc-pill--success">
@@ -652,7 +654,7 @@ export function ModelProvidersSection() {
               {visibleModels.length > 0 ? (
                 <div className="otv-sc-model-list">
                   {visibleModels.slice(0, 80).map((m) => {
-                    const isDefault = userSettings.defaultModels?.[m.modality] === m.id;
+                    const isDefault = defaults[m.modality] === modelKey(m);
                     return (
                       <div key={`${m.providerId}:${m.id}`} className="otv-sc-model-row">
                         <div className="otv-sc-model-main">
@@ -682,7 +684,7 @@ export function ModelProvidersSection() {
                                 : undefined
                             }
                             onClick={async () => {
-                              await setDefaultModel(m.modality, m.id);
+                              if (!(await setDefaultModel(m))) return;
                               pushToast(
                                 isZh
                                   ? `已设 ${m.name} 为默认${m.modality}模型`

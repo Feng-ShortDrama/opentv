@@ -30,6 +30,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
+import { modelKey } from '../../platform/models';
 import { useAppStore } from '@/store/useAppStore';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 
@@ -105,10 +106,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
   const currentModel = useMemo(
-    () => models.find((m) => m.id === node.data.model),
-    [models, node.data.model],
+    () => models.find((m) => m.id === node.data.model && (!node.data.providerId || m.providerId === node.data.providerId)),
+    [models, node.data.model, node.data.providerId],
   );
-  const shortModelLabel = formatShortModelName(node.data.model, models) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = formatShortModelName(node.data.model, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -664,10 +665,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
                     {filteredModels.map((m: ModelDescriptor) => {
                       const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                      const active = m.id === node.data.model;
+                      const active = m === currentModel;
                       return (
                         <Button
-                          key={m.id}
+                          key={modelKey(m)}
                           type="button"
                           variant="plain"
                           className={cn('otv-mention-item', active && 'active')}

@@ -31,6 +31,7 @@ import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
+import { modelKey, pinnedKey } from '../../platform/models';
 import { useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
 import {
   getTrackingRuntimeStatus,
@@ -150,6 +151,8 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const billing = useAppStore((s) => s.billing);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
@@ -305,7 +308,7 @@ export function SettingsCenter() {
                             ? '本地 BYOK 模式'
                             : 'Local BYOK'}
                       </span>
-                      {accountStatus?.plan && <span className="otv-sc-pill">{accountStatus.plan}</span>}
+                      {billing.plan && <span className="otv-sc-pill">{billing.plan}</span>}
                     </div>
                     <div className="otv-sc-row-desc">
                       {accountStatus?.signedIn
@@ -402,7 +405,8 @@ export function SettingsCenter() {
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
-                    {accountStatus?.plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
+                    {billing.plan || (isZh ? 'OpenTV 开源社区版' : 'OpenTV Open Source')}
+                    {billing.balance != null && ` · ${isZh ? '余额' : 'Balance'} ${billing.balance}`}
                   </div>
                   <div className="otv-sc-row-desc">
                     {isZh
@@ -553,7 +557,8 @@ export function SettingsCenter() {
 
               {modalityRows.map((row) => {
                 const list = modelsByModality[row.id];
-                const currentVal = userSettings.defaultModels?.[row.id] ?? list[0]?.id ?? '';
+                const saved = userSettings.defaultModels?.[row.id];
+                const currentVal = defaults[row.id] ?? pinnedKey(row.id, saved) ?? saved ?? '';
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -567,14 +572,15 @@ export function SettingsCenter() {
                       value={currentVal}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
-                        await setDefaultModel(row.id, val);
+                        const model = list.find((m) => modelKey(m) === val);
+                        if (!model || !(await setDefaultModel(model))) return;
                         pushToast(isZh ? '默认模型已保存' : 'Default model saved', 'success');
                       }}
                       options={
                         list.length === 0
                           ? [{ value: currentVal, label: currentVal || '—' }]
                           : list.map((m) => ({
-                              value: m.id,
+                              value: modelKey(m),
                               label: `${m.name} (${m.providerId})`,
                             }))
                       }

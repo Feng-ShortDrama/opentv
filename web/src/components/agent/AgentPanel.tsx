@@ -21,6 +21,8 @@ import {
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
+import { modelKey } from '../../platform/models';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
@@ -91,7 +93,8 @@ export const AgentPanel: React.FC = () => {
 
   const [input, setInput] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const [selectedModelId, setSelectedModelId] = useState('openai/gpt-6.3-astra-codex');
+  const { textModels, selectedModelId, selectedKey, setModelChoice, restoreSessionModel, canUseModel } =
+    useAgentTextModels('openai/gpt-6.3-astra-codex');
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [attachments, setAttachments] = useState<AssetRef[]>([]);
@@ -120,9 +123,9 @@ export const AgentPanel: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   useEffect(() => {
+    restoreSessionModel(activeSession?.modelId);
     if (activeSession) {
       if (activeSession.agentId) setSelectedAgentId(activeSession.agentId);
-      if (activeSession.modelId) setSelectedModelId(activeSession.modelId);
       if (activeSession.mode) setExecMode(activeSession.mode);
     }
   }, [activeSession?.id]);
@@ -175,7 +178,6 @@ export const AgentPanel: React.FC = () => {
     };
   }, []);
 
-  const textModels = useMemo(() => models.filter((m) => m.modality === 'text'), [models]);
   const canvasNodes = canvas?.nodes ?? [];
   const selectedNodes = useMemo(
     () => canvasNodes.filter((n) => selectedNodeIds.includes(n.id)),
@@ -287,7 +289,7 @@ export const AgentPanel: React.FC = () => {
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || !activeProjectId || sending) return;
+    if (!text || !activeProjectId || sending || !canUseModel()) return;
     const prevInput = input;
     const currentMentions = mentions;
     const currentAttachments = attachments;
@@ -324,7 +326,7 @@ export const AgentPanel: React.FC = () => {
   };
 
   const handleNewSession = async () => {
-    if (!activeProjectId) return;
+    if (!activeProjectId || !canUseModel()) return;
     await createSession(activeProjectId, {
       title: isZh ? `新对话 ${sessions.length + 1}` : `Session ${sessions.length + 1}`,
       agentId: selectedAgentId,
@@ -471,11 +473,11 @@ export const AgentPanel: React.FC = () => {
               size="md"
               placement="bottom-end"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
-              value={selectedModelId}
-              onValueChange={setSelectedModelId}
+              value={selectedKey}
+              onValueChange={setModelChoice}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
               options={textModels.map((m) => ({
-                value: m.id,
+                value: modelKey(m),
                 label: m.displayName,
               }))}
             />
