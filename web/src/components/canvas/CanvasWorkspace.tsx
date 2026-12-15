@@ -40,7 +40,7 @@ import {
   type QuickSpawnOption,
 } from '@shared/canvas-ports';
 import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import {
   createWheelClassifier,
@@ -622,6 +622,8 @@ const CanvasInner: React.FC = () => {
     (opt: QuickSpawnOption) => {
       if (!quickConnect) return;
       const dataPatch = defaultDataForQuickOption(opt);
+      const targetAspectRatio =
+        dataPatch.aspectRatio ?? previewDefaultNodeAspectRatio(opt.nodeType, opt.mode);
       const anchor = nodesById.get(quickConnect.anchorNodeId);
       const position =
         quickConnect.origin === 'port-click' && anchor
@@ -631,13 +633,13 @@ const CanvasInner: React.FC = () => {
               quickConnect.direction,
               opt.nodeType,
               measuredRef.current,
-              dataPatch.aspectRatio,
+              targetAspectRatio,
             )
           : {
               x: Math.round(
                 quickConnect.direction === 'upstream'
                   ? (quickConnect.dropFlowX ?? 0) -
-                      getDefaultNodeDimensions(opt.nodeType, dataPatch.aspectRatio).width
+                      getDefaultNodeDimensions(opt.nodeType, targetAspectRatio).width
                   : (quickConnect.dropFlowX ?? 0),
               ),
               y: Math.round((quickConnect.dropFlowY ?? 0) - 70),

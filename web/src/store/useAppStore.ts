@@ -3647,6 +3647,20 @@ function selectTextModels(
   return { textModels, selectedModelId: model?.id ?? '' };
 }
 
+export function previewDefaultNodeAspectRatio(
+  nodeType: NodeType,
+  requestedMode?: string,
+): AspectRatio | undefined {
+  const state = useAppStore.getState();
+  const project = state.getActiveProject();
+  return makeDefaultNodeData(
+    nodeType,
+    project?.aspectRatio ?? state.defaultAspectRatio,
+    state,
+    requestedMode,
+  ).aspectRatio;
+}
+
 export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);
   return getTranslations(locale);

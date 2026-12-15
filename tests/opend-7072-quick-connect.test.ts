@@ -985,6 +985,47 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       assert.ok(enZoomedMenu.labels.includes('Text Node'));
       assert.ok(enZoomedMenu.labels.includes('3D Director Stage'));
 
+      // 9. Caller-level 9:16 tall-target collision test: spawning a 9:16 image node above an
+      // existing node at y=620 in the target column must dodge the lower node cleanly.
+      const tallCollisionCanvas = await store.createCanvas(project.id, { name: 'Tall Target Canvas' });
+      await store.addNode(project.id, tallCollisionCanvas.id, {
+        id: 'n-tall-anchor',
+        type: 'text',
+        position: { x: 100, y: 240 },
+        data: { label: 'Anchor' },
+      });
+      await store.addNode(project.id, tallCollisionCanvas.id, {
+        id: 'n-tall-lower',
+        type: 'text',
+        position: { x: 500, y: 620 },
+        data: { label: 'Lower Obstacle' },
+      });
+      await page.goto(`${url}/projects/${project.id}/canvas/${tallCollisionCanvas.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await page.waitForSelector('.react-flow__node[data-id="n-tall-lower"]', { timeout: 10000 });
+      await new Promise((r) => setTimeout(r, 500));
+      const tallHandle = await page.evaluate(() => {
+        const el = document.querySelector('.react-flow__node[data-id="n-tall-anchor"] .otv-handle-right') as HTMLElement;
+        return el.getBoundingClientRect().toJSON();
+      });
+      await page.mouse.click(tallHandle.x + tallHandle.width / 2, tallHandle.y + tallHandle.height / 2);
+      await new Promise((r) => setTimeout(r, 180));
+      await page.click('[data-testid="quick-connect-menu"] .otv-quick-connect-item:first-child');
+      await new Promise((r) => setTimeout(r, 320));
+      const tallOverlap = await page.evaluate(() => {
+        const lower = document.querySelector('.react-flow__node[data-id="n-tall-lower"]')!.getBoundingClientRect();
+        const spawned = Array.from(document.querySelectorAll('.react-flow__node')).find(
+          (el) => !['n-tall-anchor', 'n-tall-lower'].includes(el.getAttribute('data-id') ?? ''),
+        );
+        const sRect = spawned?.getBoundingClientRect();
+        if (!sRect) return { found: false, overlapY: -1 };
+        const overlapY = Math.max(0, Math.min(lower.bottom, sRect.bottom) - Math.max(lower.top, sRect.top));
+        return { found: true, overlapY };
+      });
+      assert.equal(tallOverlap.found, true);
+      assert.equal(tallOverlap.overlapY, 0, `Tall 9:16 spawned node must not overlap lower node (overlapY=${tallOverlap.overlapY})`);
+
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
     } finally {
