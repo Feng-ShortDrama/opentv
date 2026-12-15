@@ -1761,7 +1761,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
       await page.keyboard.press('Escape');
-      await page.click('.otv-canvas-bottom-bar > button:last-child');
+      await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
       await page.waitForSelector('[data-testid="provider-setup-modal"]');
       await waitForCondition(() => setupClicks().length >= 2, 10_000);
       assert.deepEqual(setupClicks().map((e) => e.properties?.trigger).sort(), ['run_node', 'run_workflow']);
