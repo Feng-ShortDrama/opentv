@@ -75,6 +75,7 @@ import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { classifyNodeError } from '../utils/monetization';
 import {
+  needsProviderSetupForAgent,
   needsProviderSetupForNode,
   needsProviderSetupForWorkflow,
 } from '../utils/providerReadiness';
@@ -3194,6 +3195,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeFilePreview: () => set({ filePreview: null }),
 
   sendAgentMessage: async (projectId, sessionId, payload) => {
+    const currentSession = (get().sessions[projectId] ?? []).find((s) => s.id === sessionId);
+    const effectiveAgentId = payload.agentId ?? currentSession?.agentId;
+    if (
+      needsProviderSetupForAgent(
+        effectiveAgentId,
+        get().accountStatus,
+        get().providers,
+        get().bootstrapped,
+      )
+    ) {
+      trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
+      set({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'agent-message',
+            projectId,
+            sessionId,
+            content: payload.content,
+            agentId: effectiveAgentId,
+            modelId: payload.modelId ?? currentSession?.modelId,
+            mode: payload.mode ?? currentSession?.mode,
+          },
+        },
+      });
+      return;
+    }
     const now = new Date().toISOString();
     const tempUserId = `msg-u-${Date.now()}`;
     const tempAssistantId = `msg-a-${Date.now() + 1}`;
