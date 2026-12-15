@@ -1,13 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type { QuickSpawnOption } from '@shared/canvas-ports';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
+import { computeQuickConnectPosition } from './quickConnectPosition';
 
 export interface QuickConnectMenuProps {
-  screenX: number;
-  screenY: number;
+  anchorNodeId: string;
+  anchorHandleId: string | null;
+  anchorScreenX: number;
+  anchorScreenY: number;
+  origin: 'port-click' | 'drag-blank';
   stageWidth: number;
   stageHeight: number;
   direction: 'downstream' | 'upstream';
@@ -19,8 +23,11 @@ export interface QuickConnectMenuProps {
 }
 
 export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
-  screenX,
-  screenY,
+  anchorNodeId,
+  anchorHandleId,
+  anchorScreenX,
+  anchorScreenY,
+  origin,
   stageWidth,
   stageHeight,
   direction,
@@ -31,58 +38,126 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
   onClose,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     setActiveIndex(0);
   }, [options]);
 
   useEffect(() => {
-    const handleMouseDown = (ev: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
-        onClose();
+    const focusFirstItem = () => {
+      if (options.length > 0) {
+        itemRefs.current[0]?.focus({ preventScroll: true });
+      } else {
+        menuRef.current?.focus({ preventScroll: true });
       }
     };
+    focusFirstItem();
+    const frame = window.requestAnimationFrame(() => {
+      if (menuRef.current && !menuRef.current.contains(document.activeElement)) {
+        focusFirstItem();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [anchorNodeId, anchorHandleId, direction, origin, options.length]);
 
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        onClose();
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const nextHeight = Math.ceil(el.getBoundingClientRect().height);
+    if (nextHeight > 0) {
+      setMeasuredHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    }
+  }, [options, stageWidth, stageHeight, anchorNodeId, anchorHandleId]);
+
+  useEffect(() => {
+    const handleMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (menuRef.current && target && menuRef.current.contains(target)) {
         return;
       }
-
-      if (options.length === 0) return;
-
-      if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        setActiveIndex((prev) => (prev + 1) % options.length);
-      } else if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
-      } else if (ev.key === 'Enter') {
-        const activeEl = document.activeElement;
-        if (menuRef.current && activeEl && menuRef.current.contains(activeEl)) {
+      if (origin === 'port-click') {
+        const handleEl = target?.closest<HTMLElement>('.react-flow__handle');
+        if (
+          handleEl &&
+          handleEl.dataset.nodeid === anchorNodeId &&
+          (handleEl.dataset.handleid ?? null) === (anchorHandleId ?? null)
+        ) {
           return;
         }
-        const chosen = options[activeIndex];
-        if (chosen) {
-          ev.preventDefault();
-          onSelect(chosen);
-        }
       }
+      onClose();
+    };
+
+    const handleEscape = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.isComposing) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
     };
 
     window.addEventListener('mousedown', handleMouseDown, true);
-    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('keydown', handleEscape, true);
     return () => {
       window.removeEventListener('mousedown', handleMouseDown, true);
-      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keydown', handleEscape, true);
     };
-  }, [activeIndex, onClose, onSelect, options]);
+  }, [anchorHandleId, anchorNodeId, onClose, origin]);
 
-  const left = Math.min(Math.max(12, screenX), Math.max(12, stageWidth - 268));
-  const top = Math.min(Math.max(12, screenY), Math.max(12, stageHeight - 340));
+  const moveFocus = (nextIdx: number) => {
+    setActiveIndex(nextIdx);
+    itemRefs.current[nextIdx]?.focus({ preventScroll: true });
+  };
+
+  const handleMenuKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.nativeEvent.isComposing) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
+      return;
+    }
+    if (options.length === 0) return;
+
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus((activeIndex + 1) % options.length);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus((activeIndex - 1 + options.length) % options.length);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus(0);
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      moveFocus(options.length - 1);
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      const chosen = options[activeIndex];
+      if (chosen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onSelect(chosen);
+      }
+    }
+  };
+
+  const estimatedHeight = 42 + Math.max(1, options.length) * 48 + 12;
+  const pos = computeQuickConnectPosition({
+    anchorScreenX,
+    anchorScreenY,
+    stageWidth,
+    stageHeight,
+    direction,
+    origin,
+    menuWidth: 256,
+    menuHeight: measuredHeight ?? estimatedHeight,
+  });
 
   const headerTitle =
     direction === 'downstream'
@@ -105,9 +180,18 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     <div
       ref={menuRef}
       role="menu"
+      tabIndex={-1}
+      data-testid="quick-connect-menu"
+      data-flipped-x={pos.flippedHorizontal ? 'true' : undefined}
       aria-label={headerTitle}
       className="otv-quick-connect-menu nowheel"
-      style={{ left, top }}
+      style={{
+        left: pos.left,
+        top: pos.top,
+        maxWidth: pos.maxWidth,
+        maxHeight: pos.maxHeight,
+      }}
+      onKeyDown={handleMenuKeyDown}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="otv-quick-connect-header">
@@ -131,6 +215,9 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
           options.map((opt, idx) => (
             <Button
               key={opt.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
               type="button"
               role="menuitem"
               variant="plain"
