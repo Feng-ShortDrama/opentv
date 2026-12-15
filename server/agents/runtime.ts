@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'n
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDocument } from 'yaml';
 import type {
   AgentApproval,
   AgentChoiceCardResponse,
@@ -659,6 +660,31 @@ export async function readSwitchedAgentModel(
     }
   }
   return model;
+}
+
+async function writeDshModelPatch(args: string[], projectDir: string, patch: string, modelId: string) {
+  const [provider, ...rest] = modelId.split('/');
+  const config = rest.length ? { provider, model: rest.join('/') } : { model: modelId };
+  const flag = args.indexOf('--patch');
+  try {
+    // A configured Cordis overlay can also contain plugin registrations.
+    // Preserve its operations and never modify the user's original file.
+    const source = flag < 0 ? '[]' : await readFile(path.resolve(projectDir, args[flag + 1]), 'utf8');
+    const document = parseDocument(source, { logLevel: 'silent' });
+    if (document.errors.length) throw new Error();
+    const entries: unknown = document.toJS();
+    if (!Array.isArray(entries)) throw new Error();
+    const id = 'agent-default-model';
+    const existing = entries.findLast(entry => entry?.id === id);
+    if (existing) existing.config = { ...existing.config, ...config };
+    else entries.push({ id, config });
+    await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
+  } catch {
+    // YAML diagnostics can include configuration values and absolute paths.
+    throw new Error('无法生成 DSH 模型配置，请检查 OPENTV_DSH_PATCH 和临时目录。');
+  }
+  if (flag < 0) args.splice(-1, 0, '--patch', patch);
+  else args[flag + 1] = patch;
 }
 
 function cliFailureSummary(agentId: string, diagnostic: string): string {
@@ -2455,11 +2481,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
       }
-      // One-shot Hermes cannot resume an ACP thread. The last message is
-      // already represented by effectivePrompt, so include only earlier turns.
-      const history = canonicalAgentId === 'hermes'
-        ? summarizeConversationDigest(session.messages.slice(0, -1))
-        : '';
+      // Neither one-shot CLI resumes a thread. effectivePrompt already contains the current request.
+      const history = summarizeConversationDigest(session.messages.slice(0, -1));
       const { args, env } = buildLocalCliInvocation({
         agentId: canonicalAgentId, mode: session.mode, modelId: effectiveNonDefaultModel,
         switchedModel, agentInfo, projectRootDir: projectDir,
@@ -2472,10 +2495,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
           patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
           const patch = path.join(patchDir, 'model.patch.yml');
-          const [provider, ...rest] = effectiveNonDefaultModel.split('/');
-          const config = rest.length ? { provider, model: rest.join('/') } : { model: effectiveNonDefaultModel };
-          await writeFile(patch, JSON.stringify([{ id: 'agent-default-model', config }]), { mode: 0o600 });
-          args.splice(-1, 0, '--patch', patch);
+          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel);
         }
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
