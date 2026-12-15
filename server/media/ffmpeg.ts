@@ -794,22 +794,22 @@ export async function transcodeVideoBufferToMp4(
     const inPath = path.join(tmpDir, `input${safeExt}`);
     const outPath = path.join(tmpDir, 'output.mp4');
     await writeFile(inPath, inputBuffer);
+    // Keep FFmpeg-only installs working. Dimensions are a bitrate hint for
+    // OpenH264; the filter uses the actual frame after automatic rotation.
+    const source = await probeMedia(inPath).catch(() => null);
+    const width = Math.max(1280, source?.width || 0);
+    const height = source?.width && source.height ? Math.ceil(width * source.height / source.width) : 720;
+    const encoder = await videoEncoderArgs(ffmpeg, width, height, 24);
     await execFileAsync(
       ffmpeg,
       [
         '-y',
+        '-abort_on', 'empty_output',
         '-i',
         inPath,
         '-vf',
         "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
-        '-c:v',
-        'libx264',
-        '-profile:v',
-        'high',
-        '-crf',
-        '20',
-        '-preset',
-        'fast',
+        ...encoder,
         '-movflags',
         '+faststart',
         '-an',
@@ -820,8 +820,6 @@ export async function transcodeVideoBufferToMp4(
     const info = await stat(outPath);
     if (!info.isFile() || info.size <= 0) return null;
     return await readFile(outPath);
-  } catch {
-    return null;
   } finally {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }

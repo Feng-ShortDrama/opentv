@@ -70,7 +70,7 @@ import {
   readRuntimeState,
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
-import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, videoEncoderArgs } from '../server/media/ffmpeg.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
@@ -592,6 +592,44 @@ esac
     }
     throw new Error('Job never settled');
   }
+
+  it('normalizes camera uploads and reports fallback without losing the original video', async () => {
+    const root = await makeTempDir('opentv-camera-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { url } = await handle.listen(0);
+      const { project } = await handle.store.createProject({ name: 'Camera' });
+      const upload = async (file: File) => {
+        const body = new FormData();
+        body.append('file', file);
+        body.append('transcodeToMp4', '1');
+        const response = await fetch(`${url}/api/projects/${project.id}/assets`, { method: 'POST', body });
+        assert.equal(response.status, 202);
+        const { job } = await response.json() as { job: WorkflowJob };
+        return poll<{ asset: { relativePath: string; mimeType: string }; transcodeFailed?: boolean }>(url, job);
+      };
+
+      const { ffmpeg } = await resolveMediaBinaries();
+      assert.ok(ffmpeg);
+      const input = path.join(root, 'move.mov');
+      await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=396x218:r=30:d=0.3', '-c:v', 'mpeg4', input]);
+      const converted = await upload(new File([await readFile(input)], 'move.mov', { type: 'video/quicktime' }));
+      assert.equal(converted.transcodeFailed, undefined);
+      assert.equal(converted.asset.mimeType, 'video/mp4');
+      const media = await probeMedia(path.join(project.rootDir, converted.asset.relativePath));
+      assert.deepEqual([media.videoCodec, media.width, media.height, media.fps], ['h264', 1280, 704, 24]);
+
+      const original = 'invalid video';
+      const fallback = await upload(new File([original], 'move.webm', { type: 'video/webm' }));
+      assert.equal(fallback.transcodeFailed, true);
+      assert.equal(fallback.asset.mimeType, 'video/webm');
+      assert.equal(await readFile(path.join(project.rootDir, fallback.asset.relativePath), 'utf8'), original);
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('runs project operations as pollable jobs and retains explicit synchronous calls', { timeout: 20000 }, async () => {
     const root = await makeTempDir('opentv-jobs-');
@@ -1359,7 +1397,7 @@ esac
         '-y',
         '-f', 'lavfi',
         '-i', 'color=c=#203050:s=1280x720:d=1.2:r=24',
-        '-c:v', 'libx264',
+        ...await videoEncoderArgs(ffmpeg, 1280, 720, 24),
         '-pix_fmt', 'yuv420p',
         clipPath,
       ]);
@@ -2001,8 +2039,7 @@ esac
         'lavfi',
         '-i',
         'sine=frequency=440:duration=1.2',
-        '-c:v',
-        'libx264',
+        ...await videoEncoderArgs(ffmpeg, 320, 180, 24),
         '-pix_fmt',
         'yuv420p',
         '-c:a',

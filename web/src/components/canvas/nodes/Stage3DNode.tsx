@@ -799,6 +799,15 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         },
       });
       await refreshProjectAssets(project.id);
+      if (asset.transcodeFailed) {
+        pushToast(
+          isZh
+            ? '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。'
+            : 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
+          'warning',
+        );
+        return;
+      }
       pushToast(
         isZh
           ? '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成'

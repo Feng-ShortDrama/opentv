@@ -886,6 +886,7 @@ export async function createServer(
     const contentType = c.req.header('content-type') || '';
 
     let buffer: Buffer;
+    let transcodeFailed = false;
     let filename = `upload-${Date.now()}.bin`;
     let kind: AssetKind | undefined;
     let category: AssetCategory | undefined;
@@ -923,13 +924,16 @@ export async function createServer(
           Boolean(mimeType && mimeType.startsWith('video/'));
         if (isVideoUpload) {
           const srcExt = lowerName.endsWith('.mp4') ? '.mp4' : lowerName.endsWith('.mov') ? '.mov' : '.webm';
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, srcExt);
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, srcExt).catch(() => null);
           if (mp4Buf) {
             buffer = mp4Buf;
             filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
             if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
             mimeType = 'video/mp4';
             kind = 'video';
+          } else {
+            transcodeFailed = true;
+            console.warn('MP4 transcode failed during asset upload. Keeping the original video.');
           }
         }
       }
@@ -991,7 +995,7 @@ export async function createServer(
         payload: { asset },
       });
 
-      return { asset };
+      return transcodeFailed ? { asset, transcodeFailed } : { asset };
     }, 201);
   });
 

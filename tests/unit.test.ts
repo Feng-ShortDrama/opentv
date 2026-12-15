@@ -22,6 +22,7 @@ import {
   getMediaToolStatus,
   probeMedia,
   resolveMediaBinaries,
+  videoEncoderArgs,
   stitchClips,
 } from '../server/media/ffmpeg.ts';
 
@@ -466,7 +467,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     const sidecar = path.join(dir, 'final.srt');
     const { ffmpeg } = await resolveMediaBinaries();
     assert.ok(ffmpeg);
-    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=320x180:d=0.3', '-c:v', 'libx264', clip]);
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=320x180:d=0.3', ...await videoEncoderArgs(ffmpeg, 320, 180, 25), clip]);
     for (const existing of [false, true]) {
       if (existing) {
         await writeFile(outputPath, 'previous movie');
@@ -510,7 +511,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-y',
       '-f', 'lavfi',
       '-i', 'color=c=#112244:s=720x1280:d=1.0:r=24',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       clip1,
     ]);
@@ -520,7 +521,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-i', 'color=c=#441122:s=720x1280:d=1.0:r=24',
       '-f', 'lavfi',
       '-i', 'sine=frequency=440:duration=1.0',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
       '-shortest',
