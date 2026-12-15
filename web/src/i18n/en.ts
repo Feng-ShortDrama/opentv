@@ -137,8 +137,8 @@ export const en = {
   },
   usage: {
     title: 'Usage & Cost',
-    subtitle: 'Track live spend across local projects and savings unlocked by 1/10-cost routing.',
-    totalSpend: 'Total Spend',
+    subtitle: 'View OpenDesign cloud workspace balance alongside estimated local project spend and 1/10-cost savings.',
+    totalSpend: 'Local Est. Spend',
     totalGenerations: 'Total Generations',
     seedanceBaseline: 'Flagship Baseline',
     totalSavings: 'Total Savings',

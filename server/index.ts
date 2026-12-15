@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
@@ -103,7 +104,7 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { cancelPendingLogin, getAccountBalanceUsd, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
+import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -278,7 +279,9 @@ export async function createServer(
   });
 
   const app = new Hono();
-  const agentModels = createAgentService();
+  const agentModels = createAgentService({
+    link: createLink(() => providers.getAgentLinkProfile()),
+  });
   await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
   app.route('/api/agent-models', agentRoutes(agentModels));
 
@@ -1712,7 +1715,7 @@ export async function createServer(
 
   app.get('/api/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await getAccountBalanceUsd() });
+    return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
   });
 
   app.post('/api/account/login', async (c) => {
@@ -1746,6 +1749,16 @@ export async function createServer(
 
   app.post('/api/account/logout', async (c) => {
     const account = await providers.logoutAccount();
+    return c.json({ account });
+  });
+
+  app.post('/api/account/workspace', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+    if (!workspaceId) {
+      return c.json({ error: 'workspaceId is required.' }, 400);
+    }
+    const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });
 

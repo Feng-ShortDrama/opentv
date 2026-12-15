@@ -137,8 +137,8 @@ export const zh = {
   },
   usage: {
     title: '用量与费用',
-    subtitle: '实时统计本地项目创作消耗，并对比旗舰基准展示 1/10 价模型节省收益。',
-    totalSpend: '累计总花费',
+    subtitle: '查看 OpenDesign 云端工作区余额与本地项目估算花费，并对比旗舰基准展示 1/10 价模型节省收益。',
+    totalSpend: '本地预估花费',
     totalGenerations: '累计生成次数',
     seedanceBaseline: '旗舰基准成本',
     totalSavings: '累计节省收益',
