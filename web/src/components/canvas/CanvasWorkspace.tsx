@@ -25,9 +25,10 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Film, FolderOpen, Image as ImageIcon, Music, Play } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import {
   computeCompactAutoLayout,
+  computeQuickSpawnPosition,
+  getDefaultNodeDimensions,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
@@ -39,7 +40,7 @@ import {
   type QuickSpawnOption,
 } from '@shared/canvas-ports';
 import type { CanvasEdge, CanvasNode, CanvasNodeData, NodeType } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import {
   createWheelClassifier,
@@ -59,6 +60,7 @@ import { MultiSelectBar } from './MultiSelectBar';
 import { useMissingAccountModel } from './useMissingAccountModel';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
+import { computeSpawnPickerPosition } from './quickConnectPosition';
 import { SemanticEdge, type SemanticEdgeData } from './edges/SemanticEdge';
 import { AudioNode } from './nodes/AudioNode';
 import { DirectorNode } from './nodes/DirectorNode';
@@ -93,43 +95,22 @@ interface QuickConnectState {
   anchorMode?: string;
   direction: 'downstream' | 'upstream';
   handleId: string | null;
-  screenX: number;
-  screenY: number;
-  spawnFlowX: number;
-  spawnFlowY: number;
+  origin: 'port-click' | 'drag-blank';
+  anchorScreenX: number;
+  anchorScreenY: number;
+  dropFlowX?: number;
+  dropFlowY?: number;
 }
 
 function defaultDataForQuickOption(opt: QuickSpawnOption): Partial<CanvasNodeData> {
   const patch: Partial<CanvasNodeData> = {};
   if (opt.mode) {
     patch.mode = opt.mode;
-    if (opt.mode === 'text-to-video') {
-      patch.model = 'minimax/h3-developer/text-to-video';
-    } else if (opt.mode === 'image-to-video') {
-      patch.model = DEFAULT_MODEL_BY_MODALITY.video;
-    } else if (opt.mode === 'lipsync') {
-      patch.model = 'veed/lipsync';
-    } else if (opt.mode === 'video-extend') {
-      patch.model = 'alibaba/happywan/video-extend';
-    } else if (opt.mode === 'first-last-frame') {
-      patch.model = 'black-forest-labs/flux-3/first-last-frame-to-video';
-    } else if (opt.mode === 'reference-to-video') {
-      patch.model = 'minimax/h3-fast/reference-to-video';
-    } else if (opt.mode === 'upscale') {
-      patch.model =
-        opt.nodeType === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
-    } else if (opt.mode === 'image-to-image') {
-      patch.model = 'google/nano-banana-3/edit';
-    } else if (opt.mode === 'text-to-image') {
-      patch.model = DEFAULT_MODEL_BY_MODALITY.image;
-    } else if (opt.mode === 'text-to-music') {
-      patch.model = 'minimax/music-3.0';
+    if (opt.mode === 'text-to-music') {
       patch.audioTrackKind = 'bgm';
     } else if (opt.mode === 'text-to-sfx') {
-      patch.model = 'elevenlabs/sfx-v3/text-to-sound-effects';
       patch.audioTrackKind = 'sfx';
     } else if (opt.mode === 'text-to-speech') {
-      patch.model = 'google/gemini-2.5-flash-tts';
       patch.audioTrackKind = 'voiceover';
     }
   }
@@ -191,6 +172,7 @@ const CanvasInner: React.FC = () => {
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
+  const spawnPickerRef = useRef<HTMLDivElement>(null);
   const lastPaneClickRef = useRef<number>(0);
   const measuredRef = useRef<Record<string, { width?: number; height?: number }>>({});
   const dragOriginRef = useRef<{
@@ -207,11 +189,40 @@ const CanvasInner: React.FC = () => {
   const [quickConnect, setQuickConnect] = useState<QuickConnectState | null>(null);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuTarget | null>(null);
   const [spawnPicker, setSpawnPicker] = useState<{
-    screenX: number;
-    screenY: number;
+    anchorScreenX: number;
+    anchorScreenY: number;
     flowX: number;
     flowY: number;
   } | null>(null);
+
+  const dismissCanvasMenus = useCallback(() => {
+    setQuickConnect(null);
+    setSpawnPicker(null);
+    setContextMenu(null);
+  }, []);
+
+  useEffect(() => {
+    if (!spawnPicker) return;
+    const handleMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (spawnPickerRef.current && target && !spawnPickerRef.current.contains(target)) {
+        setSpawnPicker(null);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSpawnPicker(null);
+      }
+    };
+    window.addEventListener('mousedown', handleMouseDown, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [spawnPicker]);
 
   const isZh = locale === 'zh-CN';
 
@@ -562,10 +573,11 @@ const CanvasInner: React.FC = () => {
         anchorMode: anchor.data.mode,
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
-        screenX: coords.clientX - rect.left,
-        screenY: coords.clientY - rect.top,
-        spawnFlowX: Math.round(direction === 'upstream' ? flowPos.x - 280 : flowPos.x),
-        spawnFlowY: Math.round(flowPos.y - 70),
+        origin: 'drag-blank',
+        anchorScreenX: coords.clientX - rect.left,
+        anchorScreenY: coords.clientY - rect.top,
+        dropFlowX: flowPos.x,
+        dropFlowY: flowPos.y,
       });
     },
     [nodesById, reactFlow],
@@ -577,46 +589,65 @@ const CanvasInner: React.FC = () => {
       const anchor = nodesById.get(payload.nodeId);
       if (!anchor) return;
       const rect = stageRef.current.getBoundingClientRect();
-      const measured = measuredRef.current[anchor.id];
-      const anchorWidth = measured?.width ?? (anchor.type === 'director' || anchor.type === 'editor' || anchor.type === 'script' ? 320 : 280);
-
-      // Avoid stacking multiple quick-added siblings directly on top of each other
-      const existingSiblings =
-        payload.direction === 'downstream'
-          ? canvasEdges.filter((e) => e.source === anchor.id).length
-          : canvasEdges.filter((e) => e.target === anchor.id).length;
-
-      const spawnFlowX =
-        payload.direction === 'downstream'
-          ? Math.round(anchor.position.x + anchorWidth + 110)
-          : Math.round(anchor.position.x - 380);
-      const spawnFlowY = Math.round(anchor.position.y + existingSiblings * 120);
 
       setSpawnPicker(null);
       setContextMenu(null);
-      setQuickConnect({
-        anchorNodeId: anchor.id,
-        anchorType: payload.nodeType,
-        anchorLabel: payload.nodeLabel,
-        anchorMode: payload.nodeMode,
-        direction: payload.direction,
-        handleId: payload.handleId,
-        screenX: payload.clientX - rect.left + (payload.direction === 'downstream' ? 14 : -268),
-        screenY: payload.clientY - rect.top - 24,
-        spawnFlowX,
-        spawnFlowY,
+      setQuickConnect((prev) => {
+        if (
+          prev &&
+          prev.origin === 'port-click' &&
+          prev.anchorNodeId === anchor.id &&
+          prev.direction === payload.direction &&
+          prev.handleId === payload.handleId
+        ) {
+          return null;
+        }
+        return {
+          anchorNodeId: anchor.id,
+          anchorType: payload.nodeType,
+          anchorLabel: payload.nodeLabel,
+          anchorMode: payload.nodeMode,
+          direction: payload.direction,
+          handleId: payload.handleId,
+          origin: 'port-click',
+          anchorScreenX: payload.clientX - rect.left,
+          anchorScreenY: payload.clientY - rect.top,
+        };
       });
     },
-    [nodesById, canvasEdges],
+    [nodesById],
   );
 
   const handleQuickConnectSelect = useCallback(
     (opt: QuickSpawnOption) => {
       if (!quickConnect) return;
       const dataPatch = defaultDataForQuickOption(opt);
+      const targetAspectRatio =
+        dataPatch.aspectRatio ?? previewDefaultNodeAspectRatio(opt.nodeType, opt.mode);
+      const anchor = nodesById.get(quickConnect.anchorNodeId);
+      const position =
+        quickConnect.origin === 'port-click' && anchor
+          ? computeQuickSpawnPosition(
+              canvasNodes,
+              anchor,
+              quickConnect.direction,
+              opt.nodeType,
+              measuredRef.current,
+              targetAspectRatio,
+            )
+          : {
+              x: Math.round(
+                quickConnect.direction === 'upstream'
+                  ? (quickConnect.dropFlowX ?? 0) -
+                      getDefaultNodeDimensions(opt.nodeType, targetAspectRatio).width
+                  : (quickConnect.dropFlowX ?? 0),
+              ),
+              y: Math.round((quickConnect.dropFlowY ?? 0) - 70),
+            };
+
       if (quickConnect.direction === 'downstream') {
         addNode(opt.nodeType, {
-          position: { x: quickConnect.spawnFlowX, y: quickConnect.spawnFlowY },
+          position,
           data: dataPatch,
           connectFromId: quickConnect.anchorNodeId,
           sourceHandle: opt.sourceHandle ?? quickConnect.handleId,
@@ -624,7 +655,7 @@ const CanvasInner: React.FC = () => {
         });
       } else {
         addNode(opt.nodeType, {
-          position: { x: quickConnect.spawnFlowX, y: quickConnect.spawnFlowY },
+          position,
           data: dataPatch,
           connectToId: quickConnect.anchorNodeId,
           sourceHandle: opt.sourceHandle,
@@ -633,7 +664,7 @@ const CanvasInner: React.FC = () => {
       }
       setQuickConnect(null);
     },
-    [quickConnect, addNode],
+    [quickConnect, nodesById, canvasNodes, addNode],
   );
 
   const handleNodeDragStart = useCallback(() => {
@@ -746,21 +777,25 @@ const CanvasInner: React.FC = () => {
         }
         if (ev.key === '0') {
           ev.preventDefault();
+          dismissCanvasMenus();
           void reactFlow.fitView({ padding: 0.18, duration: 220 });
           return;
         }
         if (ev.key === '1') {
           ev.preventDefault();
+          dismissCanvasMenus();
           void reactFlow.zoomTo(1, { duration: 200 });
           return;
         }
         if (ev.key === '=' || ev.key === '+') {
           ev.preventDefault();
+          dismissCanvasMenus();
           void reactFlow.zoomIn({ duration: 150 });
           return;
         }
         if (ev.key === '-') {
           ev.preventDefault();
+          dismissCanvasMenus();
           void reactFlow.zoomOut({ duration: 150 });
           return;
         }
@@ -804,6 +839,7 @@ const CanvasInner: React.FC = () => {
     copySelectedNodes,
     pasteClipboardNodes,
     duplicateSelectedNodes,
+    dismissCanvasMenus,
     pushToast,
     isZh,
   ]);
@@ -820,6 +856,7 @@ const CanvasInner: React.FC = () => {
 
       e.preventDefault();
       e.stopPropagation();
+      dismissCanvasMenus();
 
       const vp = reactFlow.getViewport();
       const action = classifyWheel(e, canvasInputMode, clientPlatform);
@@ -859,6 +896,7 @@ const CanvasInner: React.FC = () => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.nowheel')) return;
       e.preventDefault();
+      dismissCanvasMenus();
       lastGestureScale = (e as unknown as { scale?: number }).scale ?? 1;
     };
 
@@ -893,7 +931,7 @@ const CanvasInner: React.FC = () => {
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
     };
-  }, [reactFlow, canvasInputMode, clientPlatform, classifyWheel]);
+  }, [reactFlow, canvasInputMode, clientPlatform, classifyWheel, dismissCanvasMenus]);
 
   const openSpawnPickerAt = (clientX: number, clientY: number) => {
     if (!stageRef.current) return;
@@ -902,8 +940,8 @@ const CanvasInner: React.FC = () => {
     setQuickConnect(null);
     setContextMenu(null);
     setSpawnPicker({
-      screenX: Math.min(Math.max(16, clientX - rect.left), Math.max(16, rect.width - 240)),
-      screenY: Math.min(Math.max(16, clientY - rect.top), Math.max(16, rect.height - 320)),
+      anchorScreenX: clientX - rect.left,
+      anchorScreenY: clientY - rect.top,
       flowX: Math.round(flowPos.x),
       flowY: Math.round(flowPos.y),
     });
@@ -1063,6 +1101,16 @@ const CanvasInner: React.FC = () => {
   const stageRect = stageRef.current?.getBoundingClientRect();
   const stageWidth = stageSize.w || stageRect?.width || 1000;
   const stageHeight = stageSize.h || stageRect?.height || 700;
+  const spawnPickerPos = spawnPicker
+    ? computeSpawnPickerPosition({
+        anchorScreenX: spawnPicker.anchorScreenX,
+        anchorScreenY: spawnPicker.anchorScreenY,
+        stageWidth,
+        stageHeight,
+        menuWidth: 220,
+        menuHeight: 42 + LIBTV_NODE_MENU.length * 36 + 16,
+      })
+    : null;
 
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
@@ -1099,6 +1147,9 @@ const CanvasInner: React.FC = () => {
           onConnect={handleConnect}
           onConnectStart={handleConnectStart}
           onConnectEnd={handleConnectEnd}
+          onMoveStart={(event) => {
+            if (event) dismissCanvasMenus();
+          }}
           connectOnClick={false}
           connectionDragThreshold={5}
           deleteKeyCode={['Backspace', 'Delete']}
@@ -1268,15 +1319,16 @@ const CanvasInner: React.FC = () => {
         )}
 
         {/* Double-Click Quick Node Picker */}
-        {spawnPicker && (
+        {spawnPicker && spawnPickerPos && (
           <div
-            className="otv-popover nowheel"
+            ref={spawnPickerRef}
+            data-testid="canvas-spawn-picker"
+            className="otv-popover otv-spawn-picker nowheel"
             style={{
-              position: 'absolute',
-              left: spawnPicker.screenX,
-              top: spawnPicker.screenY,
-              width: 220,
-              zIndex: 50,
+              left: spawnPickerPos.left,
+              top: spawnPickerPos.top,
+              maxWidth: spawnPickerPos.maxWidth,
+              maxHeight: spawnPickerPos.maxHeight,
             }}
           >
             <div
@@ -1317,8 +1369,11 @@ const CanvasInner: React.FC = () => {
         {/* Click + Port or Drag-to-Blank Quick Connect Menu */}
         {quickConnect && (
           <QuickConnectMenu
-            screenX={quickConnect.screenX}
-            screenY={quickConnect.screenY}
+            anchorNodeId={quickConnect.anchorNodeId}
+            anchorHandleId={quickConnect.handleId}
+            anchorScreenX={quickConnect.anchorScreenX}
+            anchorScreenY={quickConnect.anchorScreenY}
+            origin={quickConnect.origin}
             stageWidth={stageWidth}
             stageHeight={stageHeight}
             direction={quickConnect.direction}
