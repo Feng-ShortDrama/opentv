@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 
 // Serialized below to run inside the packaged Electron, including on Windows.
 async function checkServer() {
+  const { strictEqual } = await import('node:assert');
   const { execFileSync } = await import('node:child_process');
   const { join } = await import('node:path');
   const { startServer } = await import(process.argv[1]);
@@ -15,7 +16,11 @@ async function checkServer() {
   try {
     const response = await fetch(server.url + '/api/health', { signal: AbortSignal.timeout(5000) });
     const health = await response.json();
-    if (!response.ok || health.ok !== true || !health.ffmpegPath) throw new Error('Sidecar health check failed');
+    if (!response.ok || health.ok !== true) throw new Error('Sidecar health check failed');
+    const media = join(process.cwd(), 'app-server', 'media');
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    strictEqual(health.ffmpegPath, join(media, 'ffmpeg' + ext));
+    strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
 
     // A valid H.264 stream can still have horizontal bands after vertical scaling.
     // Exercise stitchClips through the real API, then inspect all three planes.

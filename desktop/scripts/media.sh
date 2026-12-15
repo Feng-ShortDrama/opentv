@@ -75,7 +75,7 @@ fetch ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f9
 # With --disable-x86asm the C yuv2planeX needs the ordinary filter layout.
 # Keep the patch here so the distributed sources/media.sh reproduces it.
 if [[ $platform == *-x64 ]]; then
-  patch -d "$work/ffmpeg-8.1.4" -p1 -F 0 <<'PATCH'
+  patch -N -d "$work/ffmpeg-8.1.4" -p1 -F 0 <<'PATCH'
 --- a/libswscale/x86/swscale_template.c
 +++ b/libswscale/x86/swscale_template.c
 @@ -1358,7 +1358,9 @@

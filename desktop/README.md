@@ -87,11 +87,6 @@ media status in Settings → Privacy, project API
 and canvas, then closes the window, checks the sidecar PID and repeats
 with the saved project after a full restart.
 
-The packaging hook on every platform sends a black 320×180 clip through
-the packaged stitch endpoint. It decodes the first 1080×1920 frame and
-checks every Y, U and V sample against limited-range black (16, 128, 128)
-with a tolerance of four levels for H.264 compression.
-
 Run twice. Each run exports an MP4 through the packaged stitch endpoint
 and probes H.264, AAC and timed text, with an empty PATH and no overrides.
 
@@ -112,6 +107,12 @@ On an isolated test machine that disallows unprivileged user namespaces,
 append `-- --no-sandbox` to the default test or `--no-sandbox` after
 `--media`. This flag applies only to the test launch. Keep sandboxing on
 for distribution. The test does not interact with a native file dialog.
+
+The packaging hook on every platform checks that the sidecar uses the
+bundled FFmpeg and ffprobe, then sends a black 320×180 clip through the
+packaged stitch endpoint. It decodes the first 1080×1920 frame and checks
+every Y, U and V sample against limited-range black (16, 128, 128) with
+a tolerance of four levels for H.264 compression.
 
 ## Other platforms still to verify
 

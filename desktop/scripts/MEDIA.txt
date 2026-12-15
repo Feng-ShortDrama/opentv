@@ -5,10 +5,13 @@ The tools include Cisco OpenH264 2.7.0 (BSD 2-Clause) and zlib 1.4
 
 SOURCES.txt lists upstream URLs and SHA-256 hashes. The sources directory
 includes the original FFmpeg and zlib archives and the OpenH264 build
-sources without the res test vectors. On x86-64, sources/media.sh applies the
-MMX vertical filter guard from upstream to the FFmpeg 8.1.4 source.
+sources without the res test vectors.
+
+On 2026-12-15, OpenTV modified libswscale/x86/swscale_template.c in
+FFmpeg 8.1.4 for x86-64 by backporting the MMX vertical filter guard from
 https://github.com/FFmpeg/FFmpeg/commit/62285be0096319310d7012bbab1739db79926c4d
-Run the embedded patch step before configuring FFmpeg on x86-64.
+Run the patch step in sources/media.sh before configuring FFmpeg on x86-64.
+
 For an offline rebuild, extract all three archives into a temporary
 directory and follow the configure and make commands in sources/media.sh
 for your platform. For an online rebuild copy sources/media.sh and this
