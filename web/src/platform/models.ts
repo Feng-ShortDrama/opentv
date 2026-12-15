@@ -57,21 +57,24 @@ export function selectTextModels(
   preferred?: string,
   selected?: string,
   choice?: string,
-  hostDefault?: string | null,
+  options: { hostDefaults?: Record<string, string>; native?: boolean } = {},
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const pin = hostDefault === undefined ? pinnedKey('text', preferred) : hostDefault;
-  const model = textModels.find((m) => m.id === selected)
-    ?? textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred)
-    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+  const pin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
+  const session = textModels.find((m) => m.id === selected);
+  const saved = textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred);
+  // A missing explicit provider must not silently switch a native request to
+  // another account. Unpinned presets retain the normal Link/Atlas fallback.
+  if (options.native !== false && !session && !choice && pin && !saved) {
+    return agentSelection(textModels, pin, preferred ?? '');
+  }
+  const model = session ?? saved ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
     ?? account ?? textModels[0];
-  // A saved pin must not bind to the same wire id at a different provider.
-  const key = choice ?? (model?.id === preferred ? pin ?? undefined : undefined);
-  return agentSelection(textModels, key, model?.id ?? '');
+  return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
 }
 
 // The agent endpoint accepts only a wire id. Never dispatch an ambiguous

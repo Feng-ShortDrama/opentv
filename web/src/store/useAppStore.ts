@@ -1,5 +1,8 @@
 import type { BillingSummary, HostError } from '@opendesignai/contracts';
-import { accountSnapshot, accountStatus as toAccountStatus, catalogModels, createStandaloneCapabilities, snapshotFor, type Capabilities } from '../platform/capabilities';
+import {
+  accountSnapshot, accountStatus as toAccountStatus, catalogModels,
+  createStandaloneCapabilities, snapshotFor, type Capabilities,
+} from '../platform/capabilities';
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
@@ -258,7 +261,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
     base.model = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
-      undefined, undefined, state.standalone ? undefined : state.modelDefaults.text ?? null,
+      undefined, undefined, { hostDefaults: state.standalone ? undefined : state.modelDefaults },
     ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
     base.model = DEFAULT_MODEL_BY_MODALITY.image;
@@ -574,7 +577,8 @@ export function setCapabilities(next: Capabilities) {
     }),
     next.models?.on?.('catalogChanged', () => void useAppStore.getState().refreshModels({ refresh: true })),
   ];
-  const owner = unsubscribe = listeners.filter((off) => off !== undefined);
+  const owner = listeners.filter((off) => off !== undefined);
+  unsubscribe = owner;
   return () => {
     if (unsubscribe === owner) setCapabilities(standalone);
   };
@@ -629,7 +633,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   canLogin: true,
   canLogout: true,
   billing: { available: false },
-  modelDefaults: modelDefaults(CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY),
+  modelDefaults: {},
   localAgents: [],
   sessions: {},
   activeSessionId: {},
@@ -2565,14 +2569,18 @@ export function useAgentTextModels(agentId: string, selected?: string, choice?: 
   const providers = useAppStore((s) => s.providers);
   const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
-  const hostDefault = useAppStore((s) => s.standalone ? undefined : s.modelDefaults.text ?? null);
+  const native = agentId === 'opentv-native';
+  const standalone = useAppStore((s) => s.standalone);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const selection = useMemo(
-    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected, choice, hostDefault),
-    [models, providers, signedIn, preferred, selected, choice, agentId, hostDefault],
+    () => selectTextModels(models, providers, signedIn && native, preferred, selected, choice, {
+      native, hostDefaults: standalone ? undefined : defaults,
+    }),
+    [models, providers, signedIn, preferred, selected, choice, native, standalone, defaults],
   );
 
   function canUseModel() {
-    if (agentId !== 'opentv-native' || !selection.unavailable) return true;
+    if (!native || !selection.unavailable) return true;
     const { pushToast, locale } = useAppStore.getState();
     pushToast(locale === 'zh-CN'
       ? '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。'

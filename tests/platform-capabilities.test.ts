@@ -77,6 +77,12 @@ test('provider selections survive reordering, missing providers and same-id coll
   rememberProvider(byok);
   assert.equal(modelDefaults([duplicate, byok], preferred).text, modelKey(byok));
   assert.equal(modelDefaults([duplicate], preferred).text, undefined);
+  const missing = selectTextModels([cloud], [], true, byok.id);
+  assert.equal(missing.unavailable, true);
+  assert.equal(missing.selectedKey, modelKey(byok));
+  assert.equal(missing.selectedModelId, byok.id);
+  assert.equal(selectTextModels([cloud], [], true, byok.id, cloud.id).unavailable, false);
+  assert.equal(selectTextModels([cloud], [], true, byok.id, undefined, modelKey(cloud)).unavailable, false);
   assert.equal(modelDefaults([byok, cloud], { text: cloud.id }).text, modelKey(cloud));
   assert.equal(agentSelection([cloud, byok], modelKey(byok), cloud.id).selectedModelId, byok.id);
   assert.equal(agentSelection([byok], modelKey(cloud), byok.id).unavailable, true);
