@@ -5,6 +5,7 @@ import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
+import { applyOpenCodeSession } from '../providers/compatible.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
 import { buildOpenDesignWorkspaceHeaders } from '../providers/opendesign.ts';
@@ -164,9 +165,9 @@ async function responseError(response: Response, account: boolean): Promise<Agen
       rechargeUrl: safeRechargeUrl(details?.recharge_url, '') || undefined,
     });
   }
-  if (response.status === 401) return new AgentTurnError('not_signed_in', 'Authentication required.');
+  if (response.status === 401) return new AgentTurnError('not_signed_in', error.message);
   if (response.status === 429 || response.status === 503) {
-    return new AgentTurnError('rate_limited', 'Too many requests. Please try again later.');
+    return new AgentTurnError('rate_limited', error.message);
   }
   return new AgentTurnError('model_unavailable', 'Model request failed (HTTP ' + response.status + ').');
 }
@@ -225,8 +226,13 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     async fetch(input, init) {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (!key) headers.delete('authorization');
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      applyOpenCodeSession(url, headers, deps.conversationKey);
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
-      if (!response.ok) failure = await responseError(response, source.id === 'opentv-vela');
+      if (!response.ok) {
+        failure = await responseError(response, source.id === 'opentv-vela');
+        if (source.id === 'opentv-vela') failure.linkStatus = response.status;
+      }
       return response;
     },
   });

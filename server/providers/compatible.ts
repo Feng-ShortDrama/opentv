@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readErrorBody } from './error-body.ts';
@@ -153,6 +153,7 @@ export interface CompatibleTextOptions {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
+  conversationKey?: string;
   model: string;
   messages: ChatMessage[];
   tools?: ChatToolDefinition[];
@@ -201,16 +202,32 @@ function parseCompatibleUsage(raw: unknown): AtlasTextResponse['usage'] | undefi
   };
 }
 
+export function applyOpenCodeSession(url: URL, headers: Headers, conversationKey?: string) {
+  const isOpenCodeGo = url.href === 'https://opencode.ai/inference/go/openai/v1/chat/completions';
+  if (isOpenCodeGo) {
+    const sessionId = conversationKey
+      ? createHash('sha256').update(conversationKey).digest('hex')
+      : randomUUID();
+    headers.set('x-opencode-session', sessionId);
+  } else {
+    headers.delete('x-opencode-session');
+  }
+  return isOpenCodeGo;
+}
+
 export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const useStream = Boolean(opts.stream || opts.onDelta);
+  const url = new URL(`${baseUrl}/chat/completions`);
+  const headers = new Headers(compatHeaders(opts.apiKey, {
+    'Content-Type': 'application/json',
+    ...opts.headers,
+  }));
+  const isOpenCodeGo = applyOpenCodeSession(url, headers, opts.conversationKey);
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await fetch(url, {
     method: 'POST',
-    headers: compatHeaders(opts.apiKey, {
-      'Content-Type': 'application/json',
-      ...opts.headers,
-    }),
+    headers,
     body: JSON.stringify({
       model: opts.model,
       messages: opts.messages,
@@ -220,7 +237,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
       ...(opts.responseFormat ? { response_format: opts.responseFormat } : {}),
       ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
     }),
-    redirect: opts.redirect,
+    redirect: isOpenCodeGo ? 'error' : opts.redirect,
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
 

@@ -2,6 +2,7 @@ import { safeRechargeUrl, type LinkBilling } from '../../shared/link-billing.ts'
 
 export class AgentTurnError extends Error {
   code: string;
+  linkStatus?: number;
   details?: { resetAt?: string | number; rechargeUrl?: string };
 
   get billing(): LinkBilling | undefined {

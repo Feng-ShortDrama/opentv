@@ -1567,6 +1567,13 @@
   overflow: auto;
 }
 
+.otv-recovery-msg a {
+  display: inline-block;
+  color: var(--otv-text-1);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .otv-approval-actions,
 .otv-recovery-actions {
   flex-wrap: wrap;

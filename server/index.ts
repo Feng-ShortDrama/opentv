@@ -306,8 +306,17 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
-    if ((err instanceof LinkError || err instanceof AgentTurnError) && err.billing) {
-      return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    if (err instanceof AgentTurnError && (err.billing || err.linkStatus)) {
+      const status = err.billing?.code === 'insufficient_balance' ? 402 : err.linkStatus === 403 ? 403 : 400;
+      if (status === 403 && !err.billing) return c.json({ error: err.message, code: 'link_forbidden' }, 403);
+      return c.json({ error: err.message, billing: err.billing }, status);
+    }
+    if (err instanceof LinkError) {
+      if (err.status === 403 && !err.billing) {
+        return c.json({ error: err.message, code: 'link_forbidden' }, 403);
+      }
+      const status = err.billing?.code === 'insufficient_balance' ? 402 : err.status === 403 ? 403 : 400;
+      return c.json({ error: err.message, billing: err.billing }, status);
     }
     if (err instanceof OpenDesignMediaError) {
       if (err.status === 429) return c.json({ error: err.message }, 429);

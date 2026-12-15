@@ -120,6 +120,8 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  /** Host-owned scope for calls originating in an embedded agent turn. */
+  conversationKey?: string;
   /** The embedded agent may only inspect this project and export through the host. */
   projectScope?: {
     id: string;
@@ -1795,6 +1797,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           autoCreateWorkflow: args.autoCreateWorkflow,
           idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
+          conversationKey: deps.conversationKey,
           signal: deps.signal,
         },
       );
@@ -1832,6 +1835,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           nodeIds: args.nodeIds,
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
+          conversationKey: deps.conversationKey,
           signal: deps.signal,
         },
       );
@@ -2202,6 +2206,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         projectId,
         {
           signal: deps.signal,
+          conversationKey: deps.conversationKey,
           text: sourceText || undefined,
           canvasId: args.canvasId,
           createCharacterNodes: args.createCharacterNodes,
