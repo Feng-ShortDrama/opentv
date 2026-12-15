@@ -9,6 +9,7 @@ import {
   computeEstimatedCostUsd,
   CURATED_MODELS,
   DEFAULT_MODEL_BY_MODALITY,
+  estimateModelGenerationCostUsd,
   findCuratedModel,
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
@@ -64,15 +65,19 @@ import {
   testLocalVideoConnection,
 } from './local-video.ts';
 import {
+  clearOpenDesignCaches,
   generateOpenDesignAudio,
   generateOpenDesignImage,
   generateOpenDesignText,
   generateOpenDesignVideo,
+  getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
+  getAgentLinkProfile as getOpenDesignAgentLinkProfile,
   listOpenDesignModelsWithWarnings,
   listOpenDesignTextModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
+  type GetAccountStatusOptions,
   type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
@@ -91,6 +96,7 @@ export interface OpenTvConfigFile {
   providers?: ProviderConfig[];
   customAgents?: CustomAgentConfig[];
   settings?: UserSettingsConfig;
+  openDesignWorkspaceByUser?: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -580,6 +586,19 @@ function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
   return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
 }
 
+function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const userKey = key.trim();
+    const wsId = typeof value === 'string' ? value.trim() : '';
+    if (userKey && wsId) {
+      cleaned[userKey] = wsId;
+    }
+  }
+  return cleaned;
+}
+
 export class ProviderService {
   readonly configPath: string;
   private writeQueue: Promise<void> = Promise.resolve();
@@ -746,6 +765,19 @@ export class ProviderService {
     };
   }
 
+  private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
+    const cfg = await this.readConfigFile();
+    const legacyRaw =
+      cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
+        ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
+        : undefined;
+    const map = {
+      ...sanitizeWorkspaceByUserMap(legacyRaw),
+      ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
+    };
+    return Object.keys(map).length > 0 ? { workspaceByUser: map } : {};
+  }
+
   async updateUserSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
     let nextSettings: UserSettingsConfig = await this.getUserSettings();
     await this.writeConfigFile((cfg, { unreadable }) => {
@@ -853,7 +885,8 @@ export class ProviderService {
   }
 
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
-    const status = await getOpenDesignAccountStatus(refresh);
+    const scope = await this.getOpenDesignScopeOptions();
+    const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
     return {
@@ -862,8 +895,57 @@ export class ProviderService {
     };
   }
 
+  async getAgentLinkProfile() {
+    const scope = await this.getOpenDesignScopeOptions();
+    return getOpenDesignAgentLinkProfile(scope);
+  }
+
+  async getAccountBalanceUsd(): Promise<number | null> {
+    const scope = await this.getOpenDesignScopeOptions();
+    return getOpenDesignAccountBalanceUsd(scope);
+  }
+
+  async setActiveOpenDesignWorkspace(workspaceId: string): Promise<AccountStatus> {
+    const trimmed = workspaceId.trim();
+    if (!trimmed) {
+      throw new Error('Invalid workspaceId: workspaceId is required.');
+    }
+    const scope = await this.getOpenDesignScopeOptions();
+    const current = await getOpenDesignAccountStatus(true, scope);
+    if (!current.signedIn) {
+      throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
+    }
+    const userKey = current.userId?.trim();
+    if (!userKey) {
+      throw new Error('Cannot switch workspace: unable to determine OpenDesign user identity. Sign in again and retry.');
+    }
+    if (!current.workspaces?.length) {
+      throw new Error('Cannot switch workspace: unable to verify OpenDesign workspaces. Refresh and try again.');
+    }
+    if (!current.workspaces.some((w) => w.workspaceId === trimmed)) {
+      throw new Error(`Workspace "${trimmed}" not found for the signed-in OpenDesign account.`);
+    }
+    await this.writeConfigFile((cfg) => ({
+      ...cfg,
+      openDesignWorkspaceByUser: {
+        ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
+        [userKey]: trimmed,
+      },
+    }));
+    clearOpenDesignCaches();
+    const nextScope: GetAccountStatusOptions = await this.getOpenDesignScopeOptions();
+    const updated = await getOpenDesignAccountStatus(true, nextScope);
+    const providers = await this.loadInternalProviders();
+    const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
+    return {
+      ...updated,
+      mode: updated.signedIn && hasByokKey ? 'hybrid' : updated.signedIn ? 'opendesign' : 'byok',
+    };
+  }
+
   async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
-    const status = await startOpenDesignLogin(options);
+    const scope = await this.getOpenDesignScopeOptions();
+    const status = await startOpenDesignLogin({ ...options, accountScope: scope });
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
     return {
@@ -894,7 +976,8 @@ export class ProviderService {
           latencyMs: Date.now() - started,
         };
       }
-      const { models, warnings } = await listOpenDesignModelsWithWarnings(true);
+      const scope = await this.getOpenDesignScopeOptions();
+      const { models, warnings } = await listOpenDesignModelsWithWarnings(true, undefined, scope);
       const availableCount = models.filter(isModelAvailable).length;
       const unavailableCount = models.length - availableCount;
       const summaryParts = [`${availableCount} available`];
@@ -972,9 +1055,10 @@ export class ProviderService {
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
         if (p.kind === 'opendesign-account') {
-          const status = await getOpenDesignAccountStatus(false);
+          const scope = await this.getOpenDesignScopeOptions();
+          const status = await getOpenDesignAccountStatus(false, scope);
           if (!status.signedIn) return [];
-          const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality);
+          const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality, scope);
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);
         }
@@ -1101,7 +1185,8 @@ export class ProviderService {
         );
       }
       if (!rawId || !resolvedId.startsWith('opendesign:')) {
-        const odStatus = await getOpenDesignAccountStatus(false);
+        const scope = await this.getOpenDesignScopeOptions();
+        const odStatus = await getOpenDesignAccountStatus(false, scope);
         if (!odStatus.signedIn) {
           throw new MissingProviderCredentialsError(
             'OpenDesign account is not signed in. 请先登录 OpenDesign 后再使用账户模型。',
@@ -1161,8 +1246,9 @@ export class ProviderService {
         );
       }
       if (provider) {
+        const scope = await this.getOpenDesignScopeOptions();
         if (text) {
-          const odCatalog = await listOpenDesignTextModels(false, signal).catch((error) => {
+          const odCatalog = await listOpenDesignTextModels(false, signal, scope).catch((error) => {
             signal?.throwIfAborted();
             if (error instanceof DOMException && error.name === 'AbortError') throw error;
             return null;
@@ -1184,9 +1270,9 @@ export class ProviderService {
               'This text model is no longer in your OpenDesign catalog. Switch to an available model. 当前 OpenDesign 账号目录不含此文本模型，请切换可用模型。');
           }
         } else {
-          const odStatus = await getOpenDesignAccountStatus(false);
+          const odStatus = await getOpenDesignAccountStatus(false, scope);
           if (odStatus.signedIn) {
-            const { models: odCatalog, warnings } = await listOpenDesignModelsWithWarnings(false);
+            const { models: odCatalog, warnings } = await listOpenDesignModelsWithWarnings(false, undefined, scope);
             const matched = odCatalog.find((m) => m.id === resolvedId);
             if (matched) {
               if (matched.modality !== fallbackModality) {
@@ -1352,13 +1438,14 @@ export class ProviderService {
     let compat: ProviderConfig | undefined;
     const opendesign = pickProvider('opendesign-account', 'opendesign-account');
     if (opendesign) {
-      const odStatus = await getOpenDesignAccountStatus(false);
+      const scope = await this.getOpenDesignScopeOptions();
+      const odStatus = await getOpenDesignAccountStatus(false, scope);
       if (odStatus.signedIn) {
         const odCatalog = text
-          ? await listOpenDesignTextModels(false, signal)
+          ? await listOpenDesignTextModels(false, signal, scope)
           : candidates.some((p) => p.id === opendesign.id)
             ? allModels.filter((m) => m.providerId === opendesign.id)
-            : (await listOpenDesignModelsWithWarnings(false, fallbackModality)).models.filter(
+            : (await listOpenDesignModelsWithWarnings(false, fallbackModality, scope)).models.filter(
                 (m) => m.modality === fallbackModality,
               );
         const odModels = odCatalog.filter(isModelAvailable);
@@ -1554,8 +1641,9 @@ export class ProviderService {
     if (rawModel.startsWith('opendesign:')) {
       let reconciledParams: NodeModelBindingResult['reconciledParams'];
       if (modality !== 'text') {
+        const scope = await this.getOpenDesignScopeOptions();
         const odCatalog = (
-          await listOpenDesignModelsWithWarnings(false, modality).catch(() => ({ models: [] }))
+          await listOpenDesignModelsWithWarnings(false, modality, scope).catch(() => ({ models: [] }))
         ).models;
         const matched = odCatalog.find((m) => m.id === rawModel);
         if (matched) {
@@ -1670,7 +1758,8 @@ export class ProviderService {
       };
     }
 
-    const odStatus = await getOpenDesignAccountStatus(false).catch(() => null);
+    const scope = await this.getOpenDesignScopeOptions();
+    const odStatus = await getOpenDesignAccountStatus(false, scope).catch(() => null);
     if (!odStatus?.signedIn) {
       return {
         ...(rawModel ? { model: rawModel } : {}),
@@ -1680,8 +1769,8 @@ export class ProviderService {
 
     const odCatalog =
       modality === 'text'
-        ? await listOpenDesignTextModels(false).catch(() => [])
-        : (await listOpenDesignModelsWithWarnings(false, modality).catch(() => ({ models: [] }))).models.filter(
+        ? await listOpenDesignTextModels(false, undefined, scope).catch(() => [])
+        : (await listOpenDesignModelsWithWarnings(false, modality, scope).catch(() => ({ models: [] }))).models.filter(
             (m) => m.modality === modality,
           );
     const odModels = odCatalog.filter(isModelAvailable);
@@ -1804,12 +1893,16 @@ export class ProviderService {
     }
 
     if (provider.kind === 'opendesign-account') {
-      const res = await generateOpenDesignText({ ...req, model: model.id });
+      const scope = await this.getOpenDesignScopeOptions();
+      const res = await generateOpenDesignText({ ...req, model: model.id, ...scope });
       return {
         ...res,
         modelId: model.id,
         providerId: provider.id,
-        estimatedCostUsd: 0,
+        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+          actualCostUsd: res.usage?.costUsd,
+          totalTokens: res.usage?.totalTokens,
+        }),
       };
     }
 
@@ -1849,6 +1942,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'opendesign-account') {
+      const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignImage({
         model: model.id,
         prompt: req.prompt,
@@ -1856,6 +1950,7 @@ export class ProviderService {
         resolution: req.resolution,
         referenceImages: req.referenceImages,
         idempotencyKey: req.idempotencyKey,
+        ...scope,
         signal: req.signal,
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
@@ -1864,7 +1959,10 @@ export class ProviderService {
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.taskId,
-        estimatedCostUsd: 0,
+        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+          actualCostUsd: res.actualCostUsd,
+          count: outputs.length,
+        }),
         outputs,
       };
     }
@@ -2008,6 +2106,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'opendesign-account') {
+      const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         model: model.id,
         prompt: req.prompt,
@@ -2020,6 +2119,7 @@ export class ProviderService {
         aspectRatio: req.aspectRatio,
         generateAudio: req.generateAudio,
         idempotencyKey: req.idempotencyKey,
+        ...scope,
         signal: req.signal,
       });
       const outputs = await saveOutputIfRequested(
@@ -2030,7 +2130,11 @@ export class ProviderService {
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.taskId,
-        estimatedCostUsd: 0,
+        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+          actualCostUsd: res.actualCostUsd,
+          durationSec: req.duration ?? 5,
+          count: outputs.length,
+        }),
         outputs,
       };
     }
@@ -2143,6 +2247,7 @@ export class ProviderService {
     }
 
     if (provider.kind === 'opendesign-account') {
+      const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignAudio({
         model: model.id,
         prompt: req.prompt,
@@ -2150,6 +2255,7 @@ export class ProviderService {
         duration: req.duration,
         categories: model.categories,
         idempotencyKey: req.idempotencyKey,
+        ...scope,
         signal: req.signal,
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
@@ -2158,7 +2264,12 @@ export class ProviderService {
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.taskId,
-        estimatedCostUsd: 0,
+        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+          actualCostUsd: res.actualCostUsd,
+          durationSec: req.duration,
+          charCount: req.prompt.length,
+          count: outputs.length,
+        }),
         outputs,
       };
     }
