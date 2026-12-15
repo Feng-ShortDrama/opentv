@@ -413,7 +413,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     };
     setMemory(nextMem);
     try {
-      localStorage.setItem(MEMORY_KEY, JSON.stringify(nextMem));
+      useAppStore.getState().preferences.set(MEMORY_KEY, JSON.stringify(nextMem));
     } catch {
       // ignore
     }

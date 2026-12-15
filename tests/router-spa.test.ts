@@ -697,6 +697,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.click('[data-testid="tab-add-project-btn"]');
       await page.waitForSelector('.otv-tab-pill:not(.active)');
       await page.waitForSelector(input, { hidden: true });
+      await page.waitForFunction(id => !location.pathname.includes('/' + id + '/'), {}, project.id);
       await page.click('.otv-tab-pill.active .otv-tab-close');
       await page.waitForFunction(id => location.pathname.includes('/' + id + '/'), {}, project.id);
       await page.waitForSelector(input);

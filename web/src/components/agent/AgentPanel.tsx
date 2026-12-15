@@ -873,6 +873,7 @@ export const AgentPanel: React.FC = () => {
         if (!accepted && extra?.clearInput !== false) {
           setInput((v) => v || textToSend);
           setMentions((v) => (v.length ? v : currentMentions));
+          setAttachments((v) => (v.length ? v : currentAttachments));
         }
         return accepted;
       } finally {
