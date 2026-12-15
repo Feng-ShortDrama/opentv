@@ -372,6 +372,15 @@ test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume i
         body: JSON.stringify({ providers: UNCONFIGURED_PROVIDERS }),
       });
     }
+    if (target.pathname === '/api/models') {
+      return request.respond({
+        contentType: 'application/json',
+        body: JSON.stringify({ models: signedIn ? [{
+          id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
+          providerId: 'opendesign-account', providerKind: 'opendesign-account', available: true, categories: [],
+        }] : [] }),
+      });
+    }
     if (target.pathname === '/api/projects' && request.method() === 'POST') {
       createStartedResolve?.();
       await releaseCreate;
@@ -391,7 +400,7 @@ test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume i
 
   await page.waitForSelector('[data-testid="provider-setup-signin-btn"]', { visible: true });
   await page.click('[data-testid="provider-setup-signin-btn"]');
-  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]', { visible: true });
+  await page.waitForSelector('[data-testid="provider-setup-continue-btn"]:enabled', { visible: true });
 
   await page.click('[data-testid="provider-setup-continue-btn"]');
   await createStarted;

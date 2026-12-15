@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { AgentExecutionMode, NodeType } from '@shared/types';
+import type { AgentExecutionMode, AgentSession, NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
+import { resolveAgentSend, setupModelId } from '../../store/agentSend';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -29,7 +30,7 @@ export type ProviderSetupPendingAction =
       kind: 'home-launch';
       prompt: string;
       agentId: string;
-      modelId?: string;
+      onAccepted: () => void;
     }
   | {
       kind: 'agent-message';
@@ -37,7 +38,8 @@ export type ProviderSetupPendingAction =
       canvasId: string;
       sessionId?: string;
       content: string;
-      agentId?: string;
+      agentId: string;
+      onAccepted?: () => void;
       modelId?: string;
       mode?: AgentExecutionMode;
     };
@@ -52,7 +54,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
-  const preferences = useAppStore(s => s.preferences);
   const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -61,18 +62,26 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const runNode = useAppStore((s) => s.runNode);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const createProject = useAppStore((s) => s.createProject);
-  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
+  const startAgentTurn = useAppStore((s) => s.startAgentTurn);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [signingIn, setSigningIn] = useState(false);
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
+  // Keep a created project/session for an explicit retry after a rejected turn.
+  const [created, setCreated] = useState<{ projectId: string; canvasId: string }>();
+  const [retrySession, setRetrySession] = useState<AgentSession>();
+  const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
+  const modelsStatus = useAppStore(s => s.modelsStatus);
+  const modelId = useAppStore(s => replay && setupModelId(s, replay, retrySession));
+  const loadingModels = !!replay && (modelsStatus === 'loading' || modelsStatus === 'idle');
+  const blocked = !!replay && !modelId;
   const [wasSignedInOnOpen] = useState(() => isOpenDesignAccountEnabled(accountStatus, providers));
   const [initialCheckedAt] = useState(() => accountStatus?.checkedAt);
   const [signInInitiated, setSignInInitiated] = useState(false);
 
   // Keep global shortcuts (Escape, Cmd/Ctrl+,) from dismissing or replacing
-  // the modal while an in-flight home-launch project creation is running.
+  // the modal while a replay is in flight.
   useEffect(() => {
     if (!resuming) return;
     const guard = (e: KeyboardEvent) => {
@@ -139,59 +148,57 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   };
 
   const handleContinueGenerate = async () => {
-    if (resuming) return;
+    if (resuming || blocked) return;
     if (!pendingAction) {
       closeModal();
       return;
     }
 
-    if (pendingAction.kind === 'home-launch') {
-      setResuming(true);
-      try {
-        const shortTitle = pendingAction.prompt.replace(/\s+/g, ' ').slice(0, 18);
-        const created = await createProject({
-          name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
-          kind: 'short-drama',
-          aspectRatio: '9:16',
-          description: pendingAction.prompt,
-          initialPrompt: pendingAction.prompt,
-          launchAgent: true,
-          agentId: pendingAction.agentId,
-          modelId: pendingAction.modelId,
-        });
-        if (!standalone) preferences.set('homeDraft', '');
-        const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-        closeModal();
-        navigateApp(buildWorkspacePath(created.id, 'canvas', cid));
-      } catch (err) {
-        pushToast(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? '创建项目失败，请重试'
-              : 'Failed to launch project. Please try again.',
-          'error',
-        );
-      } finally {
-        setResuming(false);
-      }
-      return;
-    }
-
-    closeModal();
     try {
       if (pendingAction.kind === 'run-node') {
+        closeModal();
         await runNode(pendingAction.nodeId, pendingAction.overrides);
-      } else if (pendingAction.kind === 'run-workflow') {
+        return;
+      }
+      if (pendingAction.kind === 'run-workflow') {
+        closeModal();
         await runWorkflow(pendingAction.nodeIds);
-      } else if (pendingAction.kind === 'agent-message') {
-        await sendAgentMessage(pendingAction.projectId, pendingAction.sessionId, {
-          canvasId: pendingAction.canvasId,
-          content: pendingAction.content,
-          agentId: pendingAction.agentId,
-          modelId: pendingAction.modelId,
-          mode: pendingAction.mode,
+        return;
+      }
+      if (!modelId) return;
+      setResuming(true);
+      const home = pendingAction.kind === 'home-launch';
+      let location = home ? created : pendingAction;
+      if (!location) {
+        if (!home) return;
+        const prompt = pendingAction.prompt;
+        const project = await createProject({
+          name: prompt.replace(/\s+/g, ' ').slice(0, 18) || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
+          kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
         });
+        location = { projectId: project.id, canvasId: project.activeCanvasId };
+        setCreated(location);
+      }
+      const { projectId, canvasId } = location;
+      const state = useAppStore.getState();
+      if (setupModelId(state, pendingAction, retrySession) !== modelId) return;
+      const expected = retrySession ?? (home ? undefined : state.sessions[projectId]?.find(s => s.id === pendingAction.sessionId));
+      const draft = {
+        canvasId, modelId, agentId: pendingAction.agentId,
+        content: home ? pendingAction.prompt : pendingAction.content,
+        mode: home ? 'auto' as const : pendingAction.mode,
+      };
+      const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
+        implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
+      });
+      if (!target) return;
+      setRetrySession(target.session);
+      if (!await startAgentTurn(projectId, target.session.id, draft)) return;
+      pendingAction.onAccepted?.();
+      closeModal();
+      if (home) {
+        state.setAgentDock('sidebar');
+        navigateApp(buildWorkspacePath(projectId, 'canvas', canvasId));
       }
     } catch (err) {
       pushToast(
@@ -202,6 +209,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             : 'Failed to continue. Please try again.',
         'error',
       );
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -300,7 +309,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             <p className="otv-setup-subtitle">{providerName && !isSignedIn
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
-              : modalSubtitle}</p>
+              : ready && blocked
+                ? loadingModels ? (isZh ? '正在加载模型…' : 'Loading models…') : t.app.modelSelectionUnavailable
+                : modalSubtitle}</p>
           </div>
           <IconButton
             type="button"
@@ -331,7 +342,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   type="button"
                   variant="primary"
                   size="md"
-                  loading={resuming}
+                  loading={resuming || loadingModels}
+                  disabled={blocked || resuming}
                   onClick={() => void handleContinueGenerate()}
                   data-testid="provider-setup-continue-btn"
                 >

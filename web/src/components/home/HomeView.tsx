@@ -93,7 +93,7 @@ export function HomeView() {
             kind: 'home-launch',
             prompt: finalPrompt,
             agentId: selectedAgentId,
-            modelId: selectedModelId || undefined,
+            onAccepted: () => setPrompt(''),
           },
         },
       });

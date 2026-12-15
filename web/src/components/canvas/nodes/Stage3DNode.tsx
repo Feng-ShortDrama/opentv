@@ -986,8 +986,9 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
       setAgentDock('sidebar');
       const sessionId = activeSessionId[canvasKey(project.id, activeCanvasId)];
-      if (await sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId })) {
-        setAiPrompt('');
+      const clearDraft = () => setAiPrompt(value => value === aiPrompt ? '' : value);
+      if (await sendAgentMessage(project.id, sessionId, { content: fullPrompt, canvasId: activeCanvasId }, clearDraft)) {
+        clearDraft();
         pushToast(
           isZh ? '已交给右侧 Agent 生成 3D 场景…' : 'Sent 3D scene brief to Agent…',
           'success',

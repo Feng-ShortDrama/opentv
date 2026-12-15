@@ -23,16 +23,16 @@ export type PendingSelection = {
 
 // A setup preview can be shown in a picker but must never become a binding.
 // Resolve against the live catalog both on first send and after setup.
-function agentDestination(state: AppState, session?: AgentSession, implicitModel?: string) {
+function agentDestination(state: AppState, session?: AgentSession, implicitModel?: string, launchAgentId?: string) {
   const { userSettings, providers, accountStatus } = state;
   const defaults = userSettings.defaultAgent;
-  const agentId = session?.agentId ?? defaultAgentId(defaults?.agentId);
+  const agentId = session?.agentId ?? launchAgentId ?? defaultAgentId(defaults?.agentId);
   const bound = session?.modelId && session.modelId !== 'default' ? session.modelId : undefined;
   if (needsProviderSetupForAgent(agentId, accountStatus, providers, state.bootstrapped)) {
     return { setup: true, agentId, modelId: bound } as const;
   }
 
-  const selected = bound ?? implicitModel ?? (session ? undefined : defaults?.modelId);
+  const selected = bound ?? implicitModel ?? (session || launchAgentId ? undefined : defaults?.modelId);
   if (agentId !== 'opentv-native') {
     const cli = state.localAgents.find(agent => agent.id === agentId);
     const modelId = selectCliModels(cli, selected, defaults?.modelId).selectedModelId;
@@ -44,6 +44,25 @@ function agentDestination(state: AppState, session?: AgentSession, implicitModel
   );
   return { agentId, modelId: selection.unavailable ? undefined : selection.selectedModelId };
 }
+
+type SetupAction = Extract<ProviderSetupPendingAction, { kind: 'home-launch' | 'agent-message' }>;
+
+export function setupModelId(state: AppState, action: SetupAction, retry?: AgentSession) {
+  if (!state.modelsLoaded || state.modelsStatus !== 'ready') return;
+  const home = action.kind === 'home-launch';
+  const session = retry ?? (home ? undefined : state.sessions[action.projectId]?.find(s => s.id === action.sessionId));
+  if (!home && action.sessionId && !session) return;
+  const target = agentDestination(state, session, undefined, home ? action.agentId : undefined);
+  if (target.setup || target.agentId !== action.agentId) return;
+  if (!home && action.modelId && target.modelId !== action.modelId) return;
+  return target.modelId;
+}
+
+type SendOptions = {
+  implicitModelId?: string;
+  onSetupAccepted?: () => void;
+  launchAgentId?: string;
+};
 
 export interface AgentContext {
   store: StoreApi<AppState>;
@@ -87,11 +106,11 @@ export async function saveAgentSelection(
 
 export function resolveAgentSend(
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
-  draft: Draft, implicitModelId?: string,
+  draft: Draft, options: SendOptions = {},
 ) {
   const context = currentAgentContext();
   const pending = context.pendingSelections.get(canvasKey(projectId, canvasId));
-  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, implicitModelId);
+  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options);
 }
 
 // Read the selection captured by the caller, even if its PATCH settled
@@ -99,7 +118,7 @@ export function resolveAgentSend(
 async function prepareAgentSend(
   { store, signal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
-  pending: PendingSelection | undefined, draft: Draft, implicitModelId?: string,
+  pending: PendingSelection | undefined, draft: Draft, options: SendOptions = {},
 ): Promise<Destination | undefined> {
   if (signal.aborted || pending?.sending) return;
   if (pending) pending.sending = true;
@@ -121,13 +140,13 @@ async function prepareAgentSend(
     return;
   }
 
-  const destination = agentDestination(state, live, pending ? undefined : implicitModelId);
+  const destination = agentDestination(state, live, pending ? undefined : options.implicitModelId, options.launchAgentId);
   const { agentId, modelId } = destination;
   if (destination.setup) {
     trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'agent_message' });
     openAgentSetup(store, signal, {
       kind: 'agent-message', projectId, canvasId, sessionId: live?.id, content: draft.content,
-      agentId, ...(modelId ? { modelId } : {}), mode: draft.mode ?? live?.mode,
+      agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}), mode: draft.mode ?? live?.mode,
     });
     return;
   }
@@ -154,9 +173,9 @@ async function prepareAgentSend(
 
 export async function sendMessage(
   context: AgentContext, projectId: string, targetCanvasId: string,
-  expected: AgentSession | undefined, pending: PendingSelection | undefined, payload: Draft,
+  expected: AgentSession | undefined, pending: PendingSelection | undefined, payload: Draft, onSetupAccepted?: () => void,
 ) {
-  const target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, payload);
+  const target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, payload, { onSetupAccepted });
   if (!target || context.signal.aborted) return false;
   const { store, bumpSessionLoadSeq, blockingAgentSessions, refreshRemoteCanvas } = context;
   const { getState: get, setState: set } = store;

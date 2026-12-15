@@ -330,21 +330,24 @@ export const AgentPanel: React.FC = () => {
       return;
     }
     if (!pending && activeSession && !selection.canUseModel()) return;
+    const clearDraft = () => {
+      if (extra?.clearInput === false) return;
+      setInput(value => value === textToSend ? '' : value);
+      setMentions(value => value === mentions ? [] : value);
+      setMentionOpen(false);
+      setSlashOpen(false);
+    };
+
     const target = await resolveAgentSend(
       activeProjectId, targetCanvasId, activeSession, {
         content: trimmed, reasoning: currentReasoning, mode: currentMode, permissionMode: currentPermissionMode,
-      }, currentModelId,
+      }, { implicitModelId: currentModelId, onSetupAccepted: clearDraft },
     );
     if (!target) return;
     const { session: sess, modelId } = target;
 
     const currentMentions = extra?.clearInput !== false ? mentions : [];
-    if (extra?.clearInput !== false) {
-      setInput(value => value === textToSend ? '' : value);
-      setMentions(value => value === mentions ? [] : value);
-      setMentionOpen(false);
-      setSlashOpen(false);
-    }
+    clearDraft();
 
     const accepted = await startAgentTurn(activeProjectId, sess.id, {
       content: trimmed,

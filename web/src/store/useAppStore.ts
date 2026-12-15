@@ -914,6 +914,7 @@ export interface AppState {
       choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
+    onSetupAccepted?: () => void,
   ) => Promise<boolean>;
 
   setActiveDrawer: (drawer: DrawerKind) => void;
@@ -4135,14 +4136,14 @@ function createAppStore(
 
   closeFilePreview: () => set({ filePreview: null }),
 
-  sendAgentMessage: async (projectId, requestedId, payload) => {
+  sendAgentMessage: async (projectId, requestedId, payload, onSetupAccepted) => {
     const expected = get().sessions[projectId]?.find(s => s.id === requestedId);
     const targetCanvasId = payload.canvasId || expected?.canvasId || get().activeCanvasId;
     if (!targetCanvasId || get().activeProjectId !== projectId || get().activeCanvasId !== targetCanvasId ||
         (requestedId && !expected)) return false;
     const pending = pendingSelections.get(canvasKey(projectId, targetCanvasId));
     const { sendMessage } = await import('./agentSend');
-    return sendMessage(agentContext, projectId, targetCanvasId, expected, pending, payload);
+    return sendMessage(agentContext, projectId, targetCanvasId, expected, pending, payload, onSetupAccepted);
   },
 
   setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
