@@ -13,6 +13,12 @@ const DEFAULT_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'];
 const DEFAULT_ASPECT_RATIOS: AspectRatio[] = ['auto', '9:16', '16:9', '1:1'];
 const COMMON_ASPECT_ORDER = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '21:9', '9:21'];
 
+export function isModelAvailable(
+  model?: Pick<ModelDescriptor, 'available'> | null,
+): boolean {
+  return model != null && model.available !== false;
+}
+
 export function isVideoResolution(res?: string): boolean {
   return Boolean(res && /^\d+p$/i.test(res.trim()));
 }
@@ -301,7 +307,7 @@ export function matchOpenDesignModel(
   modality: ModelModality,
   odModels: ModelDescriptor[],
 ): ModelDescriptor | undefined {
-  const candidates = odModels.filter((m) => m.modality === modality);
+  const candidates = odModels.filter((m) => m.modality === modality && isModelAvailable(m));
   if (candidates.length === 0) return undefined;
 
   const queries = Array.from(new Set([rawId, resolvedId].map((s) => s.trim()).filter(Boolean)));

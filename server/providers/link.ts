@@ -16,8 +16,59 @@ const catalog = z.object({
     }).optional().catch(undefined),
     default: z.boolean().optional().catch(undefined),
     enabled: z.boolean().optional().catch(undefined),
+    available: z.boolean().optional().catch(undefined),
+    status: z.string().optional().catch(undefined),
+    disabled_reason: z.string().optional().catch(undefined),
+    unavailable_reason: z.string().optional().catch(undefined),
   })),
 });
+
+export type LinkCatalogEntry = z.infer<typeof catalog>['data'][number];
+
+const UNAVAILABLE_MODEL_STATUSES = new Set([
+  'disabled',
+  'unavailable',
+  'inactive',
+  'locked',
+  'restricted',
+  'deprecated',
+  'not_entitled',
+  'plan_required',
+]);
+
+export function parseUpstreamAvailability(row: Record<string, unknown>): {
+  available: boolean;
+  disabledReason?: string;
+} {
+  const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const available =
+    row.enabled !== false &&
+    row.available !== false &&
+    (!status || !UNAVAILABLE_MODEL_STATUSES.has(status));
+
+  if (available) {
+    return { available: true };
+  }
+
+  const rawReason =
+    (typeof row.disabled_reason === 'string' && row.disabled_reason.trim()) ||
+    (typeof row.unavailable_reason === 'string' && row.unavailable_reason.trim()) ||
+    (typeof row.disabledReason === 'string' && row.disabledReason.trim()) ||
+    undefined;
+
+  return {
+    available: false,
+    ...(rawReason ? { disabledReason: rawReason.slice(0, 160) } : {}),
+  };
+}
+
+export function isLinkTextOutputModel(item: {
+  architecture?: { output_modalities?: string[] };
+}): boolean {
+  const out = item.architecture?.output_modalities;
+  if (!Array.isArray(out) || out.length === 0) return true;
+  return out.some((m) => typeof m === 'string' && m.trim().toLowerCase() === 'text');
+}
 
 export function linkRoot(baseUrl: string): string {
   const url = new URL(baseUrl);

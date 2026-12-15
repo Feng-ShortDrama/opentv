@@ -1,0 +1,358 @@
+import type { CanvasEdge, CanvasNode } from './types.ts';
+
+export type AlignMode = 'left' | 'top' | 'center-y' | 'distribute-x';
+
+const MIN_DISTRIBUTE_GAP = 36;
+const LAYOUT_START_X = 80;
+const LAYOUT_START_Y = 80;
+const LAYOUT_COLUMN_GAP = 96;
+const LAYOUT_ROW_GAP = 48;
+
+function getNodeDimensions(
+  node: CanvasNode,
+  measured: Record<string, { width?: number; height?: number }>,
+): { width: number; height: number } {
+  const m = measured[node.id];
+  const fallbackWidth =
+    node.type === 'stage3d'
+      ? 424
+      : node.type === 'director' || node.type === 'editor' || node.type === 'script'
+        ? 320
+        : 280;
+  const width =
+    typeof m?.width === 'number' && Number.isFinite(m.width) && m.width > 0
+      ? m.width
+      : typeof node.width === 'number' && Number.isFinite(node.width) && node.width > 0
+        ? node.width
+        : fallbackWidth;
+  const height =
+    typeof m?.height === 'number' && Number.isFinite(m.height) && m.height > 0
+      ? m.height
+      : typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0
+        ? node.height
+        : 220;
+  return { width, height };
+}
+
+export function findDownstreamNodeIds(
+  edges: CanvasEdge[],
+  startNodeIds: string[],
+): string[] {
+  if (startNodeIds.length === 0 || edges.length === 0) {
+    return [];
+  }
+
+  const outgoing = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = outgoing.get(edge.source);
+    if (list) {
+      list.push(edge.target);
+    } else {
+      outgoing.set(edge.source, [edge.target]);
+    }
+  }
+
+  const visited = new Set<string>(startNodeIds);
+  const queue: string[] = [...visited];
+  const downstream: string[] = [];
+
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
+    for (const nextId of outgoing.get(current) ?? []) {
+      if (!visited.has(nextId)) {
+        visited.add(nextId);
+        downstream.push(nextId);
+        queue.push(nextId);
+      }
+    }
+  }
+
+  return downstream;
+}
+
+export function markDownstreamStale(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  changedNodeIds: string[],
+  reason: string,
+  nowIso?: string,
+): { nodes: CanvasNode[]; staleIds: string[] } {
+  const downstreamIds = findDownstreamNodeIds(edges, changedNodeIds);
+  if (downstreamIds.length === 0) {
+    return { nodes, staleIds: [] };
+  }
+
+  const downstreamSet = new Set(downstreamIds);
+  const timestamp = nowIso ?? new Date().toISOString();
+  const staleIds: string[] = [];
+  let changed = false;
+
+  const updatedNodes = nodes.map((node) => {
+    if (!downstreamSet.has(node.id) || node.data.status !== 'completed') {
+      return node;
+    }
+
+    staleIds.push(node.id);
+    if (node.data.stale === true && node.data.staleReason === reason) {
+      return node;
+    }
+
+    changed = true;
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        stale: true,
+        staleReason: reason,
+        staleSince: timestamp,
+      },
+    };
+  });
+
+  return {
+    nodes: changed ? updatedNodes : nodes,
+    staleIds,
+  };
+}
+
+export function getStaleNodeIds(nodes: CanvasNode[]): string[] {
+  return nodes
+    .filter((n) => n.data.status === 'completed' && n.data.stale === true)
+    .map((n) => n.id);
+}
+
+export function computeAlignedPositions(
+  nodes: CanvasNode[],
+  selectedIds: string[],
+  measured: Record<string, { width?: number; height?: number }>,
+  mode: AlignMode,
+): Map<string, { x: number; y: number }> {
+  const result = new Map<string, { x: number; y: number }>();
+  if (selectedIds.length < 2) {
+    return result;
+  }
+
+  const selectedSet = new Set(selectedIds);
+  const selectedNodes = nodes.filter((n) => selectedSet.has(n.id));
+  if (selectedNodes.length < 2) {
+    return result;
+  }
+
+  if (mode === 'left') {
+    const minX = Math.min(...selectedNodes.map((n) => n.position.x));
+    for (const node of selectedNodes) {
+      result.set(node.id, { x: minX, y: node.position.y });
+    }
+    return result;
+  }
+
+  if (mode === 'top') {
+    const minY = Math.min(...selectedNodes.map((n) => n.position.y));
+    for (const node of selectedNodes) {
+      result.set(node.id, { x: node.position.x, y: minY });
+    }
+    return result;
+  }
+
+  if (mode === 'center-y') {
+    let centerSum = 0;
+    const heights = new Map<string, number>();
+    for (const node of selectedNodes) {
+      const { height } = getNodeDimensions(node, measured);
+      heights.set(node.id, height);
+      centerSum += node.position.y + height / 2;
+    }
+    const avgCenterY = centerSum / selectedNodes.length;
+    for (const node of selectedNodes) {
+      const height = heights.get(node.id)!;
+      result.set(node.id, {
+        x: node.position.x,
+        y: avgCenterY - height / 2,
+      });
+    }
+    return result;
+  }
+
+  // distribute-x
+  const sorted = [...selectedNodes].sort(
+    (a, b) =>
+      a.position.x - b.position.x ||
+      a.position.y - b.position.y ||
+      a.id.localeCompare(b.id),
+  );
+  const dims = sorted.map((n) => getNodeDimensions(n, measured));
+  const totalWidth = dims.reduce((acc, d) => acc + d.width, 0);
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const lastDim = dims[dims.length - 1];
+  const totalSpan = last.position.x + lastDim.width - first.position.x;
+  const availableGap = totalSpan - totalWidth;
+  const gapCount = sorted.length - 1;
+  const gap = Math.max(MIN_DISTRIBUTE_GAP, availableGap / gapCount);
+
+  let cursorX = first.position.x;
+  for (let i = 0; i < sorted.length; i++) {
+    const node = sorted[i];
+    const x =
+      i === sorted.length - 1 && availableGap / gapCount >= MIN_DISTRIBUTE_GAP
+        ? last.position.x
+        : cursorX;
+    result.set(node.id, { x, y: node.position.y });
+    cursorX += dims[i].width + gap;
+  }
+
+  return result;
+}
+
+export function computeCompactAutoLayout(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  measured: Record<string, { width?: number; height?: number }>,
+): CanvasNode[] {
+  if (nodes.length === 0) {
+    return [];
+  }
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const inDegree = new Map<string, number>();
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, string[]>();
+  const seenPairs = new Set<string>();
+
+  for (const node of nodes) {
+    inDegree.set(node.id, 0);
+    outgoing.set(node.id, []);
+    incoming.set(node.id, []);
+  }
+
+  for (const edge of edges) {
+    if (
+      edge.source === edge.target ||
+      !nodeMap.has(edge.source) ||
+      !nodeMap.has(edge.target)
+    ) {
+      continue;
+    }
+    const pairKey = `${edge.source}->${edge.target}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+
+    outgoing.get(edge.source)!.push(edge.target);
+    incoming.get(edge.target)!.push(edge.source);
+    inDegree.set(edge.target, (inDegree.get(edge.target) ?? 0) + 1);
+  }
+
+  const levelMap = new Map<string, number>();
+  const queue = nodes
+    .filter((n) => (inDegree.get(n.id) ?? 0) === 0)
+    .sort(
+      (a, b) =>
+        a.position.y - b.position.y ||
+        a.position.x - b.position.x ||
+        a.id.localeCompare(b.id),
+    )
+    .map((n) => n.id);
+
+  for (const id of queue) {
+    levelMap.set(id, 0);
+  }
+
+  const processed = new Set<string>();
+  let head = 0;
+  while (head < queue.length) {
+    const currentId = queue[head++];
+    processed.add(currentId);
+    const currentLevel = levelMap.get(currentId) ?? 0;
+
+    for (const targetId of outgoing.get(currentId) ?? []) {
+      const nextLevel = Math.max(levelMap.get(targetId) ?? 0, currentLevel + 1);
+      levelMap.set(targetId, nextLevel);
+      const nextDeg = (inDegree.get(targetId) ?? 1) - 1;
+      inDegree.set(targetId, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(targetId);
+      }
+    }
+  }
+
+  // Cycle-safe fallback: any unvisited node drops into level 0
+  for (const node of nodes) {
+    if (!processed.has(node.id)) {
+      levelMap.set(node.id, 0);
+    }
+  }
+
+  const columns = new Map<number, CanvasNode[]>();
+  let maxLevel = 0;
+  for (const node of nodes) {
+    const level = levelMap.get(node.id) ?? 0;
+    if (level > maxLevel) maxLevel = level;
+    const list = columns.get(level);
+    if (list) {
+      list.push(node);
+    } else {
+      columns.set(level, [node]);
+    }
+  }
+
+  const placedY = new Map<string, number>();
+  const newPositions = new Map<string, { x: number; y: number }>();
+  let cursorX = LAYOUT_START_X;
+
+  for (let level = 0; level <= maxLevel; level++) {
+    const colNodes = columns.get(level);
+    if (!colNodes || colNodes.length === 0) continue;
+
+    const barycenter = new Map<string, number>();
+    for (const node of colNodes) {
+      const parents = incoming.get(node.id) ?? [];
+      const parentYs: number[] = [];
+      for (const parentId of parents) {
+        const py = placedY.get(parentId);
+        if (py !== undefined) {
+          parentYs.push(py);
+        }
+      }
+      if (parentYs.length > 0) {
+        const avg = parentYs.reduce((sum, y) => sum + y, 0) / parentYs.length;
+        barycenter.set(node.id, avg);
+      } else {
+        barycenter.set(node.id, node.position.y);
+      }
+    }
+
+    const sortedCol = [...colNodes].sort((a, b) => {
+      const ba = barycenter.get(a.id) ?? a.position.y;
+      const bb = barycenter.get(b.id) ?? b.position.y;
+      if (ba !== bb) return ba - bb;
+      if (a.position.y !== b.position.y) return a.position.y - b.position.y;
+      if (a.position.x !== b.position.x) return a.position.x - b.position.x;
+      return a.id.localeCompare(b.id);
+    });
+
+    let cursorY = LAYOUT_START_Y;
+    let maxColWidth = 0;
+
+    for (const node of sortedCol) {
+      const dim = getNodeDimensions(node, measured);
+      newPositions.set(node.id, { x: cursorX, y: cursorY });
+      placedY.set(node.id, cursorY + dim.height / 2);
+      cursorY += dim.height + LAYOUT_ROW_GAP;
+      if (dim.width > maxColWidth) {
+        maxColWidth = dim.width;
+      }
+    }
+
+    cursorX += maxColWidth + LAYOUT_COLUMN_GAP;
+  }
+
+  return nodes.map((node) => {
+    const pos = newPositions.get(node.id);
+    if (!pos) return node;
+    return {
+      ...node,
+      position: pos,
+    };
+  });
+}

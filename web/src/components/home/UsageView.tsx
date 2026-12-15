@@ -1,23 +1,81 @@
-import { useEffect } from 'react';
-import { BarChart3, Coins, Layers, RefreshCw, Sparkles, TrendingDown } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { useEffect, useMemo } from 'react';
+import { ArrowRight, ChevronRight, Crown, Gem, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { Button } from 'open-design-ui/button';
 
-export function UsageView() {
+const MODALITY_VIZ_COLORS = [
+  'var(--otv-viz-1)',
+  'var(--otv-viz-2)',
+  'var(--otv-viz-3)',
+  'var(--otv-viz-4)',
+];
+
+function formatModalityLabel(mod: string, isZh: boolean): string {
+  switch (mod.toLowerCase()) {
+    case 'video':
+      return isZh ? '视频生成' : 'Video';
+    case 'image':
+      return isZh ? '图片生成' : 'Image';
+    case 'audio':
+      return isZh ? '音频与配音' : 'Audio';
+    case 'text':
+      return isZh ? '剧本与对话' : 'Text';
+    default:
+      return mod;
+  }
+}
+
+function formatFriendlyModelName(modelId: string, lookup: Map<string, string>): string {
+  const known = lookup.get(modelId);
+  if (known) return known;
+  const parts = modelId.split('/').filter(Boolean);
+  const core = parts.length >= 2 ? parts[1] : parts[0] ?? modelId;
+  return core
+    .split(/[-_]+/)
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+    .join(' ');
+}
+
+function formatModelCategoryHint(modelId: string, isZh: boolean): string {
+  const lower = modelId.toLowerCase();
+  if (lower.includes('image-to-video')) return isZh ? '图生视频' : 'Image to Video';
+  if (lower.includes('text-to-video')) return isZh ? '文生视频' : 'Text to Video';
+  if (lower.includes('text-to-image')) return isZh ? '文生图' : 'Text to Image';
+  if (lower.includes('tts') || lower.includes('speech')) return isZh ? '语音配音' : 'Voice';
+  if (lower.includes('edit')) return isZh ? '图像编辑' : 'Image Edit';
+  return isZh ? '文本与编排' : 'Text & Script';
+}
+
+export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
+  const accountStatus = useAppStore((s) => s.accountStatus);
   const projects = useAppStore((s) => s.projects);
+  const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
+  const openModal = useAppStore((s) => s.openModal);
 
   useEffect(() => {
     void refreshUsageAnalytics();
   }, [refreshUsageAnalytics]);
 
-  // Graceful local fallback summary if backend analytics hasn't loaded yet
+  const modelNameLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of CURATED_MODELS) {
+      map.set(m.id, m.displayName);
+    }
+    for (const m of models) {
+      if (!map.has(m.id)) map.set(m.id, m.displayName);
+    }
+    return map;
+  }, [models]);
+
   const summary = usageAnalytics ?? {
     totalCostUsd: projects.reduce((acc, p) => acc + (p.totalCostUsd ?? 0), 0),
     totalGenerations: 0,
@@ -34,194 +92,286 @@ export function UsageView() {
     byModel: [],
   };
 
-  const modalityEntries = Object.entries(summary.byModality);
+  const modalityEntries = Object.entries(summary.byModality).sort(
+    (a, b) => b[1].costUsd - a[1].costUsd,
+  );
+  const modalityTotalCost = modalityEntries.reduce((acc, [, s]) => acc + s.costUsd, 0);
+
+  const sortedProjects = [...summary.byProject].sort((a, b) => b.costUsd - a.costUsd);
+  const maxProjectCost = sortedProjects.reduce((m, r) => Math.max(m, r.costUsd), 0);
+
+  const topModels = summary.byModel.slice(0, 10);
+  const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
+
+  const tierLabel = accountStatus?.signedIn
+    ? 'OpenDesign Cloud'
+    : isZh
+      ? '开源本地版'
+      : 'Local Studio';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }} data-testid="usage-view">
-      <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.usage.title}</h1>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 4 }}>
-            {t.usage.subtitle}
+    <div className="otv-usage-root" data-testid="usage-view">
+      {!embedded && (
+        <div className="otv-page-header">
+          <div>
+            <h1 className="otv-page-title">{t.usage.title}</h1>
+            <p className="otv-page-subtitle">{t.usage.subtitle}</p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+            <Button variant="plain"
+              type="button"
+              className="otv-btn otv-btn-gold"
+              onClick={() => openModal('pricing')}
+            >
+              <Gem size={13} />
+              <span>{t.app.memberCenter}</span>
+            </Button>
+            <Button variant="plain"
+              type="button"
+              className="otv-btn"
+              onClick={() => void refreshUsageAnalytics()}
+            >
+              <RefreshCw size={13} />
+              <span>{t.app.refresh}</span>
+            </Button>
           </div>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          icon={<RefreshCw size={14} aria-hidden="true" />}
-          onClick={() => void refreshUsageAnalytics()}
-        >
-          <span>{t.app.refresh}</span>
-        </Button>
-      </div>
+      )}
 
-      {/* KPI Summary Cards */}
-      <div className="otv-grid-4">
-        <div className="otv-card otv-card-pad" style={{ gap: 6 }}>
-          <div className="otv-muted" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Coins size={13} />
-            <span>{t.usage.totalSpend}</span>
+      {/* Top Executive KPI Strip + Black-Card Savings Pass */}
+      <div className="otv-usage-top-grid">
+        <div className="otv-kpi-strip">
+          <div className="otv-kpi-cell">
+            <span className="otv-kpi-label">{t.usage.totalSpend}</span>
+            <div className="otv-kpi-value">${summary.totalCostUsd.toFixed(4)}</div>
+            <span className="otv-kpi-sub">
+              {isZh ? '本地项目实时累计' : 'Across all local projects'}
+            </span>
           </div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>${summary.totalCostUsd.toFixed(4)}</div>
-        </div>
 
-        <div className="otv-card otv-card-pad" style={{ gap: 6 }}>
-          <div className="otv-muted" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Layers size={13} />
-            <span>{t.usage.totalGenerations}</span>
+          <div className="otv-kpi-cell">
+            <span className="otv-kpi-label">{t.usage.totalGenerations}</span>
+            <div className="otv-kpi-value">{summary.totalGenerations}</div>
+            <span className="otv-kpi-sub">
+              {isZh ? '多模态生成调用' : 'Total generation runs'}
+            </span>
           </div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>{summary.totalGenerations}</div>
-        </div>
 
-        <div className="otv-card otv-card-pad" style={{ gap: 6 }}>
-          <div className="otv-muted" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <BarChart3 size={13} />
-            <span>{t.usage.seedanceBaseline}</span>
-          </div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>
-            ${summary.estimatedSeedanceBaselineUsd.toFixed(4)}
+          <div className="otv-kpi-cell">
+            <span className="otv-kpi-label">{t.usage.seedanceBaseline}</span>
+            <div className="otv-kpi-value">
+              ${summary.estimatedSeedanceBaselineUsd.toFixed(4)}
+            </div>
+            <span className="otv-kpi-sub">
+              {isZh ? '旗舰基准同等用量' : 'Equivalent flagship cost'}
+            </span>
           </div>
         </div>
 
-        <div
-          className="otv-card otv-card-pad"
-          style={{ gap: 6, background: 'var(--otv-accent-soft)', borderColor: 'transparent' }}
-        >
-          <div className="otv-accent-text" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
-            <TrendingDown size={13} />
-            <span>{t.usage.totalSavings}</span>
+        <div className="otv-savings-pass">
+          <div className="otv-savings-pass-top">
+            <span className="otv-member-eyebrow">
+              <Crown size={12} />
+              <span>{t.usage.totalSavings}</span>
+            </span>
+            <span className="otv-savings-pass-pct">
+              {summary.savingsPercent > 0
+                ? isZh
+                  ? `已省 ${summary.savingsPercent.toFixed(1)}%`
+                  : `${summary.savingsPercent.toFixed(1)}% saved`
+                : isZh
+                  ? '1/10 成本路由'
+                  : '1/10-Cost Routing'}
+            </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-            <span style={{ fontSize: 22, fontWeight: 700, color: 'var(--otv-text-1)' }}>
+
+          <div className="otv-savings-pass-value-row">
+            <span className="otv-savings-pass-value">
               ${summary.totalSavingsUsd.toFixed(4)}
             </span>
-            <span className="otv-badge otv-badge-success">
-              <Sparkles size={11} />
-              {summary.savingsPercent.toFixed(1)}%
-            </span>
+          </div>
+
+          <div className="otv-savings-pass-foot">
+            <span>{tierLabel}</span>
+            <Button variant="plain"
+              type="button"
+              className="otv-savings-pass-link"
+              onClick={() => openModal('pricing')}
+            >
+              <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
+              <ArrowRight size={12} />
+            </Button>
           </div>
         </div>
       </div>
 
-      {/* Modality Breakdown */}
-      <section className="otv-card otv-card-pad" style={{ gap: 12 }}>
-        <strong style={{ fontSize: 14 }}>{t.usage.byModality}</strong>
+      {/* Modality Distribution — Segmented Proportion Bar + Clean Legend */}
+      <section className="otv-modality-panel">
+        <div className="otv-section-head">
+          <h2 className="otv-section-title">{t.usage.byModality}</h2>
+          {modalityEntries.length > 0 && (
+            <span className="otv-section-meta">
+              {isZh
+                ? `共 ${modalityEntries.length} 类创作模态`
+                : `${modalityEntries.length} creative modalities`}
+            </span>
+          )}
+        </div>
+
         {modalityEntries.length === 0 ? (
-          <div className="otv-muted" style={{ fontSize: 12 }}>{t.usage.noData}</div>
+          <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
         ) : (
-          <div className="otv-grid-4">
-            {modalityEntries.map(([mod, stats]) => (
-              <div
-                key={mod}
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 'var(--otv-radius-sm)',
-                  background: 'var(--otv-surface-2)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 4,
-                }}
-              >
-                <div className="otv-form-row">
-                  <strong style={{ fontSize: 12, textTransform: 'uppercase' }}>{mod}</strong>
-                  <span className="otv-badge">{stats.count}x</span>
-                </div>
-                <div style={{ fontSize: 15, fontWeight: 600 }}>${stats.costUsd.toFixed(4)}</div>
-              </div>
-            ))}
-          </div>
+          <>
+            <div className="otv-modality-track" aria-hidden="true">
+              {modalityEntries.map(([mod, stats], idx) => {
+                const share =
+                  modalityTotalCost > 0
+                    ? Math.max((stats.costUsd / modalityTotalCost) * 100, 1.5)
+                    : 100 / modalityEntries.length;
+                return (
+                  <div
+                    key={mod}
+                    className="otv-modality-seg"
+                    style={{
+                      flexGrow: share,
+                      background: MODALITY_VIZ_COLORS[idx % MODALITY_VIZ_COLORS.length],
+                    }}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="otv-modality-legend">
+              {modalityEntries.map(([mod, stats], idx) => {
+                const pct =
+                  modalityTotalCost > 0
+                    ? ((stats.costUsd / modalityTotalCost) * 100).toFixed(1)
+                    : '0.0';
+                return (
+                  <div key={mod} className="otv-modality-item">
+                    <div className="otv-modality-item-head">
+                      <span
+                        className="otv-modality-dot"
+                        style={{
+                          background: MODALITY_VIZ_COLORS[idx % MODALITY_VIZ_COLORS.length],
+                        }}
+                      />
+                      <span>{formatModalityLabel(mod, isZh)}</span>
+                    </div>
+                    <div className="otv-modality-item-val">
+                      ${stats.costUsd.toFixed(4)}
+                    </div>
+                    <div className="otv-modality-item-meta">
+                      {isZh ? `${stats.count} 次 · ${pct}%` : `${stats.count} runs · ${pct}%`}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
 
+      {/* Hairline-Divided Spend Ledgers */}
       <div className="otv-grid-2">
-        {/* Spend by Project */}
-        <section className="otv-card otv-card-pad" style={{ gap: 10 }}>
-          <strong style={{ fontSize: 14 }}>{t.usage.byProject}</strong>
-          {summary.byProject.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 12 }}>{t.usage.noData}</div>
+        <section className="otv-ledger-panel">
+          <div className="otv-section-head">
+            <h2 className="otv-section-title">{t.usage.byProject}</h2>
+            <span className="otv-section-meta">
+              {isZh ? `${sortedProjects.length} 个项目` : `${sortedProjects.length} projects`}
+            </span>
+          </div>
+
+          {sortedProjects.length === 0 ? (
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {summary.byProject.map((row) => (
-                <div
-                  key={row.projectId}
-                  className="otv-form-row"
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: 'var(--otv-radius-sm)',
-                    background: 'var(--otv-surface-2)',
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => {
-                    const proj = projects.find((p) => p.id === row.projectId);
-                    void navigate(
-                      buildWorkspacePath(
-                        row.projectId,
-                        'canvas',
-                        proj?.activeCanvasId ?? proj?.canvases?.[0]?.id,
-                      ),
-                    );
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: 12,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {row.projectName}
+            <div className="otv-ledger-list">
+              {sortedProjects.map((row) => {
+                const ratio = maxProjectCost > 0 ? (row.costUsd / maxProjectCost) * 100 : 0;
+                return (
+                  <Button variant="plain"
+                    key={row.projectId}
+                    type="button"
+                    className="otv-ledger-row otv-ledger-row--interactive"
+                    onClick={() => {
+                      const proj = projects.find((p) => p.id === row.projectId);
+                      void navigate(
+                        buildWorkspacePath(
+                          row.projectId,
+                          'canvas',
+                          proj?.activeCanvasId ?? proj?.canvases?.[0]?.id,
+                        ),
+                      );
+                    }}
+                  >
+                    <div className="otv-ledger-main">
+                      <span className="otv-ledger-title">{row.projectName}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
+                        <span className="otv-ledger-sub">
+                          {row.generations} {isZh ? '次生成' : 'runs'}
+                        </span>
+                        {ratio > 0 && (
+                          <span className="otv-ledger-bar-track" aria-hidden="true">
+                            <span
+                              className="otv-ledger-bar-fill"
+                              style={{ width: `${Math.max(ratio, 4)}%`, display: 'block' }}
+                            />
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="otv-subtle" style={{ fontSize: 11 }}>
-                      {row.generations} {locale === 'zh-CN' ? '次生成' : 'runs'}
+                    <div className="otv-ledger-right">
+                      <span className="otv-ledger-cost">${row.costUsd.toFixed(4)}</span>
+                      <ChevronRight size={14} className="otv-ledger-chevron" />
                     </div>
-                  </div>
-                  <span className="otv-badge otv-badge-accent">${row.costUsd.toFixed(4)}</span>
-                </div>
-              ))}
+                  </Button>
+                );
+              })}
             </div>
           )}
         </section>
 
-        {/* Top Models */}
-        <section className="otv-card otv-card-pad" style={{ gap: 10 }}>
-          <strong style={{ fontSize: 14 }}>{t.usage.byModel}</strong>
-          {summary.byModel.length === 0 ? (
-            <div className="otv-muted" style={{ fontSize: 12 }}>{t.usage.noData}</div>
+        <section className="otv-ledger-panel">
+          <div className="otv-section-head">
+            <h2 className="otv-section-title">{t.usage.byModel}</h2>
+            <span className="otv-section-meta">
+              {isZh ? `按花费排序` : 'Ranked by spend'}
+            </span>
+          </div>
+
+          {topModels.length === 0 ? (
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{t.usage.noData}</div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {summary.byModel.slice(0, 10).map((m) => (
-                <div
-                  key={m.modelId}
-                  className="otv-form-row"
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: 'var(--otv-radius-sm)',
-                    background: 'var(--otv-surface-2)',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: 'var(--otv-font-mono)',
-                      fontSize: 11,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      minWidth: 0,
-                    }}
-                    title={m.modelId}
-                  >
-                    {m.modelId}
+            <div className="otv-ledger-list">
+              {topModels.map((m) => {
+                const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
+                const friendlyName = formatFriendlyModelName(m.modelId, modelNameLookup);
+                const hint = formatModelCategoryHint(m.modelId, isZh);
+                return (
+                  <div key={m.modelId} className="otv-ledger-row" title={m.modelId}>
+                    <div className="otv-ledger-main">
+                      <span className="otv-ledger-title">{friendlyName}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)' }}>
+                        <span className="otv-ledger-sub">{hint}</span>
+                        {ratio > 0 && (
+                          <span className="otv-ledger-bar-track" aria-hidden="true">
+                            <span
+                              className="otv-ledger-bar-fill"
+                              style={{ width: `${Math.max(ratio, 4)}%`, display: 'block' }}
+                            />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="otv-ledger-right">
+                      <span className="otv-ledger-count">
+                        {isZh ? `${m.count} 次` : `${m.count}x`}
+                      </span>
+                      <span className="otv-ledger-cost">${m.costUsd.toFixed(4)}</span>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <span className="otv-badge">{m.count}x</span>
-                    <span className="otv-badge otv-badge-gold">${m.costUsd.toFixed(4)}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

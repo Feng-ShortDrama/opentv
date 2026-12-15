@@ -91,10 +91,10 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | `area` | `element` | 额外维度字段 | 触发入口 |
 | --- | --- | --- | --- |
-| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 首页/顶部栏新建空白项目 |
+| `project_create` | `create_blank` | `project_kind`、`aspect_ratio`、`has_initial_prompt`（boolean） | 项目页、工作区顶部栏或嵌入模式首页新建空白项目 |
 | `project_create` | `create_from_template` | `template_id` | 模板/社区一键创建项目 |
 | `workspace_chrome` | `switch_view_mode` | `view_mode`（`'canvas' \| 'storyboard'`） | 切换无限画布 / 故事板视图 |
-| `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings'`）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
+| `overlay` | `open_modal` | `modal_kind`（`'pricing' \| 'export' \| 'shortcuts' \| 'help' \| 'link-folder' \| 'settings' \| 'provider-setup'`）、`trigger`（仅配置引导，`run_node` 或 `run_workflow`，不含节点标题或提示词）、`hook_id`（可选，如 `'home_banner_pricing' \| 'sidebar_pricing' \| 'canvas_header_pricing' \| 'settings_usage_pricing'`） | 打开弹窗或设置中心 |
 | `settings_providers` | `save_provider` | `provider_kind`、`enabled`（boolean） | 保存模型供应商配置（不含 API Key） |
 | `settings_providers` | `test_provider` | `provider_id` | 测试模型供应商连通性 |
 | `account` | `signin_click` | `hook_id`、`entry_id`（UUID）、`entry_occurred_at`（ISO UTC） | 点击登录 OpenDesign Go（任意触点，与服务端 `account_sign_in_result` 共用 `entry_id`） |

@@ -24,6 +24,7 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -53,7 +54,7 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
@@ -108,7 +109,7 @@ function openExternalBrowserDetached(url: string): boolean {
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
-  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows (28 tools, 4 resources). Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
+  'OpenTV Headless MCP server for local-first AI short dramas, motion comics, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director when orchestrating multi-shot pipelines, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.';
 
 export interface McpSessionState {
   currentProjectId?: string;
@@ -521,12 +522,15 @@ function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
     model: model.id,
     modality: model.modality,
     providerId: model.providerId,
+    available: isModelAvailable(model),
+    ...(model.disabledReason ? { disabledReason: model.disabledReason } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),
     supportsAudioOutput: Boolean(model.supportsAudioOutput),
     defaultParams: model.defaultParams ?? {},
     paramSpecs: model.paramSpecs ?? [],
+    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
   };
 }
 
@@ -919,9 +923,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       );
       let modelsSummary: Record<string, number> | undefined;
       if (args.includeModelsSummary) {
-        const models = await deps.providers.listModels({});
+        const allModels = await deps.providers.listModels({});
+        const models = allModels.filter(isModelAvailable);
         modelsSummary = {
           total: models.length,
+          unavailable: allModels.length - models.length,
           text: models.filter((m) => m.modality === 'text').length,
           image: models.filter((m) => m.modality === 'image').length,
           video: models.filter((m) => m.modality === 'video').length,
@@ -1728,6 +1734,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .object({
           model: z.string().optional(),
           prompt: z.string().optional(),
+          dialogueText: z.string().optional(),
           aspectRatio: ASPECT_RATIO_ENUM.optional(),
           resolution: RESOLUTION_ENUM.optional(),
           durationSec: z.number().positive().max(60).optional(),
@@ -1735,6 +1742,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runNode(
@@ -1743,6 +1751,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.nodeId),
         {
           autoCreateWorkflow: args.autoCreateWorkflow,
+          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
         },
       );
@@ -1769,12 +1778,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       nodeIds: z.array(z.string()).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runWorkflow(
         String(args.projectId),
         args.canvasId,
         {
+          idempotencyKey: args.idempotencyKey,
           nodeIds: args.nodeIds,
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
@@ -1834,6 +1845,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
         );
       }
+      models = [...models].sort(
+        (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+      );
       const totalCount = models.length;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {
@@ -2614,6 +2628,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_open_project: 'project',
   opentv_list_canvases: 'project',
   opentv_create_canvas: 'project',
+  opentv_open_preview: 'project',
   opentv_get_canvas: 'canvas',
   opentv_get_node: 'canvas',
   opentv_add_node: 'canvas',
@@ -2622,16 +2637,20 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_connect_nodes: 'canvas',
   opentv_disconnect_nodes: 'canvas',
   opentv_batch_build_workflow: 'canvas',
+  opentv_stage_update: 'canvas',
   opentv_list_assets: 'asset',
   opentv_import_asset: 'asset',
   opentv_extract_entities: 'asset',
   opentv_inspect_media: 'asset',
+  opentv_build_3d_sculta: 'asset',
+  opentv_render_3d_views: 'asset',
   opentv_run_node: 'execution',
   opentv_run_workflow: 'execution',
   opentv_get_job: 'execution',
   opentv_list_jobs: 'execution',
   opentv_cancel_job: 'execution',
   opentv_list_models: 'execution',
+  opentv_local_h3_status: 'execution',
   opentv_stitch_video: 'export',
   opentv_export_project: 'export',
   opentv_list_templates: 'export',
@@ -2757,6 +2776,18 @@ export async function callOpenTvMcpTool(
       error,
       ctx: deps.trackingContext,
     });
+    if (error instanceof NodeValidationError) {
+      const payload = {
+        error: message,
+        code: 'node_validation_error',
+        ...(error.code ? { reason: error.code } : {}),
+      };
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: payload,
+      };
+    }
     if (error instanceof CanvasRevisionConflictError) {
       const payload = {
         error: message,

@@ -1,0 +1,87 @@
+import { useEffect, useRef } from 'react';
+
+function iconControl(target: EventTarget | null) {
+  if (!(target instanceof Element)) return null;
+  const control = target.closest<HTMLElement>('button, a[href], [role="button"]');
+  if (!control || control.matches('[aria-expanded="true"], [role="switch"]')) return null;
+  if (control.matches('[data-odui-component="icon-button"], .otv-github-stars')) return control;
+  if (control.textContent?.trim() || !control.querySelector('svg')) return null;
+  return control;
+}
+
+// One delegated tooltip also covers portals, disabled controls and dynamically created nodes.
+export function IconTooltips() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const tip = ref.current!;
+    let active: HTMLElement | null = null;
+    let nativeTitle: string | null = null;
+    let timer: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (!active?.isConnected || !active.getClientRects().length) hide();
+    });
+
+    function hide() {
+      window.clearTimeout(timer);
+      observer.disconnect();
+      if (tip.matches(':popover-open')) tip.hidePopover();
+      if (active?.getAttribute('title') === '') {
+        if (nativeTitle === null) active.removeAttribute('title');
+        else active.title = nativeTitle;
+      }
+      active = null;
+    }
+
+    function show(control: HTMLElement, delay: number) {
+      if (control === active) return;
+      hide();
+      const label = control.title || control.getAttribute('aria-label');
+      if (!label) return;
+      active = control;
+      nativeTitle = control.getAttribute('title');
+      // An empty title suppresses both native and inherited browser tooltips.
+      control.title = '';
+      timer = window.setTimeout(() => {
+        if (!control.isConnected || control.matches('[aria-expanded="true"]')) return hide();
+        tip.textContent = label;
+        tip.showPopover();
+        const anchor = control.getBoundingClientRect();
+        const { width, height } = tip.getBoundingClientRect();
+        const x = anchor.left + (anchor.width - width) / 2;
+        const y = anchor.top > height + 12 ? anchor.top - height - 6 : anchor.bottom + 6;
+        tip.style.left = Math.max(6, Math.min(x, window.innerWidth - width - 6)) + 'px';
+        tip.style.top = Math.max(6, Math.min(y, window.innerHeight - height - 6)) + 'px';
+        observer.observe(control);
+      }, delay);
+    }
+
+    const events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    document.addEventListener('pointerover', (event) => {
+      if (event.pointerType === 'touch' || event.buttons) return;
+      const control = iconControl(event.target);
+      if (control) show(control, 350);
+    }, options);
+    document.addEventListener('focusin', (event) => {
+      const control = iconControl(event.target);
+      if (control?.matches(':focus-visible')) show(control, 0);
+    }, options);
+    document.addEventListener('pointerout', (event) => {
+      if (active && !(event.relatedTarget instanceof Node && active.contains(event.relatedTarget))) hide();
+    }, options);
+    document.addEventListener('focusout', (event) => {
+      if (event.target === active) hide();
+    }, options);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') hide();
+    }, options);
+    document.addEventListener('pointerdown', hide, options);
+    document.addEventListener('click', hide, options);
+    document.addEventListener('scroll', hide, options);
+    window.addEventListener('resize', hide, options);
+    window.addEventListener('blur', hide, options);
+    return () => { events.abort(); hide(); };
+  }, []);
+
+  return <div ref={ref} role="tooltip" popover="manual" className="otv-icon-tooltip" />;
+}

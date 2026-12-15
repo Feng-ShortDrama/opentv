@@ -328,6 +328,9 @@ export function sanitizeTrackingProperties(
 }
 
 export function classifyTrackingError(error: unknown): string {
+  if (error instanceof Error && error.name === 'NodeValidationError') {
+    return 'validation';
+  }
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
   if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
