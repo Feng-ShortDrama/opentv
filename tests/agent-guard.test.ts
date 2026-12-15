@@ -101,6 +101,29 @@ test('a missing or unreadable target canvas rejects the draft before it reaches 
   assert.equal(generate.mock.callCount(), 0);
 });
 
+test('hosted and standalone Studio requests keep MCP bound to the listening server', async t => {
+  const { server, providers, projectId, session, canvasId } = await fixture(t);
+  const { url } = await server.listen(0, '127.0.0.1');
+  const root = '/projects/' + projectId + '/agent/sessions/';
+  const post = (path: string, content: string) => server.app.request(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', host: 'studio.example', 'x-forwarded-proto': 'https' },
+    body: JSON.stringify({ canvasId, content, mcpUrl: 'http://localhost:1/mcp' }),
+  });
+  t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
+  const cli = t.mock.method(server.agentRuntime, 'runLocalCliTurn', async () => {});
+  for (const prefix of ['/api', '/api/opentv']) {
+    const base = prefix + root;
+    assert.equal((await post(base + session.id + '/messages', 'hello')).status, 200);
+    const next = await server.agentRuntime.createSession(projectId, { agentId: 'codex', canvasId });
+    assert.equal((await post(base + next.id + '/turn', 'edit')).status, 200);
+    const endpoint = new URL(String(cli.mock.calls.at(-1)?.arguments[4]));
+    assert.equal(endpoint.origin + endpoint.pathname, url + '/mcp');
+    assert.ok(endpoint.searchParams.get('turn'));
+    assert.equal((await post(base + session.id + '/queue', 'later')).status, 200);
+  }
+  assert.equal(cli.mock.callCount(), 2);
+});
+
 test('async turns and queue keep the original target, revision and choices until dispatch', async t => {
   const { server, providers, projectId, canvasId, canvas, store, session, post } = await fixture(t);
   const url = '/agent/sessions/' + session.id;

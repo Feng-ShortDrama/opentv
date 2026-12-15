@@ -1023,6 +1023,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const cfgRes = await fetch(`${url}/api/tracking/config`);
       assert.equal(cfgRes.status, 200);
       const cfgJson = (await cfgRes.json()) as Record<string, unknown>;
+      const hostedConfig = await fetch(`${url}/api/opentv/tracking/config`);
+      assert.equal(hostedConfig.status, 200);
+      assert.deepEqual(await hostedConfig.json(), cfgJson);
       assert.equal(cfgJson.enabled, true);
       assert.equal((cfgJson.tracert as Record<string, unknown>).spmA, 99);
       assert.equal((cfgJson.tracert as Record<string, unknown>).environment, 'test');

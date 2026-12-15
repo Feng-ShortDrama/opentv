@@ -99,7 +99,6 @@
           {
             "id": "asset-f9dd1fa1",
             "relativePath": "assets/images/neon-img-1-1-614807.jpg",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fimages%2Fneon-img-1-1-614807.jpg",
             "kind": "image",
             "category": "image",
             "role": "first_frame",
@@ -124,7 +123,6 @@
               {
                 "id": "asset-f9dd1fa1",
                 "relativePath": "assets/images/neon-img-1-1-614807.jpg",
-                "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fimages%2Fneon-img-1-1-614807.jpg",
                 "kind": "image",
                 "category": "image",
                 "role": "first_frame",
@@ -157,7 +155,6 @@
           {
             "id": "asset-854c6714",
             "relativePath": "assets/images/neon-img-2-1-30c9df.jpg",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fimages%2Fneon-img-2-1-30c9df.jpg",
             "kind": "image",
             "category": "image",
             "role": "first_frame",
@@ -182,7 +179,6 @@
               {
                 "id": "asset-854c6714",
                 "relativePath": "assets/images/neon-img-2-1-30c9df.jpg",
-                "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fimages%2Fneon-img-2-1-30c9df.jpg",
                 "kind": "image",
                 "category": "image",
                 "role": "first_frame",
@@ -217,7 +213,6 @@
           {
             "id": "asset-554b3d3e",
             "relativePath": "assets/videos/neon-vid-1-1-f1b770.mp4",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fvideos%2Fneon-vid-1-1-f1b770.mp4",
             "kind": "video",
             "category": "video",
             "role": "clip",
@@ -245,7 +240,6 @@
               {
                 "id": "asset-554b3d3e",
                 "relativePath": "assets/videos/neon-vid-1-1-f1b770.mp4",
-                "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fvideos%2Fneon-vid-1-1-f1b770.mp4",
                 "kind": "video",
                 "category": "video",
                 "role": "clip",
@@ -285,7 +279,6 @@
           {
             "id": "asset-212a4816",
             "relativePath": "assets/videos/neon-vid-2-1-76c373.mp4",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fvideos%2Fneon-vid-2-1-76c373.mp4",
             "kind": "video",
             "category": "video",
             "role": "clip",
@@ -313,7 +306,6 @@
               {
                 "id": "asset-212a4816",
                 "relativePath": "assets/videos/neon-vid-2-1-76c373.mp4",
-                "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fvideos%2Fneon-vid-2-1-76c373.mp4",
                 "kind": "video",
                 "category": "video",
                 "role": "clip",
@@ -351,7 +343,6 @@
           {
             "id": "asset-ba749186",
             "relativePath": "assets/audio/neon-aud-vo-1-9d2813.wav",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Faudio%2Fneon-aud-vo-1-9d2813.wav",
             "kind": "audio",
             "category": "audio",
             "role": "voiceover",
@@ -377,7 +368,6 @@
               {
                 "id": "asset-ba749186",
                 "relativePath": "assets/audio/neon-aud-vo-1-9d2813.wav",
-                "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Faudio%2Fneon-aud-vo-1-9d2813.wav",
                 "kind": "audio",
                 "category": "audio",
                 "role": "voiceover",
@@ -412,7 +402,6 @@
           {
             "id": "asset-3d0479e2",
             "relativePath": "assets/videos/final-1797276721489.mp4",
-            "url": "/api/projects/short-drama-neon-rain/assets/file?path=assets%2Fvideos%2Ffinal-1797276721489.mp4",
             "kind": "video",
             "category": "final",
             "role": "final",

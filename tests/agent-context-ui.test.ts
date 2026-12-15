@@ -478,7 +478,7 @@ test('a failed delete resumes the original pending edit after navigation without
 test('delete waits for an in-flight save or take, then respects a switch to another project', async (t) => {
   const { store, api, a, b, tick } = await loadCanvasDeletion(t);
   const { saveActiveCanvas, selectNodeTake, deleteCanvas } = store.getState();
-  for (const operation of ['save', 'take']) {
+  for (const operation of ['save', 'take', 'save then take']) {
     const writing = Promise.withResolvers<void>();
     const calls: string[] = [];
     api.saveCanvas = async () => { calls.push('save'); await writing.promise; return { ...a, revision: 'a1' }; };
@@ -488,23 +488,25 @@ test('delete waits for an in-flight save or take, then respects a switch to anot
       return { activeCanvasId: 'b' };
     };
     store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': a, 'p:b': b } });
-    const write = operation === 'save' ? saveActiveCanvas(true) : selectNodeTake('shot', 1);
+    const write = operation === 'take' ? selectNodeTake('shot', 1) : saveActiveCanvas(true);
+    const followingTake = operation === 'save then take' ? selectNodeTake('shot', 1) : undefined;
+    const first = operation === 'take' ? 'take' : 'save';
     await tick();
-    assert.deepEqual(calls, [operation]);
+    assert.deepEqual(calls, [first]);
     const draft = { content: '调整这个镜头', canvasId: 'a' };
     api.startAgentTurn = async () => { calls.push('send'); return {}; };
     const sending = store.getState().startAgentTurn('p', 's', draft);
     const deletion = deleteCanvas('p', 'a');
     await tick();
-    assert.deepEqual(calls, [operation], 'DELETE must wait for the outstanding request');
+    assert.deepEqual(calls, [first], 'DELETE must wait for the outstanding request');
     store.setState({ activeProjectId: 'other', activeCanvasId: 'a', syncState: 'error' });
     writing.resolve();
-    const [, result] = await Promise.all([write, deletion]);
+    const [, result] = await Promise.all([write, deletion, followingTake]);
     assert.equal(await sending, false);
     assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], draft);
     assert.equal(result.ok, true);
     assert.equal(result.activeCanvasId, null, 'do not navigate back to the original project');
-    assert.deepEqual(calls, [operation, 'delete p:a']);
+    assert.deepEqual(calls, followingTake ? ['save', 'take', 'delete p:a'] : [first, 'delete p:a']);
     const state = store.getState();
     assert.equal(state.canvases['p:a'], undefined);
     assert.equal(state.activeProjectId, 'other');

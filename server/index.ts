@@ -10,7 +10,8 @@ import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { basePath } from 'hono/route';
 import { createDiagnosticsZip } from './diagnostics.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -71,7 +72,8 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from './media/sculta.ts';
-import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { buildAssetUrl, isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip } from './projects/archive.ts';
@@ -164,6 +166,20 @@ export interface OpenTvServerHandle {
   tracker: OpenTvTracker;
   listen: (port?: number, host?: string) => Promise<{ port: number; url: string }>;
   close: () => Promise<void>;
+}
+
+// The store and event bus are shared by both mounts. Rebase local file URLs
+// only on the wire, including nested node outputs, without changing the event.
+function serializeAssets(value: unknown, prefix: string): string {
+  if (prefix === standaloneApiPrefix) return JSON.stringify(value);
+  return JSON.stringify(value, (key, item) => {
+    if (key !== 'url' || typeof item !== 'string' || !item.startsWith('/')) return item;
+    return buildAssetUrl(null, item, prefix) || item;
+  });
+}
+
+function assetResponse(c: Context, value: unknown, status: 200 | 201 = 200) {
+  return c.body(serializeAssets(value, basePath(c)), status, { 'Content-Type': 'application/json' });
 }
 
 function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
@@ -302,6 +318,12 @@ export async function createServer(
   );
 
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
+  // The Studio CLI runs on the same machine as this server. Hosted clients
+  // can arrive through a different site, protocol and port.
+  const localMcpUrl = (address: string, port: number) => {
+    const loopback = address === 'localhost' ? 'localhost' : address.includes(':') ? '[::1]' : '127.0.0.1';
+    return `http://${loopback}:${port}/mcp`;
+  };
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
@@ -310,16 +332,17 @@ export async function createServer(
     providers,
     executor,
     templateStore,
-    mcpUrl: `${currentBaseUrl}/mcp`,
+    mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
 
   const app = new Hono();
+  const api = new Hono();
   const agentModels = createAgentService({
     link: createLink(() => providers.getAgentLinkProfile()),
   });
   await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
-  app.route('/api/agent-models', agentRoutes(agentModels));
+  api.route('/agent-models', agentRoutes(agentModels));
 
   // Global error handler
   app.onError((err, c) => {
@@ -400,7 +423,7 @@ export async function createServer(
 
   // ==================== HEALTH & SSE ====================
 
-  app.get('/api/health', async (c) => {
+  api.get('/health', async (c) => {
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
@@ -410,13 +433,14 @@ export async function createServer(
     });
   });
 
-  app.get('/api/tracking/config', (c) => {
+  api.get('/tracking/config', (c) => {
     return c.json(tracker.getBrowserRuntimeConfig(), 200, {
       'Cache-Control': 'no-store',
     });
   });
 
-  app.get('/api/events', (c) => {
+  api.get('/events', (c) => {
+    const prefix = basePath(c);
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -439,7 +463,7 @@ export async function createServer(
       start(controller) {
         const sendEvent = (evt: { type: string; [key: string]: unknown }) => {
           if (closed) return;
-          const chunk = `event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
+          const chunk = `event: ${evt.type}\ndata: ${serializeAssets(evt, prefix)}\n\n`;
           controller.enqueue(encoder.encode(chunk));
         };
 
@@ -494,13 +518,13 @@ export async function createServer(
 
   // ==================== PROJECTS ====================
 
-  app.get('/api/projects', async (c) => {
+  api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
     return c.json({ projects, warnings: warnings.size ? [...warnings] : undefined });
   });
 
-  app.post('/api/projects', async (c) => {
+  api.post('/projects', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
@@ -560,7 +584,7 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/link', async (c) => {
+  api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
       rootDir: string;
       name?: string;
@@ -592,7 +616,7 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/import', async (c) => {
+  api.post('/projects/import', async (c) => {
     const contentType = c.req.header('content-type') || '';
     let buffer: Buffer;
     let customName: string | undefined;
@@ -631,7 +655,7 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.get('/api/projects/:id', async (c) => {
+  api.get('/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
@@ -666,10 +690,10 @@ export async function createServer(
     return c.json({ project });
   };
 
-  app.patch('/api/projects/:id', handleProjectUpdate);
-  app.put('/api/projects/:id', handleProjectUpdate);
+  api.patch('/projects/:id', handleProjectUpdate);
+  api.put('/projects/:id', handleProjectUpdate);
 
-  app.post('/api/projects/:id/extract-entities', async (c) => {
+  api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       text?: string;
@@ -693,7 +717,7 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.delete('/api/projects/:id', async (c) => {
+  api.delete('/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const deleteFiles = c.req.query('deleteFiles') === 'true';
     watcher.unwatchProject(projectId);
@@ -706,7 +730,7 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  app.get('/api/projects/:id/export', async (c) => {
+  api.get('/projects/:id/export', async (c) => {
     const projectId = c.req.param('id');
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
@@ -751,7 +775,7 @@ export async function createServer(
 
   // ==================== CANVASES ====================
 
-  app.get('/api/projects/:id/canvases', async (c) => {
+  api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
     const refs = await store.listCanvases(projectId);
     const canvases: CanvasDocument[] = [];
@@ -765,7 +789,7 @@ export async function createServer(
     return c.json({ canvases });
   });
 
-  app.post('/api/projects/:id/canvases', async (c) => {
+  api.post('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
@@ -796,7 +820,7 @@ export async function createServer(
     return c.json({ canvas }, 201);
   });
 
-  app.get('/api/projects/:id/canvases/:cid', async (c) => {
+  api.get('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const rawCanvas = await store.getCanvas(projectId, canvasId);
@@ -804,7 +828,7 @@ export async function createServer(
     return c.json({ canvas });
   });
 
-  app.put('/api/projects/:id/canvases/:cid', async (c) => {
+  api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
@@ -849,7 +873,7 @@ export async function createServer(
     return c.json({ canvas });
   });
 
-  app.post('/api/projects/:id/canvases/:cid/duplicate', async (c) => {
+  api.post('/projects/:id/canvases/:cid/duplicate', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as { name?: string };
@@ -863,7 +887,7 @@ export async function createServer(
     return c.json({ canvas }, 201);
   });
 
-  app.delete('/api/projects/:id/canvases/:cid', async (c) => {
+  api.delete('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const result = await store.deleteCanvas(projectId, canvasId);
@@ -878,24 +902,24 @@ export async function createServer(
 
   // ==================== ASSETS ====================
 
-  app.get('/api/assets', async (c) => {
+  api.get('/assets', async (c) => {
     const kind = (c.req.query('kind') as AssetKind | undefined) || undefined;
     const category =
       (c.req.query('category') as AssetCategory | undefined) || undefined;
     const assets = await store.listAssets(undefined, { kind, category });
-    return c.json({ assets });
+    return assetResponse(c, { assets });
   });
 
-  app.get('/api/projects/:id/assets', async (c) => {
+  api.get('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const kind = (c.req.query('kind') as AssetKind | undefined) || undefined;
     const category =
       (c.req.query('category') as AssetCategory | undefined) || undefined;
     const assets = await store.listAssets(projectId, { kind, category });
-    return c.json({ assets });
+    return assetResponse(c, { assets });
   });
 
-  app.post('/api/projects/:id/assets/copy', async (c) => {
+  api.post('/projects/:id/assets/copy', async (c) => {
     const projectId = c.req.param('id');
     const { sourceProjectId, relativePath } = await c.req.json<{ sourceProjectId: string; relativePath: string }>();
     if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
@@ -918,10 +942,10 @@ export async function createServer(
       prompt: source.prompt,
     });
     emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
-    return c.json({ asset }, 201);
+    return assetResponse(c, { asset }, 201);
   });
 
-  app.post('/api/projects/:id/assets', async (c) => {
+  api.post('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const contentType = c.req.header('content-type') || '';
 
@@ -1030,10 +1054,10 @@ export async function createServer(
       payload: { asset },
     });
 
-    return c.json({ asset }, 201);
+    return assetResponse(c, { asset }, 201);
   });
 
-  app.delete('/api/projects/:id/assets', async (c) => {
+  api.delete('/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
     if (!relPath) {
@@ -1048,7 +1072,7 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  app.get('/api/projects/:id/assets/file', async (c) => {
+  api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
     if (!relPath) {
@@ -1131,7 +1155,7 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
-  app.post('/api/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
+  api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
@@ -1196,7 +1220,7 @@ export async function createServer(
     }
   });
 
-  app.post('/api/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
+  api.post('/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
@@ -1218,7 +1242,7 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/canvases/:cid/run', async (c) => {
+  api.post('/projects/:id/canvases/:cid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -1286,7 +1310,7 @@ export async function createServer(
     }
   });
 
-  app.post('/api/projects/:id/canvases/:cid/stitch', async (c) => {
+  api.post('/projects/:id/canvases/:cid/stitch', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -1597,15 +1621,15 @@ export async function createServer(
       ctx: stitchCtx,
     });
 
-    return c.json({ job: completedJob, asset, canvas });
+    return assetResponse(c, { job: completedJob, asset, canvas });
   });
 
-  app.get('/api/jobs', (c) => {
+  api.get('/jobs', (c) => {
     const projectId = c.req.query('projectId') || undefined;
     return c.json({ jobs: executor.listJobs(projectId) });
   });
 
-  app.get('/api/jobs/:jid', (c) => {
+  api.get('/jobs/:jid', (c) => {
     const job = executor.getJob(c.req.param('jid'));
     if (!job) {
       return c.json({ error: 'Job not found' }, 404);
@@ -1613,7 +1637,7 @@ export async function createServer(
     return c.json({ job });
   });
 
-  app.post('/api/jobs/:jid/cancel', (c) => {
+  api.post('/jobs/:jid/cancel', (c) => {
     const jid = c.req.param('jid');
     const ok = executor.cancelJob(jid);
     return c.json({ ok, job: executor.getJob(jid) });
@@ -1621,7 +1645,7 @@ export async function createServer(
 
   // ==================== TEMPLATES & USAGE ANALYTICS ====================
 
-  app.get('/api/templates', async (c) => {
+  api.get('/templates', async (c) => {
     const category =
       (c.req.query('category') as WorkflowTemplate['category'] | undefined) ||
       undefined;
@@ -1631,17 +1655,17 @@ export async function createServer(
     return c.json({ templates });
   });
 
-  app.get('/api/templates/status', async (c) => {
+  api.get('/templates/status', async (c) => {
     const status = await templateStore.getCatalogStatus();
     return c.json(status);
   });
 
-  app.post('/api/templates/refresh', async (c) => {
+  api.post('/templates/refresh', async (c) => {
     const status = await templateStore.refreshCatalog();
     return c.json(status);
   });
 
-  app.post('/api/templates', async (c) => {
+  api.post('/templates', async (c) => {
     const body = (await c.req.json()) as {
       id?: string;
       name: string;
@@ -1656,12 +1680,12 @@ export async function createServer(
     return c.json({ template }, 201);
   });
 
-  app.delete('/api/templates/:id', async (c) => {
+  api.delete('/templates/:id', async (c) => {
     const ok = await templateStore.deleteTemplate(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/projects/from-template', async (c) => {
+  api.post('/projects/from-template', async (c) => {
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
@@ -1690,7 +1714,7 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/:id/canvases/from-template', async (c) => {
+  api.post('/projects/:id/canvases/from-template', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       templateId: string;
@@ -1718,21 +1742,21 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.get('/api/analytics/usage', async (c) => {
+  api.get('/analytics/usage', async (c) => {
     const summary = await computeUsageAnalytics(store);
     return c.json({ summary });
   });
 
   // ==================== MATERIALS ====================
 
-  app.get('/api/materials', async (c) => {
+  api.get('/materials', async (c) => {
     const category =
       (c.req.query('category') as MaterialCategory | undefined) || undefined;
     const materials = await store.listMaterials(category);
     return c.json({ materials });
   });
 
-  app.post('/api/materials', async (c) => {
+  api.post('/materials', async (c) => {
     const body = (await c.req.json()) as Omit<
       import('../shared/types.ts').MaterialPreset,
       'id' | 'source'
@@ -1741,35 +1765,35 @@ export async function createServer(
     return c.json({ material }, 201);
   });
 
-  app.delete('/api/materials/:id', async (c) => {
+  api.delete('/materials/:id', async (c) => {
     await store.deleteUserMaterial(c.req.param('id'));
     return c.json({ ok: true });
   });
 
   // ==================== PROVIDERS, MODELS & ACCOUNT ====================
 
-  app.get('/api/providers', async (c) => {
+  api.get('/providers', async (c) => {
     const list = await providers.listProviders();
     return c.json({ providers: list });
   });
 
-  app.post('/api/providers', async (c) => {
+  api.post('/providers', async (c) => {
     const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });
 
-  app.delete('/api/providers/:id', async (c) => {
+  api.delete('/providers/:id', async (c) => {
     const ok = await providers.deleteProvider(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/providers/:id/test', async (c) => {
+  api.post('/providers/:id/test', async (c) => {
     const result = await providers.testProvider(c.req.param('id'));
     return c.json(result);
   });
 
-  app.get('/api/models', async (c) => {
+  api.get('/models', async (c) => {
     const modality =
       (c.req.query('modality') as ModelModality | undefined) || undefined;
     const providerId = c.req.query('providerId') || undefined;
@@ -1787,18 +1811,18 @@ export async function createServer(
     });
   });
 
-  app.get('/api/account/status', async (c) => {
+  api.get('/account/status', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
   });
 
-  app.get('/api/account/balance', async (c) => {
+  api.get('/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
   });
 
-  app.post('/api/account/login', async (c) => {
+  api.post('/account/login', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       hookId?: unknown;
       entryId?: unknown;
@@ -1827,12 +1851,12 @@ export async function createServer(
     return c.json({ account });
   });
 
-  app.post('/api/account/logout', async (c) => {
+  api.post('/account/logout', async (c) => {
     const account = await providers.logoutAccount();
     return c.json({ account });
   });
 
-  app.post('/api/account/workspace', async (c) => {
+  api.post('/account/workspace', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown };
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
     if (!workspaceId) {
@@ -1844,16 +1868,16 @@ export async function createServer(
 
   // ==================== SCULTA 3D ENGINE ====================
 
-  app.get('/api/3d/sculta/status', async (c) => {
+  api.get('/3d/sculta/status', async (c) => {
     const status = await getScultaStatus();
     return c.json(status);
   });
 
-  app.get('/api/3d/sculta/presets', (c) => {
+  api.get('/3d/sculta/presets', (c) => {
     return c.json({ presets: SCULTA_PRESETS });
   });
 
-  app.post('/api/projects/:id/3d/sculta/build', async (c) => {
+  api.post('/projects/:id/3d/sculta/build', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       name?: string;
@@ -1876,10 +1900,10 @@ export async function createServer(
       drawBlueprint: body.drawBlueprint,
       canvasId: body.canvasId,
     });
-    return c.json(result, 201);
+    return assetResponse(c, result, 201);
   });
 
-  app.post('/api/projects/:id/3d/sculta/render', async (c) => {
+  api.post('/projects/:id/3d/sculta/render', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json()) as {
       glbRelativePath: string;
@@ -1896,18 +1920,18 @@ export async function createServer(
       outputName: body.outputName,
       canvasId: body.canvasId,
     });
-    return c.json(result);
+    return assetResponse(c, result);
   });
 
   // ==================== LOCAL MINIMAX H3 ====================
 
-  app.get('/api/local-h3/status', async (c) => {
+  api.get('/local-h3/status', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh });
     return c.json(report);
   });
 
-  app.post('/api/local-h3/connect', async (c) => {
+  api.post('/local-h3/connect', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
@@ -1944,7 +1968,7 @@ export async function createServer(
     return c.json({ provider, report });
   });
 
-  app.post('/api/local-h3/start', async (c) => {
+  api.post('/local-h3/start', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       mirror?: 'default' | 'cn';
       engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
@@ -1954,19 +1978,19 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.get('/api/local-h3/logs', async (c) => {
+  api.get('/local-h3/logs', async (c) => {
     const status = await getLocalH3LaunchStatus();
     return c.json(status);
   });
 
   // ==================== USER SETTINGS & DIAGNOSTICS ====================
 
-  app.get('/api/settings', async (c) => {
+  api.get('/settings', async (c) => {
     const settings = await providers.getUserSettings();
     return c.json({ settings });
   });
 
-  app.patch('/api/settings', async (c) => {
+  api.patch('/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
     if (body.defaultModels && typeof body.defaultModels === 'object') {
       const prevDefaults = (await providers.getUserSettings()).defaultModels ?? {};
@@ -2015,7 +2039,7 @@ export async function createServer(
     return c.json({ settings });
   });
 
-  app.get('/api/diagnostics/export', async (c) => {
+  api.get('/diagnostics/export', async (c) => {
     const [media, agents] = await Promise.all([
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
@@ -2038,13 +2062,13 @@ export async function createServer(
     return { ...agent, models: [model], modelItems: [{ id: model, label: model, source: 'cli' }] };
   }
 
-  app.get('/api/agents', async (c) => {
+  api.get('/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
     return c.json({ agents: await Promise.all(agents.map(withSwitchedModel)) });
   });
 
-  app.post('/api/agents/custom', async (c) => {
+  api.post('/agents/custom', async (c) => {
     const body = (await c.req.json()) as LocalAgentInfo & {
       argsTemplate?: string[];
     };
@@ -2061,22 +2085,22 @@ export async function createServer(
     return c.json({ agent: saved, agents });
   });
 
-  app.delete('/api/agents/custom/:id', async (c) => {
+  api.delete('/agents/custom/:id', async (c) => {
     const ok = await deleteCustomAgent(c.req.param('id'));
     return c.json({ ok });
   });
 
-  app.post('/api/agents/:id/inspect', async (c) => {
+  api.post('/agents/:id/inspect', async (c) => {
     const agent = await inspectLocalAgent(c.req.param('id'));
     return c.json({ agent: await withSwitchedModel(agent) });
   });
 
-  app.get('/api/agent/tasks', async (c) => {
+  api.get('/agent/tasks', async (c) => {
     const tasks = await agentRuntime.listAllTaskSummaries();
     return c.json({ tasks });
   });
 
-  app.get('/api/projects/:id/files/content', async (c) => {
+  api.get('/projects/:id/files/content', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
     if (!relPath) {
@@ -2094,12 +2118,12 @@ export async function createServer(
     }
   });
 
-  app.get('/api/projects/:id/agent/sessions', async (c) => {
+  api.get('/projects/:id/agent/sessions', async (c) => {
     const sessions = await agentRuntime.listSessions(c.req.param('id'));
     return c.json({ sessions });
   });
 
-  app.post('/api/projects/:id/agent/sessions', async (c) => {
+  api.post('/projects/:id/agent/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       title?: string;
@@ -2114,7 +2138,7 @@ export async function createServer(
     return c.json({ session }, 201);
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid', async (c) => {
     const session = await agentRuntime.getSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2125,7 +2149,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.patch('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.patch('/projects/:id/agent/sessions/:sid', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       title?: string;
       pinned?: boolean;
@@ -2146,7 +2170,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.delete('/api/projects/:id/agent/sessions/:sid', async (c) => {
+  api.delete('/projects/:id/agent/sessions/:sid', async (c) => {
     const ok = await agentRuntime.deleteSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2154,21 +2178,19 @@ export async function createServer(
     return c.json({ ok });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/turn', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/turn', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
-    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
       ...body,
       onTurnFinished: turnReporter(c.req.raw),
-      mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
     });
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/stop', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/stop', async (c) => {
     const session = await agentRuntime.stopSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2177,7 +2199,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/approve', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/approve', async (c) => {
     const body = (await c.req.json()) as {
       approvalId: string;
       decision: 'approve' | 'deny';
@@ -2192,7 +2214,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/queue', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/queue', async (c) => {
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const session = await agentRuntime.enqueueMessage(
@@ -2203,7 +2225,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.patch('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+  api.patch('/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
     const body = (await c.req.json()) as { content: string };
     const session = await agentRuntime.updateQueuedMessage(
       c.req.param('id'),
@@ -2215,7 +2237,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.delete('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+  api.delete('/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
     const session = await agentRuntime.deleteQueuedMessage(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2225,7 +2247,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/queue/:qid/send', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/queue/:qid/send', async (c) => {
     const result = await agentRuntime.sendQueuedMessageNow(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2234,7 +2256,7 @@ export async function createServer(
     return c.json(result);
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/compact', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/compact', async (c) => {
     const session = await agentRuntime.compactSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2243,7 +2265,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid/export', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid/export', async (c) => {
     const md = await agentRuntime.exportSessionMarkdown(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2258,7 +2280,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/feedback', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/feedback', async (c) => {
     const body = (await c.req.json()) as {
       messageId: string;
       rating: AgentTurnFeedback['rating'];
@@ -2279,7 +2301,7 @@ export async function createServer(
     return c.json({ session });
   });
 
-  app.get('/api/projects/:id/agent/sessions/:sid/events', async (c) => {
+  api.get('/projects/:id/agent/sessions/:sid/events', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const initial = await agentRuntime.getSession(projectId, sessionId);
@@ -2326,21 +2348,19 @@ export async function createServer(
     });
   });
 
-  app.post('/api/projects/:id/agent/sessions/:sid/messages', async (c) => {
+  api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
-    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const session = await agentRuntime.sendMessage(projectId, sessionId, {
       ...body,
       onTurnFinished: turnReporter(c.req.raw),
-      mcpUrl: validateLoopbackMcpEndpoint(`${origin}/mcp`),
     });
     return c.json({ session });
   });
 
-  app.get('/api/mcp/config', async (c) => {
+  api.get('/mcp/config', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const baseConfig = getClientConfigs(origin, REPO_ROOT);
     const statusReport = await inspectMcpHostStatuses({
@@ -2363,7 +2383,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/mcp/check', async (c) => {
+  api.post('/mcp/check', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2407,7 +2427,7 @@ export async function createServer(
     });
   });
 
-  app.post('/api/mcp/setup', async (c) => {
+  api.post('/mcp/setup', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2448,7 +2468,7 @@ export async function createServer(
     return c.json({ setup: result, verification });
   });
 
-  app.post('/api/mcp/uninstall', async (c) => {
+  api.post('/mcp/uninstall', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2469,7 +2489,7 @@ export async function createServer(
     return c.json({ ok: true, uninstall });
   });
 
-  app.post('/api/mcp/sync', async (c) => {
+  api.post('/mcp/sync', async (c) => {
     if (!isJsonRequest(c.req.raw)) {
       return c.json({ error: 'Content-Type must be application/json' }, 415);
     }
@@ -2480,6 +2500,9 @@ export async function createServer(
     });
     return c.json({ ok: true, sync });
   });
+
+  app.route(standaloneApiPrefix, api);
+  app.route(hostedApiPrefix, api);
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
@@ -2633,7 +2656,7 @@ export async function createServer(
           actualPort = addr.port;
         }
         currentBaseUrl = `http://${targetHost}:${actualPort}`;
-        agentRuntime.setMcpUrl(`${currentBaseUrl}/mcp`);
+        agentRuntime.setMcpUrl(localMcpUrl(targetHost, actualPort));
         resolve();
       };
       server.once('error', onError);

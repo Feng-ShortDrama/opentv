@@ -58,6 +58,7 @@ import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { CanvasRevisionConflictError, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import { loadGraphModels } from '../projects/account-models.ts';
@@ -2109,7 +2110,7 @@ ${choiceHint}
         });
         emitEvent({ type: 'assets:updated', projectId, payload: { asset: saved } });
         return {
-          result: { asset: saved, durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
+          result: { asset: storedAsset(saved, projectId), durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
           fileOps: [{ action: 'create', path: saved.relativePath }],
         };
       }
@@ -2297,7 +2298,7 @@ ${choiceHint}
         return {
           result: {
             ok: true,
-            asset: result.asset,
+            asset: storedAsset(result.asset, projectId),
             canvasRevision: result.canvas?.revision,
             ...(result.node ? { node: summarizeNode(result.node) } : {}),
           },
