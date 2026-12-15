@@ -428,6 +428,22 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     }
 
+    for (const hookId of ['agent_topup', 'agent_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const target = hookId === 'agent_topup' ? 'billing_recharge' : 'billing_plan';
+        const link = buildOpenDesignOutboundUrl({
+          target, hookId, telemetryEnabled,
+          billingUrl: 'https://billing.open-design.ai/top-up?billing=1&od_entry_id=old&utm_source=old&hook_id=old',
+        });
+        const dest = new URL(link.url);
+        assert.equal(link.cleanUrl, 'https://billing.open-design.ai/top-up?billing=1');
+        assert.equal(dest.searchParams.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(dest.searchParams.get('od_entry_id'), telemetryEnabled ? link.entryId : null);
+        assert.equal(dest.searchParams.get('utm_source'), telemetryEnabled ? 'opentv' : null);
+        assert.equal(link.attributed, telemetryEnabled);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',

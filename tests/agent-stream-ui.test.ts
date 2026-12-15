@@ -183,7 +183,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     await visible('2030');
     const opened = await page.evaluate(() => {
       delete document.body.dataset.opened;
-      document.querySelector<HTMLButtonElement>('[role=alert] button')!.click();
+      document.querySelector<HTMLAnchorElement>('[role=alert] a[data-hook-id=agent_topup]')!.click();
       return document.body.dataset.opened;
     });
     assert.equal(opened, expected);

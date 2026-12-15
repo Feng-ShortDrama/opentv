@@ -1,6 +1,6 @@
 import { getTranslations } from '@/i18n';
 import { Button } from 'open-design-ui/button';
-import { safeRechargeUrl } from '@shared/link-billing';
+import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
 import type { AgentTurnError } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -51,7 +51,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
     return <div role="alert">{error.message || copy.failed}</div>;
   }
   const { resetAt, rechargeUrl, recharge_url } = error.details ?? {};
-  const url = safeRechargeUrl(rechargeUrl ?? recharge_url);
+  const hookId = tier ? 'agent_upgrade' : 'agent_topup';
   const reset = resetAt == null ? null : new Date(typeof resetAt === 'number' && resetAt < 1e12 ? resetAt * 1000 : resetAt);
   const action = tier ? copy.upgrade : copy.topUp;
   return (
@@ -60,11 +60,16 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
       {reset && Number.isFinite(reset.getTime()) && (
         <div>{copy.reset}{reset.toLocaleString(locale)}</div>
       )}
-      {window.__OPENTV_DESKTOP__ ? (
-        <Button type="button" size="sm" onClick={() => void openRecharge(url)}>{action}</Button>
-      ) : (
-        <a href={url} target="_blank" rel="noopener noreferrer">{action}</a>
-      )}
+      <AttributedOutboundLink
+        targetKind={tier ? 'billing_plan' : 'billing_recharge'}
+        hookId={hookId}
+        area="agent_error"
+        element={hookId}
+        billingUrl={rechargeUrl ?? recharge_url}
+        onOpenExternal={window.__OPENTV_DESKTOP__ ? openRecharge : undefined}
+      >
+        {action}
+      </AttributedOutboundLink>
     </div>
   );
 }
