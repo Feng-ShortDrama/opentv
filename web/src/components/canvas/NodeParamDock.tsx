@@ -45,6 +45,7 @@ import {
   getSpeechVoices,
   isModelAvailable,
   matchOpenDesignModel,
+  modelMatchesMediaMode,
   reconcileNodeParamsForModel,
   resolveSpeechVoice,
   speechVoiceLabel,
@@ -68,7 +69,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { selectAudioNodeModel, useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
+import { selectAudioNodeModel, selectDefaultAudioModel, useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -614,19 +615,28 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     ];
   }, [node.type, isZh]);
 
+  const audioModesFor = (model: ModelDescriptor) => model.supportedModes?.length
+    ? model.supportedModes.map(mode => normalizeAudioMode(mode))
+    : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
+
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
-    const normalizedSupported = (currentModel?.supportedModes ?? []).map((m) =>
-      node.type === 'image'
-        ? normalizeImageMode(m)
-        : node.type === 'video'
-          ? normalizeVideoMode(m)
-          : node.type === 'audio'
-            ? normalizeAudioMode(m)
-            : m,
-    );
-    const supportsMode = normalizedSupported.includes(modeId);
-    if (!supportsMode) {
+    if (node.type === 'audio') {
+      if (modeId !== node.data.mode) {
+        patch.audioTrackKind = modeId === 'text-to-sfx' ? 'sfx' : modeId === 'text-to-music' ? 'bgm' : 'voiceover';
+      }
+      if (!currentModel || !audioModesFor(currentModel).includes(modeId)) {
+        const picked = selectDefaultAudioModel(useAppStore.getState(), modeId);
+        patch.model = picked?.id;
+        patch.providerId = picked?.providerId;
+        if (!picked) {
+          patch.voiceId = undefined;
+          patch.speakerVoice = undefined;
+        }
+      }
+    } else if (!currentModel?.supportedModes?.some(mode =>
+      (node.type === 'image' ? normalizeImageMode(mode) : node.type === 'video' ? normalizeVideoMode(mode) : mode) === modeId,
+    )) {
       if (modeId === 'text-to-video') patch.model = 'minimax/h3-developer/text-to-video';
       else if (modeId === 'image-to-video') patch.model = DEFAULT_MODEL_BY_MODALITY.video;
       else if (modeId === 'text-to-image') patch.model = DEFAULT_MODEL_BY_MODALITY.image;
@@ -641,15 +651,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
       else if (modeId === 'upscale') {
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
-      } else if (modeId === 'text-to-sfx') {
-        patch.model = 'elevenlabs/sfx-v3/text-to-sound-effects';
-        patch.audioTrackKind = 'sfx';
-      } else if (modeId === 'text-to-music') {
-        patch.model = 'minimax/music-3.0';
-        patch.audioTrackKind = 'bgm';
-      } else if (modeId === 'text-to-speech') {
-        patch.model = 'google/gemini-2.5-flash-tts';
-        patch.audioTrackKind = 'voiceover';
       }
     }
     updateNode(node.id, patch);
@@ -1901,12 +1902,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                                 model: m.id,
                                 providerId: m.providerId,
                               };
-                              if (node.type === 'audio' && m.supportedModes?.length) {
-                                const normalizedModes = m.supportedModes.map((sm) => normalizeAudioMode(sm));
+                              if (node.type === 'audio') {
+                                const normalizedModes = audioModesFor(m);
                                 const currentAudioMode = node.data.mode
                                   ? normalizeAudioMode(node.data.mode, node.data.audioTrackKind)
                                   : undefined;
-                                if (normalizedModes.length === 1 || !currentAudioMode || !normalizedModes.includes(currentAudioMode)) {
+                                if (normalizedModes.length && (!currentAudioMode || !normalizedModes.includes(currentAudioMode))) {
                                   const nextMode = normalizedModes[0];
                                   nextPatch.mode = nextMode;
                                   if (nextMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';

@@ -585,15 +585,42 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
     items.map(item => item.getAttribute('title'))), ['bp1', 'bp2']);
   await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:elevenlabs-music-v2');
+  assert.match(await page.$eval('[data-testid="dock-modes-btn"]', button => button.textContent), /背景音乐/);
+  await page.click('[data-testid="dock-models-btn"]');
   await Promise.all([
     page.waitForResponse(response => response.request().method() === 'PUT' &&
       response.request().postData()?.includes('"providerId":"byok"') === true),
     choose('.otv-dock-popover-models .otv-mention-item', 'Private TTS'),
   ]);
   const track = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(item => item.type === 'audio')!;
-  assert.deepEqual([track.data.model, track.data.providerId, track.data.voiceId, track.data.speakerVoice],
-    ['byteplus-tts-2', 'byok', undefined, undefined]);
+  assert.deepEqual([track.data.model, track.data.providerId, track.data.mode, track.data.voiceId, track.data.speakerVoice],
+    ['byteplus-tts-2', 'byok', 'text-to-speech', undefined, undefined]);
   assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /模型默认/);
+  const chooseMode = async (label: string) => {
+    await page.click('[data-testid="dock-modes-btn"]');
+    await choose('.otv-dock-popover-modes .otv-mention-item', label);
+  };
+  await chooseMode('语音配音');
+  await page.click('[data-testid="dock-models-btn"]');
+  const activeModel = '.otv-dock-popover-models .otv-mention-item.active';
+  await page.waitForSelector(activeModel);
+  assert.match(await page.$eval(activeModel, item => item.textContent), /Private TTS/);
+  await page.click('[data-testid="dock-models-btn"]');
+  const checkMode = async (label: string, mode: string, model?: string, voice?: string) => {
+    await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.request().postData()?.includes(`"mode":"${mode}"`) === true),
+      chooseMode(label),
+    ]);
+    const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+    const data = nodes.find(item => item.id === track.id)!.data;
+    assert.deepEqual([data.mode, data.model, data.providerId, data.voiceId, data.speakerVoice],
+      [mode, model && `opendesign:${model}`, model && 'opendesign-account', voice, voice], label);
+  };
+  await checkMode('背景音乐', 'text-to-music', 'elevenlabs-music-v2');
+  await checkMode('场景音效', 'text-to-sfx');
+  await checkMode('语音配音', 'text-to-speech', 'elevenlabs-v3', 'el1');
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
   await page.reload({ waitUntil: 'networkidle2' });
   await choose('.react-flow__node', '角色对白配音');

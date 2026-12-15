@@ -357,6 +357,14 @@ export function selectAudioNodeModel(
   return matchOpenDesignModel(modelId, modelId, 'audio', models.filter(model => model.providerKind === 'opendesign-account')) ?? direct;
 }
 
+export function selectDefaultAudioModel(
+  { models, providers, accountStatus, userSettings }: AppState,
+  mode: string,
+) {
+  const matching = models.filter(model => model.modality === 'audio' && modelMatchesMediaMode(model, 'audio', mode));
+  return selectMediaModel(matching, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode);
+}
+
 function makeDefaultNodeData(
   nodeType: NodeType,
   aspectRatio: AspectRatio,
@@ -438,10 +446,7 @@ function makeDefaultNodeData(
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
     const mode = requestedMode || 'text-to-speech';
-    const matching = models.filter(model => model.modality === 'audio' && modelMatchesMediaMode(model, 'audio', mode));
-    const picked = selectMediaModel(
-      matching, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode,
-    );
+    const picked = selectDefaultAudioModel(state, mode);
     const modelId = picked?.id || (!keepAccountScoped && mode === 'text-to-speech' ? DEFAULT_MODEL_BY_MODALITY.audio : undefined);
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;

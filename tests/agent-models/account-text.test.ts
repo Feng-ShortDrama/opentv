@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Page } from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import { createLink } from '../../server/agent-models/link.ts';
@@ -417,7 +417,7 @@ test('browser login selects Link for the agent and canvas and both billing error
     const option = `[data-testid="home-${field}-option-${id}"]`;
     await page.waitForSelector(option, { visible: true });
     assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
-    await page.click(option);
+    await page.locator(option).click();
     await page.waitForSelector(`[data-testid="home-${field}"][data-value="${id}"]`);
   };
   await choose('agent', 'codex');
@@ -571,6 +571,19 @@ test('keyless signed-out pickers retain native text models and recover from a st
   {}, native);
 });
 
+async function isolateAccountPicker(page: Page, url: string) {
+  const origin = new URL(url).origin;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (target.origin !== origin) return request.abort();
+    if (target.pathname === '/api/agents') {
+      return request.respond({ contentType: 'application/json', body: '{"agents":[]}' });
+    }
+    return request.continue();
+  });
+}
+
 test('model picker keeps search visible and restores the selected model in a long list', async t => {
   const executablePath = process.env.CHROME_PATH;
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
@@ -594,9 +607,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.setViewport({ width: 1440, height: 900 });
-  await page.setRequestInterception(true);
-  page.on('request', request => new URL(request.url()).origin === new URL(url).origin
-    ? request.continue() : request.abort());
+  await isolateAccountPicker(page, url);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-composer-input"]');
   assert.equal(await page.$('.otv-row1-start button'), null);
@@ -1087,8 +1098,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });
   page.setDefaultTimeout(12_000);
-  await page.setRequestInterception(true);
-  page.on('request', request => new URL(request.url()).origin === new URL(url).origin ? request.continue() : request.abort());
+  await isolateAccountPicker(page, url);
   const capture = async (name: string) => {
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
