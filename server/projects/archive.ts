@@ -165,7 +165,7 @@ export async function importProjectZip(
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
   for (const [name, data] of fileMap) {
-    if (name.startsWith('canvases/') && (name.endsWith('.canvas.json') || canvasFiles.has(name))) {
+    if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
       canvases.set(name, parseProjectFile('canvas', data.toString('utf8')));
     }
   }

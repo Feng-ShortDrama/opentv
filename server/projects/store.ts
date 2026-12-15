@@ -277,11 +277,15 @@ export interface AddNodeInput {
   data?: Partial<CanvasNodeData>;
 }
 
-async function writeNewCanvas(file: string, canvas: CanvasDocument) {
+async function checkNewCanvasPath(file: string) {
   if (existsSync(file)) {
     await readProjectFile('canvas', file);
     throw new Error('Cannot overwrite an existing canvas');
   }
+}
+
+async function writeNewCanvas(file: string, canvas: CanvasDocument) {
+  await checkNewCanvasPath(file);
   await writeJsonAtomic(file, canvas);
 }
 
@@ -561,12 +565,12 @@ export class ProjectStore {
     }
 
     await this.readAssetIndex(resolvedDir);
-    await this.ensureProjectLayout(resolvedDir);
     const metaPath = path.join(resolvedDir, 'project.json');
     const now = new Date().toISOString();
 
     let project: ProjectMetadata;
     let canvas: CanvasDocument;
+    let newCanvasPath: string | undefined;
 
     if (existsSync(metaPath)) {
       project = await readProjectFile('project', metaPath);
@@ -598,7 +602,7 @@ export class ProjectStore {
             updatedAt: now,
           },
         ];
-        await writeNewCanvas(path.join(resolvedDir, canvasFile), canvas);
+        newCanvasPath = path.join(resolvedDir, canvasFile);
       } else {
         const targetId = project.activeCanvasId || project.canvases[0].id;
         const ref =
@@ -623,10 +627,9 @@ export class ProjectStore {
             createdAt: now,
             updatedAt: now,
           };
-          await writeNewCanvas(canvasPath, canvas);
+          newCanvasPath = canvasPath;
         }
       }
-      await writeJsonAtomic(metaPath, project);
     } else {
       const id = `linked-${randomUUID().slice(0, 8)}`;
       const canvasId = 'canvas-1';
@@ -669,10 +672,13 @@ export class ProjectStore {
         updatedAt: now,
       };
 
-      await writeNewCanvas(path.join(resolvedDir, canvasFile), canvas);
-      await writeJsonAtomic(metaPath, project);
+      newCanvasPath = path.join(resolvedDir, canvasFile);
     }
 
+    if (newCanvasPath) await checkNewCanvasPath(newCanvasPath);
+    await this.ensureProjectLayout(resolvedDir);
+    if (newCanvasPath) await writeNewCanvas(newCanvasPath, canvas);
+    await writeJsonAtomic(metaPath, project);
     const linked = await this.readLinkedRecords();
     const filtered = linked.filter(
       (item) => item.id !== project.id && item.rootDir !== resolvedDir,
@@ -1212,8 +1218,12 @@ export class ProjectStore {
     const projects = await this.listProjects();
     const all: AssetItem[] = [];
     for (const p of projects) {
-      const assets = await this.listProjectAssets(p.id, filter);
-      all.push(...assets);
+      try {
+        const assets = await this.listProjectAssets(p.id, filter);
+        all.push(...assets);
+      } catch (error) {
+        if (!(error instanceof ProjectSchemaError)) throw error;
+      }
     }
     all.sort(
       (a, b) =>
