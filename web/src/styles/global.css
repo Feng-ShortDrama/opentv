@@ -932,6 +932,12 @@ select optgroup {
   gap: var(--od-space-2);
 }
 
+@media (max-height: 640px) {
+  .otv-sidebar-scroll .otv-nav-item {
+    height: 32px;
+  }
+}
+
 .otv-sidebar-footer {
   flex-shrink: 0;
   display: flex;

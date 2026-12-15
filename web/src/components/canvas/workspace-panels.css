@@ -2010,7 +2010,8 @@
   }
 }
 
-@media (max-width: 1120px) {
+/* Keep the sidebar in flow while the canvas can still fit its node controls. */
+@media (max-width: 860px) {
   .otv-agent-sidebar {
     position: absolute;
     top: auto;
@@ -2030,9 +2031,7 @@
   .otv-workspace[data-agent-open='true'] .otv-bar-run-label {
     display: none;
   }
-}
 
-@media (max-width: 860px) {
   .otv-storyboard {
     flex-direction: column;
   }
