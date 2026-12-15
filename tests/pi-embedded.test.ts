@@ -113,6 +113,11 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       send({ tool_calls: [{ id: 'blocked', index: 0, type: 'function', function: {
         name: 'opentv_run_node', arguments: JSON.stringify({ nodeId: 'one' }),
       } }] }, 'tool_calls');
+    } else if (input === 'deny then write') {
+      send({ tool_calls: [
+        { id: 'deny', index: 0, type: 'function', function: { name: 'opentv_delete_node', arguments: '{"nodeId":"scene"}' } },
+        { id: 'write', index: 1, type: 'function', function: { name: 'opentv_add_node', arguments: '{"type":"text"}' } },
+      ] }, 'tool_calls');
     } else if (input === 'multiple') {
       send({ tool_calls: ['one', 'two'].map((id, index) => ({
         id, index, type: 'function', function: {
@@ -287,6 +292,16 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const last = (await handle.agentRuntime.getSession(project.id, session.id))?.messages.at(-1);
     assert.ok(last?.approvalDeclined);
     assert.match(last.content, /did not run/);
+    assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
+  });
+
+  await t.test('OPEND-7192 denial ends the tool batch before a subsequent write', async () => {
+    const before = requests.length;
+    const confirmation = next('agent:confirm');
+    const turn = post('messages?wait=1', { content: 'deny then write' });
+    await post('confirm', { requestId: (await confirmation).payload?.requestId, approved: false });
+    assert.ok((await (await turn).json()).session.messages.at(-1).approvalDeclined);
+    assert.equal(requests.length, before + 1);
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
   });
 

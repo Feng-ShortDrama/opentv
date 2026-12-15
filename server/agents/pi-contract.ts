@@ -19,6 +19,7 @@ export interface OpenTvToolContext {
   askBeforeExecution?: boolean;
   authorized?(name: string, args: Record<string, unknown>): boolean;
   rememberDeletion?(before: CanvasDocument, nodeId: string): void;
+  recordResult?(name: string, result: unknown): void;
   confirm(request: ToolConfirmRequest): Promise<boolean>;
 }
 
