@@ -17,10 +17,14 @@ files:
   - package.json
 
 beforePack: scripts/check-media.cjs
+afterPack: scripts/smoke-pi.cjs
 
 extraResources:
   - from: .media
     to: app-server/media
+  # electron-builder excludes nested node_modules from the general copy.
+  - from: .stage/node_modules
+    to: app-server/node_modules
   - from: .stage
     to: app-server
   - from: ../skills

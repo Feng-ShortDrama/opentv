@@ -20,20 +20,39 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
   });
 }
 
-// Both entry points live one directory below app-server. Bundle dependencies
+// Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
 await build({
   ...common,
-  entryPoints: ['../server/index.ts', '../mcp/index.ts'],
+  entryPoints: ['../server/index.ts', '../mcp/index.ts', '../server/agents/pi-smoke.ts'],
   outbase: '..',
   outdir: '.stage',
   outExtension: { '.js': '.mjs' },
   format: 'esm',
   splitting: true,
+  // Photon reads its WASM relative to its CommonJS __dirname.
+  external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',
   // CommonJS dependencies can still require Node built-ins.
-  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; const require = createSidecarRequire(import.meta.url);" },
 });
+
+// Pi finds its metadata by walking up from import.meta.url. Keep it local
+// to the shared chunks, outside app.asar, alongside the lazy SDK imports.
+await copyFile('../node_modules/@earendil-works/pi-coding-agent/package.json', '.stage/chunks/package.json');
+
+// Preserve Node resolution for Photon and QuickJS's require.resolve call.
+// Headless sessions need neither the pi-tui native addons nor the pi CLI.
+for (const [name, files] of [
+  ['@silvia-odwyer/photon-node', ['photon_rs.js', 'photon_rs_bg.wasm', 'LICENSE.md']],
+  ['quickjs-wasi', ['quickjs.wasm', 'LICENSE']],
+]) {
+  const dir = 'node_modules/' + name;
+  await mkdir('.stage/' + dir, { recursive: true });
+  for (const file of ['package.json', ...files]) {
+    await copyFile('../' + dir + '/' + file, '.stage/' + dir + '/' + file);
+  }
+}
 
 // Resolve the locked platform dependency, not the npm shim (which needs
 // node on PATH). The account commands do not require the OpenCode payload.
