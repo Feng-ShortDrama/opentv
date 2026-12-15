@@ -28,6 +28,7 @@ import type {
 } from '../../shared/types.ts';
 import { findPricingModel } from '../../shared/model-presets.ts';
 import {
+  canonicalizeVideoMode,
   findResolutionMatch,
   getActiveImageProfiles,
   getAllowedDurations,
@@ -1246,8 +1247,13 @@ function parseOpenDesignCapabilities(
     if (result.defaultVoice) defaults.voice = result.defaultVoice;
   }
 
-  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
-    result.maxInputImages = caps.max_input_images;
+  if (modality === 'video') {
+    if (typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+      result.maxInputImages = caps.max_input_images;
+    }
+    const schema = row.input_schema as { properties?: { omni_reference_task_type?: { enum?: unknown } } } | undefined;
+    const taskTypes = schema?.properties?.omni_reference_task_type?.enum;
+    if (Array.isArray(taskTypes) && taskTypes.includes('extend')) result.supportsOmniReferenceExtend = true;
   }
 
   if (caps.durations && typeof caps.durations === 'object') {
@@ -2137,6 +2143,7 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
 export function buildOpenDesignVideoPayload(
   opts: {
     modelId: string;
+    mode?: string;
     prompt: string;
     images?: Array<{ asset_id: string; role: string }>;
     videos?: Array<{ asset_id: string; role: string }>;
@@ -2208,6 +2215,9 @@ export function buildOpenDesignVideoPayload(
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
     ...(videos.length ? { videos } : {}),
+    ...(videos.length && caps?.supportsOmniReferenceExtend && canonicalizeVideoMode(opts.mode) === 'video-extend'
+      ? { omni_reference_task_type: 'extend' }
+      : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
     ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
@@ -2238,6 +2248,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 
 export async function generateOpenDesignVideo(opts: {
   model: string;
+  mode?: string;
   prompt: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
@@ -2252,6 +2263,9 @@ export async function generateOpenDesignVideo(opts: {
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number }> {
+  if (!opts.video && canonicalizeVideoMode(opts.mode) === 'video-extend') {
+    throw new Error('OpenDesign video extension requires a source video.');
+  }
   const modelId = stripProviderPrefix(opts.model);
   const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
@@ -2341,6 +2355,7 @@ export async function generateOpenDesignVideo(opts: {
   const payload = buildOpenDesignVideoPayload(
     {
       modelId,
+      mode: opts.mode,
       prompt: opts.prompt,
       images,
       videos,
