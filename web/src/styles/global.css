@@ -773,7 +773,7 @@ select optgroup {
   display: flex;
   flex-direction: column;
   width: min(340px, var(--available-width), calc(100vw - 16px));
-  height: min(360px, var(--available-height));
+  max-height: min(416px, var(--available-height));
   padding: var(--od-space-8);
   gap: var(--od-space-6);
   background: var(--otv-elevated);
@@ -793,7 +793,44 @@ select optgroup {
   display: none;
 }
 
-.otv-model-results {
+.otv-model-heading {
+  padding: var(--od-space-8);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+}
+
+.otv-model-option + .otv-model-heading,
+.otv-model-results + .otv-model-heading {
+  margin-top: var(--od-space-4);
+  border-top: 1px solid var(--otv-border-subtle);
+}
+
+.otv-model-picker .otv-model-provider {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding-inline: var(--od-space-8);
+  gap: var(--od-space-8);
+}
+
+.otv-model-source {
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-weight: 400;
+}
+
+.otv-model-count {
+  color: var(--otv-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.otv-model-scroll {
   overflow-y: auto;
   min-height: 0;
   overscroll-behavior: contain;
