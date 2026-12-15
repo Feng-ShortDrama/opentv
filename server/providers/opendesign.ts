@@ -1313,8 +1313,12 @@ export function buildOpenDesignVideoPayload(
   }
 
   // Respect per-model `generate_audio` wire constraints so AMR never rejects valid requests.
+  // Models without native audio controls (e.g. kling-4.5-preview) reject `generate_audio: false`.
   let effectiveGenerateAudio: boolean | undefined = opts.generateAudio;
-  if (NO_AUDIO_PARAM_VIDEO_MODELS.has(opts.modelId)) {
+  if (
+    NO_AUDIO_PARAM_VIDEO_MODELS.has(opts.modelId) ||
+    (modelDesc ? modelDesc.supportsAudioOutput === false : !NATIVE_AUDIO_VIDEO_MODELS.has(opts.modelId))
+  ) {
     effectiveGenerateAudio = undefined;
   } else if (ALWAYS_ON_AUDIO_VIDEO_MODELS.has(opts.modelId) && effectiveGenerateAudio === false) {
     effectiveGenerateAudio = undefined;

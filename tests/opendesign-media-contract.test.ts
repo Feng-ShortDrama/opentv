@@ -412,4 +412,19 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
       [bufExtra],
     );
   });
+
+  it('omits generate_audio for video models without audio controls (e.g. kling-4.5-preview)', () => {
+    const klingPayload = buildOpenDesignVideoPayload({
+      modelId: 'kling-4.5-preview',
+      prompt: 'Smooth 3D dolly push-in',
+      images: [
+        { asset_id: 'a1', role: 'first_frame' },
+        { asset_id: 'a2', role: 'last_frame' },
+      ],
+      duration: 5,
+      aspectRatio: '16:9',
+      generateAudio: false,
+    });
+    assert.equal('generate_audio' in klingPayload, false);
+  });
 });
