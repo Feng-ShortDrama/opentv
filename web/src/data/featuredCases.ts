@@ -21,6 +21,8 @@ export interface FeaturedCanvasCase {
   posterAccent: string;
   posterTagZh: string;
   posterTagEn: string;
+  coverImage?: string;
+  coverPosition?: string;
   buildGraph?: () => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
@@ -47,6 +49,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#38bdf8',
     posterTagZh: '悬疑短剧',
     posterTagEn: 'NOIR DRAMA',
+    coverImage: '/covers/neon-rain.jpg',
+    coverPosition: 'center 22%',
   },
   {
     id: 'case-cyber-changan',
@@ -70,6 +74,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#f0b429',
     posterTagZh: '国风赛博',
     posterTagEn: 'GUOFENG COMIC',
+    coverImage: '/covers/cyber-changan.jpg',
+    coverPosition: 'center 32%',
   },
   {
     id: 'case-xianxia-sword',
@@ -88,6 +94,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#2dd4bf',
     posterTagZh: '古风仙侠',
     posterTagEn: 'XIANXIA',
+    coverImage: '/covers/xianxia-sword.jpg',
+    coverPosition: 'center 28%',
     buildGraph: () => ({
       nodes: [
         {
@@ -222,6 +230,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#f59e0b',
     posterTagZh: '反转爽剧',
     posterTagEn: 'TWIST DRAMA',
+    coverImage: '/covers/twist-revenge.jpg',
+    coverPosition: 'center 18%',
     buildGraph: () => ({
       nodes: [
         {
@@ -357,6 +367,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#818cf8',
     posterTagZh: '数字人',
     posterTagEn: 'LIP-SYNC',
+    coverImage: '/covers/digital-lipsync.jpg',
+    coverPosition: 'center 18%',
   },
   {
     id: 'case-ab-compare',
@@ -376,6 +388,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#60a5fa',
     posterTagZh: '双模型对比',
     posterTagEn: 'A/B BENCHMARK',
+    coverImage: '/covers/ab-compare.jpg',
+    coverPosition: 'center center',
   },
   {
     id: 'case-mecha-wasteland',
@@ -394,6 +408,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#fb923c',
     posterTagZh: '科幻漫剧',
     posterTagEn: 'MECHA SCI-FI',
+    coverImage: '/covers/mecha-wasteland.jpg',
+    coverPosition: 'center 30%',
     buildGraph: () => ({
       nodes: [
         {
@@ -492,6 +508,8 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     posterAccent: '#f43f5e',
     posterTagZh: '心理惊悚',
     posterTagEn: 'THRILLER',
+    coverImage: '/covers/midnight-call.jpg',
+    coverPosition: 'center 24%',
     buildGraph: () => ({
       nodes: [
         {

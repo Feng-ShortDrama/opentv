@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import { computeEstimatedCostUsd, getCostSavingsBadge } from '@shared/model-presets';
 import type {
@@ -30,7 +31,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 
 type DockPopover =
@@ -82,6 +83,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const uploadRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const atRefAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!openPop) return;
@@ -92,7 +94,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       }
     };
     const onOutside = (e: MouseEvent) => {
-      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (openPop.kind === 'at-ref') {
+        if (atRefAnchorRef.current?.contains(target)) return;
+        setOpenPop(null);
+        return;
+      }
+      if (!target.closest('.otv-popover-anchor')) {
         setOpenPop(null);
       }
     };
@@ -108,15 +117,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
+  const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
+  const modelId = getModalityForNode(node.type) === 'text' ? selectedModelId : node.data.model;
   const currentModel = useMemo(
-    () => models.find((m) => m.id === node.data.model),
-    [models, node.data.model],
+    () => models.find((m) => m.id === modelId),
+    [models, modelId],
   );
-  const shortModelLabel = formatShortModelName(node.data.model, models) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    return models.filter((m) => {
+    return (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
       if (!q) return true;
       return (
@@ -125,7 +136,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-  }, [models, modelTab, modelSearch]);
+  }, [models, textModels, modelTab, modelSearch]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {
@@ -188,9 +199,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     modeOptions.find((m) => m.id === node.data.mode)?.label ?? modeOptions[0]?.label ?? '';
 
   const estimatedCost = useMemo(() => {
-    if (!node.data.model) return 0;
-    return computeEstimatedCostUsd(node.data.model, { durationSec: node.data.durationSec ?? 5 });
-  }, [node.data.model, node.data.durationSec]);
+    if (!modelId) return 0;
+    return computeEstimatedCostUsd(modelId, { durationSec: node.data.durationSec ?? 5 });
+  }, [modelId, node.data.durationSec]);
 
   const activePresetCount = useMemo(() => {
     const p = node.data.presets;
@@ -258,7 +269,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   };
 
   const handlePromptChange = (val: string) => {
-    updateNode(node.id, { prompt: val });
+    updateNode(node.id, node.type === 'audio' ? { prompt: val, dialogueText: val } : { prompt: val });
     const match = val.match(/@([^\s@]{0,20})$/);
     if (match) {
       setAtQuery(match[1]);
@@ -269,6 +280,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   };
 
   const handleRun = () => {
+    setOpenPop(null);
     if (node.type === 'editor') {
       void stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' });
       return;
@@ -276,8 +288,46 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     void runNode(node.id);
   };
 
+  const isAudioNode = node.type === 'audio';
+  const audioMode =
+    node.data.mode === 'text-to-sfx' || node.data.mode === 'text-to-music'
+      ? node.data.mode
+      : 'text-to-speech';
+  const supportsTtsVoice =
+    isAudioNode &&
+    audioMode === 'text-to-speech' &&
+    (!currentModel?.supportedModes?.length ||
+      currentModel.supportedModes.includes('text-to-speech'));
+  const audioTrackRoleLabel =
+    (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
+    'bgm'
+      ? isZh
+        ? '背景音乐轨'
+        : 'BGM Track'
+      : (node.data.audioTrackKind ?? (audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) === 'sfx'
+        ? isZh
+          ? '音效轨'
+          : 'SFX Track'
+        : isZh
+          ? '人声对白轨'
+          : 'Voiceover Track';
+
   const otherNodes = (canvas?.nodes ?? []).filter((n) => n.id !== node.id);
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
+  const filteredRefNodes = useMemo(
+    () =>
+      otherNodes.filter(
+        (n) => !atQuery || n.data.label.toLowerCase().includes(atQuery.toLowerCase()),
+      ),
+    [otherNodes, atQuery],
+  );
+  const filteredRefAssets = useMemo(
+    () =>
+      assets
+        .filter((a) => !atQuery || a.name.toLowerCase().includes(atQuery.toLowerCase()))
+        .slice(0, 6),
+    [assets, atQuery],
+  );
 
   // Upstream connected media thumbs + attached inputAssets for LibTV-style reference slot bar
   const upstreamThumbs = useMemo(() => {
@@ -406,96 +456,174 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           </div>
 
           <div className="otv-dock-mini-tools">
-            {/* Unified Presets (Style/Palette/Composition/Rhythm/Camera/Characters/Quick Prompts) */}
-            <div className="otv-popover-anchor">
-              <Button
-                type="button"
-                variant="plain"
-                className={cn('otv-dock-ghost-pill', activePresetCount > 0 && 'active')}
-                onClick={() =>
-                  setOpenPop(openPop?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' })
-                }
-              >
-                <Palette size={12} aria-hidden="true" />
-                <span>{isZh ? '风格预设' : 'Presets'}</span>
-                {activePresetCount > 0 && <span className="otv-dock-count-dot">{activePresetCount}</span>}
-              </Button>
+            {/* Unified Visual Presets (hidden for audio nodes so visual styles never pollute TTS/audio) */}
+            {!isAudioNode && (
+              <div className="otv-popover-anchor">
+                <Button
+                  type="button"
+                  variant="plain"
+                  className={cn('otv-dock-ghost-pill', activePresetCount > 0 && 'active')}
+                  onClick={() =>
+                    setOpenPop(openPop?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' })
+                  }
+                >
+                  <Palette size={12} aria-hidden="true" />
+                  <span>{isZh ? '风格预设' : 'Presets'}</span>
+                  {activePresetCount > 0 && <span className="otv-dock-count-dot">{activePresetCount}</span>}
+                </Button>
 
-              {openPop?.kind === 'presets' && (
-                <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 320, padding: 'var(--od-space-10)' }}>
-                  <div className="otv-chip-rail" style={{ marginBottom: 'var(--od-space-8)' }}>
-                    {MATERIAL_CATEGORY_TABS.map((tab) => (
+                {openPop?.kind === 'presets' && (
+                  <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 320, padding: 'var(--od-space-10)' }}>
+                    <div className="otv-chip-rail" style={{ marginBottom: 'var(--od-space-8)' }}>
+                      {MATERIAL_CATEGORY_TABS.map((tab) => (
+                        <Button
+                          key={tab.id}
+                          type="button"
+                          variant="plain"
+                          className={cn('otv-chip', openPop.tab === tab.id && 'active')}
+                          style={{ height: 24, fontSize: 'var(--od-text-xs)', padding: '0 var(--od-space-8)' }}
+                          onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
+                        >
+                          {isZh ? tab.label : tab.labelEn}
+                        </Button>
+                      ))}
                       <Button
-                        key={tab.id}
                         type="button"
                         variant="plain"
-                        className={cn('otv-chip', openPop.tab === tab.id && 'active')}
+                        className={cn('otv-chip', openPop.tab === 'quick' && 'active')}
                         style={{ height: 24, fontSize: 'var(--od-text-xs)', padding: '0 var(--od-space-8)' }}
-                        onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
+                        onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
                       >
-                        {isZh ? tab.label : tab.labelEn}
+                        {isZh ? '提示词' : 'Prompts'}
                       </Button>
-                    ))}
-                    <Button
-                      type="button"
-                      variant="plain"
-                      className={cn('otv-chip', openPop.tab === 'quick' && 'active')}
-                      style={{ height: 24, fontSize: 'var(--od-text-xs)', padding: '0 var(--od-space-8)' }}
-                      onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
-                    >
-                      {isZh ? '提示词' : 'Prompts'}
-                    </Button>
-                  </div>
+                    </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)', maxHeight: 200, overflowY: 'auto' }}>
-                    {openPop.tab === 'quick'
-                      ? QUICK_PROMPT_TEMPLATES.map((tpl) => (
-                          <Button
-                            key={tpl.id}
-                            type="button"
-                            variant="plain"
-                            className="otv-mention-item"
-                            onClick={() => {
-                              updateNode(node.id, { prompt: tpl.prompt });
-                              setOpenPop(null);
-                            }}
-                          >
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                              <span style={{ fontWeight: 600 }}>{tpl.label}</span>
-                              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{tpl.prompt.slice(0, 56)}…</span>
-                            </div>
-                          </Button>
-                        ))
-                      : allPresets
-                          .filter((p) => p.category === openPop.tab)
-                          .map((preset) => (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)', maxHeight: 200, overflowY: 'auto' }}>
+                      {openPop.tab === 'quick'
+                        ? QUICK_PROMPT_TEMPLATES.map((tpl) => (
                             <Button
-                              key={preset.id}
+                              key={tpl.id}
                               type="button"
                               variant="plain"
                               className="otv-mention-item"
-                              onClick={() => applyMaterialPreset(preset)}
+                              onClick={() => {
+                                updateNode(node.id, { prompt: tpl.prompt });
+                                setOpenPop(null);
+                              }}
                             >
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
-                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
+                                <span style={{ fontWeight: 600 }}>{tpl.label}</span>
+                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{tpl.prompt.slice(0, 56)}…</span>
                               </div>
                             </Button>
-                          ))}
+                          ))
+                        : allPresets
+                            .filter((p) => p.category === openPop.tab)
+                            .map((preset) => (
+                              <Button
+                                key={preset.id}
+                                type="button"
+                                variant="plain"
+                                className="otv-mention-item"
+                                onClick={() => applyMaterialPreset(preset)}
+                              >
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
+                                  <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
+                                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
+                                </div>
+                              </Button>
+                            ))}
+                    </div>
                   </div>
+                )}
+              </div>
+            )}
+
+            <div ref={atRefAnchorRef} className="otv-popover-anchor">
+              <Button
+                type="button"
+                variant="plain"
+                className={cn('otv-dock-ghost-pill', openPop?.kind === 'at-ref' && 'active')}
+                onClick={() => {
+                  setAtQuery('');
+                  setOpenPop(openPop?.kind === 'at-ref' ? null : { kind: 'at-ref' });
+                }}
+                title={isZh ? '插入 @ 引用' : 'Insert @ reference'}
+                data-testid="dock-at-ref-btn"
+              >
+                <AtSign size={12} aria-hidden="true" />
+              </Button>
+
+              {openPop?.kind === 'at-ref' && (
+                <div
+                  className="otv-popover otv-dock-popover otv-dock-popover-right"
+                  style={{ width: 268, padding: 'var(--od-space-8)' }}
+                  data-testid="dock-at-ref-popover"
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 'var(--od-space-6)',
+                      padding: 'var(--od-space-2) var(--od-space-4)',
+                      marginBottom: 'var(--od-space-4)',
+                    }}
+                  >
+                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', fontWeight: 600 }}>
+                      {isZh ? '画布节点 & 本地资产引用' : 'Canvas Nodes & Assets'}
+                    </span>
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={isZh ? '关闭引用浮层' : 'Close reference menu'}
+                      icon={<X size={12} aria-hidden="true" />}
+                      onClick={() => setOpenPop(null)}
+                    />
+                  </div>
+                  {filteredRefNodes.length === 0 && filteredRefAssets.length === 0 ? (
+                    <div
+                      className="otv-muted"
+                      style={{
+                        padding: 'var(--od-space-10) var(--od-space-8)',
+                        fontSize: 'var(--od-text-xs)',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {isZh ? '暂无可引用的节点或资产' : 'No nodes or assets available to reference'}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', maxHeight: 220, overflowY: 'auto' }}>
+                      {filteredRefNodes.map((n) => (
+                        <Button
+                          key={n.id}
+                          type="button"
+                          variant="plain"
+                          className="otv-mention-item"
+                          onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
+                        >
+                          <span>@{n.data.label}</span>
+                          <span className="otv-badge">{n.type}</span>
+                        </Button>
+                      ))}
+                      {filteredRefAssets.map((a) => (
+                        <Button
+                          key={a.relativePath}
+                          type="button"
+                          variant="plain"
+                          className="otv-mention-item"
+                          onClick={() => insertReference(`@[${a.name}]`)}
+                        >
+                          <span>@{a.name}</span>
+                          <span className="otv-badge otv-badge-cyan">{a.kind}</span>
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-ghost-pill"
-              onClick={() => setOpenPop(openPop?.kind === 'at-ref' ? null : { kind: 'at-ref' })}
-              title={isZh ? '插入 @ 引用' : 'Insert @ reference'}
-            >
-              <AtSign size={12} aria-hidden="true" />
-            </Button>
 
             <div className="otv-popover-anchor">
               <Button
@@ -538,14 +666,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           </div>
         </div>
 
-        {/* Row 2: Clean Prompt Area + @ Reference Popover */}
+        {/* Row 2: Clean Prompt Area */}
         <div style={{ position: 'relative' }}>
           <textarea
             ref={textareaRef}
             className="otv-dock-prompt-input nowheel"
             rows={2}
-            value={node.data.prompt ?? ''}
+            value={isAudioNode ? (node.data.prompt ?? node.data.dialogueText ?? '') : (node.data.prompt ?? '')}
             onChange={(e) => handlePromptChange(e.target.value)}
+            onMouseDown={() => {
+              if (openPop && openPop.kind !== 'at-ref') {
+                setOpenPop(null);
+              } else if (openPop?.kind === 'at-ref' && !atQuery) {
+                setOpenPop(null);
+              }
+            }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
@@ -553,52 +688,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               }
             }}
             placeholder={
-              isZh
-                ? '描述你想生成的画面、运镜或对白，输入 @ 引用画布节点（Cmd/Ctrl+Enter 运行）…'
-                : 'Describe frame, motion, or dialogue, type @ to reference nodes (Cmd/Ctrl+Enter to run)…'
+              isAudioNode
+                ? isZh
+                  ? '输入角色对白、旁白台词，或描述场景音效 / 背景音乐（Cmd/Ctrl+Enter 运行）…'
+                  : 'Enter dialogue, voiceover script, or SFX/BGM description (Cmd/Ctrl+Enter to run)…'
+                : isZh
+                  ? '描述你想生成的画面、运镜或对白，输入 @ 引用画布节点（Cmd/Ctrl+Enter 运行）…'
+                  : 'Describe frame, motion, or dialogue, type @ to reference nodes (Cmd/Ctrl+Enter to run)…'
             }
           />
           {promptLength > 0 && (
             <span className="otv-dock-char-count">
               {isZh ? `字数 ${promptLength}` : `${promptLength} chars`}
             </span>
-          )}
-
-          {openPop?.kind === 'at-ref' && (
-            <div className="otv-popover otv-mention-popover">
-              <div style={{ fontSize: 11, fontWeight: 600, padding: '4px 6px' }} className="otv-subtle">
-                {isZh ? '画布节点 & 本地资产引用' : 'Canvas Nodes & Assets'}
-              </div>
-              {otherNodes
-                .filter((n) => !atQuery || n.data.label.toLowerCase().includes(atQuery.toLowerCase()))
-                .map((n) => (
-                  <Button
-                    key={n.id}
-                    type="button"
-                    variant="plain"
-                    className="otv-mention-item"
-                    onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
-                  >
-                    <span>@{n.data.label}</span>
-                    <span className="otv-badge">{n.type}</span>
-                  </Button>
-                ))}
-              {assets
-                .filter((a) => !atQuery || a.name.toLowerCase().includes(atQuery.toLowerCase()))
-                .slice(0, 6)
-                .map((a) => (
-                  <Button
-                    key={a.relativePath}
-                    type="button"
-                    variant="plain"
-                    className="otv-mention-item"
-                    onClick={() => insertReference(`@[${a.name}]`)}
-                  >
-                    <span>@{a.name}</span>
-                    <span className="otv-badge otv-badge-cyan">{a.kind}</span>
-                  </Button>
-                ))}
-            </div>
           )}
         </div>
 
@@ -668,7 +770,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
                     {filteredModels.map((m: ModelDescriptor) => {
                       const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                      const active = m.id === node.data.model;
+                      const active = m.id === modelId;
                       return (
                         <Button
                           key={m.id}
@@ -676,7 +778,18 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           variant="plain"
                           className={cn('otv-mention-item', active && 'active')}
                           onClick={() => {
-                            updateNode(node.id, { model: m.id, providerId: m.providerId });
+                            const nextPatch: Partial<CanvasNode['data']> = {
+                              model: m.id,
+                              providerId: m.providerId,
+                            };
+                            if (node.type === 'audio' && m.supportedModes?.length === 1) {
+                              const onlyMode = m.supportedModes[0];
+                              nextPatch.mode = onlyMode;
+                              if (onlyMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
+                              else if (onlyMode === 'text-to-sfx') nextPatch.audioTrackKind = 'sfx';
+                              else if (onlyMode === 'text-to-music') nextPatch.audioTrackKind = 'bgm';
+                            }
+                            updateNode(node.id, nextPatch);
                             setOpenPop(null);
                           }}
                         >
@@ -770,21 +883,23 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 type="button"
                 variant="plain"
                 className="otv-dock-inline-btn"
-                data-testid="node-params"
                 aria-expanded={openPop?.kind === 'params'}
                 onClick={() => setOpenPop(openPop?.kind === 'params' ? null : { kind: 'params' })}
+                data-testid="dock-params-btn"
               >
                 <SlidersHorizontal size={12} aria-hidden="true" />
                 <span>
-                  {node.data.aspectRatio ?? '9:16'}
-                  {node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? '720p').toUpperCase()}` : ''}
-                  {node.type === 'video' ? ` · ${node.data.durationSec ?? 5}s` : ''}
+                  {isAudioNode
+                    ? supportsTtsVoice
+                      ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
+                      : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
+                    : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? '720p').toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? 5}s` : ''}`}
                 </span>
               </Button>
 
               {openPop?.kind === 'params' && (
                 <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 280, padding: 'var(--od-space-12)' }}>
-                  <div className="otv-form-stack" style={{ gap: 10 }}>
+                  <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
                     {takes.length > 1 && (
                       <div className="otv-form-row">
                         <span>{isZh ? '生成版本' : 'Takes'}</span>
@@ -811,24 +926,26 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         <span>${cost.toFixed(4)}</span>
                       </div>
                     )}
-                    <div>
-                      <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
-                        {isZh ? '画幅比例' : 'Aspect Ratio'}
+                    {!isAudioNode && (
+                      <div>
+                        <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
+                          {isZh ? '画幅比例' : 'Aspect Ratio'}
+                        </div>
+                        <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                          {(['auto', '9:16', '16:9', '1:1'] as AspectRatio[]).map((ar) => (
+                            <Button
+                              key={ar}
+                              type="button"
+                              variant="plain"
+                              className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
+                              onClick={() => updateNode(node.id, { aspectRatio: ar })}
+                            >
+                              {ar === 'auto' ? (isZh ? '自适应' : 'Auto') : ar}
+                            </Button>
+                          ))}
+                        </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {(['auto', '9:16', '16:9', '1:1'] as AspectRatio[]).map((ar) => (
-                          <Button
-                            key={ar}
-                            type="button"
-                            variant="plain"
-                            className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
-                            onClick={() => updateNode(node.id, { aspectRatio: ar })}
-                          >
-                            {ar === 'auto' ? (isZh ? '自适应' : 'Auto') : ar}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
+                    )}
 
                     {(node.type === 'image' || node.type === 'video') && (
                       <div>
@@ -893,16 +1010,61 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
 
                     {node.type === 'audio' && (
                       <>
-                        <div>
-                          <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
-                            {isZh ? '音轨类型' : 'Audio Track'}
+                        {supportsTtsVoice ? (
+                          <div>
+                            <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
+                              {isZh ? '配音音色' : 'Speaker Voice'}
+                            </div>
+                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                              {['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'].map((v) => (
+                                <Button
+                                  key={v}
+                                  type="button"
+                                  variant="plain"
+                                  className={cn('otv-chip', (node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v && 'active')}
+                                  onClick={() => updateNode(node.id, { voiceId: v, speakerVoice: v })}
+                                >
+                                  {v}
+                                </Button>
+                              ))}
+                            </div>
                           </div>
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        ) : (
+                          <div>
+                            <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
+                              {isZh ? '音频时长' : 'Audio Duration'}
+                            </div>
+                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
+                              {[3, 5, 10, 15].map((sec) => (
+                                <Button
+                                  key={sec}
+                                  type="button"
+                                  variant="plain"
+                                  className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
+                                  onClick={() => updateNode(node.id, { durationSec: sec })}
+                                >
+                                  {sec}s
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-2)' }}>
+                            {isZh ? '剪辑音轨用途' : 'Timeline Track Role'}
+                          </div>
+                          <div className="otv-muted" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-6)' }}>
+                            {isZh
+                              ? '仅用于成片剪辑混音归类，切换生成能力请使用上方模式菜单'
+                              : 'Controls stitch track mixing only; use Mode above to switch TTS/SFX/BGM'}
+                          </div>
+                          <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
                             {(
                               [
-                                { id: 'voiceover', label: isZh ? '人声对白' : 'Voiceover' },
-                                { id: 'bgm', label: isZh ? '背景音乐' : 'BGM' },
-                                { id: 'sfx', label: isZh ? '场景音效' : 'SFX' },
+                                { id: 'voiceover', label: isZh ? '人声对白轨' : 'Voiceover' },
+                                { id: 'bgm', label: isZh ? '背景音乐轨' : 'BGM' },
+                                { id: 'sfx', label: isZh ? '场景音效轨' : 'SFX' },
                               ] as const
                             ).map((tk) => (
                               <Button
@@ -913,25 +1075,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                                 onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
                               >
                                 {tk.label}
-                              </Button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="otv-subtle" style={{ fontSize: 11, marginBottom: 4 }}>
-                            {isZh ? '配音音色' : 'Speaker Voice'}
-                          </div>
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            {['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'].map((v) => (
-                              <Button
-                                key={v}
-                                type="button"
-                                variant="plain"
-                                className={cn('otv-chip', (node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v && 'active')}
-                                onClick={() => updateNode(node.id, { voiceId: v, speakerVoice: v })}
-                              >
-                                {v}
                               </Button>
                             ))}
                           </div>

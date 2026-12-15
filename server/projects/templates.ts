@@ -12,6 +12,12 @@ import type {
   WorkflowTemplate,
 } from '../../shared/types.ts';
 import { storedNodes } from './asset-paths.ts';
+import { importCanvasFromZip, importProjectZip } from './archive.ts';
+import {
+  PrismTemplateCatalog,
+  type PrismTemplateCatalogOptions,
+  type PrismTemplateCatalogStatus,
+} from './prism-templates.ts';
 import { ProjectStore, writeJsonAtomic } from './store.ts';
 
 export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
@@ -454,11 +460,41 @@ function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
   return { nodes, edges };
 }
 
+function localizeTemplate(template: WorkflowTemplate, locale?: string): WorkflowTemplate {
+  if (!locale || !template.i18n) return template;
+  const trimmed = locale.trim();
+  const base = trimmed.split('-')[0]?.toLowerCase();
+  const entry =
+    template.i18n[trimmed] ??
+    Object.entries(template.i18n).find(
+      ([key]) => key.toLowerCase() === trimmed.toLowerCase() || (base && key.toLowerCase().startsWith(`${base}-`)),
+    )?.[1];
+  if (!entry) return template;
+  return {
+    ...template,
+    name: entry.name || template.name,
+    description: entry.description || template.description,
+    badge: entry.badge ?? template.badge,
+    posterTag: entry.posterTag ?? template.posterTag,
+    tags: entry.tags?.length ? entry.tags : template.tags,
+  };
+}
+
+export interface ListTemplatesOptions {
+  locale?: string;
+  refresh?: boolean;
+}
+
 export class TemplateStore {
   readonly templatesPath: string;
+  readonly prismCatalog: PrismTemplateCatalog;
 
-  constructor(templatesPath?: string) {
+  constructor(templatesPath?: string, prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions) {
     this.templatesPath = path.resolve(templatesPath ?? getTemplatesFilePath());
+    this.prismCatalog =
+      prismCatalog instanceof PrismTemplateCatalog
+        ? prismCatalog
+        : new PrismTemplateCatalog(prismCatalog);
   }
 
   private async readCustomTemplates(): Promise<WorkflowTemplate[]> {
@@ -469,7 +505,7 @@ export class TemplateStore {
       const raw = await readFile(this.templatesPath, 'utf8');
       const parsed = JSON.parse(raw) as WorkflowTemplate[];
       return Array.isArray(parsed)
-        ? parsed.map((t) => ({ ...t, builtin: false }))
+        ? parsed.map((t) => ({ ...t, builtin: false, source: 'custom' as const }))
         : [];
     } catch {
       return [];
@@ -481,17 +517,59 @@ export class TemplateStore {
     await writeJsonAtomic(this.templatesPath, list);
   }
 
-  async listTemplates(category?: WorkflowTemplate['category']): Promise<WorkflowTemplate[]> {
-    const custom = await this.readCustomTemplates();
-    const combined = [...custom, ...BUILTIN_WORKFLOW_TEMPLATES];
-    return category
-      ? combined.filter((t) => t.category === category)
-      : combined;
+  async listTemplates(
+    category?: WorkflowTemplate['category'],
+    opts: ListTemplatesOptions = {},
+  ): Promise<WorkflowTemplate[]> {
+    const locale = opts.locale ?? 'zh-CN';
+    const [custom, prism, repository] = await Promise.all([
+      this.readCustomTemplates(),
+      this.prismCatalog.listPrismTemplates(locale, Boolean(opts.refresh)).catch(() => []),
+      this.prismCatalog.getRepositoryTemplates(Boolean(opts.refresh)).catch(() => []),
+    ]);
+
+    // Merge priority: user custom > Prism CMS published > repository templates > inline fallback
+    const merged: WorkflowTemplate[] = [];
+    const seen = new Set<string>();
+    const add = (list: WorkflowTemplate[], shouldLocalize: boolean) => {
+      for (const item of list) {
+        if (!item?.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        merged.push(shouldLocalize ? localizeTemplate(item, locale) : item);
+      }
+    };
+
+    add(custom, false);
+    add(prism, false);
+    add(repository, true);
+    add(
+      BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
+        ...t,
+        source: 'builtin' as const,
+        nodeCount: t.nodeCount ?? t.nodes.length,
+        canvasCount: t.canvasCount ?? 1,
+      })),
+      true,
+    );
+
+    return category ? merged.filter((t) => t.category === category) : merged;
   }
 
-  async getTemplate(id: string): Promise<WorkflowTemplate | undefined> {
-    const all = await this.listTemplates();
+  async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
+    const all = await this.listTemplates(undefined, opts);
     return all.find((t) => t.id === id);
+  }
+
+  async getCatalogStatus(): Promise<PrismTemplateCatalogStatus> {
+    return this.prismCatalog.getStatus();
+  }
+
+  async refreshCatalog(): Promise<PrismTemplateCatalogStatus> {
+    await Promise.all([
+      this.prismCatalog.sync(true),
+      this.prismCatalog.getRepositoryTemplates(true),
+    ]);
+    return this.prismCatalog.getStatus();
   }
 
   async saveTemplate(input: {
@@ -545,6 +623,10 @@ export class TemplateStore {
     const existing = await this.readCustomTemplates();
     const filtered = existing.filter((t) => t.id !== id);
     if (filtered.length === existing.length) {
+      const repoTemplates = await this.prismCatalog.getRepositoryTemplates().catch(() => []);
+      if (repoTemplates.some((t) => t.id === id)) {
+        throw new Error('Cannot delete built-in workflow template');
+      }
       return false;
     }
     await this.writeCustomTemplates(filtered);
@@ -554,23 +636,33 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string } = {},
+    opts: { name?: string; locale?: string } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
     template: WorkflowTemplate;
   }> {
-    const template = await this.getTemplate(templateId);
+    const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
     }
+
+    if (template.bundleSha256) {
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
+        name: opts.name?.trim() || template.name,
+      });
+      return { project, canvas, template };
+    }
+
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const kind: ProjectMetadata['kind'] =
-      template.category === 'comic-drama'
+      template.kind ??
+      (template.category === 'comic-drama'
         ? 'comic-drama'
         : template.category === 'short-drama'
           ? 'short-drama'
-          : 'video';
+          : 'video');
 
     const { project, canvas } = await projectStore.createProject({
       name: opts.name?.trim() || template.name,
@@ -589,11 +681,18 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string } = {},
+    opts: { name?: string; locale?: string } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate }> {
-    const template = await this.getTemplate(templateId);
+    const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
+    }
+    if (template.bundleSha256) {
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
+        name: opts.name?.trim() || template.name,
+      });
+      return { canvas, template };
     }
     const { nodes, edges } = cloneAndRemapTemplateGraph(template);
     const canvas = await projectStore.createCanvas(projectId, {

@@ -40,6 +40,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
     { ...base, id: 'opencode', displayName: 'OpenCode', state: 'unsupported', notes: ['组织策略限制'] },
     { ...base, id: 'hermes', displayName: 'Hermes', state: 'not-installed', installed: false },
   ];
+  let enabled = true;
   let signedIn = false;
   let keyReady = false;
   let previews = 0;
@@ -69,7 +70,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
       case '/api/agent-models/status':
         if (failRefresh) return json({ error: { message: 'Unavailable' } }, 500);
         if (holdRefresh) { started.resolve(); await holdRefresh; }
-        return json({ signedIn, keyReady, agents });
+        return json({ enabled, signedIn, keyReady, agents });
       case '/api/agent-models/models?agent=claude':
         if (modelError) return json({ error: { code: modelError } }, 400);
         return json({ models: [{ id: 'claude-test', name: 'Test' }] });
@@ -93,6 +94,12 @@ test('Local Agents previews the selected model, requires confirmation and restor
         if (body.previewId === '1') return json({ error: { code: 'preview_expired' } }, 409);
         return json({ ...agents[2], state: 'switched', model: body.model, restartHint: '请重启 Antigravity' });
       case '/api/agent-models/restore':
+        if (!enabled) {
+          const agent = agents.find(a => a.id === body.agent)!;
+          agent.state = 'original';
+          delete agent.model;
+          return json({ agents: [agent], conflicts: [] });
+        }
         if (restoredClaude) return json({ agents: [restoredClaude], conflicts: [] });
         if (body.agent !== 'all') return json({ agents: [agents[2]], conflicts: [] });
         return json({
@@ -259,4 +266,49 @@ test('Local Agents previews the selected model, requires confirmation and restor
     assert.ok(await page.$(restoreAll + ':disabled'));
     assert.ok(!(await page.$eval(claude, el => el.textContent))?.includes('Restore original'));
   }
+
+  await t.test('initial status failure offers retry without exposing switching', async () => {
+    enabled = false;
+    failRefresh = true;
+    agents[0] = { ...agents[0], state: 'switched', model: 'gpt-5.4' };
+    await page.goto(origin + '/settings/local');
+    const alert = '[data-testid="settings-agents-panel"] [role="alert"]';
+    await page.waitForSelector(alert + ' button:enabled');
+    assert.match(await page.$eval(alert, el => el.textContent), /Could not load Agent status/);
+    assert.equal(await page.$eval(alert + ' button', el => el.textContent.trim()), 'Retry');
+    assert.equal(await page.$('.otv-go, [data-agent]'), null);
+    assert.doesNotMatch(await text(), /OpenDesign GO/);
+    failRefresh = false;
+    await page.click(alert + ' button');
+    await page.waitForSelector('[data-agent="codex"] button:enabled');
+    assert.equal(await page.$(alert), null);
+    assert.match(await text(), /Restore original/);
+    assert.doesNotMatch(await text(), /OpenDesign GO/);
+  });
+
+  await t.test('disabled switching only exposes saved changes until restored', async () => {
+    enabled = false;
+    agents[0] = { ...agents[0], state: 'switched', model: 'gpt-5.4' };
+    agents[1] = { ...agents[1], state: 'drifted' };
+    await page.goto(origin + '/settings/local');
+    await page.waitForSelector('[data-agent="codex"] button');
+    const panel = '[data-testid="settings-agents-panel"]';
+    const panelText = () => page.$eval(panel, el => (el as HTMLElement).innerText);
+    assert.doesNotMatch(await panelText(), /OpenDesign GO|Restore all|gpt-5.4/);
+    assert.deepEqual(await page.$$eval('[data-agent] button', buttons => buttons.map(b => b.textContent?.trim())),
+      ['Restore original', 'Restore original']);
+    for (const agent of ['codex', 'claude']) {
+      const row = `[data-agent="${agent}"]`;
+      await page.click(row + ' button');
+      await page.waitForSelector(row, { hidden: true });
+      assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent }]);
+    }
+    const loaded = page.waitForResponse(r => r.url().endsWith('/agent-models/status'));
+    await page.reload();
+    await loaded;
+    await page.waitForSelector('.otv-sc-list-scroll [data-active="true"]');
+    assert.ok(await page.$('.otv-sc-detail-header'));
+    assert.equal(await page.$('.otv-go, [data-agent]'), null);
+    assert.doesNotMatch(await panelText(), /OpenDesign GO|Restore original|Restore all/);
+  });
 });

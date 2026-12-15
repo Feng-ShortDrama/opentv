@@ -68,6 +68,7 @@ import {
   ProjectStore,
 } from './projects/store.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
+import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import {
@@ -82,6 +83,7 @@ import {
   loadLocalEnvOnce,
   ProviderService,
 } from './providers/store.ts';
+import { LinkError } from './providers/link.ts';
 import { getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
@@ -89,7 +91,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { WorkflowExecutor } from './workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -119,6 +121,7 @@ export interface ServerOptions {
   host?: string;
   projectsDir?: string;
   templatesPath?: string;
+  prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   configPath?: string;
   webDistDir?: string;
   enableWatcher?: boolean;
@@ -216,7 +219,7 @@ export async function createServer(
 
   const store = new ProjectStore(options.projectsDir);
   await store.ensureRoot();
-  const templateStore = new TemplateStore(options.templatesPath);
+  const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
 
   const watcher = new ProjectWatcher(250);
   store.onWrite = (projectId: string) => {
@@ -261,6 +264,9 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof LinkError && err.billing) {
+      return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
     }
@@ -683,7 +689,8 @@ export async function createServer(
   app.get('/api/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const canvas = await store.getCanvas(projectId, canvasId);
+    const rawCanvas = await store.getCanvas(projectId, canvasId);
+    const canvas = await executor.reconcileCanvasExecutionState(rawCanvas);
     return c.json({ canvas });
   });
 
@@ -700,18 +707,23 @@ export async function createServer(
       .replace(/^"|"$/g, '')
       .trim();
     const expectedRevision = body.expectedRevision?.trim() || headerRevision || undefined;
-    const canvas = await store.updateCanvas(
+    const { canvas } = await store.mutateCanvas(
       projectId,
       canvasId,
-      {
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.nodes !== undefined ? { nodes: body.nodes } : {}),
-        ...(body.edges !== undefined ? { edges: body.edges } : {}),
-        ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
-        ...(body.consistencyLock !== undefined
-          ? { consistencyLock: body.consistencyLock }
-          : {}),
-      },
+      (existing) => ({
+        patch: {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.nodes !== undefined
+            ? { nodes: executor.mergeClientCanvasNodes(existing, body.nodes) }
+            : {}),
+          ...(body.edges !== undefined ? { edges: body.edges } : {}),
+          ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
+          ...(body.consistencyLock !== undefined
+            ? { consistencyLock: body.consistencyLock }
+            : {}),
+        },
+        meta: undefined,
+      }),
       expectedRevision ? { expectedRevision } : undefined,
     );
     emitEvent({
@@ -1021,6 +1033,9 @@ export async function createServer(
         canvas: result.canvas,
       });
     } catch (error) {
+      if (error instanceof NodeValidationError) {
+        return c.json({ error: error.message }, 400);
+      }
       tracker.trackGenerationFinished({
         durationMs: Date.now() - startedAt,
         outcome: 'failure',
@@ -1391,8 +1406,20 @@ export async function createServer(
     const category =
       (c.req.query('category') as WorkflowTemplate['category'] | undefined) ||
       undefined;
-    const templates = await templateStore.listTemplates(category);
+    const locale = c.req.query('locale') || undefined;
+    const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+    const templates = await templateStore.listTemplates(category, { locale, refresh });
     return c.json({ templates });
+  });
+
+  app.get('/api/templates/status', async (c) => {
+    const status = await templateStore.getCatalogStatus();
+    return c.json(status);
+  });
+
+  app.post('/api/templates/refresh', async (c) => {
+    const status = await templateStore.refreshCatalog();
+    return c.json(status);
   });
 
   app.post('/api/templates', async (c) => {
@@ -1419,11 +1446,12 @@ export async function createServer(
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
+      locale?: string;
     };
     const result = await templateStore.instantiateProject(
       store,
       body.templateId,
-      { name: body.name },
+      { name: body.name, locale: body.locale },
     );
     if (options.enableWatcher !== false) {
       watcher.watchProject(result.project);
@@ -1448,12 +1476,13 @@ export async function createServer(
     const body = (await c.req.json()) as {
       templateId: string;
       name?: string;
+      locale?: string;
     };
     const result = await templateStore.instantiateCanvas(
       store,
       projectId,
       body.templateId,
-      { name: body.name },
+      { name: body.name, locale: body.locale },
     );
     const project = await store.getProject(projectId);
     emitEvent({

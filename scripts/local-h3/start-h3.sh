@@ -117,7 +117,7 @@ done
 
 if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && "$PLATFORM" == "Darwin" ]] || [[ "$ENGINE" == "auto" && -n "$H3C_BIN" && ! -d "${INSTALL_DIR}/FreeVideo" ]]; then
   MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
-  if [[ -z "$H3C_BIN" || ! -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+  if [[ -z "$H3C_BIN" || ! -f "${MODEL_DIR}/.fl2va-complete" ]]; then
     log "Preparing headless h3.c runtime & weights via setup-h3.sh --engine h3c..."
     bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR"
     H3C_BIN="${INSTALL_DIR}/h3.c/h3"
@@ -127,7 +127,7 @@ if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && "$PLATFORM" == "Darwin"
     --engine h3c \
     --h3c-bin "$H3C_BIN" \
     --h3c-model-dir "$MODEL_DIR"
-  if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+  if [[ -f "${MODEL_DIR}/.fl2va-complete" ]]; then
     print_ready_banner "h3c" "h3c://${MODEL_DIR}"
   else
     log "h3.c Metal binary is compiled and registered at ${H3C_BIN}, waiting for MiniMax-H3 FL2VA weights in ${MODEL_DIR}."

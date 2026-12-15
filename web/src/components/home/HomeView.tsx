@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ChevronDown,
   ArrowUp,
@@ -13,11 +13,10 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
-import type { FeaturedCanvasCase } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
-import { HomeTemplates } from './HomeTemplates';
+import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
 export function HomeView() {
   const t = useI18n();
@@ -25,30 +24,20 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
-  const models = useAppStore((s) => s.models);
   const localAgents = useAppStore((s) => s.localAgents);
   const createProject = useAppStore((s) => s.createProject);
-  const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
-  const setNodes = useAppStore((s) => s.setNodes);
-  const setEdges = useAppStore((s) => s.setEdges);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const textModels = models.filter((m) => m.modality === 'text');
   const [prompt, setPrompt] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const [selectedModelId, setSelectedModelId] = useState(
-    textModels[0]?.id ?? 'deepseek-ai/deepseek-v4.1-flash',
-  );
+  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
+  const [agentChoice, setSelectedAgentId] = useState<string>();
+  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
+  const [modelChoice, setSelectedModelId] = useState<string>();
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    if (textModels.length > 0 && !textModels.some((m) => m.id === selectedModelId)) {
-      setSelectedModelId(textModels[0].id);
-    }
-  }, [textModels, selectedModelId]);
 
   const busy = creating || openingCaseId !== null || !projectsLoaded;
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,42 +99,6 @@ export function HomeView() {
       pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
     } finally {
       setCreating(false);
-    }
-  };
-
-  const handleOpenFeaturedCase = async (item: FeaturedCanvasCase) => {
-    if (busy) return;
-    setOpeningCaseId(item.id);
-    try {
-      const title = locale === 'zh-CN' ? item.titleZh : item.titleEn;
-      let created;
-      if (item.serverTemplateId) {
-        created = await createProjectFromTemplate(item.serverTemplateId, title);
-      } else {
-        created = await createProject({
-          name: title,
-          kind: item.kind,
-          aspectRatio: item.aspectRatio,
-          description: locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn,
-        });
-        if (item.buildGraph) {
-          const graph = item.buildGraph();
-          setNodes(graph.nodes, false);
-          setEdges(graph.edges, true);
-        }
-      }
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid), {
-        state: { remixedTemplateId: item.serverTemplateId },
-      });
-      pushToast(
-        locale === 'zh-CN' ? `已打开「${title}」，可直接微调或运行` : `Opened "${title}" in canvas`,
-        'success',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to open template', 'error');
-    } finally {
-      setOpeningCaseId(null);
     }
   };
 
@@ -237,7 +190,7 @@ export function HomeView() {
         />
       </div>
 
-      <HomeTemplates busy={busy} openingCaseId={openingCaseId} onUse={handleOpenFeaturedCase} />
+      <FeaturedTemplateWall busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
     </div>
   );
 }

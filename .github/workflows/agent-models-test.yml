@@ -2,6 +2,17 @@ name: Agent models
 
 on:
   pull_request:
+    paths:
+      - 'server/agent-models/**'
+      - 'server/agents/**'
+      - 'server/index.ts'
+      - 'server/mcp/hosts.ts'
+      - 'shared/types.ts'
+      - 'web/src/components/settings/**'
+      - 'tests/agent-models/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/agent-models-test.yml'
   workflow_dispatch:
 
 concurrency:
@@ -13,6 +24,8 @@ permissions:
 
 jobs:
   test:
+    env:
+      OPENTV_AGENT_MODELS: '1'
     strategy:
       fail-fast: false
       matrix:
