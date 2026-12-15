@@ -1041,3 +1041,39 @@ export function sessionBelongsToCanvas(
   if (bound) return bound === target;
   return Boolean(legacyCanvasId && target === legacyCanvasId);
 }
+
+/**
+ * Guards store updates against out-of-order HTTP/SSE session snapshots without
+ * blocking legitimate same-millisecond idle/failed -> running transitions.
+ */
+export function isSessionSnapshotStale(
+  existing: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'> | undefined,
+  incoming: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'>,
+): boolean {
+  if (!existing) return false;
+  const existingTs = new Date(existing.updatedAt).getTime();
+  const incomingTs = new Date(incoming.updatedAt).getTime();
+  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
+    if (incomingTs < existingTs) return true;
+    if (incomingTs > existingTs) return false;
+  }
+  if (incoming.messages.length < existing.messages.length) return true;
+  if (incoming.messages.length > existing.messages.length) return false;
+
+  const existingLast = existing.messages.at(-1);
+  const incomingLast = incoming.messages.at(-1);
+  if (existingLast && incomingLast && existingLast.id === incomingLast.id) {
+    if (existingLast.role === 'assistant' && !existingLast.streaming && Boolean(incomingLast.streaming)) {
+      return true;
+    }
+    if (
+      existing.state !== 'running' &&
+      incoming.state === 'running' &&
+      Boolean(incoming.turnActivity) &&
+      !existing.turnActivity
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

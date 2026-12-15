@@ -6,7 +6,12 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
-import { resolveLegacyCanvasId, sessionBelongsToCanvas } from '../shared/agent-utils.ts';
+import {
+  isSessionSnapshotStale,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+} from '../shared/agent-utils.ts';
+import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AgentSession } from '../shared/types.ts';
 import { emitEvent } from '../server/events.ts';
 import { createServer } from '../server/index.ts';
@@ -60,6 +65,65 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     assert.equal(sessionBelongsToCanvas({ canvasId: undefined }, 'canvas-2-aaaa', undefined), false);
     assert.equal(sessionBelongsToCanvas({ canvasId: 'canvas-1' }, '', legacy), false);
     assert.equal(sessionBelongsToCanvas({ canvasId: 'canvas-1' }, null, legacy), false);
+  });
+
+  it('isSessionSnapshotStale rejects out-of-order snapshots without blocking same-ms running transitions', () => {
+    const t0 = '2026-12-15T15:00:00.000Z';
+    const t1 = '2026-12-15T15:00:01.000Z';
+    const userMsg = { id: 'm-user', role: 'user' as const, content: 'hi', createdAt: t0 };
+    const doneAsst = { id: 'm-asst', role: 'assistant' as const, content: 'ok', createdAt: t0, streaming: false };
+    const streamingAsst = { ...doneAsst, streaming: true };
+
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t1, messages: [userMsg, doneAsst], state: 'idle' },
+        { updatedAt: t0, messages: [userMsg, doneAsst], state: 'idle' },
+      ),
+      true,
+    );
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t0, messages: [userMsg, doneAsst], state: 'idle' },
+        { updatedAt: t0, messages: [userMsg], state: 'running' },
+      ),
+      true,
+    );
+    // Same-ms idle/failed -> running without turnActivity regression (e.g. initial turn or SSE replay) must be applied
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t0, messages: [], state: 'idle' },
+        { updatedAt: t0, messages: [], state: 'running' },
+      ),
+      false,
+    );
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t0, messages: [], state: 'failed' },
+        { updatedAt: t0, messages: [], state: 'running' },
+      ),
+      false,
+    );
+    // Delayed POST /turn response (same userMsg, active turnActivity) after same-ms terminal failure must be rejected
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t0, messages: [userMsg], state: 'failed', turnActivity: undefined },
+        {
+          updatedAt: t0,
+          messages: [userMsg],
+          state: 'running',
+          turnActivity: { startedAt: 1, updatedAt: 1, phase: 'connecting', label: 'working', plan: [] },
+        },
+      ),
+      true,
+    );
+    // Same assistant message regressing from completed back to streaming must be rejected
+    assert.equal(
+      isSessionSnapshotStale(
+        { updatedAt: t0, messages: [userMsg, doneAsst], state: 'idle' },
+        { updatedAt: t0, messages: [userMsg, streamingAsst], state: 'running' },
+      ),
+      true,
+    );
   });
 
   it('filters GET /agent/sessions by canvasId, binds on create, isolates legacy disk files, and enforces HTTP 409 mismatch before activeRun', async () => {
@@ -189,7 +253,11 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       assert.equal(mismatchMsgRes.status, 409);
 
       // 6. Cross-canvas mismatch MUST ALSO return 409 while session is actively running (before existingRun branch!)
-      let releaseTurn!: () => void;
+      let releaseTurn: (() => void) | undefined;
+      const origListModels = handle.agentRuntime.providers.listModels.bind(
+        handle.agentRuntime.providers,
+      );
+      handle.agentRuntime.providers.listModels = (async () => []) as typeof handle.agentRuntime.providers.listModels;
       const origGenerateText = handle.agentRuntime.providers.generateText.bind(
         handle.agentRuntime.providers,
       );
@@ -287,9 +355,10 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       const stillRunningC2 = await handle.agentRuntime.getSession(project.id, c2Sess.id);
       assert.equal(stillRunningC2?.state, 'running');
 
-      releaseTurn();
+      releaseTurn?.();
       await handle.agentRuntime.stopSession(project.id, c2Sess.id);
       handle.agentRuntime.providers.generateText = origGenerateText;
+      handle.agentRuntime.providers.listModels = origListModels;
     } finally {
       await handle.close();
     }
@@ -323,7 +392,11 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     });
     const { url: baseUrl } = await handle.listen(0);
 
-    // Deterministic offline mock for native agent turns so Canvas 2 runs through the real HTTP + SSE + disk pipeline
+    // Deterministic offline mocks so native turns never wait on external model catalog fetches
+    handle.agentRuntime.providers.listModelsWithWarnings = (async () => ({
+      models: CURATED_MODELS,
+      warnings: [],
+    })) as typeof handle.agentRuntime.providers.listModelsWithWarnings;
     handle.agentRuntime.providers.generateText = (async (opts) => {
       const lastUser = [...opts.messages].reverse().find((m) => m.role === 'user');
       const promptText = typeof lastUser?.content === 'string' ? lastUser.content : '';

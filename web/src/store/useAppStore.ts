@@ -1,6 +1,7 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import {
+  isSessionSnapshotStale,
   resolveLegacyCanvasId,
   sessionBelongsToCanvas,
   summarizeAgentSession,
@@ -356,25 +357,6 @@ function sortTasksDesc(list: AgentTaskSummary[]): AgentTaskSummary[] {
     if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
     return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
   });
-}
-
-function isSessionSnapshotStale(existing: AgentSession | undefined, incoming: AgentSession): boolean {
-  if (!existing) return false;
-  const existingTs = new Date(existing.updatedAt).getTime();
-  const incomingTs = new Date(incoming.updatedAt).getTime();
-  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
-    if (incomingTs < existingTs) return true;
-    if (incomingTs > existingTs) return false;
-  }
-  if (incoming.messages.length < existing.messages.length) return true;
-  if (
-    incoming.messages.length === existing.messages.length &&
-    existing.state !== 'running' &&
-    incoming.state === 'running'
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function upsertSessionInList(prevList: AgentSession[], next: AgentSession): AgentSession[] {
