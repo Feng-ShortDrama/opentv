@@ -870,7 +870,7 @@ export function SettingsCenter() {
                       style={{ minWidth: 200, maxWidth: 260 }}
                       value={savedUnavailable ? "" : currentVal}
                       placeholder={
-                        availableList.length === 0
+                        !list.some(isModelAvailable)
                           ? isZh
                             ? '暂无可用模型'
                             : 'No available models'
