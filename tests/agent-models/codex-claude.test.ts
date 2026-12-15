@@ -257,3 +257,18 @@ test('desktop probes find version managers, reject conflicting providers and ign
       assert.ok((await claude.detect(ctx)).unsupportedReason);
     }
   });
+
+test('Claude restores the prior API key and subagent model alongside unrelated user edits', async t => {
+  const ctx = await fixture(t);
+  const file = path.join(ctx.home, '.claude', 'settings.json');
+  const old = randomUUID();
+  const env = { ANTHROPIC_API_KEY: old, CLAUDE_CODE_SUBAGENT_MODEL: 'local' };
+  const active = JSON.parse(await switchOn(ctx, claude, file, JSON.stringify({ env }), old));
+  assert.ok(!('ANTHROPIC_API_KEY' in active.env) && !('CLAUDE_CODE_SUBAGENT_MODEL' in active.env));
+  await writeFile(file, JSON.stringify({ ...active, theme: 'dark' }));
+  assert.deepEqual(await restore(ctx.home, 'claude'), []);
+  const result = JSON.parse(await readFile(file, 'utf8'));
+  assert.ok(result.env.ANTHROPIC_API_KEY === old);
+  assert.equal(result.env.CLAUDE_CODE_SUBAGENT_MODEL, 'local');
+  assert.equal(result.theme, 'dark');
+});
