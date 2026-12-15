@@ -341,20 +341,28 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         return page.$$eval(selector, (images) => images.map((img) => img.getAttribute('src')!).sort());
       };
       await page.goto(url);
-      const projects = await covers('.otv-project-thumb img', 3);
+      await page.click('[data-testid="nav-projects"]');
+      const projects = await covers('.otv-media-stage img', 3);
       assert.ok(projects.includes(asset.url!));
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
+      await page.click('[data-testid="nav-home"]');
       const featured = await covers('.otv-featured-card img', 8);
       assert.equal(new Set(featured).size, featured.length);
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
-      assert.doesNotMatch(await page.$eval('.otv-template-gallery', (el) => el.textContent ?? ''),
-        /工作流|节点|试跑|HappyWan|MAGI-2|TTS|A\/B|workflow|nodes/i);
+      const captions = await page.$$eval('.otv-featured-copy', (cards) =>
+        cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
+      );
+      assert.equal(captions.length, featured.length);
+      for (const { title, details } of captions) {
+        assert.ok(title?.trim());
+        assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
+      }
       await page.click('.otv-featured-tab:last-child');
       assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
       await page.click('.otv-featured-header > button');
       await page.waitForSelector('[data-testid="remix-template-saved"]');
-      const library = await covers('.otv-featured-card img', 9);
-      assert.ok(featured.every((src) => library.includes(src)));
+      const library = await covers('.otv-featured-card img', featured.length);
+      assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     } finally {
@@ -695,29 +703,29 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           locale: 'zh-CN',
           width: 1280,
           height: 760,
-          expectedTitle: '为什么 OpenTV 可以做到 1/5 ~ 1/10 制作成本？',
-          expectedDesc: 'MiniMax H3 ($0.015/s)',
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: '智能优选 MiniMax H3',
         },
         {
           locale: 'zh-CN',
           width: 1280,
           height: 580,
-          expectedTitle: '为什么 OpenTV 可以做到 1/5 ~ 1/10 制作成本？',
-          expectedDesc: '一部 60 秒 12 镜短剧仅需约 $0.35 ~ $0.65',
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: '大幅降低每一集的创作预算',
         },
         {
           locale: 'en-US',
           width: 1280,
           height: 760,
-          expectedTitle: 'How OpenTV cuts AI Short Drama cost by 5x–10x',
-          expectedDesc: 'OpenTV routes seamlessly to MiniMax H3 ($0.015/s)',
+          expectedTitle: 'Cinema-grade AI short dramas at 1/10th the cost',
+          expectedDesc: 'Smart routing across MiniMax H3',
         },
         {
           locale: 'zh-CN',
           width: 720,
           height: 640,
-          expectedTitle: '为什么 OpenTV 可以做到 1/5 ~ 1/10 制作成本？',
-          expectedDesc: 'Nano Banana 3 ($0.017/张)',
+          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
+          expectedDesc: 'HappyWan 与 Nano Banana 3',
         },
       ];
 
@@ -731,23 +739,32 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
         await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-        await page.click('[data-testid="sidebar-pricing-btn"]');
+        if (tc.width <= 720) {
+          // Compact navigation keeps Membership in the user menu.
+          await page.click('[data-testid="sidebar-user-btn"]');
+          await page.click('[data-testid="sidebar-membership-btn"]');
+        } else {
+          await page.click('[data-testid="sidebar-pricing-btn"]');
+        }
         await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
 
-        const byok = await page.$eval('[data-testid="pricing-modal"] .otv-grid-2', (el) => el.textContent);
-        const tools = tc.locale === 'zh-CN' ? '内置 MCP 工具' : 'Built-in MCP tools';
-        assert.ok(byok?.includes(`${tools} + Codex / Antigravity / Claude`));
+        const perks = await page.$$eval('[data-testid="pricing-modal"] .otv-plan-perks', (lists) =>
+          lists.map((list) => [...list.querySelectorAll('li')].map((item) => item.textContent ?? '')),
+        );
+        assert.deepEqual(perks.map((list) => list.length), [3, 3]);
+        for (const perk of perks.flat()) {
+          assert.ok(perk.trim());
+          assert.equal(/\p{Script=Han}/u.test(perk), tc.locale === 'zh-CN', perk);
+        }
 
         const result = await page.evaluate(() => {
-          const body = document.querySelector('[data-testid="pricing-modal"] .otv-modal-body') as HTMLElement | null;
+          const body = document.querySelector<HTMLElement>('[data-testid="pricing-modal"] .otv-modal-body');
           if (!body) return null;
-          const banner =
-            (body.querySelector('[data-testid="pricing-modal-cost-banner"]') as HTMLElement | null) ??
-            (body.children[0] as HTMLElement | null);
+          const banner = body.querySelector<HTMLElement>('.otv-member-pass');
           if (!banner) return null;
-          const titleRow = banner.children[0] as HTMLElement | undefined;
-          const desc = banner.children[1] as HTMLElement | undefined;
-          const icon = titleRow?.querySelector('svg');
+          const titleRow = banner.querySelector('.otv-member-pass-title');
+          const desc = banner.querySelector('.otv-member-pass-desc');
+          const icon = banner.querySelector('.otv-member-eyebrow svg');
           const bRect = banner.getBoundingClientRect();
           const tRect = titleRow?.getBoundingClientRect();
           const dRect = desc?.getBoundingClientRect();
@@ -760,7 +777,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           const scrolledTop = body.scrollTop;
           body.scrollTop = 0;
 
-          const planCards = [...body.querySelectorAll('.otv-grid-2 .otv-card')].map((el) => ({
+          const planCards = [...body.querySelectorAll('.otv-plan-grid .otv-plan-card')].map((el) => ({
             clientH: (el as HTMLElement).clientHeight,
             scrollH: (el as HTMLElement).scrollHeight,
           }));
@@ -806,11 +823,12 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           result.descHeight > 12 && result.descTop >= result.titleBottom && result.descBottom <= result.bannerBottom - 8,
           `Pricing banner explanation is clipped or hidden (${tc.locale} ${tc.width}x${tc.height}): desc=[${result.descTop},${result.descBottom}], banner=[${result.bannerTop},${result.bannerBottom}]`,
         );
-        assert.ok(result.iconWidth >= 14, `Banner icon collapsed horizontally: width=${result.iconWidth}`);
+        assert.ok(result.iconWidth >= 12, `Banner icon collapsed horizontally: width=${result.iconWidth}`);
         assert.ok(
           result.bodyScrollH > result.bodyClientH && result.scrolledTop > 0,
           `Expected PricingModal body to scroll at ${tc.width}x${tc.height}: scrollH=${result.bodyScrollH}, clientH=${result.bodyClientH}, scrolledTop=${result.scrolledTop}`,
         );
+        assert.equal(result.planCards.length, 2);
         for (const card of result.planCards) {
           assert.ok(
             card.clientH >= card.scrollH - 1,
