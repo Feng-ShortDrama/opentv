@@ -494,6 +494,10 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     await studio.close();
   });
   const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+    ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+    : request.continue());
   await page.setViewport({ width: 1440, height: 900 });
   page.setDefaultTimeout(8000);
   await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });

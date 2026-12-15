@@ -638,6 +638,14 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
+  async selectAccountWorkspace(workspaceId: string): Promise<AccountStatus> {
+    const data = await request<unknown>('/api/account/workspace', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId }),
+    });
+    return unwrap<AccountStatus>(data, 'account');
+  },
+
   getAgentModelsStatus() {
     return request<AgentModelsStatus>('/api/agent-models/status');
   },

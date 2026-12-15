@@ -453,6 +453,34 @@ export interface ModelCatalogWarning {
   message: string;
 }
 
+export type OpenDesignWorkspaceType = 'personal' | 'team';
+
+export interface OpenDesignWorkspaceSummary {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceType: OpenDesignWorkspaceType;
+  role?: string;
+  isDefault?: boolean;
+  memberCount?: number;
+  lifecycleState?: string;
+  memberStatus?: string;
+}
+
+export interface OpenDesignBillingOverview {
+  balanceUsd: number;
+  subscriptionCreditsUsd?: number;
+  rechargeCreditsUsd?: number;
+  planTier?: string;
+  planStatus?: string;
+  billingInterval?: string;
+  billingMode?: string;
+  expiresAt?: string;
+  totalConsumedUsd?: number;
+  todayConsumedUsd?: number;
+  source: 'workspace_snapshot' | 'personal_summary' | 'profile';
+  updatedAt?: string;
+}
+
 export interface AccountStatus {
   mode: 'opendesign' | 'byok' | 'hybrid';
   signedIn: boolean;
@@ -460,6 +488,14 @@ export interface AccountStatus {
   userId?: string;
   displayName?: string;
   plan?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspaceType?: OpenDesignWorkspaceType;
+  workspaceRole?: string;
+  activeWorkspace?: OpenDesignWorkspaceSummary;
+  workspaces?: OpenDesignWorkspaceSummary[];
+  billing?: OpenDesignBillingOverview;
+  billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;
   authUrl?: string;
