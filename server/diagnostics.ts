@@ -73,7 +73,10 @@ export async function createDiagnosticsZip(
     connectorInstalled: account?.connectorInstalled === true,
   });
   add('jobs.json', (Array.isArray(jobs) ? jobs.slice(0, 50) : []).filter(Boolean).map(job => ({
-    kind: allowed(job.kind, ['node', 'workflow', 'stitch', 'director']),
+    kind: allowed(job.kind, [
+      'node', 'workflow', 'stitch', 'director', 'extract-entities', 'export', 'template-canvas',
+      'asset-copy', 'asset-upload', 'sculta-build', 'sculta-render', 'agent-compact', 'agent-message',
+    ]),
     status: allowed(job.status, ['queued', 'running', 'completed', 'error', 'cancelled']),
   })));
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });

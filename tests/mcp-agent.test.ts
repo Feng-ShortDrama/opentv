@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { ApiError, JobCancelledError, pollJob } from '../web/src/api/job-poll.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
 import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
 import { createServer as createHttpServer } from 'node:http';
@@ -21,7 +23,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,7 +36,10 @@ import {
   NATIVE_AGENT_TOOLS,
   stageAgySessionMcpPlugin,
 } from '../server/agents/runtime.ts';
+import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
+import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
+import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildCursorMcpDeeplink,
@@ -571,6 +576,418 @@ esac
     }
   });
 
+  async function poll<T>(url: string, ticket: { id: string; projectId: string }, expected = 'completed') {
+    const { id, projectId } = ticket;
+    for (let i = 0; i < 500; i++) {
+      const response = await fetch(`${url}/api/jobs/${id}?projectId=${encodeURIComponent(projectId)}`);
+      assert.equal(response.status, 200);
+      const snapshot = await response.json() as { job: WorkflowJob; result: T };
+      if (snapshot.job.finishedAt) {
+        assert.equal(snapshot.job.status, expected, snapshot.job.error);
+        assert.equal(snapshot.job.id, id);
+        if (expected === 'completed') assert.equal(snapshot.job.progress, 100);
+        return snapshot.result;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('Job never settled');
+  }
+
+  it('runs project operations as pollable jobs and retains explicit synchronous calls', { timeout: 20000 }, async () => {
+    const root = await makeTempDir('opentv-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+      enableWatcher: false,
+    });
+    const { url } = await handle.listen(0);
+    const post = { method: 'POST' };
+    const submit = async (route: string, init: RequestInit = post) => {
+      const response = await fetch(url + route, init);
+      assert.equal(response.status, 202);
+      const { jobId, job } = await response.json() as { jobId: string; job: WorkflowJob };
+      assert.equal(jobId, job.id);
+      assert.equal(job.status, 'queued');
+      return job;
+    };
+
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'HTTP jobs' });
+      const base = `/api/projects/${project.id}`;
+      const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
+      handle.agentRuntime.compactSession = async () => session;
+      handle.agentRuntime.sendMessage = async () => session;
+      for (const action of ['compact', 'messages']) {
+        const ticket = await submit(`${base}/agent/sessions/${session.id}/${action}`, { ...post, body: '{}' });
+        const result = await poll<{ session: { id: string } }>(url, ticket);
+        assert.equal(result.session.id, session.id);
+      }
+      const canvasPath = `${base}/canvases/${canvas.id}`;
+      const template = { ...post, body: JSON.stringify({ templateId: 'tpl-short-drama-9x16' }) };
+      for (const route of ['/api/projects/from-template', `${base}/canvases/from-template`]) {
+        const ticket = await submit(route, template);
+        const result = await poll<{ canvas: { nodes: unknown[] } }>(url, ticket);
+        assert.ok(result.canvas.nodes.length > 0);
+      }
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'Offline' },
+      });
+      for (const route of [`${canvasPath}/nodes/${node.id}/run`, `${canvasPath}/run`]) {
+        const id = await submit(route);
+        const result = await poll<{ job: WorkflowJob; canvas: { id: string } }>(url, id);
+        assert.equal(result.job.id, id.id);
+        assert.equal(result.canvas.id, canvas.id);
+        const sync = await fetch(url + route + '?wait=1', post);
+        assert.equal(sync.status, 200);
+        assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
+      }
+      assert.equal(await poll(url, await submit(canvasPath + '/stitch'), 'error'), undefined);
+
+      for (const [operation, payload] of [
+        ['build', { code: 'box()' }],
+        ['render', { glbRelativePath: 'assets/3d/missing.glb' }],
+      ] as const) {
+        const route = `/api/projects/missing/3d/sculta/${operation}`;
+        const id = await submit(route, { ...post, body: JSON.stringify(payload) });
+        assert.equal(await poll(url, id, 'error'), undefined);
+      }
+
+      // Hold the provider open until cancellation. Submission must return independently.
+      const started = Promise.withResolvers<void>();
+      const aborted = Promise.withResolvers<void>();
+      handle.providers.generateText = async ({ signal }) => {
+        started.resolve();
+        return new Promise((_, reject) => {
+          signal!.addEventListener('abort', () => {
+            aborted.resolve();
+            reject(signal!.reason);
+          }, { once: true });
+        });
+      };
+      const extract = base + '/extract-entities';
+      const pending = await submit(extract);
+      await started.promise;
+      const statusUrl = `${url}/api/jobs/${pending.id}`;
+      for (const suffix of ['', '?projectId=other']) {
+        assert.equal((await fetch(statusUrl + suffix)).status, 404);
+        assert.equal((await fetch(statusUrl + '/cancel' + suffix, post)).status, 404);
+      }
+      assert.equal((await fetch(url + '/api/jobs')).status, 404);
+      assert.deepEqual(await (await fetch(url + '/api/jobs?projectId=other')).json(), { jobs: [] });
+      const cancel = await fetch(statusUrl + '/cancel?projectId=' + project.id, post);
+      assert.equal((await cancel.json() as { ok: boolean }).ok, true);
+      await aborted.promise;
+      assert.equal(await poll(url, pending, 'cancelled'), undefined);
+      assert.equal((await handle.store.getProject(project.id)).entities?.length ?? 0, 0);
+
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [],
+        content: '[{"name":"Ada","kind":"character"}]',
+      });
+      const result = await poll<{ entities: { name: string }[] }>(url, await submit(extract));
+      assert.equal(result.entities[0].name, 'Ada');
+      const upload = await submit(base + '/assets?filename=note.txt', { ...post, body: 'test' });
+      const { asset } = await poll<{ asset: { relativePath: string } }>(url, upload);
+      const copy = await submit(base + '/assets/copy', {
+        ...post, body: JSON.stringify({ sourceProjectId: project.id, relativePath: asset.relativePath }),
+      });
+      const copied = await poll<{ asset: { relativePath: string } }>(url, copy);
+      assert.notEqual(copied.asset.relativePath, asset.relativePath);
+      assert.equal((await fetch(url + base + '/export')).status, 405);
+      const id = await submit(base + '/export');
+      const archive = await poll<{ downloadUrl: string }>(url, id);
+      assert.equal(archive.downloadUrl, `/api/jobs/${id.id}/download?projectId=${project.id}`);
+      assert.equal(downloadUrl('/api/opentv', project.id, id.id), '/api/opentv' + archive.downloadUrl.slice(4));
+      const denied = await fetch(`${url}/api/jobs/${id.id}/download?projectId=other`);
+      assert.equal(denied.status, 404);
+      const download = await fetch(url + archive.downloadUrl);
+      assert.equal(download.headers.get('content-type'), 'application/zip');
+      assert.match(download.headers.get('content-disposition')!, /attachment/);
+      const zip = await download.blob();
+      assert.equal(download.headers.get('accept-ranges'), 'bytes');
+      const part = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=0-1' } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get('content-range'), `bytes 0-1/${zip.size}`);
+      assert.equal(await part.text(), 'PK');
+      const suffix = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=-8' } });
+      assert.deepEqual(await suffix.arrayBuffer(), await zip.slice(-8).arrayBuffer());
+      const invalid = await fetch(url + archive.downloadUrl, { headers: { Range: 'bytes=999999999-' } });
+      assert.equal(invalid.status, 416);
+      assert.equal(invalid.headers.get('content-range'), `bytes */${zip.size}`);
+      const form = new FormData();
+      form.append('file', zip, 'bundle.zip');
+      const imported = await poll<{ project: { id: string } }>(
+        url,
+        await submit('/api/projects/import', { ...post, body: form }),
+      );
+      assert.notEqual(imported.project.id, project.id);
+      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, body: zip });
+      assert.equal(sync.status, 201);
+      assert.ok((await sync.json() as { project: unknown }).project);
+      assert.equal((await fetch(url + '/api/jobs/missing/download')).status, 404);
+      const list = await (await fetch(url + '/api/jobs?projectId=' + project.id)).text();
+      assert.ok(!list.includes('downloadUrl') && !list.includes('"entities"'));
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('preserves validation status, code and reason when polling node and workflow submissions', async () => {
+    const root = await makeTempDir('opentv-validation-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Validation' });
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: {},
+      });
+      const base = `/projects/${project.id}/canvases/${canvas.id}`;
+      for (const route of [`${base}/nodes/${node.id}/run`, `${base}/run`]) {
+        await assert.rejects(pollJob(async (path, init) => {
+          const response = await handle.app.request(standaloneApiPrefix + path, init);
+          assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+          return response.json();
+        }, route, { method: 'POST', body: '{}' }), error => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(error.status, 400);
+          assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
+          return true;
+        });
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('filters job events by project and applies the same access policy to reads and writes', async () => {
+    const root = await makeTempDir('opentv-scoped-events-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+      canAccessProject: (_, id) => id !== 'private',
+    });
+    try {
+      for (const route of ['/api/events?projectId=private', '/api/jobs?projectId=private']) {
+        assert.equal((await handle.app.request(route)).status, 404);
+      }
+      assert.equal((await handle.app.request('/api/projects/private/export', { method: 'POST' })).status, 404);
+      for (const scope of ['', '?projectId=mine']) {
+        const stream = await handle.app.request('/api/events' + scope);
+        const reader = stream.body!.getReader();
+        await reader.read(); // connected
+        eventBus.emitType('studio:open', { projectId: 'private' });
+        eventBus.emitType('studio:open', { projectId: 'other' });
+        const preview = new TextDecoder().decode((await reader.read()).value);
+        assert.match(preview, /event: studio:open/);
+        assert.match(preview, /"projectId":"other"/);
+        for (const projectId of ['other', 'mine']) {
+          eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
+        }
+        eventBus.emitType('project:updated', { projectId: 'mine' });
+        const first = new TextDecoder().decode((await reader.read()).value);
+        assert.ok(first.includes(scope ? 'mine-job' : 'project:updated'));
+        assert.ok(!first.includes('other-job'));
+        await reader.cancel();
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('bounds active jobs and reclaims all terminal jobs and abandoned or expired ZIPs', async () => {
+    const root = await makeTempDir('opentv-retention-');
+    const stale = path.join(root, 'opentv-export-2147483647-ABCDEF');
+    await mkdir(stale);
+    await writeFile(path.join(stale, 'bundle.zip'), 'stale');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      enableWatcher: false, jobLimits: { ttlMs: 700, concurrency: 1, archiveCount: 1, maxFinished: 3, tempRoot: root },
+    });
+    const { url } = await handle.listen(0);
+    try {
+      assert.equal(existsSync(stale), false);
+      const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
+      const base = `/api/projects/${project.id}`;
+      const post = { method: 'POST' };
+      const oversize = await handle.app.request('/api/projects/import', {
+        ...post, headers: { 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
+      });
+      assert.equal(oversize.status, 413);
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'text', position: { x: 0, y: 0 }, data: { prompt: 'local' },
+      });
+      for (let i = 0; i < 2; i++) await handle.executor.runWorkflow(project.id, canvas.id);
+      assert.equal(handle.executor.listJobs().length, 3);
+      const signalSeen = Promise.withResolvers<AbortSignal>();
+      handle.providers.generateText = async ({ signal }) => {
+        signalSeen.resolve(signal!);
+        return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)));
+      };
+      const route = base + '/canvases/' + canvas.id;
+      const run = await fetch(url + route + '/nodes/' + node.id + '/run', {
+        ...post, body: JSON.stringify({ mode: 'llm' }),
+      });
+      const { job } = await run.json() as { job: WorkflowJob };
+      const signal = await signalSeen.promise;
+      assert.equal((await fetch(url + base + '/export', post)).status, 429);
+      assert.equal(handle.executor.cancelJob(job.id), true);
+      assert.equal(signal.aborted, true);
+      await poll(url, job, 'cancelled');
+      // Cancellation is acknowledged before the node's final idle write completes.
+      for (let i = 0; i < 100 && handle.executor.isNodeRunning(project.id, canvas.id, node.id); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(handle.executor.isNodeRunning(project.id, canvas.id, node.id), false);
+
+      const submit = async () => {
+        const res = await fetch(url + base + '/export', post);
+        assert.equal(res.status, 202);
+        return (await res.json() as { job: WorkflowJob }).job;
+      };
+      const first = await submit();
+      const result = await poll<{ downloadUrl: string }>(url, first);
+      const second = await submit();
+      await poll(url, second);
+      assert.equal((await fetch(url + result.downloadUrl)).status, 404);
+      assert.equal(handle.executor.getJob(first.id), undefined);
+      await new Promise(resolve => setTimeout(resolve, 850));
+      assert.equal(handle.executor.listJobs().length, 0);
+      assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('locks the editor and its workflow during final mux and removes aborted output before registration', async t => {
+    const root = await makeTempDir('opentv-editor-commit-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { store, executor } = handle;
+    try {
+      const { project, canvas } = await store.createProject({ name: 'Editor commit' });
+      const image = await store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const { node } = await store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: { inputAssets: [image] },
+      });
+      const external = new AbortController();
+      const register = t.mock.method(store, 'registerExistingAsset');
+      let abortDuringMux = false;
+      let interruptedOutput = '';
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(85);
+        const running = () => executor.listJobs(project.id).filter(job => job.status === 'running');
+        assert.ok(running().every(job => job.cancellable !== false));
+        onProgress?.(95);
+        const active = running();
+        assert.deepEqual(active.map(job => job.kind).sort(), abortDuringMux ? ['stitch'] : ['stitch', 'workflow']);
+        for (const job of active) {
+          assert.equal(job.cancellable, false);
+          assert.equal(executor.cancelJob(job.id), false);
+        }
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        await writeFile(outputPath, 'video');
+        const srtPath = outputPath + '.srt';
+        await writeFile(srtPath, 'captions');
+        if (abortDuringMux) {
+          interruptedOutput = outputPath;
+          external.abort();
+        }
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 5, hasAudio: false };
+      });
+      const finished = await executor.runWorkflow(project.id, canvas.id);
+      assert.equal(finished.job.status, 'completed');
+      assert.equal(finished.canvas.nodes.find(n => n.id === node.id)?.data.status, 'completed');
+      assert.equal(register.mock.callCount(), 1);
+      abortDuringMux = true;
+      await assert.rejects(executor.runNode(project.id, canvas.id, node.id, { signal: external.signal }), { name: 'AbortError' });
+      assert.ok(interruptedOutput);
+      assert.equal(existsSync(interruptedOutput), false);
+      assert.equal(existsSync(interruptedOutput + '.srt'), false);
+      assert.equal(register.mock.callCount(), 1);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards direct stitch output if shutdown interrupts the final mux', async t => {
+    const root = await makeTempDir('opentv-stitch-shutdown-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+      const image = await handle.store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const register = t.mock.method(handle.store, 'registerExistingAsset');
+      let files: string[] = [];
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(95);
+        const srtPath = outputPath.replace(/\.mp4$/, '.srt');
+        files = [outputPath, srtPath];
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        for (const file of files) await writeFile(file, 'fixture');
+        handle.executor.close();
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 7, hasAudio: false };
+      });
+      await assert.rejects(pollJob(async (path, init) => {
+        const response = await handle.app.request(standaloneApiPrefix + path, init);
+        return response.json();
+      }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
+        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+      }), JobCancelledError);
+      assert.equal(files.length, 2);
+      assert.ok(files.every(file => !existsSync(file)));
+      assert.equal(register.mock.callCount(), 0);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('cancels queued operations and rejects cancellation after the persistence boundary', async () => {
+    const root = await makeTempDir('opentv-cancel-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    const { project, canvas } = await handle.store.createProject({ name: 'Cancellation' });
+    const base = `/api/projects/${project.id}`;
+    const route = base + '/canvases/' + canvas.id;
+    let accepted: boolean | undefined;
+    const unsubscribe = eventBus.subscribe(event => {
+      const job = event.payload?.job as WorkflowJob | undefined;
+      if (job?.projectId === project.id && job.status === 'running' && job.cancellable === false) {
+        accepted = handle.executor.cancelJob(job.id);
+      }
+    });
+    try {
+      for (const path of [route + '/run', route + '/stitch', base + '/3d/sculta/build', base + '/3d/sculta/render']) {
+        const response = await handle.app.request(path, {
+          method: 'POST', body: JSON.stringify({ code: 'box()', glbRelativePath: 'missing.glb' }),
+        });
+        assert.equal(response.status, 202);
+        const { job } = await response.json() as { job: WorkflowJob };
+        assert.equal(handle.executor.cancelJob(job.id), true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(handle.executor.getJob(job.id)?.status, 'cancelled');
+      }
+      handle.providers.generateText = async () => ({
+        modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [], content: '[]',
+      });
+      const { url } = await handle.listen(0);
+      const res = await fetch(url + base + '/extract-entities', { method: 'POST' });
+      const { job } = await res.json() as { job: WorkflowJob };
+      await poll(url, job);
+      assert.equal(accepted, false);
+    } finally {
+      unsubscribe();
+      await handle.close();
+    }
+  });
+
   it('verifies HTTP /mcp, local agent discovery, native session, and FFmpeg /stitch endpoint', async () => {
     const projectsDir = await makeTempDir('opentv-http-proj-');
     const cfgDir = await makeTempDir('opentv-http-cfg-');
@@ -953,7 +1370,7 @@ esac
         wavPath,
       ]);
 
-      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const clipUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -966,7 +1383,7 @@ esac
       assert.equal(clipUploadRes.status, 201);
       const uploadedClip = (await clipUploadRes.json()) as { asset: { relativePath: string } };
 
-      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets`, {
+      const audioUploadRes = await fetch(`${baseUrl}/api/projects/${projOut.project.id}/assets?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -981,7 +1398,7 @@ esac
       const uploadedAudio = (await audioUploadRes.json()) as { asset: { relativePath: string } };
 
       const stitchRes = await fetch(
-        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch?wait=1`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1010,6 +1427,16 @@ esac
       assert.equal(probed.videoCodec, 'h264');
       assert.equal(probed.audioCodec, 'aac');
       assert.ok(probed.durationSec >= 1.0);
+
+      const asyncStitch = await fetch(
+        `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
+        { method: 'POST', body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
+      );
+      assert.equal(asyncStitch.status, 202);
+      const { jobId } = await asyncStitch.json() as { jobId: string };
+      const completed = await poll<{ job: WorkflowJob; asset: { relativePath: string } }>(baseUrl, { id: jobId, projectId: projOut.project.id });
+      assert.equal(completed.job.id, jobId);
+      assert.match(completed.asset.relativePath, /\.mp4$/);
     } finally {
       await handle.close();
     }
@@ -3266,7 +3693,7 @@ if (args.at(-1).includes('FAIL')) {
       data: { label: 'Go Plan Image', prompt: 'Mountain sunrise' },
     });
     const runEmptyRes = await fetch(
-      `${url}/api/projects/${projectId}/canvases/${execCanvas.id}/nodes/${emptyModalityImg.id}/run`,
+      `${url}${standaloneApiPrefix}/projects/${projectId}/canvases/${execCanvas.id}/nodes/${emptyModalityImg.id}/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(runEmptyRes.status, 400);

@@ -642,7 +642,7 @@ export class TemplateStore {
   async instantiateProject(
     projectStore: ProjectStore,
     templateId: string,
-    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
+    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{
     project: ProjectMetadata;
     canvas: CanvasDocument;
@@ -654,8 +654,11 @@ export class TemplateStore {
       throw new Error(`Template not found: ${templateId}`);
     }
 
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
       const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
@@ -663,6 +666,8 @@ export class TemplateStore {
     }
 
     const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
+    opts.onPersist?.();
     const kind: ProjectMetadata['kind'] =
       template.kind ??
       (template.category === 'comic-drama'
@@ -693,20 +698,25 @@ export class TemplateStore {
     projectStore: ProjectStore,
     projectId: string,
     templateId: string,
-    opts: { name?: string; locale?: string; providers?: ProviderService } = {},
+    opts: { name?: string; locale?: string; providers?: ProviderService; signal?: AbortSignal; onPersist?: () => void } = {},
   ): Promise<{ canvas: CanvasDocument; template: WorkflowTemplate; blockedNodes?: BlockedNode[] }> {
     const template = await this.getTemplate(templateId, { locale: opts.locale });
     if (!template) {
       throw new Error(`Template not found: ${templateId}`);
     }
+    opts.signal?.throwIfAborted();
     if (template.bundleSha256) {
-      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template);
+      const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
+      opts.signal?.throwIfAborted();
+      opts.onPersist?.();
       const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
       return { canvas, template };
     }
     const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    opts.signal?.throwIfAborted();
+    opts.onPersist?.();
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,
       nodes,

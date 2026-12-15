@@ -1,3 +1,4 @@
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -298,7 +299,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
 
     // 1. Trigger failing run (no AtlasCloud key configured)
     const runRes = await app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/node-img-1/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.ok(runRes.status >= 400);
@@ -1374,7 +1375,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     assert.equal(mcpBody.result.structuredContent.node.data.providerId, 'opendesign-account');
 
     // Run full multimodal workflow via HTTP API (image -> video + TTS + SFX + BGM) with ZERO AtlasCloud errors
-    const runWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run`, {
+    const runWfRes = await fetch(`${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nodeIds: [imgNode.id, vidNode.id, ttsNode.id, sfxNode.id, bgmNode.id] }),
@@ -1445,7 +1446,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       },
     });
     const tv96PinnedRunRes = await fetch(
-      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96PinnedVid.id}/run`,
+      `${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96PinnedVid.id}/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(tv96PinnedRunRes.status, 400);
@@ -1510,7 +1511,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     );
     await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
     const tv96RunRes = await fetch(
-      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run`,
+      `${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(tv96RunRes.status, 400);

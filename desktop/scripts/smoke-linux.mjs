@@ -56,7 +56,7 @@ async function checkExport(origin, project, health) {
     ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', ...args], options);
   generate('color=s=320x180:d=0.5:r=24', '-c:v', 'mpeg4', clip);
   generate('sine=duration=1', audio);
-  const response = await fetch(`${origin}/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch`, {
+  const response = await fetch(`${origin}/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       clipPaths: [clip, clip], audioPaths: [audio, audio],
