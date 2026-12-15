@@ -24,6 +24,10 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     name, id: 'opendesign:' + name, displayName: name, modality: 'text', isDefault: name === 'Second',
     providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [],
   }));
+  const compatible = ['Mini-A', 'Mini-B'].map(providerId => ({
+    name: 'gpt-4o', displayName: 'gpt-4o', id: 'gpt-4o', providerId,
+    providerKind: 'openai-compatible', modality: 'text', categories: [],
+  }));
   const session = {
     id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native',
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
@@ -32,6 +36,11 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   const sessions = '/api/projects/' + projectId + '/agent/sessions';
   let stream: ServerResponse | undefined;
   let accepts = 0;
+  const sent: string[] = [];
+  let slowPatch: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let patchStarted = false;
+  let failPatch = false;
+  let slowTurn: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let undos = 0;
   const undo = Promise.withResolvers<void>();
   let reads = 0;
@@ -67,7 +76,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
           switch (url) {
             case '/api/settings': return json({ telemetryEnabled: false });
             case '/api/account/status': return json({ signedIn: true });
-            case '/api/models': return json(models);
+            case '/api/models': return json([...models, ...compatible]);
             case '/api/projects': return json(req.method === 'POST' ? { project, canvas } : []);
             case '/api/projects/' + projectId: return json({ project, activeCanvas: canvas });
             case '/api/projects/' + projectId + '/canvases/' + canvas.id: return json({ canvas });
@@ -75,7 +84,19 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
               if (req.method === 'POST') return json({ session });
               reads++;
               return json({ sessions: [session, otherSession] });
+            case sessions + '/' + sessionId: {
+              if (req.method === 'PATCH') {
+                if (failPatch) return json({ error: 'Selection failed' }, 409);
+                Object.assign(session, body, { updatedAt: new Date().toISOString() });
+                const snapshot = structuredClone(session);
+                patchStarted = true;
+                if (slowPatch) await slowPatch.promise;
+                return json({ session: snapshot });
+              }
+              return json({ session });
+            }
             case sessions + '/' + sessionId + '/turn': {
+              sent.push(body.modelId);
               const messageId = 'reply-' + ++accepts;
               const createdAt = new Date().toISOString();
               session.modelId = body.modelId;
@@ -84,7 +105,9 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
                 { id: messageId, role: 'assistant', content: '', createdAt, streaming: true },
               );
               Object.assign(session, { state: 'running', error: undefined, turnError: undefined, updatedAt: createdAt });
-              return json({ session, queued: false });
+              const accepted = structuredClone(session);
+              if (slowTurn) await slowTurn.promise;
+              return json({ session: accepted, queued: false });
             }
             case sessions + '/' + sessionId + '/undo-deletion':
               undos++;
@@ -239,5 +262,60 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await send('Unavailable');
   await finish('No such model', 'model_unavailable');
   await visible('This model is unavailable');
+
+  // Dispatch Enter in the selection's event loop tick, before React can render
+  // the PATCH response. Both providers publish the same raw model ID.
+  const selectAndSend = async (target: string) => {
+    await page.type('.otv-agent-composer textarea', 'Rapid switch');
+    await page.click('.otv-agent-composer .otv-picker-trigger');
+    const option = '.otv-picker-model-select[data-model="' + target + '"]';
+    await page.waitForSelector(option);
+    await page.evaluate(selector => {
+      document.querySelector<HTMLButtonElement>(selector)!.click();
+      document.querySelector('.otv-agent-composer textarea')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    }, option);
+  };
+  for (const [target, slow] of [
+    ['byok:Mini-A:gpt-4o', false],
+    ['byok:Mini-B:gpt-4o', false],
+    ['byok:Mini-A:gpt-4o', true],
+  ] as const) {
+    const before = sent.length;
+    patchStarted = false;
+    slowPatch = slow ? Promise.withResolvers<void>() : undefined;
+    slowTurn = Promise.withResolvers<void>();
+    try {
+      await selectAndSend(target);
+      await until(() => patchStarted);
+      if (slowPatch) {
+        await delay(120);
+        assert.equal(sent.length, before);
+        slowPatch.resolve();
+      }
+      await until(() => sent.length > before);
+      assert.deepEqual(sent.slice(before), [target]);
+      // A terminal SSE snapshot may arrive before the accepted POST response
+      // and share its millisecond timestamp.
+      const reply = session.messages.at(-1)!;
+      Object.assign(reply, { streaming: false, content: 'Delivered to ' + target + ' turn ' + before });
+      Object.assign(session, { state: 'idle', turnActivity: undefined });
+      emit('agent:session', { session });
+      await visible(reply.content);
+    } finally {
+      slowPatch?.resolve();
+      slowTurn.resolve();
+    }
+    await delay(150);
+    assert.equal(await page.$('.otv-agent-composer [title="Stop"]'), null);
+    await visible('Delivered to ' + target + ' turn ' + before);
+  }
+  failPatch = true;
+  const beforeFailure = sent.length;
+  await selectAndSend('byok:Mini-B:gpt-4o');
+  await visible('Selection failed');
+  assert.equal(sent.length, beforeFailure);
+  assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), 'Rapid switch');
   assert.deepEqual(errors, []);
 });

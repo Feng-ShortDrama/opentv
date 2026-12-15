@@ -98,7 +98,9 @@ async function fixture(t: TestContext) {
       const embedded = body.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'opentv_get_canvas');
       if (body.model !== 'one' || !body.tools?.length || (!embedded && body.tool_choice !== 'auto')) return json({}, 400);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      const send = (delta: unknown) => res.write('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n');
+      const send = (delta: unknown, finish_reason: string | null = null) => res.write('data: ' + JSON.stringify({
+        id: 'response', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }],
+      }) + '\n\n');
       res.write(': ping\r\n\r\n');
       send({ reasoning: 'hidden reasoning' });
       if (state.streamError) {
@@ -107,8 +109,12 @@ async function fixture(t: TestContext) {
         return res.end('data: ' + JSON.stringify({ error, choices: [{ delta: { content: 'ignored' } }] }));
       }
       const last = body.messages.at(-1);
+      if (embedded) {
+        send({ role: 'assistant', content: 'Hello world' }, 'stop');
+        return res.end('data: [DONE]\n\n');
+      }
       if (last.role !== 'tool') {
-        send({ tool_calls: [{ index: 0, id: 'call1', function: { name: embedded ? 'opentv_get_' : 'get_', arguments: '{' } }] });
+        send({ tool_calls: [{ index: 0, id: 'call1', function: { name: 'get_', arguments: '{' } }] });
         send({ tool_calls: [{ index: 0, function: { name: 'canvas', arguments: '}' } }] });
       } else {
         state.tools = last.tool_call_id === 'call1' && Boolean(JSON.parse(last.content).revision);
@@ -350,6 +356,7 @@ test('failed Link turns publish only safe billing data and clear it on the next 
   const result = await restored.sendMessage(project.id, session.id, { content: 'Continue' });
   assert.equal(result.state, 'idle');
   assert.equal(result.billing, undefined);
+  assert.equal(result.messages.at(-1)?.content, 'Hello world');
 });
 
 test('edits during a turn and a late stop preserve the terminal billing error', { timeout: 10_000 }, async t => {

@@ -272,26 +272,40 @@ export const AgentPanel: React.FC = () => {
     });
   };
 
+  // The picker closes before React renders the PATCH result. A ref makes the
+  // selection visible even to Enter dispatched in the same event loop tick.
+  const pendingSelection = useRef<{
+    projectId: string;
+    sessionId?: string;
+    target: { agentId: string; modelId: string; reasoning?: string };
+    result: Promise<AgentSession | null>;
+    sending?: boolean;
+  } | null>(null);
+
   const handleModelPickerSelect = async (next: {
     agentId: string;
     modelId: string;
     reasoning?: string;
   }) => {
-    if (activeProjectId && activeSession) {
-      await updateAgentSession(activeProjectId, activeSession.id, {
-        agentId: next.agentId,
-        modelId: next.modelId,
-        reasoning: next.reasoning ?? '',
-      });
-    } else if (activeProjectId) {
-      await createSession(activeProjectId, {
-        agentId: next.agentId,
-        modelId: next.modelId,
-        reasoning: next.reasoning,
-        mode: currentMode,
-        permissionMode: currentPermissionMode,
-      });
-    }
+    if (!activeProjectId) return;
+    const previous = pendingSelection.current;
+    const sessionId = activeSession?.id;
+    const save = async () => {
+      // Serialize quick successive selections, including creation of the first session.
+      const last = previous?.projectId === activeProjectId ? await previous.result : null;
+      const id = sessionId ?? last?.id;
+      return id
+        ? updateAgentSession(activeProjectId, id, { ...next, reasoning: next.reasoning ?? '' })
+        : createSession(activeProjectId, { ...next, mode: currentMode, permissionMode: currentPermissionMode });
+    };
+    const result = save().catch(error => {
+      pushToast(error instanceof Error ? error.message : feedback.failed, 'error');
+      return null;
+    });
+    const pending = { projectId: activeProjectId, sessionId, target: next, result };
+    pendingSelection.current = pending;
+    await result;
+    if (pendingSelection.current === pending) pendingSelection.current = null;
   };
 
   const handleSendText = async (
@@ -303,26 +317,39 @@ export const AgentPanel: React.FC = () => {
   ) => {
     const trimmed = textToSend.trim();
     if (!trimmed || !activeProjectId) return;
-    if (!currentModelId) {
+    const pending = pendingSelection.current;
+    if (pending?.sending) return;
+    if (!pending && !currentModelId) {
       pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
       return;
     }
-    const sess = await ensureSession();
-    if (!sess) return;
+    if (pending) pending.sending = true;
+    const sess = await (pending?.result ?? ensureSession());
+    if (!sess || (pendingSelection.current && pendingSelection.current !== pending)) return;
+    const state = useAppStore.getState();
+    const sessions = state.sessions[activeProjectId] ?? [];
+    const live = sessions.find(item => item.id === state.activeSessionId[activeProjectId]) ?? sessions[0];
+    if (state.activeProjectId !== activeProjectId || live?.id !== sess.id) return;
+    if (pending) {
+      if (pending.projectId !== activeProjectId || (pending.sessionId && pending.sessionId !== sess.id) ||
+          live.agentId !== pending.target.agentId || live.modelId !== pending.target.modelId) return;
+    } else if (activeSession && (live.modelId !== activeSession.modelId || live.agentId !== activeSession.agentId)) {
+      return;
+    }
 
     const currentMentions = extra?.clearInput !== false ? mentions : [];
     if (extra?.clearInput !== false) {
-      setInput('');
-      setMentions([]);
+      setInput(value => value === textToSend ? '' : value);
+      setMentions(value => value === mentions ? [] : value);
       setMentionOpen(false);
       setSlashOpen(false);
     }
 
     await startAgentTurn(activeProjectId, sess.id, {
       content: trimmed,
-      agentId: currentAgentId,
-      modelId: currentModelId,
-      reasoning: currentReasoning,
+      agentId: pending?.target.agentId ?? currentAgentId,
+      modelId: pending?.target.modelId ?? currentModelId,
+      reasoning: pending ? pending.target.reasoning : currentReasoning,
       mode: currentMode,
       permissionMode: currentPermissionMode,
       followUpMode,

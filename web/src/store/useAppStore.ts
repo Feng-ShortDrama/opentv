@@ -199,6 +199,14 @@ function newerSession(state: AppState, incoming: AgentSession): AgentSession | u
   return latest && latest.updatedAt > incoming.updatedAt ? latest : undefined;
 }
 
+// A response may be older than a snapshot received during the request even
+// when both carry the same millisecond timestamp.
+function sessionAfterRequest(state: AppState, incoming: AgentSession, before?: AgentSession) {
+  const latest = state.sessions[incoming.projectId]?.find(item => item.id === incoming.id);
+  return latest && (latest.updatedAt > incoming.updatedAt ||
+    (latest !== before && latest.updatedAt === incoming.updatedAt)) ? latest : undefined;
+}
+
 function mergeAgentSnapshot<Item extends AgentSession | AgentTaskSummary>(
   before: Item[], current: Item[], snapshot: Item[],
 ): Item[] {
@@ -3219,8 +3227,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateAgentSession: async (projectId, sessionId, patch) => {
     try {
+      const before = get().sessions[projectId]?.find(item => item.id === sessionId);
       const session = await api.updateAgentSession(projectId, sessionId, patch);
-      const latest = newerSession(get(), session);
+      const latest = sessionAfterRequest(get(), session, before);
       if (latest) return latest;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
@@ -3268,12 +3277,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
       undefined;
     try {
+      const before = get().sessions[projectId]?.find(item => item.id === sessionId);
       const res = await api.startAgentTurn(projectId, sessionId, {
         ...payload,
         canvasId: targetCanvasId,
       });
       if (res.session) {
-        if (newerSession(get(), res.session)) return;
+        if (sessionAfterRequest(get(), res.session, before)) return;
         const projectName = get().projects.find((p) => p.id === projectId)?.name;
         const summary = summarizeAgentSession(res.session, projectName);
         set((state) => ({
