@@ -58,6 +58,7 @@ export function requiresConfirmation(name: string, args: Record<string, unknown>
     case 'opentv_batch_build_workflow': return args.replaceExisting === true;
     case 'opentv_stage_update': return Boolean(args.presetId) && !args.glbRelativePath;
     case 'opentv_build_3d_sculta':
+    case 'opentv_render_3d_views':
     case 'opentv_run_node':
     case 'opentv_run_workflow':
     case 'opentv_delete_node':

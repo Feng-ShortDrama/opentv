@@ -3,6 +3,7 @@ export const en = {
     toolTitles: {
       opentv_write_canvas_file: 'Write or replace a canvas script',
       opentv_build_3d_sculta: 'Run Sculta locally (may download software)',
+      opentv_render_3d_views: 'Render 3D views (may download and run Sculta)',
       opentv_stage_update: 'Update the 3D stage (may download and run Sculta)',
       opentv_run_node: 'Run Canvas Node',
       opentv_run_workflow: 'Run Canvas Workflow',

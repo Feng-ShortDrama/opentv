@@ -3,6 +3,7 @@ export const zh = {
     toolTitles: {
       opentv_write_canvas_file: '写入或覆盖画布脚本',
       opentv_build_3d_sculta: '在本机运行 Sculta（可能下载软件）',
+      opentv_render_3d_views: '渲染 3D 视图（可能下载并运行 Sculta）',
       opentv_stage_update: '更新 3D 舞台（可能下载并运行 Sculta）',
       opentv_run_node: '运行画布节点',
       opentv_run_workflow: '运行画布工作流',

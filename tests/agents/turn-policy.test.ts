@@ -28,10 +28,11 @@ test('only the current user command grants its targets once on this canvas', () 
     assert.equal(turnAuthorization(phrase, ['one'], nodes)('opentv_delete_node', { nodeId: 'one' }), false);
   }
   assert.equal(requiresConfirmation('opentv_build_3d_sculta', {}), true);
+  assert.equal(requiresConfirmation('opentv_render_3d_views', { glbRelativePath: 'assets/scene.glb' }), true);
   assert.equal(requiresConfirmation('opentv_stage_update', { presetId: 'scene' }), true);
   assert.equal(requiresConfirmation('opentv_stage_update', { actors: [] }), false);
   assert.equal(requiresConfirmation('opentv_stage_update', { presetId: 'scene', glbRelativePath: 'assets/scene.glb' }), false);
-  for (const name of ['export_project', 'stitch_video', 'cancel_job', 'render_3d_views']) {
+  for (const name of ['export_project', 'stitch_video', 'cancel_job']) {
     assert.equal(requiresConfirmation('opentv_' + name, {}), false);
   }
   assert.equal(requiresConfirmation('opentv_batch_build_workflow', {}), false);
