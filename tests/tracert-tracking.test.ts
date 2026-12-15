@@ -1602,17 +1602,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       await waitForCondition(() => requests.some(asset => asset.includes('vendor-tracking')));
       assert.ok(!requests.some(asset => asset.includes('SettingsCenter')));
-      await page.click('[data-testid="sidebar-pricing-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]');
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-shortcuts-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-shortcuts-btn"]');
+      await page.waitForSelector('[role="dialog"]', { timeout: 10_000 });
       await page.keyboard.press('Escape');
-      const pricingClicks = () => collector.events.filter(event =>
+      const modalClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&
         event.properties?.element === 'open_modal' &&
-        event.properties?.modal_kind === 'pricing',
+        event.properties?.modal_kind === 'shortcuts',
       );
-      assert.equal(pricingClicks().length, 0);
+      assert.equal(modalClicks().length, 0);
       releaseSdk();
-      await waitForCondition(() => pricingClicks().length > 0, 10_000);
+      await waitForCondition(() => modalClicks().length > 0, 10_000);
 
       await waitForCondition(
         () =>
@@ -1646,7 +1648,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterFirst.sessionUtm?.utm_source, 'xcom');
 
       // 2. Second visit with a new session UTM keeps first_touch immutable and updates session_utm
-      assert.equal(pricingClicks().length, 1, 'Replay a queued click exactly once');
+      assert.equal(modalClicks().length, 1, 'Replay a queued click exactly once');
       collector.reset();
       await page.goto(`${url}/?utm_source=reddit&utm_medium=post`, {
         waitUntil: 'domcontentloaded',

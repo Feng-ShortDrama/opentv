@@ -1,6 +1,8 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { Loader2 } from 'lucide-react';
 import { MemoryRouter } from 'react-router';
+import { animateSpinner } from '@/utils/animateSpinner';
 import { ReactFlowProvider } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import '@/styles/tokens.css';
@@ -35,9 +37,10 @@ const nodes = ['first', 'second'].map(id => ({
   id, type: 'image', position: { x: 0, y: 0 },
   data: { label: id, nodeType: 'image', status: 'idle' },
 } as const));
-state.getActiveCanvas = () => ({
+const activeCanvas = {
   id: 'example', projectId: 'test', name: 'Example', createdAt: '', updatedAt: '', nodes, edges: [],
-});
+};
+state.getActiveCanvas = () => activeCanvas;
 const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.render(
   <MemoryRouter initialEntries={['/projects/test/canvas/example']}><ProjectActionsProvider>
     <PortalContainer value={portals}>
@@ -46,6 +49,7 @@ const render = (view: 'initial' | 'home' | 'quick-edit' | 'stage') => root.rende
         <SelectDropdown testId="select" value="test" options={[{ value: 'test', label: 'Test' }]}
           onValueChange={() => {}} />
         <RouteLoadingFallback />
+        <Loader2 ref={animateSpinner} size={16} className="otv-spin" />
         {view === 'home' && <HomeView />}
         {view === 'quick-edit' && <TemplateQuickEdit />}
         {view === 'stage' && (

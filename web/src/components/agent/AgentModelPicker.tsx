@@ -308,6 +308,12 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       if (discoveredCliAgents.length === 0) {
         void refreshAgents();
       }
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        popoverRef.current
+          ?.querySelector('.otv-picker-model-row[data-active="true"]')
+          ?.scrollIntoView({ block: 'nearest' });
+      });
     }
   }, [open, canonicalAgentId, discoveredCliAgents.length, refreshAgents]);
 
@@ -944,6 +950,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                     aria-selected={isSelected}
                                     disabled={isDisabledModel}
                                     data-picker-model={item.id}
+                                    data-model={item.id}
                                     className="otv-picker-model-main"
                                     onClick={() => {
                                       if (!isDisabledModel) commitSelection(browsingAgent, item);
@@ -983,6 +990,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                   <div className="otv-picker-model-end">
                                     <IconButton
                                       variant="plain"
+                                      disabled={isDisabledModel}
                                       className="otv-picker-fav-btn"
                                       data-favorited={isFav || undefined}
                                       aria-label={
