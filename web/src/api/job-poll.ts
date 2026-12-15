@@ -53,7 +53,7 @@ export async function pollJob<T>(
     report?.(job);
     let failures = 0;
     let delay = 100;
-    const path = `/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(job.projectId)}`;
+    const path = `/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(job.projectId)}`;
     for (;;) {
       await pause(delay * (1 + failures), signal);
       signal.throwIfAborted();

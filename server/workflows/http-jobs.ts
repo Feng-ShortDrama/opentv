@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
+import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
@@ -112,7 +113,12 @@ export class HttpJobs {
     };
   }
 
-  result(job: WorkflowJob) {
+  result(job: WorkflowJob, prefix: string) {
+    // The same job can be polled through either public mount.
+    const archive = this.archives.get(job.id);
+    if (archive && job.status === 'completed') {
+      return { filename: archive.filename, downloadUrl: downloadUrl(prefix, archive.projectId, job.id) };
+    }
     return this.results.get(job.id)?.result;
   }
 
@@ -142,7 +148,7 @@ export class HttpJobs {
     if (c.req.query('wait') === '1') {
       try {
         const result = await work({ signal: controller.signal, progress: () => {} });
-        return result instanceof Response ? result : c.json(result, status);
+        return result instanceof Response ? result : assetResponse(c, result, status);
       } finally {
         this.active.delete(controller);
       }
@@ -201,7 +207,7 @@ export class HttpJobs {
     }
   }
 
-  async archive(id: string, projectId: string, prefix: string, filename: string, stream: NodeJS.ReadableStream, signal: AbortSignal) {
+  async archive(id: string, projectId: string, filename: string, stream: NodeJS.ReadableStream, signal: AbortSignal) {
     const directory = await mkdtemp(path.join(this.limits.tempRoot ?? tmpdir(), `opentv-export-${process.pid}-`));
     const limit = this.limits.archiveBytes ?? 2 * 1024 ** 3;
     let size = 0;
@@ -227,7 +233,7 @@ export class HttpJobs {
         this.executor.forgetJob(this.archives.keys().next().value!);
       }
       this.archives.set(id, { directory, filename, projectId, size });
-      return { filename, downloadUrl: downloadUrl(prefix, projectId, id) };
+      return { filename };
     } catch (error) {
       this.archiveBytes -= size;
       await discard(directory).catch(() => {});

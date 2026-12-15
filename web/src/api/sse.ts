@@ -1,18 +1,73 @@
+import { EventSourceParserStream } from 'eventsource-parser/stream';
+import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
 import type { AppEvent } from '@shared/types';
 
+type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
+
+export function openApiEvents(projectId?: string | null): ApiEvents {
+  if (!canOpenEvents()) {
+    return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
+  }
+  const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
+  if (!isApiMounted()) return new EventSource(apiUrl(path));
+
+  // Native EventSource cannot use the shell's fetch or surface an HTTP status.
+  const controller = new AbortController();
+  const { signal } = controller;
+  const source = Object.assign(new EventTarget(), {
+    readyState: EventSource.CONNECTING as number,
+    close() {
+      source.readyState = EventSource.CLOSED;
+      controller.abort();
+    },
+  });
+
+  async function readStream() {
+    const response = await apiFetch(path, {
+      headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal,
+    });
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel();
+      return;
+    }
+    if (signal.aborted) return;
+    source.readyState = EventSource.OPEN;
+    await response.body
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(new EventSourceParserStream())
+      .pipeTo(new WritableStream({
+        write({ event, data }) {
+          if (!signal.aborted) source.dispatchEvent(new MessageEvent(event || 'message', { data }));
+        },
+      }), { signal });
+  }
+
+  // EOF and network failures use the same reconnect policy. Closing a stream
+  // during an account change or unmount must never schedule another attempt.
+  const disconnected = () => {
+    if (!signal.aborted) source.dispatchEvent(new Event('error'));
+  };
+  void readStream().then(disconnected, disconnected);
+  return source;
+}
+
 export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: string | null): () => void {
-  let source: EventSource | null = null;
+  let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
+  let failures = 0;
 
   const connect = () => {
     if (closed) return;
-    source = new EventSource(projectId ? `/api/events?projectId=${encodeURIComponent(projectId)}` : '/api/events');
+    source = openApiEvents(projectId);
 
+    const current = source;
     const handleRaw = (raw: string) => {
+      if (current !== source) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
+          failures = 0;
           onEvent(parsed);
         }
       } catch {
@@ -20,9 +75,8 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       }
     };
 
-    source.onmessage = (evt) => handleRaw(evt.data);
-
-    const eventTypes: AppEvent['type'][] = [
+    const eventTypes: (AppEvent['type'] | 'message')[] = [
+      'message',
       'connected',
       'project:updated',
       'canvas:updated',
@@ -44,20 +98,27 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       });
     }
 
-    source.onerror = () => {
+    source.addEventListener('error', () => {
+      if (current !== source) return;
       source?.close();
       source = null;
       if (!closed && reconnectTimer === null) {
+        let delay = 2500;
+        if (isApiMounted()) {
+          // Add jitter even at the cap so tabs do not resynchronize.
+          const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
+          delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
+          failures++;
+        }
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           connect();
-        }, 2500);
+        }, delay);
       }
-    };
+    });
   };
 
-  const cleanup = () => {
-    closed = true;
+  const disconnect = () => {
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -66,14 +127,24 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
     source = null;
   };
 
+  const unwatch = watchApiSession((event) => {
+    if (event === 'dispose') return cleanup();
+    disconnect();
+    failures = 0;
+    connect();
+  });
+  if (!unwatch) return () => {};
+  function cleanup() {
+    if (closed) return;
+    closed = true;
+    unwatch?.();
+    disconnect();
+    window.removeEventListener('beforeunload', cleanup);
+    window.removeEventListener('pagehide', cleanup);
+  }
   window.addEventListener('beforeunload', cleanup);
   window.addEventListener('pagehide', cleanup);
 
   connect();
-
-  return () => {
-    window.removeEventListener('beforeunload', cleanup);
-    window.removeEventListener('pagehide', cleanup);
-    cleanup();
-  };
+  return cleanup;
 }
