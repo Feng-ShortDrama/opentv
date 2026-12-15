@@ -197,9 +197,9 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
     ['insufficient_balance', 'https://example.org/', 'https://go.open-design.ai/', /Insufficient OpenDesign credits/],
   ] as const) {
     state().pushToast('request failed', 'error', { code, rechargeUrl: destination });
-    const [description, , link] = state().toasts.at(-1).message.props.children;
-    assert.match(description, label);
-    assert.equal(link.props.href, expected);
+    const notice = renderToStaticMarkup(state().toasts.at(-1).message);
+    assert.match(notice, label);
+    assert.ok(notice.includes(`href="${expected}"`));
   }
   assert.equal(timers.length, 0, 'billing notices persist');
   const prior = storage.get('od.opentv.v1.defaultModel.text');

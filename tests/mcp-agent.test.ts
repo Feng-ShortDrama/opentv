@@ -737,6 +737,14 @@ esac
         const stream = await handle.app.request('/api/events' + scope);
         const reader = stream.body!.getReader();
         await reader.read(); // connected
+        for (const projectId of ['private', 'other']) {
+          eventBus.emitType('agent:error', { projectId, sessionId: 'background', payload: {
+            billing: { code: 'insufficient_balance' },
+          } });
+        }
+        const notice = new TextDecoder().decode((await reader.read()).value);
+        assert.ok(notice.includes('insufficient_balance') && notice.includes('other'));
+        assert.ok(!notice.includes('private'));
         for (const projectId of ['other', 'mine']) {
           eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
         }

@@ -18,7 +18,7 @@ export function BillingNotice({ billing, zh }: { billing: LinkBilling; zh: boole
         <Suspense fallback={null}><ShellCheckout zh={zh} /></Suspense>
       ) : (
         <a href={safeRechargeUrl(billing.rechargeUrl)} target="_blank" rel="noopener noreferrer">
-        {zh ? '充值或升级套餐' : 'Top up or upgrade'}
+          {zh ? '充值或升级套餐' : 'Top up or upgrade'}
         </a>
       )}
     </span>

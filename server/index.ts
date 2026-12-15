@@ -451,7 +451,10 @@ export async function createServer(
         unsubscribe = eventBus.subscribe((evt) => {
           if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
           if (evt.projectId && !allowed(c, evt.projectId)) return;
-          if (evt.type !== 'project:updated' && evt.projectId && scope !== evt.projectId) return;
+          // Billing notices for accessible background tasks are app-wide. Keep
+          // job progress, session contents and canvas events project-scoped.
+          const billingNotice = evt.type === 'agent:error' && evt.payload?.billing;
+          if (evt.type !== 'project:updated' && !billingNotice && evt.projectId && scope !== evt.projectId) return;
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
@@ -719,7 +722,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const ctx = extractRequestTrackingContext(c.req.raw);
     // Use only the public mount, never the upstream service URL or its path.
-    const prefix = basePath(c) === '/api/opentv' ? '/api/opentv' : '/api';
+    const prefix = basePath(c) === hostedApiPrefix ? hostedApiPrefix : standaloneApiPrefix;
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
