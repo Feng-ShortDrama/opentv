@@ -108,6 +108,84 @@ test('OPEND-7187 explicitly rejected ASR cannot use the channel default, omitted
   assert.equal(calls.length, 0);
 });
 
+test('OPEND-7192 native fallback uses this turn’s graph results, including blockers before the last tool', async context => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-native-'));
+  context.mock.property(process, 'env', {
+    HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
+  });
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { service, runtime, project, session, calls, projectStore } = await graph(context);
+  const batch = { nodes: [
+    { id: 'frame', type: 'image', providerId, model: image },
+    { id: 'vo_street', type: 'audio', providerId, label: '街头配音' },
+  ], edges: [{ source: 'frame', target: 'vo_street' }] };
+  const tool = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) });
+  let step = 0;
+  const plan = [
+    [tool('batch_build_workflow', batch)],
+    [tool('update_canvas_node', { nodeId: 'frame', title: '雨夜' })],
+    [tool('get_node', { nodeId: 'missing' }), tool('get_node', { nodeId: 'frame' }),
+      tool('connect_nodes', { sourceNodeId: 'frame', targetNodeId: 'vo_street' })],
+    ...Array.from({ length: 5 }, () => [tool('get_project_snapshot', {})]),
+  ];
+  context.mock.method(service, 'generateText', async () => ({
+    modelId: 'fixture', content: step === 7 ? '正在检查画布。' : ' ',
+    toolCalls: plan[step++]?.map((spec, index) => ({ id: `call-${step}-${index}`, type: 'function', function: spec })),
+  }));
+  const send = () => runtime.sendMessage(project.id, session.id, { content: '只建图，不执行。' });
+  const saved = await send();
+  const last = saved.messages.at(-1)!;
+  assert.equal(step, 8);
+  assert.equal(saved.state, 'idle');
+  assert.equal(last.phase, 'final_answer');
+  assert.equal(last.toolCalls?.length, 10);
+  assert.equal(last.toolCalls?.[2].status, 'error');
+  assert.match(last.content, /工具调用上限.*8/);
+  assert.match(last.content, /创建 2 个节点.*1 条连线/);
+  assert.match(last.content, /更新.*frame/);
+  assert.match(last.content, /vo_street.*volcengine-ark.*TTS/);
+  assert.match(last.content, /get_node.*missing/);
+  assert.match(last.content, /继续/);
+  const next = (await send()).messages.at(-1)!;
+  assert.match(next.content, /未收到.*总结/);
+  assert.doesNotMatch(next.content, /上限|vo_street|已完成/);
+  plan.push(...Array.from({ length: 8 }, () => [tool('get_project_snapshot', {})]));
+  step = 8;
+  const readOnly = (await send()).messages.at(-1)!;
+  assert.match(readOnly.content, /工具调用上限.*8/);
+  assert.doesNotMatch(readOnly.content, /无法执行|创建|vo_street|已完成/);
+  plan.push([tool('delete_node', { nodeId: 'frame' }), tool('batch_build_workflow', batch)]);
+  const unsubscribe = runtime.subscribeSession(project.id, session.id, current => {
+    const approval = current.approvals?.[0];
+    if (approval) void runtime.approveAction(project.id, session.id, approval.id, 'deny');
+  });
+  assert.ok((await send()).messages.at(-1)?.approvalDeclined);
+  unsubscribe();
+  assert.equal((await projectStore.getCanvas(project.id)).nodes.length, 2);
+  assert.equal(step, 17);
+  const controller = new AbortController();
+  const cancelled = await runtime.createSession(project.id);
+  const stop = runtime.subscribeSession(project.id, cancelled.id, current => {
+    if (current.messages.filter(msg => msg.toolEvent?.status === 'completed').length === 8) controller.abort();
+  });
+  step = 8;
+  await assert.rejects(runtime.sendMessage(project.id, cancelled.id, { content: '查看画布', signal: controller.signal }), { name: 'AbortError' });
+  stop();
+  const stopped = await runtime.getSession(project.id, cancelled.id);
+  assert.equal(stopped?.state, 'cancelled');
+  assert.ok(!stopped?.messages.some(msg => msg.phase === 'final_answer'));
+  assert.deepEqual(calls.map(call => [call.method, new URL(call.url).pathname]), []);
+});
+
+test('OPEND-7192 tool validation errors never replay raw arguments as assistant history', async () => {
+  const { TurnSummary } = await import('../server/agents/turn-summary.ts');
+  const summary = new TurnSummary();
+  summary.record('opentv_add_node', { error: 'Invalid arguments: {"dialogueText":"private script"}' });
+  const text = await summary.fallback(os.tmpdir());
+  assert.match(text, /add_node.*执行失败/);
+  assert.doesNotMatch(text, /private script|dialogueText|上限/);
+});
+
 test('OPEND-7187 Ark voiceover stays unbound and blocked across graph creation, reload and execution', async context => {
   const { service, calls, projectStore, project, deps, runtime, session } = await graph(context);
   await service.upsertProvider({ id: 'atlascloud', apiKey: key });

@@ -74,6 +74,7 @@ import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import { AgentTurnError } from './turn-error.ts';
+import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
@@ -3139,6 +3140,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     }
 
     const conversation: ChatMessage[] = [{ role: 'system', content: systemPrompt }, ...recentHistory];
+    const progress = new TurnSummary();
     let finalAssistantText = '';
     let finalMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
 
@@ -3358,6 +3360,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             const execOut = await this.executeNativeToolInternal(session, normName, parsedArgs, projectDir);
             toolResult = execOut.result;
             executedValidTool = true;
+            if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && typeof toolResult.error === 'string') {
+              ok = false;
+            }
             if (execOut.fileOps?.length) finishedFileOps = execOut.fileOps;
             if (execOut.nodeId) finishedNodeId = execOut.nodeId;
             if (execOut.plan) {
@@ -3375,6 +3380,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             toolResult = { error: err instanceof Error ? err.message : String(err) };
           }
 
+          progress.record(normName, toolResult, parsedArgs.nodeId);
           const finishedAt = Date.now();
           const summaryStr =
             ok && finishedNodeId
@@ -3400,6 +3406,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             toolResult,
             parsedArgs,
           );
+          if (this.activeRuns.get(runKey(session.projectId, session.id))?.declined) {
+            await callbacks.onMessageComplete(finalMsgId, '', 'final_answer');
+            return;
+          }
 
           conversation.push({
             role: 'tool',
@@ -3460,17 +3470,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
 
       finalMsgId = stepMsgId;
-      finalAssistantText = fullStepContent || '已完成当前任务。';
+      finalAssistantText = fullStepContent;
       completedNormally = true;
       break;
     }
 
-    if (!completedNormally && !finalAssistantText) {
-      finalAssistantText = `已达到单轮最大执行步数上限（${MAX_NATIVE_AGENT_STEPS} 步），已完成前序步骤。你可以回复「继续」让我接着完成剩余工作流。`;
-    }
-
+    abortSignal.throwIfAborted();
     await callbacks.onStatus('streaming', '正在整理回复…');
-    await callbacks.onMessageComplete(finalMsgId, finalAssistantText || '已完成。', 'final_answer');
+    const text = finalAssistantText.trim()
+      ? finalAssistantText
+      : await progress.fallback(projectDir, !completedNormally ? MAX_NATIVE_AGENT_STEPS : undefined);
+    await callbacks.onMessageComplete(finalMsgId, text || '已完成当前任务。', 'final_answer');
   }
 
   private buildMcpServersForAcp(): AcpMcpServerEntry[] {
@@ -4261,6 +4271,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onMessageComplete: async (id, text, phase) => {
+        if (native) abortController.signal.throwIfAborted();
         const fallbackRaw = rawMessageTexts.get(id);
         rawMessageTexts.delete(id);
         const finalRaw = text || fallbackRaw || '';
@@ -4423,6 +4434,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 const out = await this.executeNativeToolInternal(turn, spec.name, args, projectDir, overwrite);
                 if (out.plan) await callbacks.onPlanUpdate(out.plan);
                 for (const file of out.fileOps ?? []) turnChangedFilesMap.set(file.path, file);
+                ctx.recordResult?.(spec.name, out.result);
                 const text = sanitize(JSON.stringify(out.result)).slice(0, 24000);
                 return { content: [{ type: 'text' as const, text }] };
               };
@@ -4479,7 +4491,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const fallbackMsg: AgentMessage = {
           id: `msg-${randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          content: '已完成执行。',
+          content: NO_FINAL_ANSWER,
           createdAt: new Date().toISOString(),
           agentId: turn.agentId,
           modelId: turn.modelId,

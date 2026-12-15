@@ -360,6 +360,7 @@ export function createOpenTvAgentTools(deps: McpDeps): OpenTvAgentTool[] {
             const payload = await callOpenTvMcpTool(name, args, local);
             signal?.throwIfAborted();
             if (before && !payload.isError) ctx.rememberDeletion?.(before, String(args.nodeId));
+            if (!payload.isError) ctx.recordResult?.(name, payload.structuredContent);
             return await toResult(name, payload, local, projectId, sanitize);
           } catch (error) {
             return failure(signal?.aborted ? 'Tool call aborted.' : sanitize(String(error)));

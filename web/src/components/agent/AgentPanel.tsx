@@ -561,11 +561,13 @@ export const AgentPanel: React.FC = () => {
 
   const handleModelPickerSelect = useCallback(
     async (next: { agentId: string; modelId: string; reasoning?: string }) => {
-      void rememberAgentSelection({
-        agentId: next.agentId,
-        modelId: next.modelId,
-        reasoning: next.reasoning,
-      });
+      if (next.agentId !== 'opentv-native') {
+        void rememberAgentSelection({
+          agentId: next.agentId,
+          modelId: next.modelId,
+          reasoning: next.reasoning,
+        });
+      }
       const ctx = latestCtxRef.current;
       const switchingEngine = next.agentId !== ctx.currentAgentId;
       const nextAgentLabel =

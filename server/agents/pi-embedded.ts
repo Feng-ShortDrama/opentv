@@ -16,6 +16,7 @@ import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { OPENTV_MCP_RESOURCES, OPENTV_MCP_TOOL_MAP, type McpDeps } from '../mcp/tools.ts';
 import type { OpenTvAgentTool, OpenTvToolContext } from './pi-contract.ts';
 import { AgentTurnError } from './turn-error.ts';
+import { TurnSummary } from './turn-summary.ts';
 import { selectAgentModel } from './pi-models.ts';
 import { requiresConfirmation } from './turn-policy.ts';
 import type { ProviderAdapterCallbacks } from './adapters.ts';
@@ -59,16 +60,20 @@ function modeAllows(mode: OpenTvToolContext['mode'], name: string, input?: Recor
 // A closed resource set. Never ask the default loader to scan the user's home or the project.
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
+  let declined = false;
+  const deny = () => {
+    declined = true;
+    return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
+  };
   const beforeTool = async (raw: unknown) => {
+    if (declined) return deny();
     const { toolCallId, toolName, input: supplied } = raw as ToolCallEvent;
     const input: Record<string, unknown> = supplied;
     const tool = tools.find((item) => item.name === toolName);
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
-    if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) {
-      return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
-    }
+    if (tool.prepare && !await tool.prepare(input, ctx, toolCallId)) return deny();
     if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
         ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
@@ -77,7 +82,7 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
       detail: (typeof input.nodeId === 'string' ? 'Node ' + input.nodeId.slice(0, 80) + ' · ' : '') +
         (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' nodes · ' : '') + tool.description,
     });
-    if (!approved) return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
+    if (!approved) return deny();
   };
   const extensions: ReturnType<ResourceLoader['getExtensions']> = {
     runtime: createExtensionRuntime(), errors: [],
@@ -189,6 +194,8 @@ export async function runPiTurn(turn: PiTurn): Promise<void> {
 
 async function executeTurn(turn: PiTurn): Promise<void> {
   const { context, deps, assistantMsg, session, cwd } = turn;
+  const progress = new TurnSummary();
+  const toolContext = { ...context, recordResult: progress.record.bind(progress) };
   const { signal, projectId, canvasId } = context;
   const sessionId = session.id;
   const messageId = assistantMsg.id;
@@ -247,7 +254,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   let updates = Promise.resolve();
   const { session: pi } = await createAgentSession({
     cwd, agentDir: path.join(resolveOpenTvHome(), 'pi-agent'), modelRuntime: runtime, model, noTools: 'builtin',
-    customTools: tools.map((tool) => customTool(tool, turn)),
+    customTools: tools.map((tool) => customTool(tool, { ...turn, context: toolContext })),
     resourceLoader: resources(prompt, tools, {
       ...context,
       async confirm(request) {
@@ -265,6 +272,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   });
   const abort = () => { void pi.abort(); };
   let settled = false;
+  let hasFinalText = false;
   const callbacks = turn.callbacks;
   const reasoningId = messageId + '-reasoning';
   let reasoning = '';
@@ -290,6 +298,8 @@ async function executeTurn(turn: PiTurn): Promise<void> {
         payload: { projectId, sessionId, messageId, delta: update.delta },
       });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
+      hasFinalText = !event.message.content.some(part => part.type === 'toolCall') &&
+        event.message.content.some(part => part.type === 'text' && part.text.trim());
       const { input, output, totalTokens } = event.message.usage;
       report(() => callbacks.onUsageUpdate({ inputTokens: input, outputTokens: output, totalTokens }));
       if (event.message.stopReason === 'error') failure ??= new AgentTurnError('model_unavailable', 'Model request failed.');
@@ -307,8 +317,10 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       if (event.type === 'tool_execution_update') call.resultSummary = summary(event.partialResult);
       if (event.type === 'tool_execution_end') {
         call.status = event.isError ? 'error' : 'completed';
-        if (event.isError) call.error = summary(event.result);
-        else call.resultSummary = summary(event.result);
+        if (event.isError) {
+          call.error = summary(event.result);
+          progress.record(call.name, { error: call.error }, call.arguments?.nodeId);
+        } else call.resultSummary = summary(event.result);
       }
       const args = call.arguments ?? {};
       const classified = classifyAgentTool(normalizeOpenTvToolName(call.name), args);
@@ -338,7 +350,8 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     signal.throwIfAborted();
     if (failure) throw failure;
     if (!settled) throw new AgentTurnError('model_unavailable', 'Session ended unexpectedly.');
-    await callbacks.onMessageComplete(messageId, assistantMsg.content || '已完成。', 'final_answer');
+    const text = hasFinalText && assistantMsg.content.trim() ? assistantMsg.content : await progress.fallback(cwd);
+    await callbacks.onMessageComplete(messageId, text, 'final_answer');
   } finally {
     signal.removeEventListener('abort', abort);
     unsubscribe();
