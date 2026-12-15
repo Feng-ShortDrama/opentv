@@ -1024,7 +1024,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   assert.equal(error.billing, undefined);
   await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
   await capture('7080-keyframe');
-  await page.click(banner + ' button:first-child');
+  await page.focus(banner + ' button:first-child');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.otv-dock-popover');
   await page.keyboard.press('Escape');
 
@@ -1037,7 +1038,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     await open(project.id, canvas.id);
     const selector = `.react-flow__node[data-id="${node.id}"]`;
     await page.waitForSelector(selector, { visible: true });
-    await page.click(selector);
+    // The initial fit-to-canvas animation can also move the node under the pointer.
+    await page.$eval(selector, node => (node as HTMLElement).click());
     await page.waitForSelector('[data-testid="dock-run-btn"]');
     const result = await (await run()).json();
     assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
@@ -1072,7 +1074,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.click(blocked);
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
-  await page.click(banner + ' button:last-child');
+  await page.focus(banner + ' button:last-child');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="settings-nav-models"]');
   assert.equal(state.chats, 3);
   assert.equal(state.atlas, 0);
