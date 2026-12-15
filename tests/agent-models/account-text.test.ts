@@ -22,6 +22,7 @@ import { ProjectStore } from '../../server/projects/store.ts';
 import { clearOpenDesignCaches, getAccountBalanceUsd } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
 import { WorkflowExecutor } from '../../server/workflows/executor.ts';
+import { classifyNodeError } from '../../web/src/utils/monetization.ts';
 
 const resetAt = '2026-12-16T10:00:00Z';
 const rechargeUrl = 'https://billing.open-design.ai/plans';
@@ -369,7 +370,7 @@ test('edits during a turn and a late stop preserve the terminal billing error', 
   assert.equal(saved.billing?.code, 'insufficient_balance');
 });
 
-test('blocking agent messages return the same billing fields as the reconnected session', async t => {
+test('blocking agent messages preserve Link error classification and billing on reconnect', async t => {
   const { signIn, runtime, project, state, home, store, providers } = await fixture(t);
   await signIn();
   const session = await runtime.createSession(project.id);
@@ -380,32 +381,38 @@ test('blocking agent messages return the same billing fields as the reconnected 
   t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
   const endpoint = `${url}/api/projects/${project.id}/agent/sessions/${session.id}`;
-  for (const [status, code] of [[402, 'insufficient_balance'], [403, 'tier_limit_exceeded']] as const) {
+  const send = () => fetch(`${endpoint}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Hello' }),
+  });
+  for (const [upstream, classification] of [
+    [400, undefined], [401, 'auth_expired'], [429, 'rate_limited'], [503, undefined], [403, undefined],
+  ] as const) {
+    state.status = upstream;
+    const response = await send();
+    assert.equal(response.status, upstream === 403 ? 403 : 400);
+    const body = await response.json();
+    assert.equal(body.billing, undefined);
+    assert.doesNotMatch(body.error, /private upstream/);
+    assert.equal(classifyNodeError(Object.assign(new Error(body.error), { body, status: response.status })), classification);
+  }
+  for (const [status, code] of [[402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [400, 'tier_limit_exceeded']] as const) {
     state.status = status;
     state.error = { code, details: { reset_at: resetAt, recharge_url: rechargeUrl } };
-    const response = await fetch(`${endpoint}/messages`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Hello' }),
-    });
+    const response = await send();
     assert.equal(response.status, status);
     const { billing } = await response.json();
     assert.deepEqual(billing, { code, resetAt, rechargeUrl });
     const events = await fetch(`${endpoint}/events`, { signal: AbortSignal.timeout(5000) });
-    const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
     let frame = '';
-    try {
-      while (!frame.includes('\n\n')) {
-        const chunk = await reader.read();
-        assert.ok(!chunk.done);
-        frame += chunk.value;
-      }
-    } finally {
-      await reader.cancel();
+    for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) {
+      frame += chunk;
+      if (frame.includes('\n\n')) break;
     }
     assert.match(frame, /^event: snapshot/);
     assert.deepEqual(JSON.parse(frame.split('\n')[1].slice(6)).session.billing, billing);
     t.diagnostic(`POST /messages ${status} and GET /events snapshot ${JSON.stringify(billing)}`);
   }
-  assert.equal(state.chats, 2);
+  assert.equal(state.chats, 8);
 });
 
 test('account pins reject unprefixed IDs and a configured compatible provider stays on BYOK', async t => {
@@ -489,10 +496,12 @@ test('browser login selects Link for the agent and canvas and both billing error
   };
   let offlineEvents = false;
   const releaseTurn = Promise.withResolvers<void>();
+  let holdTasks = false;
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
+    if (holdTasks && target.pathname === '/api/agent/tasks') return;
     if (offlineEvents && target.pathname === '/api/events') return request.abort();
     if (offlineEvents && target.pathname.endsWith('/turn')) {
       const response = await fetch(target, {
@@ -516,8 +525,13 @@ test('browser login selects Link for the agent and canvas and both billing error
     }
     return request.continue();
   });
+  const connected = page.waitForResponse(response => response.url().endsWith('/api/events'));
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await connected;
   await page.waitForSelector('[data-testid="sidebar-user-btn"]');
+  const homeTasks = page.waitForRequest(request => request.url().endsWith('/api/agent/tasks'));
+  eventBus.emit({ type: 'connected' });
+  await homeTasks;
   await page.click('[data-testid="sidebar-user-btn"]');
   await page.waitForFunction(() => {
     const login = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]
@@ -596,6 +610,21 @@ test('browser login selects Link for the agent and canvas and both billing error
   assert.ok(labels.every(label => label?.includes('opendesign:')));
   assert.equal(state.chats, 2);
   assert.ok(await page.$(`${card} a[href="https://go.open-design.ai/"]`));
+  await page.click('.otv-session-trigger-btn');
+  await page.click('.otv-session-drawer .otv-scope-tab:nth-child(2)');
+  holdTasks = true;
+  const pendingTasks = page.waitForRequest(request => request.url().endsWith('/api/agent/tasks'));
+  eventBus.emit({ type: 'connected' });
+  const held = await pendingTasks;
+  holdTasks = false;
+  const { tasks } = await (await fetch(held.url())).json();
+  const [task] = tasks;
+  await studio.agentRuntime.updateSession(task.projectId, task.id, { title: 'Fresh task' });
+  await page.waitForFunction(() => document.querySelector('.otv-session-drawer')?.textContent?.includes('Fresh task'));
+  tasks.push({ ...task, projectId: 'other', id: 'background', title: 'Background task' });
+  await held.respond({ contentType: 'application/json', body: JSON.stringify({ tasks }) });
+  await page.waitForFunction(() => document.querySelector('.otv-session-drawer')?.textContent?.includes('Background task'));
+  assert.match(await page.$eval('.otv-session-drawer', drawer => drawer.textContent ?? ''), /Fresh task/);
 });
 
 test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {

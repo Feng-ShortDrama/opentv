@@ -45,9 +45,9 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
     // A corrupt session cannot be safely normalized or redacted.
     return undefined;
   }
-  if (!Array.isArray(session?.messages)) return session;
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
   delete session.billing;
-  for (const message of session.messages) {
+  for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));
     }

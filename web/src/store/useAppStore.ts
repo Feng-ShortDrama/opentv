@@ -176,6 +176,25 @@ function newerSession(state: AppState, incoming: AgentSession): AgentSession | u
   return latest && latest.updatedAt > incoming.updatedAt ? latest : undefined;
 }
 
+function mergeAgentSnapshot<Item extends AgentSession | AgentTaskSummary>(
+  before: Item[], current: Item[], snapshot: Item[],
+): Item[] {
+  const key = (item: Item) => `${item.projectId}:${item.id}`;
+  const previous = new Map(before.map(item => [key(item), item]));
+  const merged = new Map(snapshot.map(item => [key(item), item]));
+  for (const item of current) {
+    const id = key(item);
+    const loaded = merged.get(id);
+    const changed = previous.get(id) !== item;
+    const newer = loaded && item.updatedAt > loaded.updatedAt;
+    if (newer || (changed && (!loaded || item.updatedAt === loaded.updatedAt))) merged.set(id, item);
+    previous.delete(id);
+  }
+  for (const deleted of previous.keys()) merged.delete(deleted);
+  return [...merged.values()].sort((first, second) => Number(!!second.pinned) - Number(!!first.pinned)
+    || second.updatedAt.localeCompare(first.updatedAt));
+}
+
 const STORAGE_THEME = 'opentv.theme';
 const STORAGE_LOCALE = 'opentv.locale';
 const STORAGE_PRESETS = 'opentv.userPresets';
@@ -881,9 +900,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
-        api.listAgentTasks().then((agentTasks) => {
-          set({ agentTasks });
-        }).catch(() => undefined),
+        get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
@@ -2850,9 +2867,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadAgentTasks: async () => {
+    const before = get().agentTasks;
     try {
-      const agentTasks = await api.listAgentTasks();
-      set({ agentTasks });
+      const tasks = await api.listAgentTasks();
+      set({ agentTasks: mergeAgentSnapshot(before, get().agentTasks, tasks) });
     } catch {
       // ignore
     }
@@ -2941,24 +2959,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadSessions: async (projectId) => {
+    const before = get().sessions[projectId] ?? [];
+    const beforeTasks = get().agentTasks;
     try {
       const list = await api.listAgentSessions(projectId);
-      const current = new Map(get().sessions[projectId]?.map(session => [session.id, session]));
-      const sessions = list.map(session => {
-        const latest = current.get(session.id);
-        return latest && latest.updatedAt > session.updatedAt ? latest : session;
-      });
+      const sessions = mergeAgentSnapshot(before, get().sessions[projectId] ?? [], list);
       const projectName = get().projects.find(project => project.id === projectId)?.name;
       set((state) => ({
         sessions: { ...state.sessions, [projectId]: sessions },
-        agentTasks: [
+        agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
           ...sessions.map(session => summarizeAgentSession(session, projectName)),
           ...state.agentTasks.filter(task => task.projectId !== projectId),
-        ].sort((first, second) => Number(!!second.pinned) - Number(!!first.pinned)
-          || second.updatedAt.localeCompare(first.updatedAt)),
+        ]),
         activeSessionId: {
           ...state.activeSessionId,
-          [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
+          [projectId]: state.activeSessionId[projectId] ?? sessions[0]?.id ?? '',
         },
       }));
     } catch {
@@ -3389,8 +3404,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
-    if (event.type === 'connected' && state.activeProjectId) {
-      void state.loadSessions(state.activeProjectId);
+    if (event.type === 'connected') {
+      void state.loadAgentTasks();
+      if (state.activeProjectId) void state.loadSessions(state.activeProjectId);
       return;
     }
     if (event.type === 'project:updated') {

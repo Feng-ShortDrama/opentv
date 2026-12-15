@@ -223,8 +223,13 @@ test('session attachments, camera captures and templates store paths through leg
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(runtimeFile, raw);
+  const missing = JSON.stringify({ id: 'missing', projectId: project.id, billing: savedSession.billing });
+  await writeFile(path.join(project.rootDir, 'sessions/missing.json'), missing);
+  await writeFile(path.join(project.rootDir, 'sessions/invalid.json'), '[]');
   const { buffer } = await exportProjectZip(store, project.id);
   const zip = await JSZip.loadAsync(buffer);
+  assert.equal(zip.file('example/sessions/invalid.json'), null);
+  assert.equal(JSON.parse(await zip.file('example/sessions/missing.json')!.async('string')).billing, undefined);
   const archived = await zip.file('example/' + file)!.async('string');
   assert.doesNotMatch(archived, /\/api\//);
   assert.equal(JSON.parse(archived).billing, undefined);
@@ -234,8 +239,12 @@ test('session attachments, camera captures and templates store paths through leg
   assert.equal(message.attachments[1].url, external[1]);
   assert.equal(await readFile(runtimeFile, 'utf8'), raw);
   zip.file('example/' + file, raw);
+  zip.file('example/sessions/missing.json', missing);
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
+    const restored = JSON.parse(await readFile(path.join(imported.project.rootDir, 'sessions/missing.json'), 'utf8'));
+    assert.equal(restored.billing, undefined);
+    assert.equal(restored.projectId, imported.project.id);
     const next = await agentRuntime.getSession(imported.project.id, session.id);
     assert.equal(next?.projectId, imported.project.id);
     const refs = next!.messages[0].attachments!;
