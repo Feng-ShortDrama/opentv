@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -315,7 +314,10 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), `opentv-stitch-${randomUUID()}-`));
+  // Stage on the destination filesystem so publishing never copies a partial movie.
+  const tempDir = await mkdtemp(path.join(path.dirname(options.outputPath), '.opentv-stitch-'));
+  const stagedMovie = path.join(tempDir, 'final.mp4');
+  const srtPath = path.join(tempDir, 'subtitles.srt');
 
   try {
     const normalizedPaths: string[] = [];
@@ -529,11 +531,9 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     }
 
     if (hasSubtitles && resolvedSrt) {
-      const srtPath = path.join(tempDir, 'subtitles.srt');
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
-        await writeFile(sidecarSrtPath, resolvedSrt, 'utf8');
         savedSrtPath = sidecarSrtPath;
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
@@ -579,10 +579,32 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       'copy',
       '-movflags',
       '+faststart',
-      options.outputPath,
+      stagedMovie,
     ]);
 
-    const finalProbe = await probeMedia(options.outputPath, options.signal);
+    const finalProbe = await probeMedia(stagedMovie, options.signal);
+    const backup = path.join(tempDir, 'previous.srt');
+    let hadSidecar = false;
+    if (savedSrtPath) {
+      try {
+        await copyFile(savedSrtPath, backup);
+        hadSidecar = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    options.signal?.throwIfAborted();
+    if (savedSrtPath) await rename(srtPath, savedSrtPath);
+    try {
+      options.signal?.throwIfAborted();
+      await rename(stagedMovie, options.outputPath);
+    } catch (error) {
+      if (savedSrtPath) {
+        if (hadSidecar) await rename(backup, savedSrtPath);
+        else await rm(savedSrtPath, { force: true });
+      }
+      throw error;
+    }
     return {
       outputPath: options.outputPath,
       ...(savedSrtPath ? { srtPath: savedSrtPath } : {}),
