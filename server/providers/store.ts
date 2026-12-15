@@ -1,4 +1,4 @@
-import { compatibleMediaFallback } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { missingAccountModelMessage } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -38,6 +38,7 @@ import {
   type ChatToolDefinition,
 } from './atlascloud.ts';
 import {
+  generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
   generateCompatibleText,
@@ -441,6 +442,7 @@ function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
 
 export class ProviderService {
   readonly configPath: string;
+  private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(configPath?: string) {
@@ -1003,6 +1005,9 @@ export class ProviderService {
     const needsKey = (p: ProviderConfig) =>
       ['atlascloud', 'fal', 'wavespeed'].includes(p.kind) && !p.apiKey?.trim();
     const pinned = pickProvider(explicitProviderId);
+    if (['image', 'video'].includes(fallbackModality) && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
+      throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
+    }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
@@ -1270,7 +1275,9 @@ export class ProviderService {
       }
     }
 
-    compat ??= enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
+    if (fallbackModality !== 'video') {
+      compat ??= enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
+    }
     if (compat) {
       const compatDefault =
         fallbackModality === 'text'
@@ -1542,6 +1549,18 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
+
+    if (provider.kind === 'openai-compatible' && provider.baseUrl && isArkVideoModel(provider.id, provider.baseUrl, model.id)) {
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
+      const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
+      return {
+        modelId: model.id,
+        providerId: provider.id,
+        predictionId: result.predictionId,
+        estimatedCostUsd: 0,
+        outputs: await saveOutputIfRequested(result.outputs, req.saveToPath),
+      };
+    }
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
