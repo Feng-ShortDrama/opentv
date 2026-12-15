@@ -339,14 +339,14 @@ test('first stage messages and setup replay persist the actual session destinati
             await page.click(login);
             if (scenario === 'setup') {
               await page.waitForSelector(confirm);
-              const disabled = await page.$eval(confirm, el => {
+              const early = await page.$eval(confirm, el => {
                 const button = el as HTMLButtonElement;
                 button.click();
-                return button.disabled;
+                return { disabled: button.disabled, busy: button.getAttribute('aria-busy') };
               });
               catalog.resolve();
               await ready;
-              assert.equal(disabled, true, 'early confirmation must be disabled while loading models');
+              assert.deepEqual(early, { disabled: true, busy: 'true' }, 'early confirmation must be disabled while loading models');
               assert.equal(await draft(), 'Build stage');
             } else await ready;
             if (scenario === 'setup-empty') {

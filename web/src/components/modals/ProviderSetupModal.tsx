@@ -168,12 +168,15 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       if (!modelId) return;
       setResuming(true);
       const home = pendingAction.kind === 'home-launch';
-      let location = home ? created : pendingAction;
-      if (!location) {
-        if (!home) return;
+      let location;
+      if (!home) {
+        location = pendingAction;
+      } else if (created) {
+        location = created;
+      } else {
         const prompt = pendingAction.prompt;
         const project = await createProject({
-          name: prompt.replace(/\s+/g, ' ').slice(0, 18) || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
+          name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
         });
         location = { projectId: project.id, canvasId: project.activeCanvasId };
@@ -310,7 +313,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
               : ready && blocked
-                ? loadingModels ? (isZh ? '正在加载模型…' : 'Loading models…') : t.app.modelSelectionUnavailable
+                ? loadingModels ? t.app.loading : t.app.modelSelectionUnavailable
                 : modalSubtitle}</p>
           </div>
           <IconButton
@@ -343,6 +346,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   variant="primary"
                   size="md"
                   loading={resuming || loadingModels}
+                  aria-busy={resuming || loadingModels}
                   disabled={blocked || resuming}
                   onClick={() => void handleContinueGenerate()}
                   data-testid="provider-setup-continue-btn"
