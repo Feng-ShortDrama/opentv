@@ -20,7 +20,20 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
+import type {
+  AgentId,
+  AgentModelsStatus,
+  AgentStatus,
+  PreviewResult,
+  RestoreResult,
+} from '../../../server/agent-models/types';
 import { detectClientSurface, isBrowserDntEnabled } from '../tracking/tracert';
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  recommended?: boolean;
+}
 
 export interface HealthResponse {
   ok: boolean;
@@ -503,6 +516,35 @@ export const api = {
       body: JSON.stringify({}),
     });
     return unwrap<AccountStatus>(data, 'account');
+  },
+
+  getAgentModelsStatus() {
+    return request<AgentModelsStatus>('/api/agent-models/status');
+  },
+
+  listAgentModels(agent: AgentId) {
+    return request<{ models: AgentModel[] }>(`/api/agent-models/models?agent=${agent}`);
+  },
+
+  previewAgentModel(agent: AgentId, model: string) {
+    return request<PreviewResult>('/api/agent-models/preview', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model }),
+    });
+  },
+
+  enableAgentModel(agent: AgentId, model: string, previewId: string) {
+    return request<AgentStatus>('/api/agent-models/enable', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model, previewId }),
+    });
+  },
+
+  restoreAgentModels(agent: AgentId | 'all') {
+    return request<RestoreResult>('/api/agent-models/restore', {
+      method: 'POST',
+      body: JSON.stringify({ agent }),
+    });
   },
 
   async listLocalAgents(refresh?: boolean): Promise<LocalAgentInfo[]> {
