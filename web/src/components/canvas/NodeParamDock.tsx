@@ -30,7 +30,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 
 type DockPopover =
@@ -104,15 +104,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
+  const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
+  const modelId = getModalityForNode(node.type) === 'text' ? selectedModelId : node.data.model;
   const currentModel = useMemo(
-    () => models.find((m) => m.id === node.data.model),
-    [models, node.data.model],
+    () => models.find((m) => m.id === modelId),
+    [models, modelId],
   );
-  const shortModelLabel = formatShortModelName(node.data.model, models) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = formatShortModelName(modelId, models) || (isZh ? '选择模型' : 'Model');
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    return models.filter((m) => {
+    return (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
       if (!q) return true;
       return (
@@ -121,7 +123,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
         (m.description ?? '').toLowerCase().includes(q)
       );
     });
-  }, [models, modelTab, modelSearch]);
+  }, [models, textModels, modelTab, modelSearch]);
 
   const modeOptions = useMemo(() => {
     if (node.type === 'video') {
@@ -184,9 +186,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
     modeOptions.find((m) => m.id === node.data.mode)?.label ?? modeOptions[0]?.label ?? '';
 
   const estimatedCost = useMemo(() => {
-    if (!node.data.model) return 0;
-    return computeEstimatedCostUsd(node.data.model, { durationSec: node.data.durationSec ?? 5 });
-  }, [node.data.model, node.data.durationSec]);
+    if (!modelId) return 0;
+    return computeEstimatedCostUsd(modelId, { durationSec: node.data.durationSec ?? 5 });
+  }, [modelId, node.data.durationSec]);
 
   const activePresetCount = useMemo(() => {
     const p = node.data.presets;
@@ -664,7 +666,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
                     {filteredModels.map((m: ModelDescriptor) => {
                       const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                      const active = m.id === node.data.model;
+                      const active = m.id === modelId;
                       return (
                         <Button
                           key={m.id}

@@ -29,6 +29,7 @@ import {
   type GlbCameraPreset,
   type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
+import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 
 export interface ScultaStudioModalProps {
@@ -467,12 +468,13 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             {glbAssets.length > 0 && (
-              <select
-                className="otv-select"
+              <SelectDropdown
+                size="md"
                 style={{ maxWidth: 230 }}
                 value={activeGlbPath ?? ''}
-                onChange={(e) => {
-                  const next = e.target.value || null;
+                ariaLabel={isZh ? '切换项目内已有 3D GLB 模型' : 'Open existing project GLB'}
+                onValueChange={(val) => {
+                  const next = val || null;
                   setActiveGlbPath(next);
                   if (next) {
                     const matched = glbAssets.find((a) => a.relativePath === next);
@@ -481,17 +483,14 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     }
                   }
                 }}
-                title={isZh ? '切换项目内已有 3D GLB 模型' : 'Open existing project GLB'}
-              >
-                <option value="">
-                  {isZh ? `已有 GLB 模型 (${glbAssets.length})` : `Project GLBs (${glbAssets.length})`}
-                </option>
-                {glbAssets.map((asset) => (
-                  <option key={asset.id} value={asset.relativePath}>
-                    {asset.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  {
+                    value: '',
+                    label: isZh ? `已有 GLB 模型 (${glbAssets.length})` : `Project GLBs (${glbAssets.length})`,
+                  },
+                  ...glbAssets.map((asset) => ({ value: asset.relativePath, label: asset.name })),
+                ]}
+              />
             )}
             <IconButton
               type="button"
@@ -579,29 +578,33 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 onChange={(e) => setModelName(e.target.value)}
                 placeholder={isZh ? '模型名称 (如 cyber-street)' : 'Model name'}
               />
-              <select
-                className="otv-select"
+              <SelectDropdown
+                size="md"
+                style={{ width: '100%' }}
                 value={unit}
-                onChange={(e) => setUnit(e.target.value as 'm' | 'mm')}
-                title={isZh ? '建模单位' : 'Model unit'}
-              >
-                <option value="m">m</option>
-                <option value="mm">mm</option>
-              </select>
-              <select
-                className="otv-select"
+                ariaLabel={isZh ? '建模单位' : 'Model unit'}
+                onValueChange={(val) => setUnit(val as 'm' | 'mm')}
+                options={[
+                  { value: 'm', label: 'm' },
+                  { value: 'mm', label: 'mm' },
+                ]}
+              />
+              <SelectDropdown
+                size="md"
+                style={{ width: '100%' }}
                 value={renderView}
-                onChange={(e) => setRenderView(e.target.value as StudioViewOption)}
-                title={isZh ? '零 GPU 棚拍预览图视角' : 'Studio render view'}
-              >
-                <option value="quad">{isZh ? '4 视角 Quad' : 'Quad (4-view)'}</option>
-                <option value="iso">{isZh ? '等轴 Iso' : 'Iso'}</option>
-                <option value="front">{isZh ? '正面 Front' : 'Front'}</option>
-                <option value="back">{isZh ? '背面 Back' : 'Back'}</option>
-                <option value="left">{isZh ? '左侧 Left' : 'Left'}</option>
-                <option value="right">{isZh ? '右侧 Right' : 'Right'}</option>
-                <option value="top">{isZh ? '俯视 Top' : 'Top'}</option>
-              </select>
+                ariaLabel={isZh ? '零 GPU 棚拍预览图视角' : 'Studio render view'}
+                onValueChange={(val) => setRenderView(val as StudioViewOption)}
+                options={[
+                  { value: 'quad', label: isZh ? '4 视角 Quad' : 'Quad (4-view)' },
+                  { value: 'iso', label: isZh ? '等轴 Iso' : 'Iso' },
+                  { value: 'front', label: isZh ? '正面 Front' : 'Front' },
+                  { value: 'back', label: isZh ? '背面 Back' : 'Back' },
+                  { value: 'left', label: isZh ? '左侧 Left' : 'Left' },
+                  { value: 'right', label: isZh ? '右侧 Right' : 'Right' },
+                  { value: 'top', label: isZh ? '俯视 Top' : 'Top' },
+                ]}
+              />
             </div>
 
             {/* Code Editor */}

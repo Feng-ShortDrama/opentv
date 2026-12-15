@@ -1,9 +1,6 @@
-name: UI Lint
+name: UI Lint (manual)
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       base_ref:
@@ -13,18 +10,18 @@ on:
       all:
         description: Audit all UI files under web/src instead of only changed lines
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: opentv-ui-lint-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: opentv-ui-lint-manual-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ui-lint:
-    name: OpenDesign UI lint (diff)
+    name: OpenDesign UI lint (manual)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,9 +43,6 @@ jobs:
 
       - name: Run OpenDesign UI lint
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
           INPUT_BASE_REF: ${{ inputs.base_ref }}
           INPUT_ALL: ${{ inputs.all }}
         run: |
@@ -56,24 +50,14 @@ jobs:
 
           report_dir="${RUNNER_TEMP}/odui-lint"
           set +e
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_ALL" = "true" ]; then
+          if [ "$INPUT_ALL" = "true" ]; then
             npx --no-install odui-lint \
               --all \
               --github-annotations \
               --out "$report_dir"
             lint_exit=$?
           else
-            ZERO_SHA="0000000000000000000000000000000000000000"
-            BASE_REF=""
-
-            if [ "$EVENT_NAME" = "pull_request" ]; then
-              BASE_REF="$PR_BASE_SHA"
-            elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
-              BASE_REF="$PUSH_BEFORE_SHA"
-            elif [ -n "$INPUT_BASE_REF" ]; then
-              BASE_REF="$INPUT_BASE_REF"
-            fi
-
+            BASE_REF="$INPUT_BASE_REF"
             if [ -z "$BASE_REF" ] || [[ "$BASE_REF" == -* ]] || ! git rev-parse --verify --end-of-options "${BASE_REF}^{commit}" >/dev/null 2>&1; then
               BASE_REF="HEAD~1"
             fi

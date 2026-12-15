@@ -22,9 +22,81 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Detect changed scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run_core=true" >> "$GITHUB_OUTPUT"
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
+            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE_SHA=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$ZERO_SHA" ]; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
+          fi
+
+          if [ -z "$BASE_SHA" ] || ! git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
+            echo "run_core=true" >> "$GITHUB_OUTPUT"
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "run_ui_lint=true" >> "$GITHUB_OUTPUT"
+            echo "base_ref=HEAD~1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          changed=$(git diff --name-only "$BASE_SHA" HEAD || true)
+          echo "Changed files:"
+          echo "$changed"
+
+          run_core=false
+          run_desktop=false
+          run_ui_lint=false
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              *.md|docs/*|.github/CODEOWNERS|.github/pull_request_template.md|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+                ;;
+              *)
+                run_core=true
+                ;;
+            esac
+
+            case "$file" in
+              desktop/*|package.json|package-lock.json|.github/workflows/ci.yml)
+                run_desktop=true
+                ;;
+            esac
+
+            case "$file" in
+              web/*|package.json|package-lock.json|.github/workflows/ci.yml)
+                run_ui_lint=true
+                ;;
+            esac
+          done <<< "$changed"
+
+          echo "run_core=$run_core" >> "$GITHUB_OUTPUT"
+          echo "run_desktop=$run_desktop" >> "$GITHUB_OUTPUT"
+          echo "run_ui_lint=$run_ui_lint" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint"
+
       - name: Setup Node.js
+        if: steps.scope.outputs.run_core == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -33,27 +105,48 @@ jobs:
             package-lock.json
             desktop/package-lock.json
 
-      - name: Install locked dependencies
-        run: |
-          npm ci --include=optional
-          npm --prefix desktop ci
+      - name: Install locked root dependencies
+        if: steps.scope.outputs.run_core == 'true'
+        run: npm ci --include=optional
 
-      - name: Typecheck server, web, and desktop
-        run: |
-          npm run typecheck
-          npm --prefix desktop run typecheck
+      - name: Typecheck server and web
+        if: steps.scope.outputs.run_core == 'true'
+        run: npm run typecheck
 
       - name: Build web frontend
+        if: steps.scope.outputs.run_core == 'true'
         run: npm run build
 
+      - name: Run OpenDesign UI lint (diff)
+        if: steps.scope.outputs.run_ui_lint == 'true'
+        env:
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          report_dir="${RUNNER_TEMP}/odui-lint"
+          set +e
+          npx --no-install odui-lint \
+            --base "$BASE_REF" \
+            --head HEAD \
+            --github-annotations \
+            --out "$report_dir"
+          lint_exit=$?
+          set -e
+          if [ -f "$report_dir/report.md" ]; then
+            cat "$report_dir/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$lint_exit"
+
       - name: Ensure FFmpeg is available
+        if: steps.scope.outputs.run_core == 'true'
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           fi
 
-      - name: Run offline unit, MCP, router, tracking, SEO, and desktop tests
+      - name: Run offline unit, MCP, router, tracking, SEO, and feature tests
+        if: steps.scope.outputs.run_core == 'true'
         run: |
           node --experimental-strip-types --test \
             tests/unit.test.ts \
@@ -61,7 +154,18 @@ jobs:
             tests/tracert-tracking.test.ts \
             tests/router-spa.test.ts \
             tests/mcp-agent.test.ts \
-            tests/seo-brand.test.ts
+            tests/seo-brand.test.ts \
+            tests/asset-urls.test.ts \
+            tests/project-schema.test.ts \
+            tests/sculta.test.ts \
+            tests/local-h3.test.ts \
+            tests/dsh-integration.test.ts
+
+      - name: Install and check desktop package (only when desktop or root lockfiles changed)
+        if: steps.scope.outputs.run_desktop == 'true'
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
 

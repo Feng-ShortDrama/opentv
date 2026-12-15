@@ -888,6 +888,13 @@ html[data-opentv-split='1'] [class*='centerCol'] {
   transform: rotate(-90deg);
 }
 
+.opentv-dsh-sidebar-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
 .opentv-dsh-sidebar-quick-add {
   width: 24px;
   height: 24px;
@@ -906,6 +913,11 @@ html[data-opentv-split='1'] [class*='centerCol'] {
 .opentv-dsh-sidebar-quick-add:hover {
   background: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.14));
   color: var(--dsw-alias-label-primary, inherit);
+}
+
+.opentv-dsh-sidebar-quick-add[data-active='true'] {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(99, 102, 241, 0.16));
+  color: #6366f1;
 }
 
 .opentv-dsh-sidebar-list {

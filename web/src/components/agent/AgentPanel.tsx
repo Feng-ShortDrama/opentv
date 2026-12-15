@@ -21,7 +21,7 @@ import {
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
@@ -90,8 +90,11 @@ export const AgentPanel: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [input, setInput] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const [selectedModelId, setSelectedModelId] = useState('openai/gpt-6.3-astra-codex');
+  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
+  const [agentChoice, setSelectedAgentId] = useState<string>();
+  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
+  const [modelChoice, setSelectedModelId] = useState<string>();
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [attachments, setAttachments] = useState<AssetRef[]>([]);
@@ -120,9 +123,9 @@ export const AgentPanel: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   useEffect(() => {
+    setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
+    setSelectedModelId(activeSession?.modelId);
     if (activeSession) {
-      if (activeSession.agentId) setSelectedAgentId(activeSession.agentId);
-      if (activeSession.modelId) setSelectedModelId(activeSession.modelId);
       if (activeSession.mode) setExecMode(activeSession.mode);
     }
   }, [activeSession?.id]);
@@ -175,7 +178,6 @@ export const AgentPanel: React.FC = () => {
     };
   }, []);
 
-  const textModels = useMemo(() => models.filter((m) => m.modality === 'text'), [models]);
   const canvasNodes = canvas?.nodes ?? [];
   const selectedNodes = useMemo(
     () => canvasNodes.filter((n) => selectedNodeIds.includes(n.id)),
@@ -476,7 +478,7 @@ export const AgentPanel: React.FC = () => {
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
               options={textModels.map((m) => ({
                 value: m.id,
-                label: m.displayName,
+                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
               }))}
             />
           </div>
