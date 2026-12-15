@@ -755,7 +755,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     type="button"
                     variant="plain"
                     className="otv-dock-ref-remove"
-                    aria-label="Remove reference"
+                    aria-label={isZh ? '移除参考素材' : 'Remove reference'}
                     onClick={() => {
                       const next = (node.data.inputAssets ?? []).filter((_, i) => i !== refItem.removableIndex);
                       updateNode(node.id, { inputAssets: next });
@@ -776,7 +776,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 className="otv-dock-add-ref-btn"
                 aria-expanded={openPop?.kind === 'add-ref'}
                 data-testid="dock-add-ref-btn"
-                title={isZh ? '添加参考图或连接画布节点' : 'Upload or link canvas reference'}
+                aria-label={isZh ? '添加参考图或连接画布节点' : 'Upload or link canvas reference'}
                 onClick={() =>
                   setOpenPop((prev) => (prev?.kind === 'add-ref' ? null : { kind: 'add-ref' }))
                 }
@@ -966,7 +966,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   setAtQuery('');
                   setOpenPop((prev) => (prev?.kind === 'at-ref' ? null : { kind: 'at-ref' }));
                 }}
-                title={isZh ? '插入 @ 引用' : 'Insert @ reference'}
+                aria-label={isZh ? '插入 @ 引用' : 'Insert @ reference'}
                 data-testid="dock-at-ref-btn"
               >
                 <AtSign size={12} aria-hidden="true" />
@@ -1052,7 +1052,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 onClick={() =>
                   setOpenPop((prev) => (prev?.kind === 'more' ? null : { kind: 'more' }))
                 }
-                title={isZh ? '负向词与随机种子' : 'Negative prompt & seed'}
+                aria-label={isZh ? '负向词与随机种子' : 'Negative prompt & seed'}
               >
                 <MoreHorizontal size={13} aria-hidden="true" />
               </Button>
