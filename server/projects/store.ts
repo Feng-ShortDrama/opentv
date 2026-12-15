@@ -396,6 +396,26 @@ export class ProjectStore {
     await writeJsonAtomic(this.linkedRegistryPath, records);
   }
 
+  async reserveImportRoot(archiveId: string): Promise<{ id: string; rootDir: string }> {
+    await this.ensureRoot();
+    // A disconnected external folder still owns its registered ID.
+    const linkedIds = new Set((await this.readLinkedRecords()).map(record => record.id));
+    let id = archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
+    for (;;) {
+      if (id && !linkedIds.has(id)) {
+        const rootDir = path.join(this.projectsRoot, id);
+        try {
+          // Claim the directory exclusively, including for concurrent imports of the same ZIP.
+          await mkdir(rootDir);
+          return { id, rootDir };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      id = `proj-${randomUUID().slice(0, 8)}`;
+    }
+  }
+
   async resolveProjectRoot(projectId: string): Promise<string> {
     const id = sanitizeId(projectId);
     const managedPath = path.join(this.projectsRoot, id);
