@@ -35,6 +35,19 @@ export function createCanvasSaves(onDirty?: (dirty: boolean) => void) {
       if (immediate) return run();
       pending.set(key, { timer: setTimeout(run, 250), run });
     },
+    async remove(key: string, deleteCanvas: () => Promise<unknown>) {
+      const edit = pending.get(key);
+      clearTimeout(edit?.timer);
+      pending.delete(key);
+      await active.get(key);
+      try {
+        await deleteCanvas();
+        if (dirty.delete(key) && !dirty.size) onDirty?.(false);
+      } catch (error) {
+        if (edit && !pending.has(key) && !lifetime.signal.aborted) void edit.run();
+        throw error;
+      }
+    },
     async flush() {
       for (const { timer, run } of pending.values()) {
         clearTimeout(timer);
