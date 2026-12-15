@@ -202,6 +202,15 @@ async function main() {
     await page.waitForSelector('[data-testid="template-quick-edit"]', { hidden: true });
     assert.ok(await page.$('.otv-param-dock-wrap textarea'), 'Dismissal keeps the current editor open');
 
+    // The selected shot has a single floating toolbar outside the artwork and title.
+    const toolbar = await page.waitForSelector('.otv-node-actions', { visible: true });
+    assert.equal(await toolbar.evaluate(el => el.closest('.otv-node-eyebrow, .otv-node-surface')), null);
+    assert.equal(await page.$('.react-flow__node.selected .otv-node-eyebrow-meta'), null);
+    await page.click('[data-testid="node-params"]');
+    await page.waitForSelector('.otv-dock-popover');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-dock-popover', { hidden: true });
+
     // A fresh remix has prompts but no generated footage.
     await page.click('[data-testid="export-settings-btn"]');
     const exportButton = await page.waitForSelector('[data-testid="export-confirm"]');

@@ -35,3 +35,9 @@
     display: none;
   }
 }
+
+/* Keep the remix notification clear of the first editing actions. */
+.otv-app:has(.otv-quick-edit) > .otv-toast-stack {
+  top: auto;
+  bottom: calc(var(--od-space-64) + var(--od-space-12));
+}

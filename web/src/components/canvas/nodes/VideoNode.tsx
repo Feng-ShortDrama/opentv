@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Film, Maximize2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Film, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import type { CanvasNodeData } from '@shared/types';
@@ -67,12 +67,18 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   };
 
+  const preview = () => {
+    videoRef.current?.pause();
+    openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
+  };
+
   return (
     <NodeFrame
       id={id}
       nodeType="video"
       data={nodeData}
       selected={selected}
+      onPreview={videoUrl ? preview : undefined}
       mediaFrameless
       widthOverride={width}
     >
@@ -82,8 +88,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            videoRef.current?.pause();
-            openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
+            preview();
           }}
         >
           <video
@@ -101,21 +106,6 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onClick={togglePlay}
           />
-
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-media-expand-btn nodrag"
-            title={isZh ? '放大播放' : 'Expand player'}
-            aria-label={isZh ? '放大播放' : 'Expand player'}
-            onClick={(e) => {
-              e.stopPropagation();
-              videoRef.current?.pause();
-              openMediaLightbox({ kind: 'video', url: videoUrl, title: nodeData.label, subtitle: previewSubtitle });
-            }}
-          >
-            <Maximize2 size={13} aria-hidden="true" />
-          </Button>
 
           {/* LibTV-style overlaid minimal transport bar */}
           <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
@@ -161,7 +151,6 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 ? '连接首帧画面或描述动态运镜'
                 : 'Connect keyframe or describe camera motion'}
           </div>
-          {modelShort && <span className="otv-media-empty-model">{modelShort}</span>}
         </div>
       )}
     </NodeFrame>

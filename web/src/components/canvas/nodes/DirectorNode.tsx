@@ -38,7 +38,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       data={nodeData}
       selected={selected}
       wide
-      eyebrowRight={shotCount > 0 ? (isZh ? `${shotCount} 镜` : `${shotCount} shots`) : nodeData.aspectRatio}
+      eyebrowRight={shotCount > 0 ? (isZh ? `${shotCount} 镜` : `${shotCount} shots`) : undefined}
     >
       <textarea
         className="otv-node-clean-textarea nodrag nowheel"

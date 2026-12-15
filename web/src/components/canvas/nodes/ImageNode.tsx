@@ -1,7 +1,6 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, Maximize2 } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { Image as ImageIcon } from 'lucide-react';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -26,12 +25,17 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     .filter(Boolean)
     .join(' · ');
 
+  const preview = () => {
+    openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
+  };
+
   return (
     <NodeFrame
       id={id}
       nodeType="image"
       data={nodeData}
       selected={selected}
+      onPreview={imgUrl ? preview : undefined}
       mediaFrameless
       widthOverride={width}
     >
@@ -41,26 +45,10 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
+            preview();
           }}
         >
           <img src={imgUrl} alt={nodeData.label} draggable={false} />
-
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-media-expand-btn nodrag"
-            title={isZh ? '放大预览' : 'Expand preview'}
-            aria-label={isZh ? '放大预览' : 'Expand preview'}
-            onClick={(e) => {
-              e.stopPropagation();
-              openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
-            }}
-          >
-            <Maximize2 size={13} aria-hidden="true" />
-          </Button>
-
-          {modelShort && <span className="otv-media-corner-tag">{modelShort}</span>}
         </div>
       ) : (
         <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
@@ -72,7 +60,6 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 ? '选中后在下方输入画面描述'
                 : 'Select and describe the frame below'}
           </div>
-          {modelShort && <span className="otv-media-empty-model">{modelShort}</span>}
         </div>
       )}
     </NodeFrame>
