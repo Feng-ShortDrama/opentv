@@ -315,13 +315,26 @@ test('resolveMediaStageLayout derives exact uncropped node width and aspectRatio
     },
   );
 
-  // Extreme vertical strips clamp width to keep stage height bounded while preserving exact aspect ratio
+  // Extreme vertical strips floor width at 160 for node chrome and clamp stage aspect to 160 / 560
   const stripLayout = resolveMediaStageLayout({
     aspectRatio: '16:9',
     asset: { width: 100, height: 2000 },
   });
   assert.equal(stripLayout.width, 160);
-  assert.equal(stripLayout.cssAspect, '100 / 2000');
+  assert.equal(stripLayout.cssAspect, '160 / 560');
+
+  // Normal portrait ratios keep their exact uncropped aspect ratio
+  const nineByTwentyOne = resolveMediaStageLayout({
+    aspectRatio: '16:9',
+    asset: { width: 1080, height: 2520 },
+  });
+  assert.equal(nineByTwentyOne.width, 221);
+  assert.equal(nineByTwentyOne.cssAspect, '1080 / 2520');
+  const oneByThree = resolveMediaStageLayout({
+    aspectRatio: '16:9',
+    asset: { width: 1080, height: 3240 },
+  });
+  assert.equal(oneByThree.cssAspect, '1080 / 3240');
 
   // Non-positive or NaN dimensions safely fall back to aspectRatio
   assert.deepEqual(
@@ -391,6 +404,40 @@ test('OPEND-7194: image takes persist actual dimensions and take spec across clo
   assert.equal(switchedToV3.node.data.outputAssets?.[0]?.height, 720);
   assert.equal(switchedToV3.node.data.aspectRatio, '16:9');
   assert.equal(switchedToV3.node.data.resolution, '1K');
+});
+
+test('OPEND-7194: takes record resolved aspectRatio inherited from project and switching back restores it', async (context) => {
+  const { store, executor } = await setupArkHarness(context);
+  const { project, canvas } = await store.createProject({ name: 'Inherited Aspect Takes', aspectRatio: '9:16' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    type: 'image',
+    data: {
+      label: 'Inherited Aspect Node',
+      prompt: '海边灯塔黄昏',
+      providerId: 'volcengine-ark',
+      model: 'doubao-seedream-5-0-flash-260915',
+      resolution: '2K',
+    },
+  });
+  assert.equal(node.data.aspectRatio, undefined);
+
+  // v1 omits aspectRatio and inherits project.aspectRatio (9:16)
+  const r1 = await executor.runNode(project.id, canvas.id, node.id);
+  assert.equal(r1.node.data.takeHistory?.[0]?.aspectRatio, '9:16');
+  assert.equal(r1.node.data.takeHistory?.[0]?.resolution, '2K');
+  assert.equal(r1.node.data.outputAssets?.[0]?.width, 1584);
+  assert.equal(r1.node.data.outputAssets?.[0]?.height, 2816);
+
+  // v2 explicitly overrides aspectRatio
+  await store.updateNode(project.id, canvas.id, node.id, { data: { aspectRatio: '16:9' } });
+  const r2 = await executor.runNode(project.id, canvas.id, node.id);
+  assert.equal(r2.node.data.takeHistory?.[1]?.aspectRatio, '16:9');
+
+  // Switching back to v1 restores the inherited 9:16 effective aspect ratio
+  const switchedToV1 = await executor.selectNodeTake(project.id, canvas.id, node.id, 0);
+  assert.equal(switchedToV1.node.data.aspectRatio, '9:16');
+  const switchedToV2 = await executor.selectNodeTake(project.id, canvas.id, node.id, 1);
+  assert.equal(switchedToV2.node.data.aspectRatio, '16:9');
 });
 
 test('OPEND-7194: legacy takeHistory missing width/height is backfilled from real image file on take switch and MCP update', async (context) => {

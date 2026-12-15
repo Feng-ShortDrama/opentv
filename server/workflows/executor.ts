@@ -1274,6 +1274,9 @@ export class WorkflowExecutor {
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
       const executionIdempotencyKey =
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
+      // Effective generation params resolved for the provider call, persisted on the take.
+      let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let resolvedTakeDurationSec: number | undefined;
 
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
@@ -1365,6 +1368,7 @@ export class WorkflowExecutor {
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const aspectRatio = validationContext.aspectRatio;
+        resolvedTakeAspectRatio = aspectRatio;
         const imagePrompt =
           imageMode === 'image-to-image'
             ? combinedPrompt ||
@@ -1433,6 +1437,8 @@ export class WorkflowExecutor {
         usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        resolvedTakeAspectRatio = aspectRatio;
+        resolvedTakeDurationSec = durationSec;
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -1531,6 +1537,7 @@ export class WorkflowExecutor {
             : combinedPrompt;
         const effectiveVoiceId =
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
+        resolvedTakeDurationSec = effectiveNode.data.durationSec;
 
         const res = await this.providers.generateAudio({
           model: requestedModel,
@@ -1609,8 +1616,10 @@ export class WorkflowExecutor {
             'editor_missing_media',
           );
         }
+        const editorAspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio;
+        resolvedTakeAspectRatio = editorAspectRatio;
         const dims = dimensionsForAspect(
-          effectiveNode.data.aspectRatio ?? project.aspectRatio,
+          editorAspectRatio,
           effectiveNode.data.resolution ?? '1080p',
         );
         const filename = `final-${Date.now()}-${randomUUID()}.mp4`;
@@ -1694,15 +1703,15 @@ export class WorkflowExecutor {
         ...(effectiveNode.type === 'audio' && updatePatch.outputAssets?.[0]?.role === 'voiceover'
           ? { voiceId: effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
           : {}),
-        ...(isVisualNode && effectiveNode.data.aspectRatio !== undefined
-          ? { aspectRatio: effectiveNode.data.aspectRatio }
+        ...(isVisualNode && resolvedTakeAspectRatio !== undefined
+          ? { aspectRatio: resolvedTakeAspectRatio }
           : {}),
         ...(isVisualNode && effectiveNode.data.resolution !== undefined
           ? { resolution: effectiveNode.data.resolution }
           : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
-        effectiveNode.data.durationSec !== undefined
-          ? { durationSec: effectiveNode.data.durationSec }
+        resolvedTakeDurationSec !== undefined
+          ? { durationSec: resolvedTakeDurationSec }
           : {}),
         prompt: combinedPrompt,
         costUsd,

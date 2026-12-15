@@ -78,7 +78,8 @@ export function getNodeWidthForAspect(width: number, height: number): number {
     }
   }
 
-  // Keep extreme vertical strips from exploding node height while preserving exact uncropped aspect ratio.
+  // Floor extreme vertical strips at usable node chrome width; resolveMediaStageLayout clamps
+  // their cssAspect to MIN_EXTREME_PORTRAIT_WIDTH / MAX_PORTRAIT_STAGE_HEIGHT so canvas height stays bounded.
   if (resolved / ratio > MAX_PORTRAIT_STAGE_HEIGHT) {
     resolved = Math.max(
       MIN_EXTREME_PORTRAIT_WIDTH,
@@ -106,9 +107,16 @@ export function resolveMediaStageLayout(opts: {
   const effective = naturalDims ?? assetDims;
   if (effective) {
     const rawWidth = getNodeWidthForAspect(effective.width, effective.height);
+    const width = opts.minWidth ? Math.max(rawWidth, opts.minWidth) : rawWidth;
+    const ratio = effective.width / effective.height;
+    const mapToBoundedStage =
+      ratio < MIN_EXTREME_PORTRAIT_WIDTH / MAX_PORTRAIT_STAGE_HEIGHT &&
+      width / ratio > MAX_PORTRAIT_STAGE_HEIGHT;
     return {
-      width: opts.minWidth ? Math.max(rawWidth, opts.minWidth) : rawWidth,
-      cssAspect: `${effective.width} / ${effective.height}`,
+      width,
+      cssAspect: mapToBoundedStage
+        ? `${MIN_EXTREME_PORTRAIT_WIDTH} / ${MAX_PORTRAIT_STAGE_HEIGHT}`
+        : `${effective.width} / ${effective.height}`,
       mediaWidth: effective.width,
       mediaHeight: effective.height,
     };
