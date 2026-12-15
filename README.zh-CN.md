@@ -32,7 +32,7 @@
 
 **OpenTV** 是**开源、本地优先的 Higgsfield & LibTV 替代方案**——把 **GPT 6.3 Astra**、**Codex**、**Claude Code**、**DeepSeek** 或任意 22 个本地编程 Agent 变成一座全栈 AI Film、短剧与漫剧生产工作站。从一句话创意或小说原文出发，以 **1/10 制作成本**跑通**百万播放爆款短视频**与 **10 万美金级 AI 短剧**。
 
-- 🚀 **用你自己的 Agent 执导整部作品与 3D 镜头（BYOA + 32 Headless MCP）。** 通过 **32 个 Headless MCP 工具**，直接让 **Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** 或 **GPT 6.3 Astra** 驱动环境自检、本地素材导入、剧本拆镜、纯 Rust **Sculta 3D** 白模分镜（`stage3d`）、8 类节点无限画布 DAG、生图生视频、口型同步与 FFmpeg 字幕成片（零扫码、本地无并发限制、20 分钟长任务超时）。
+- 🚀 **用你自己的 Agent 执导整部作品与 3D 镜头（BYOA + Headless MCP）。** 通过 **Headless MCP 工具**，直接让 **Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** 或 **GPT 6.3 Astra** 驱动环境自检、本地素材导入、剧本拆镜、纯 Rust **Sculta 3D** 白模分镜（`stage3d`）、8 类节点无限画布 DAG、生图生视频、口型同步与 FFmpeg 字幕成片（零扫码、本地无并发限制、20 分钟长任务超时）。
 - 🎬 **一键复刻 & 风格化爆款剧集工作流。** 内置**短剧、漫剧、数字人口型广告与 Video Arena 同镜对比模板**（持续扩充至 **100+ 爆款短剧与广告模板**）——保留成熟叙事节奏，几分钟内完成换角色、换画风、换音色与本地化改版。
 - 💰 **`$0` 本地 MiniMax H3 或 1/10 成本云端 → 打造百万播放爆款与 10 万美金短剧。** 一条命令部署**本地 MiniMax H3**（[`scripts/local-h3/`](scripts/local-h3/README.md)）实现 **`$0/s` 免费无限生视频**，或自由混搭云端 **MiniMax H3**（`$0.015/s`）、**HappyWan**（`$0.045/s`）、**MAGI-2**（`$0.080/s`）与 **Nano Banana 3**（`$0.017/张`），将 60 秒单集制作成本从 `$15–$50+` 直降至 **`~$1.50–$3.50`**。
 - 💻 **本地桌面端、内置 Agent 模型一键切换与原生 DSH 插件。** 每个项目都是透明的本地目录，支持 `.opentv.zip` 迁移、本地多镜并发调度（告别云端单并发 `429` 排队）、原生 **Electron 桌面端**与 **DeepSeek Harness（`DSH`）** 原生双屏插件（[`integrations/dsh/`](integrations/dsh/README.md)）；可 **100% 免登录 BYOK** 直连 `631+` 模型，或一键登录 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh)**，通过内置 `cc-switch` 风格的 **Agent 模型切换器** 将套餐语言模型原子写入 **Codex、Claude Code、Antigravity、Hermes、OpenCode**！
@@ -204,7 +204,7 @@ OpenTV 开箱即内置 **2 套完整真机跑通的成片工程**（`examples/`�
 | **真机端到端成片工程** | **2 套完整工程** | [`examples/`](examples/) | 完整 `canvas-1.canvas.json`、关键帧、分镜视频、TTS 配音、`final.mp4`、`final.srt` 与逐镜 `cost-report.json` |
 | **一键复刻工作流模板** | **8 套多题材模板** | [`featuredCases.ts`](web/src/data/featuredCases.ts) · [`templates/`](templates/) | 4 套服务端/R2 标准工作流 + 4 套热门题材（都市悬疑、国风漫剧、仙侠、反转爽剧、机甲、惊悚、数字人、A/B 盲测） |
 | **导演与 3D 专项 Skill** | **4 套 `SKILL.md`** | [`skills/`](skills/) | `opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`（同步暴露为 MCP 资源） |
-| **Headless MCP 接口面** | **32 工具 + 5 资源** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | 覆盖项目管理、角色实体锁、Sculta 3D、画布 DAG、异步生图/视频、FFmpeg 导出与本地 H3 状态监控 |
+| **Headless MCP 接口面** | **工具与资源** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | 覆盖项目管理、角色实体锁、Sculta 3D、画布 DAG、异步生图/视频、FFmpeg 导出与本地 H3 状态监控 |
 | **Agent 与 IDE 集成** | **22 Agent + DSH 插件** | [`scripts/setup-mcp.ts`](scripts/setup-mcp.ts) · [`integrations/dsh/`](integrations/dsh/) | 一行命令写入 22 个 CLI Agent、实验性 `cc-switch` 模型同步、DeepSeek Harness 原生双屏插件 |
 | **视频与多模态模型网关** | **本地 H3（`$0/s`）+ 631+ 云端** | [`scripts/local-h3/`](scripts/local-h3/README.md) · [`server/providers/`](server/providers/) | 一键部署本地 MiniMax H3（`FreeVideo`/`h3.c`/`ComfyUI`）+ 免登录 BYOK（AtlasCloud/Fal/WaveSpeed）或 OpenDesign Go |
 
@@ -278,7 +278,7 @@ OpenTV 开箱即内置 **2 套完整真机跑通的成片工程**（`examples/`�
 ## ✨ 核心能力
 
 <p align="center">
-  <img src="docs/assets/readme/architecture-flow.webp" width="100%" alt="OpenTV 全链路架构图：一套套餐打通 22 个本地编程 Agent、32 个 Headless MCP 工具、含 Rust Sculta 3D 的无限画布 DAG、本地 MiniMax H3（$0/s）、631+ 1/10 成本多模态模型与本地 FFmpeg 成片交付">
+  <img src="docs/assets/readme/architecture-flow.webp" width="100%" alt="OpenTV 全链路架构图：一套套餐打通 22 个本地编程 Agent、Headless MCP 工具、含 Rust Sculta 3D 的无限画布 DAG、本地 MiniMax H3（$0/s）、631+ 1/10 成本多模态模型与本地 FFmpeg 成片交付">
 </p>
 
 ### 🧠 1. 一套套餐打通本地 Agent + 无限画布掌控（Video-as-Code）
@@ -286,12 +286,12 @@ OpenTV 开箱即内置 **2 套完整真机跑通的成片工程**（`examples/`�
 OpenTV 将**可复用的分镜生产 DAG 与角色实体表**和**具体剧本、角色、画风**解耦，同时保留可视化单节点精调与 Headless 级本地 Agent 批量自动化：
 
 - 📁 **每部作品都是清晰可读的本地工程目录**：`project.json`（元数据与 `StoryEntity[]`）、`canvases/*.canvas.json`（含 `stage3d` 的 8 类节点、连线、`takeHistory`、`consistencyLock` 与 SHA-256 乐观锁 `canvasRevision`）、`assets/{3d,characters,images,videos,audio,scripts}/` 以及 `sessions/*.json`。
-- 🎛️ **单节点精调 + 32 工具 Headless 无并发限制批量生产**：依托本地算力与多 Provider 路由，告别闭源云端单并发 `429` 排队瓶颈；先让编程 Agent 自动搭 3D 白模场景与 12 镜工作流并并发出片，再随时点选任意单镜在悬浮参数坞精调模型、运镜或配音。
+- 🎛️ **单节点精调 + Headless MCP 无并发限制批量生产**：依托本地算力与多 Provider 路由，告别闭源云端单并发 `429` 排队瓶颈；先让编程 Agent 自动搭 3D 白模场景与 12 镜工作流并并发出片，再随时点选任意单镜在悬浮参数坞精调模型、运镜或配音。
 - 🔀 **内置 `cc-switch` 式 Agent 模型一键切换（`server/agent-models/`）**：登录 **OpenDesign Go** 不仅解锁 1/10 成本多模态模型，还能在**设置**中通过原子事务一键将套餐内前沿语言模型写入本地 **Codex CLI、Claude Code、Antigravity、Hermes 与 OpenCode**（亦完全支持 **100% 免登录 BYOK**）。
 
 | 对比维度 | 闭源 SaaS 视频平台（LibTV / Higgsfield / OpenArt） | OpenTV |
 | --- | --- | --- |
-| **Agent 架构** | 仅限平台内置助手 | **BYOA + 32 Headless MCP** —— GPT 6.3 Astra / Codex / Claude Code / 原生 **DSH** 插件 / WorkBuddy |
+| **Agent 架构** | 仅限平台内置助手 | **BYOA + Headless MCP** —— GPT 6.3 Astra / Codex / Claude Code / 原生 **DSH** 插件 / WorkBuddy |
 | **任务并发与批量出片** | 云端严格单并发排队（频繁 `HTTP 429`） | **本地调度不锁并发** + BYOK 多厂商路由 + `canvasRevision` 乐观锁 |
 | **模型与成本** | 平台积分体系（单集 `~$15–$50+`） | **本地 MiniMax H3（`$0/s`）** + **BYOK**（631+ 模型）+ **OpenDesign Go**（**单集 `~$1.50–$3.50`**） |
 | **Agent + 多模态套餐打通** | 编程 Agent 与视频积分分开付费 | **内置 Agent 模型切换器**：原子写入 Codex / Claude Code / Antigravity / Hermes / OpenCode |
@@ -405,17 +405,17 @@ OpenTV 将生成式视频纳入可复现、可调试的工程化管线：
 | --- | --- | --- |
 | **100+ 爆款短剧与广告模板库** | 内置 4 套一键复刻模板（都市悬疑短剧、国风赛博漫剧、数字人口型广告、Video Arena 盲测）+ **任意画布一键存为模板** + `.opentv.zip` 便携归档 | **TOP 100 爆款短剧、漫剧与带货广告模板专栏**，按悬疑、甜宠、重生爽剧、国风武侠、UGC 带货分类沉淀黄金三秒结构，一键复刻换皮 |
 | **全球短视频与短剧平台分发** | 本地 FFmpeg 导出 `9:16` / `16:9` `1080p` 成片 + 内嵌 `mov_text` 与外挂 `.srt` 字幕 + 逐镜成本账单 | **一键多平台发布与出海本地化**，打通 **TikTok、YouTube Shorts、Instagram Reels、抖音、小红书、B 站、ReelShort、DramaBox** —— 自动横竖屏重构、多语种配音/字幕与爆款封面标题生成 |
-| **一套套餐同步 Agent 与原生 DSH** | **内置 `cc-switch` 式 Agent 模型切换器**（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）+ **原生 DeepSeek Harness（`DSH`）Cordis 双屏插件**（[`integrations/dsh/`](integrations/dsh/README.md)）+ 32 工具 Headless MCP 与 SHA-256 `canvasRevision` 乐观锁 | 扩展更多 Agent 预设、**WorkBuddy** 与 **ChatGPT** 云端连接器及团队凭证配置 |
+| **一套套餐同步 Agent 与原生 DSH** | **内置 `cc-switch` 式 Agent 模型切换器**（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）+ **原生 DeepSeek Harness（`DSH`）Cordis 双屏插件**（[`integrations/dsh/`](integrations/dsh/README.md)）+ Headless MCP 工具 与 SHA-256 `canvasRevision` 乐观锁 | 扩展更多 Agent 预设、**WorkBuddy** 与 **ChatGPT** 云端连接器及团队凭证配置 |
 | **3D 白模搭分镜（纯 Rust Sculta）** | **已上线 `Stage3DNode` + Sculta 3D MCP 工具**（`opentv_build_3d_sculta`、`opentv_render_3d_views`、`opentv_stage_update`）+ 交互式 **3D 演播厅**（`front`/`iso`/`quad` → Nano Banana 3 → HappyWan/MAGI-2/H3）+ [`opentv-3d-sculta`](skills/opentv-3d-sculta/SKILL.md) Skill | **Blender Computer-Use 桥接**、3D 镜头运动关键帧轨迹与短漫剧预制 3D 场景库 |
 | **本地算力视频运行时（`$0/s` 推理）** | **已上线一键部署本地 MiniMax H3**（[`scripts/local-h3/`](scripts/local-h3/README.md)）：硬件自检、macOS/Win/Linux 安装脚本（`FreeVideo`、纯 C `h3.c`、国内镜像 `--mirror cn`、离线权重包）+ 自动复用已有 **ComfyUI / SGLang**（`local/minimax-h3-fl2va`、`local/minimax-h3-ref2va`） | 桌面端内置图形化权重下载器、多卡 GPU 任务池与更多本地开源视频模型 |
 | **买量广告与 OpenGame 联动变现** | 内置 `tpl-digital-human-lipsync` 数字人口播模板（`VEED Lip-Sync $0.013`）+ 单画布多分支 A/B 出片 | **OpenTV × [OpenGame](https://github.com/nexu-io/opengame) 联动闭环** —— 一个创意同时产出爆款 9:16 买量短剧/UGC 矩阵与可玩游戏，直出 **TikTok Ads、Meta Reels、YouTube Ads、AppLovin** 投放素材 |
 | **高级多模态 LLM / VLM 节点** | 独立 `text`、`script`、`director` LLM 节点，自动完成拆镜、角色提取与音色分配 | **GPT 6.3 Astra 与 VLM 视频读帧节点** —— 自动逐帧质检穿帮与角色一致性、智能卡点剪辑、自动对轨字幕与失败镜头自动重拍闭环 |
-| **Skill 市场与影视工业手册** | 32 个 Headless MCP 工具 + 4 套内置生产 Skill（`opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`）并通过 5 个 MCP Resources 暴露 | **OpenTV Skill 市场与 20+ 影视创作手册** —— 涵盖选角导演、微表情表演控制、电影镜头语言、影视调色、动作武指与短视频黄金三秒节奏 |
+| **Skill 市场与影视工业手册** | Headless MCP 工具 + 4 套内置生产 Skill（`opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`）并通过 5 个 MCP Resources 暴露 | **OpenTV Skill 市场与 20+ 影视创作手册** —— 涵盖选角导演、微表情表演控制、电影镜头语言、影视调色、动作武指与短视频黄金三秒节奏 |
 | **实时 Video Arena 与团队文档插件** | 画布同镜 A/B 对比、用量与节省统计、本地文件夹挂载与 `fs.watch` 实时热同步 | **多模型实时 Video Arena**（盲测画质与性价比排行榜）+ **飞书文档、Notion 与网文平台插件**，直接拉取剧本与设定集上画布 |
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless 接入配置与 32 个视频/3D MCP 工具
+## 🛠️ Headless 接入配置与视频/3D MCP 工具
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -423,7 +423,7 @@ OpenTV 将生成式视频纳入可复现、可调试的工程化管线：
 
 OpenTV 作为 **100% 无头可编程本地视频与 3D 工作站**，通过受管 Stdio（`~/.opentv/run-mcp.mjs`）或本地 Streamable HTTP（`http://127.0.0.1:41730/mcp`）开放全套能力：**免扫码授权、本地文件一步导入无需机审、使用本机资源无人工并发限制、64 位 SHA-256 画布乐观锁防并发覆盖、默认 1200s（20 分钟）长视频超时**。
 
-点击下方图标查看配置，或直接运行一行安装命令（`npm run setup -- --host codex|claude|agy|cursor|opencode|workbuddy|deepseek`，详见 [`install.md`](install.md)），也可以打开 Studio 左侧独立 **MCP** 页面（`/mcp-hub`）一键写入配置、浏览 32 个工具全景并运行真实协议握手自检（`npm run mcp:check`）：
+点击下方图标查看配置，或直接运行一行安装命令（`npm run setup -- --host codex|claude|agy|cursor|opencode|workbuddy|deepseek`，详见 [`install.md`](install.md)），也可以打开 Studio 左侧独立 **MCP** 页面（`/mcp-hub`）一键写入配置、浏览完整工具目录并运行真实协议握手自检（`npm run mcp:check`）：
 
 <p>
   <a href="#codex-setup"><img src="docs/assets/readme/agents/codex-badge.svg" width="144" height="34" alt="Codex CLI" /></a>
@@ -451,7 +451,7 @@ OpenTV 作为 **100% 无头可编程本地视频与 3D 工作站**，通过受�
 </p>
 
 - <a id="codex-setup"></a>**Codex CLI（`~/.codex/config.toml`）** · 执行 `npm run setup -- --host codex`，或添加 `[mcp_servers.opentv]` + `url = "http://127.0.0.1:41730/mcp"` + `tool_timeout_sec = 1200`。
-- <a id="claude-setup"></a>**Claude Code（`.mcp.json`）** · 执行 `npm run setup -- --host claude`，或添加 `{"mcpServers":{"opentv":{"type":"http","url":"http://127.0.0.1:41730/mcp"}}}`，执行 `/mcp` 确认 32 个工具已就绪。
+- <a id="claude-setup"></a>**Claude Code（`.mcp.json`）** · 执行 `npm run setup -- --host claude`，或添加 `{"mcpServers":{"opentv":{"type":"http","url":"http://127.0.0.1:41730/mcp"}}}`，执行 `/mcp` 确认全部 OpenTV 工具已就绪。
 - <a id="antigravity-setup"></a>**Antigravity（`~/.gemini/config/mcp_config.json`）** · 执行 `npm run setup -- --host agy`，或添加 `{"mcpServers":{"opentv":{"url":"http://127.0.0.1:41730/mcp","timeoutSeconds":1200}}}`。
 - <a id="deepseek-setup"></a>**WorkBuddy、DeepSeek（DSH）、ChatGPT 及其他客户端** · 执行 `npm run setup -- --host workbuddy`（或 `deepseek` / `chatgpt`）生成受管入口，或在 Studio 独立 **MCP** 页面（`/mcp-hub` / `GET /api/mcp/config`）一键复制对应配置。
 
@@ -473,10 +473,10 @@ OpenTV 作为 **100% 无头可编程本地视频与 3D 工作站**，通过受�
 ### 🔗 稳定接口
 
 - Studio 默认端口 `41730` 发布后保持不变。可用 `PORT` 覆盖，`OPENTV_PORT` 优先级更高。桌面端优先尝试指定端口，端口占用时动态选择空闲端口。
-- 已发布的 MCP 工具名和必填参数保持不变。扩展时只添加可选参数或新工具。[契约快照](tests/mcp-agent.test.ts) 覆盖 stdio 和 HTTP 两种传输方式下的全部 32 个工具。
+- 已发布的 MCP 工具名和必填参数保持不变。扩展时只添加可选参数或新工具。[契约快照](tests/mcp-agent.test.ts) 覆盖 stdio 和 HTTP 两种传输方式下的全部 MCP 工具。
 - 本地 MCP 保持同步调用语义。例如，`opentv_run_node` 和 `opentv_run_workflow` 会在本次调用中返回执行结果。
 
-### 🧰 32 个 Headless 视频、短剧与 3D 专用 MCP 工具
+### 🧰 Headless 视频、短剧与 3D 专用 MCP 工具
 
 OpenTV 同时通过 Streamable HTTP（`/mcp`）与受管本地 Stdio（`~/.opentv/run-mcp.mjs`）暴露完整的无头项目、8 类节点画布编排、纯 Rust Sculta 3D 白模、本地 MiniMax H3 体检、资源导入、异步任务查询、FFprobe 质检与 FFmpeg 合成工具集：
 
@@ -510,7 +510,7 @@ OpenTV 同时通过 Streamable HTTP（`/mcp`）与受管本地 Stdio（`~/.opent
 | **后端与 FFmpeg 引擎** | Node.js 22.18+, Hono 5, SSE EventBus, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/workflows/executor.ts`](server/workflows/executor.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
 | **多模态与本地 H3 网关** | OpenDesign Go（`vela`）+ AtlasCloud（`631+`）+ Fal + WaveSpeed + 本地 H3（`FreeVideo`/`h3.c`/`ComfyUI`） | [`server/providers/`](server/providers/) · [`scripts/local-h3/`](scripts/local-h3/README.md) · [`shared/model-presets.ts`](shared/model-presets.ts) |
 | **Agent 模型切换与 DSH** | 原子事务配置适配器（`codex`/`claude`/`agy`/`hermes`/`opencode`）+ DSH Cordis 双屏插件 | [`server/agent-models/`](server/agent-models/) · [`integrations/dsh/`](integrations/dsh/README.md) |
-| **32 工具 MCP 与本地 Agent** | `@modelcontextprotocol/sdk`（Stdio + `/mcp`）+ Rust Sculta 子进程桥接 + CLI 自动发现 | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
+| **MCP 工具与本地 Agent** | `@modelcontextprotocol/sdk`（Stdio + `/mcp`）+ Rust Sculta 子进程桥接 + CLI 自动发现 | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
 | **桌面客户端** | Electron + 本地 Sidecar 引擎 + 原生文件夹选择器 + 自动更新 | [`desktop/src/main.ts`](desktop/src/main.ts) · [`desktop/electron-builder.yml`](desktop/electron-builder.yml) |
 
 <details>
