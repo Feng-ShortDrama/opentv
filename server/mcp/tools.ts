@@ -62,6 +62,7 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  signal?: AbortSignal;
   projectStore: ProjectStore;
   providers: ProviderService;
   executor: WorkflowExecutor;
@@ -183,7 +184,7 @@ function defaultLabelForType(type: NodeType): string {
   }
 }
 
-function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
+export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
 } {
@@ -1678,6 +1679,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         {
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
+          signal: deps.signal,
         },
       );
       rememberCurrent(deps, result.canvas.projectId, result.canvas.id);
@@ -2059,9 +2061,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           .join('\n\n')
           .trim();
       }
+      const provider = createWorkflowProviderAdapter(deps.providers);
       const result = await extractProjectEntities(
         deps.projectStore,
-        createWorkflowProviderAdapter(deps.providers),
+        {
+          ...provider,
+          generateText: input => provider.generateText({ ...input, signal: deps.signal ?? input.signal }),
+        },
         projectId,
         {
           text: sourceText || undefined,
@@ -2567,6 +2573,7 @@ export async function callOpenTvMcpTool(
     const parsed = schema.parse(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
+    deps.signal?.throwIfAborted();
     const result = await tool.handler(parsed, deps);
     deps.tracker?.trackToolCallFinished({
       toolName: name,
