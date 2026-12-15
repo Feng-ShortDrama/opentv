@@ -757,26 +757,25 @@ export class ProviderService {
     if (!current.signedIn) {
       throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
     }
+    const userKey = current.userId?.trim();
+    if (!userKey) {
+      throw new Error('Cannot switch workspace: unable to determine OpenDesign user identity. Sign in again and retry.');
+    }
     if (!current.workspaces?.length) {
       throw new Error('Cannot switch workspace: unable to verify OpenDesign workspaces. Refresh and try again.');
     }
     if (!current.workspaces.some((w) => w.workspaceId === trimmed)) {
       throw new Error(`Workspace "${trimmed}" not found for the signed-in OpenDesign account.`);
     }
-    const userKey = current.userId?.trim();
-    if (userKey) {
-      await this.writeConfigFile((cfg) => ({
-        ...cfg,
-        openDesignWorkspaceByUser: {
-          ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
-          [userKey]: trimmed,
-        },
-      }));
-    }
+    await this.writeConfigFile((cfg) => ({
+      ...cfg,
+      openDesignWorkspaceByUser: {
+        ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
+        [userKey]: trimmed,
+      },
+    }));
     clearOpenDesignCaches();
-    const nextScope: GetAccountStatusOptions = userKey
-      ? await this.getOpenDesignScopeOptions()
-      : { workspaceId: trimmed };
+    const nextScope: GetAccountStatusOptions = await this.getOpenDesignScopeOptions();
     const updated = await getOpenDesignAccountStatus(true, nextScope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));

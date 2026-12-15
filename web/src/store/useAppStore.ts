@@ -2,7 +2,7 @@ import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { pollBrowserLogin } from './login-poll';
+import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
   computeAlignedPositions,
   findDownstreamNodeIds,
@@ -2772,17 +2772,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().refreshModels({ refresh: true });
     } else if (!accountStatus.error && accountStatus.connectorInstalled) {
       // Browser authorization often finishes after the login endpoint returns.
-      stopLoginPoll = pollBrowserLogin(async () => {
-        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
-        const pollReq = ++accountRequest;
-        const status = await api.getAccountStatus(true).catch(() => null);
-        if (attempt !== loginAttempt || pollReq !== accountRequest || get().accountStatus?.signedIn) return true;
-        if (!status?.signedIn) return Boolean(status?.error);
-        set({ accountStatus: status, sessionExpired: false });
-        syncTrackingIdentity(status);
-        await get().refreshModels({ refresh: true });
-        return true;
-      });
+      stopLoginPoll = pollBrowserLogin(() =>
+        checkBrowserLoginOnce({
+          attempt,
+          getLoginAttempt: () => loginAttempt,
+          nextAccountRequest: () => ++accountRequest,
+          getAccountRequest: () => accountRequest,
+          isSignedIn: () => Boolean(get().accountStatus?.signedIn),
+          fetchStatus: () => api.getAccountStatus(true),
+          onSignedIn: async (status) => {
+            set({ accountStatus: status, sessionExpired: false });
+            syncTrackingIdentity(status);
+            await get().refreshModels({ refresh: true });
+          },
+        }),
+      );
     }
   },
 

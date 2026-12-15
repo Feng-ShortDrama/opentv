@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,7 @@ import {
   estimateModelGenerationCostUsd,
   resolveModelAlias,
 } from '../shared/model-presets.ts';
+import { checkBrowserLoginOnce } from '../web/src/store/login-poll.ts';
 
 interface WorkspaceMockRecord {
   workspaceId: string;
@@ -74,6 +75,7 @@ async function createWorkspaceFixture(t: TestContext) {
     workspacesByToken: Record<string, WorkspaceMockRecord[]>;
     recordedHeaders: Array<{ url: string; workspaceHeader: string | undefined }>;
     summaryStatus: number;
+    billingSummaryRequests: number;
     workspacesStatus: number;
     imageActualCostUsd?: number;
     videoActualCostUsd?: number;
@@ -129,6 +131,7 @@ async function createWorkspaceFixture(t: TestContext) {
     },
     recordedHeaders: [],
     summaryStatus: 200,
+    billingSummaryRequests: 0,
     workspacesStatus: 200,
   };
 
@@ -216,6 +219,7 @@ async function createWorkspaceFixture(t: TestContext) {
     }
 
     if (url === '/api/v1/billing/summary') {
+      state.billingSummaryRequests += 1;
       if (!auth || !state.workspacesByToken[auth]) return json({ error: 'unauthorized' }, 401);
       if (state.summaryStatus !== 200) return json({ error: 'summary_error' }, state.summaryStatus);
       const personal = state.workspacesByToken[auth].find((w) => w.workspaceType === 'personal');
@@ -560,6 +564,148 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
       providerKind: 'opendesign-account',
     }) > 0,
   );
+});
+
+test('fails closed without querying personal billing summary when /api/v1/workspaces fails and no workspace preference exists', async (t) => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  state.workspacesStatus = 500;
+  state.summaryStatus = 200;
+  state.billingSummaryRequests = 0;
+
+  const status = await providers.getAccountStatus(true);
+  assert.equal(status.billing, undefined);
+  assert.ok(status.billingSyncWarning);
+  assert.equal(status.workspaceId, undefined);
+  assert.equal(state.billingSummaryRequests, 0);
+
+  // Legacy/mock servers that omit /api/v1/workspaces (404) skip summary lookup without a warning.
+  clearOpenDesignCaches();
+  state.workspacesStatus = 404;
+  state.billingSummaryRequests = 0;
+  const legacy = await providers.getAccountStatus(true);
+  assert.equal(legacy.billing, undefined);
+  assert.equal(legacy.billingSyncWarning, undefined);
+  assert.equal(state.billingSummaryRequests, 0);
+  state.workspacesStatus = 200;
+});
+
+test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache and fails closed when workspaces fail', async (t) => {
+  const { providers, state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  await writeFile(
+    providers.configPath,
+    JSON.stringify({
+      openDesignWorkspaceByUser: {
+        nw6rji66f3lckec7iugxjkhp: 'ws_revoked_removed',
+      },
+    }),
+  );
+  clearOpenDesignCaches();
+
+  const reconciled = await providers.getAgentLinkProfile();
+  assert.equal(reconciled?.workspaceId, 'ws_personal_amy');
+
+  clearOpenDesignCaches();
+  state.workspacesStatus = 500;
+  const failed = await providers.getAgentLinkProfile();
+  assert.ok(failed);
+  assert.equal(failed?.workspaceId, undefined);
+  assert.ok(failed?.runtimeKey);
+  state.workspacesStatus = 200;
+});
+
+test('POST /api/account/workspace rejects with 400 when the profile has no user identity to persist', async (t) => {
+  const { home, amr, providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const amrConfigPath = path.join(amr, 'config.json');
+  const amrConfig = JSON.parse(await readFile(amrConfigPath, 'utf8')) as {
+    profiles: { prod: Record<string, unknown> };
+  };
+  delete amrConfig.profiles.prod.user;
+  await writeFile(amrConfigPath, JSON.stringify(amrConfig));
+  clearOpenDesignCaches();
+
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'),
+    configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { url } = await studio.listen(0, '127.0.0.1');
+
+  const res = await fetch(`${url}/api/account/workspace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 'ws_personal_amy' }),
+  });
+  assert.equal(res.status, 400);
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /unable to determine OpenDesign user identity/);
+  const persisted = JSON.parse(await readFile(providers.configPath, 'utf8')) as {
+    openDesignWorkspaceByUser?: unknown;
+  };
+  assert.equal(persisted.openDesignWorkspaceByUser, undefined);
+});
+
+test('browser login poll keeps polling when a concurrent account refresh supersedes a stale status response', async () => {
+  let loginAttempt = 1;
+  let accountRequest = 5;
+  let signedIn = false;
+  const applied: Array<{ signedIn?: boolean }> = [];
+
+  const keepPolling = await checkBrowserLoginOnce({
+    attempt: 1,
+    getLoginAttempt: () => loginAttempt,
+    nextAccountRequest: () => ++accountRequest,
+    getAccountRequest: () => accountRequest,
+    isSignedIn: () => signedIn,
+    fetchStatus: async () => {
+      // Simulate a concurrent refreshAccount bumping accountRequest while the poll request is in flight.
+      accountRequest += 1;
+      return { signedIn: true };
+    },
+    onSignedIn: (status) => {
+      applied.push(status);
+    },
+  });
+  assert.equal(keepPolling, false);
+  assert.equal(applied.length, 0);
+
+  const stopPolling = await checkBrowserLoginOnce({
+    attempt: 1,
+    getLoginAttempt: () => loginAttempt,
+    nextAccountRequest: () => ++accountRequest,
+    getAccountRequest: () => accountRequest,
+    isSignedIn: () => signedIn,
+    fetchStatus: async () => ({ signedIn: true }),
+    onSignedIn: (status) => {
+      applied.push(status);
+      signedIn = true;
+    },
+  });
+  assert.equal(stopPolling, true);
+  assert.equal(applied.length, 1);
+
+  let fetched = false;
+  const stopped = await checkBrowserLoginOnce({
+    attempt: 1,
+    getLoginAttempt: () => 2,
+    nextAccountRequest: () => {
+      throw new Error('should not request');
+    },
+    getAccountRequest: () => accountRequest,
+    isSignedIn: () => false,
+    fetchStatus: async () => {
+      fetched = true;
+      return { signedIn: true };
+    },
+    onSignedIn: () => {},
+  });
+  assert.equal(stopped, true);
+  assert.equal(fetched, false);
 });
 
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {

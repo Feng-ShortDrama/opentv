@@ -543,15 +543,20 @@ async function fetchWorkspaceAndBillingState(params: {
           ? 'Failed to sync selected workspace balance from OpenDesign.'
           : 'Failed to sync OpenDesign cloud balance.';
     }
+  } else if (!wsRes.ok) {
+    // Never query the personal billing summary when `/api/v1/workspaces` failed to confirm the
+    // workspace scope. Legacy/mock servers that return 404 for `/api/v1/workspaces` keep billing
+    // unavailable without a warning so the CLI balance fallback still works.
+    if (wsRes.status !== 404) {
+      billingSyncWarning = 'Failed to sync OpenDesign workspaces and cloud balance.';
+    }
   } else {
     const summaryRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token);
     const summary = summaryRes.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
     if (summary) {
       billing = summary;
     } else if (
-      wsRes.networkError ||
       summaryRes.networkError ||
-      isSyncErrorStatus(wsRes.status) ||
       isSyncErrorStatus(summaryRes.status)
     ) {
       billingSyncWarning = 'Failed to sync OpenDesign cloud balance.';
@@ -648,17 +653,30 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   const tokenHash = hashToken(controlKey);
   const userId = nonEmptyString(profile?.user?.id);
   const selectionKey = buildSelectionKey(options);
-  const validCachedStatus =
-    cachedStatus?.status.signedIn &&
-    cachedStatus.tokenHash === tokenHash &&
-    cachedStatus.selectionKey === selectionKey
-      ? cachedStatus.status
+  const sameTokenCachedStatus =
+    cachedStatus?.status.signedIn && cachedStatus.tokenHash === tokenHash
+      ? cachedStatus
       : undefined;
-  // Prefer the validated active workspace from cachedStatus (already reconciled against
-  // `/api/v1/workspaces` if a persisted workspace was revoked); fall back to preference on cold start.
-  const workspaceId = validCachedStatus
-    ? validCachedStatus.workspaceId
-    : resolvePreferredWorkspaceId(userId, options);
+  const cacheFresh =
+    Boolean(sameTokenCachedStatus) &&
+    sameTokenCachedStatus!.selectionKey === selectionKey &&
+    Date.now() - sameTokenCachedStatus!.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
+    !pendingLogin;
+  let workspaceId: string | undefined;
+  if (cacheFresh) {
+    // Only emit the workspace validated against `/api/v1/workspaces` on the last sync.
+    workspaceId = sameTokenCachedStatus!.status.activeWorkspace?.workspaceId;
+  } else {
+    const preferredWorkspaceId = resolvePreferredWorkspaceId(userId, options);
+    const previouslyValidatedWorkspaceId =
+      sameTokenCachedStatus?.status.activeWorkspace?.workspaceId;
+    // Reconcile/validate a preferred or previously cached workspace on cold/expired cache.
+    // When neither exists, avoid an unnecessary outbound call to the AMR API.
+    if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
+      const validatedStatus = await getAccountStatus(false, options);
+      workspaceId = validatedStatus.activeWorkspace?.workspaceId;
+    }
+  }
   return {
     runtimeKey: nonEmptyString(profile?.runtimeKey),
     linkBaseUrl:
