@@ -45,6 +45,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
   let previews = 0;
   let modelError = '';
   let failRefresh = false;
+  let restoredClaude: AgentStatus | undefined;
   let holdRefresh: Promise<void> | undefined;
   const started = Promise.withResolvers<void>();
   const posts: unknown[] = [];
@@ -92,6 +93,7 @@ test('Local Agents previews the selected model, requires confirmation and restor
         if (body.previewId === '1') return json({ error: { code: 'preview_expired' } }, 409);
         return json({ ...agents[2], state: 'switched', model: body.model, restartHint: '请重启 Antigravity' });
       case '/api/agent-models/restore':
+        if (restoredClaude) return json({ agents: [restoredClaude], conflicts: [] });
         if (body.agent !== 'all') return json({ agents: [agents[2]], conflicts: [] });
         return json({
           agents: agents.map((a) => a.id === 'codex' ? { ...a, state: 'original' } : a),
@@ -233,4 +235,26 @@ test('Local Agents previews the selected model, requires confirmation and restor
   assert.doesNotMatch(await text(), /not restored automatically/);
   assert.equal(await page.$$eval('[data-agent]', rows => rows.length), 5);
   assert.ok(await page.$('[data-agent="codex"] [data-state="original"]'));
+
+  // Only Claude has a saved change. Neither sign-in nor current CLI availability is required to restore it.
+  failRefresh = false;
+  holdRefresh = undefined;
+  agents[0] = { ...agents[0], state: 'original', model: undefined };
+  const claude = '[data-agent="claude"]';
+  for (const installed of [true, false]) {
+    const notes = installed ? ['Environment overrides Claude settings'] : [];
+    agents[1] = { ...agents[1], installed, notes, state: installed ? 'switched' : 'drifted' };
+    restoredClaude = { ...agents[1], state: installed ? 'unsupported' : 'not-installed' };
+    await open();
+    const row = await page.$eval(claude, el => (el as HTMLElement).innerText);
+    assert.ok(row.includes(installed ? notes[0] : 'Not installed'));
+    if (installed) assert.ok(row.includes('GO configuration saved'));
+    assert.equal(await page.$eval(claude + ' button:enabled', el => el.textContent?.trim()), 'Restore original');
+    assert.ok(await page.$(restoreAll + ':enabled'));
+    await page.click(installed ? claude + ' button:enabled' : restoreAll);
+    await page.waitForSelector(claude + ` [data-state="${restoredClaude.state}"]`);
+    assert.deepEqual(posts.at(-1), ['/api/agent-models/restore', { agent: installed ? 'claude' : 'all' }]);
+    assert.ok(await page.$(restoreAll + ':disabled'));
+    assert.ok(!(await page.$eval(claude, el => el.textContent))?.includes('Restore original'));
+  }
 });

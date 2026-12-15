@@ -79,7 +79,7 @@ export function LocalAgentsSection() {
     localAgents.find((a) => a.id === selectedId) ?? filteredAgents[0] ?? localAgents[0] ?? null;
 
   const goId = activeAgent?.id === 'agy' ? 'antigravity' : activeAgent?.id;
-  const followsGo = goStatus?.agents.some(a => a.id === goId && a.state === 'switched');
+  const followsGo = goStatus?.agents.some(a => a.id === goId && a.state === 'switched' && !!a.model);
 
   const activeAgentSelectedModel = activeAgent
     ? selectedModelByAgent[activeAgent.id] ??

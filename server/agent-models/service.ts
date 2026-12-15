@@ -42,11 +42,16 @@ export function createAgentService({
       unsupportedReason: error instanceof SwitchError ? error.message : 'Could not inspect agent configuration.',
     }));
     const saved = agents[id];
+    // Detection controls new switches. Existing changes remain restorable even after uninstall.
+    let state: AgentStatus['state'];
+    if (saved) state = await engine.drifted(saved.files) ? 'drifted' : 'switched';
+    else if (!installed) state = 'not-installed';
+    else if (unsupportedReason) state = 'unsupported';
+    else state = issue ? 'drifted' : 'original';
     return {
-      id, displayName, restartHint, installed, version, model: installed && !unsupportedReason ? saved?.model : undefined,
+      id, displayName, restartHint, installed, version, state,
+      model: installed && !unsupportedReason ? saved?.model : undefined,
       notes: [...notes, ...(unsupportedReason ? [unsupportedReason] : []), ...(issue ? [issue] : []), ...permissionNotes(home)],
-      state: !installed ? 'not-installed' : unsupportedReason ? 'unsupported' : issue ? 'drifted' : !saved ? 'original'
-        : await engine.drifted(saved.files) ? 'drifted' : 'switched',
     };
   }
 

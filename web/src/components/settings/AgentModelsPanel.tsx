@@ -22,7 +22,9 @@ function describeState(agent: AgentStatus, zh: boolean) {
     case 'unsupported': return zh ? '不支持' : 'Unsupported';
     case 'original': return zh ? '原配置' : 'Original configuration';
     case 'drifted': return zh ? '配置被外部改动' : 'Configuration changed externally';
-    case 'switched': return [zh ? '已切到 GO' : 'Using GO', agent.model].filter(Boolean).join(' · ');
+    case 'switched':
+      if (!agent.model) return zh ? '已保存 GO 配置' : 'GO configuration saved';
+      return [zh ? '已切到 GO' : 'Using GO', agent.model].join(' · ');
   }
 }
 
@@ -171,8 +173,10 @@ export function AgentModelsPanel({ status, setStatus }: {
             <div className="otv-sc-row-info">
               <div className="otv-sc-detail-title-row">
                 <strong className="otv-sc-row-label">{agent.displayName}</strong>
-                {agent.installed && (
+                {agent.installed ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{zh ? '已安装' : 'Installed'}</span>
+                ) : canRestore(agent) && (
+                  <span className="otv-sc-pill">{zh ? '未安装' : 'Not installed'}</span>
                 )}
               </div>
               <div className="otv-sc-row-desc" data-state={agent.state}>{describeState(agent, zh)}</div>

@@ -187,22 +187,36 @@ test('one malformed agent does not prevent restoring a valid peer or erase the m
   assert.deepEqual(JSON.parse(await readFile(tx.state, 'utf8')).agents, { hermes: state.agents.hermes });
 });
 
-test('status probes run outside the config lock and hide inactive models', async t => {
-  const { fake, service, home } = await fixture(t);
-  const preview = await service.preview('codex', selection.model);
-  await service.enable('codex', selection.model, preview.previewId);
-  const locks: boolean[] = [];
-  for (const installed of [true, false]) {
+for (const installed of [true, false]) {
+  const unavailable = installed ? 'unsupported' : 'not-installed';
+  test(`saved changes remain restorable when detection becomes ${unavailable}`, async t => {
+    const { fake, service, home, file } = await fixture(t);
+    const original = await readFile(file, 'utf8');
+    const preview = await service.preview('codex', selection.model);
+    await service.enable('codex', selection.model, preview.previewId);
+    const locks: boolean[] = [];
     fake.detect = async () => {
       locks.push(await lockfile.check(new Transaction(home).dir));
-      return { installed, configFiles: [], notes: [], unsupportedReason: installed ? 'unavailable' : undefined };
+      return { installed, configFiles: [], notes: ['note'], unsupportedReason: installed ? 'policy' : undefined };
     };
     const [status] = (await service.status()).agents;
+    assert.deepEqual(locks, [false]);
+    assert.equal(status.installed, installed);
+    assert.equal(status.state, 'switched');
     assert.equal(status.model, undefined);
-    assert.equal(status.state, installed ? 'unsupported' : 'not-installed');
-  }
-  assert.deepEqual(locks, [false, false]);
-});
+    assert.ok(status.notes.includes('note'));
+    if (installed) assert.ok(status.notes.includes('policy'));
+    await assert.rejects(service.preview('codex', selection.model), { code: 'unsupported' });
+    const switched = await readFile(file, 'utf8');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(switched), model: 'manual' }));
+    assert.equal((await service.status()).agents[0].state, 'drifted');
+    await writeFile(file, switched);
+    const result = await service.restore(installed ? 'codex' : 'all');
+    assert.deepEqual(result.conflicts, []);
+    assert.equal(result.agents[0].state, unavailable);
+    assert.ok(await readFile(file, 'utf8') === original);
+  });
+}
 
 test('BOM is invisible to adapter verification and preserved in the config', async t => {
   const { service, file } = await fixture(t);
