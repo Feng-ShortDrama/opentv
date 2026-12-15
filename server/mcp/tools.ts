@@ -41,7 +41,11 @@ import {
   sanitizeId,
 } from '../projects/store.ts';
 import { TemplateStore } from '../projects/templates.ts';
-import { runLocalH3Doctor } from '../providers/local-video.ts';
+import {
+  getLocalH3LaunchStatus,
+  launchLocalH3StartScript,
+  runLocalH3Doctor,
+} from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -2294,19 +2298,49 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'opentv_local_h3_status',
-    title: 'Check Local MiniMax H3 & Sculta Readiness',
+    title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
     description:
-      'Inspect local GPU/Apple Silicon hardware readiness, running FreeVideo/ComfyUI/SGLang/h3.c MiniMax H3 endpoints, and Sculta 3D engine availability.',
-    readOnlyHint: true,
+      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, GB downloaded, MB/s speed, ETA, and log tail), running endpoints, and Sculta 3D engine availability. Pass action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
     inputShape: {
       refresh: z.boolean().optional(),
+      action: z
+        .enum(['status', 'start'])
+        .optional()
+        .describe('Default "status" (read-only). Pass "start" to launch resumable background MiniMax H3 setup/weight download.'),
+      mirror: z
+        .enum(['default', 'cn'])
+        .optional()
+        .describe('Mirror to use when action="start". "cn" prefers ModelScope domestic CDN with HuggingFace fallback.'),
+      engine: z
+        .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
+        .optional()
+        .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
     handler: async (args) => {
-      const [localH3, sculta] = await Promise.all([
-        runLocalH3Doctor(REPO_ROOT, { refresh: Boolean(args.refresh) }),
+      const action = args.action === 'start' ? 'start' : 'status';
+      let startedResult: Awaited<ReturnType<typeof launchLocalH3StartScript>> | undefined;
+      if (action === 'start') {
+        startedResult = await launchLocalH3StartScript(REPO_ROOT, {
+          mirror: args.mirror === 'cn' ? 'cn' : 'default',
+          engine:
+            args.engine === 'freevideo' ||
+            args.engine === 'comfyui' ||
+            args.engine === 'h3c'
+              ? args.engine
+              : 'auto',
+        });
+      }
+      const [localH3, launch, sculta] = await Promise.all([
+        runLocalH3Doctor(REPO_ROOT, { refresh: Boolean(args.refresh || action === 'start') }),
+        getLocalH3LaunchStatus(),
         getScultaStatus(),
       ]);
-      return { localH3, sculta };
+      return {
+        ...(startedResult ? { startResult: startedResult } : {}),
+        localH3,
+        launch,
+        sculta,
+      };
     },
   },
   {
