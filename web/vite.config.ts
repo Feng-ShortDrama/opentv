@@ -105,6 +105,13 @@ export default defineConfig({
           if (normalized.includes('/node_modules/lucide-react/')) {
             return 'vendor-icons';
           }
+          if (
+            normalized.includes('/node_modules/open-design-ui/') ||
+            normalized.includes('/node_modules/@base-ui/') ||
+            normalized.includes('/node_modules/@floating-ui/')
+          ) {
+            return 'vendor-ui';
+          }
           if (normalized.includes('/node_modules/three/examples/')) {
             return 'vendor-three-addons';
           }

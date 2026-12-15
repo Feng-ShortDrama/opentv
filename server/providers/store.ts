@@ -756,9 +756,9 @@ export class ProviderService {
     return getOpenDesignAgentLinkProfile(scope);
   }
 
-  async getAccountBalanceUsd(): Promise<number | null> {
+  async getAccountBalanceUsd(expectedScope?: string): Promise<number | null> {
     const scope = await this.getOpenDesignScopeOptions();
-    return getOpenDesignAccountBalanceUsd(scope);
+    return getOpenDesignAccountBalanceUsd(scope, expectedScope);
   }
 
   async setActiveOpenDesignWorkspace(workspaceId: string): Promise<AccountStatus> {
