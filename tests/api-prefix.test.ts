@@ -157,6 +157,7 @@ test('standalone and mounted clients share routes and receive their own asset UR
     }
     stop();
     assert.equal((await api.getHealth()).ok, true);
+    await assert.rejects(api.selectAccountWorkspace(''), { status: 400 });
     assert.deepEqual(await api.listTemplates({ locale: 'en-US', refresh: true }), []);
     assert.deepEqual(list.mock.calls.at(-1)?.arguments, [undefined, { locale: 'en-US', refresh: true }]);
     assert.equal(api.getDiagnosticsExportUrl(), prefix + '/diagnostics/export');
@@ -166,6 +167,7 @@ test('standalone and mounted clients share routes and receive their own asset UR
     const file = `/projects/${project.id}/assets/file?path=${encodeURIComponent(asset.relativePath)}`;
     assert.equal(asset.url, prefix + file);
     assert.equal((await api.listAssets(project.id))[0].url, prefix + file);
+    assert.deepEqual(await api.listAssets(project.id, 'video'), []);
     assert.equal(api.getAssetFileUrl(project.id, '/api/opentv' + file), prefix + file);
     assert.equal(api.getAssetFileUrl(project.id, asset.relativePath), prefix + file);
     assert.equal(await (await app.request(asset.url)).text(), 'pixels');
