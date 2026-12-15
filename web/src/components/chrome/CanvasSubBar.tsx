@@ -21,10 +21,13 @@ import {
 } from 'lucide-react';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
-export function CanvasSubBar() {
+export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
+  const openProject = useAppStore((s) => s.openProject);
+  const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
@@ -91,26 +94,65 @@ export function CanvasSubBar() {
     : 'L';
 
   return (
-    <div className="otv-row2" data-testid="canvas-sub-bar">
+    <div
+      className="otv-row2"
+      data-testid="canvas-sub-bar"
+      style={hostChrome ? { height: 38, padding: '0 10px' } : undefined}
+    >
       <div className="otv-row2-left">
-        <div className="otv-brand-mark">
-          <span className="otv-brand-icon">
-            <Film size={14} />
-          </span>
-          <span>OpenTV</span>
-        </div>
+        {!hostChrome && (
+          <div className="otv-brand-mark">
+            <span className="otv-brand-icon">
+              <Film size={14} />
+            </span>
+            <span>OpenTV</span>
+          </div>
+        )}
 
-        <input
-          className="otv-inline-title"
-          value={titleDraft}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-          }}
-          aria-label="Project title"
-          data-testid="project-title-input"
-        />
+        {hostChrome ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <select
+              className="otv-select"
+              style={{ height: 28, fontSize: 12, maxWidth: 180, padding: '0 8px' }}
+              value={project.id}
+              onChange={(e) => void openProject(e.target.value)}
+              aria-label="Switch project"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="otv-icon-btn"
+              style={{ width: 26, height: 26 }}
+              title={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              onClick={() =>
+                void createProject({
+                  name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
+                  kind: 'short-drama',
+                  aspectRatio: '9:16',
+                })
+              }
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+        ) : (
+          <input
+            className="otv-inline-title"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            }}
+            aria-label="Project title"
+            data-testid="project-title-input"
+          />
+        )}
 
         <div className="otv-canvas-tabs">
           {canvases.map((c) => {
@@ -344,7 +386,7 @@ export function CanvasSubBar() {
           <span>{(project.totalCostUsd ?? 0).toFixed(4)}</span>
         </span>
 
-        {agentDock === 'closed' && (
+        {!hostChrome && agentDock === 'closed' && (
           <button
             type="button"
             className="otv-btn"
@@ -356,6 +398,7 @@ export function CanvasSubBar() {
           </button>
         )}
 
+        {!hostChrome && (
         <div style={{ position: 'relative' }}>
           <button
             type="button"
@@ -429,6 +472,7 @@ export function CanvasSubBar() {
             </div>
           )}
         </div>
+        )}
 
         <div style={{ position: 'relative' }} className="otv-hide-narrow">
           <button
@@ -502,21 +546,24 @@ export function CanvasSubBar() {
         <button
           type="button"
           className="otv-btn"
+          style={hostChrome ? { height: 28, padding: '0 10px', fontSize: 12 } : undefined}
           onClick={() => openModal('export')}
           data-testid="export-settings-btn"
         >
-          <Download size={14} />
-          <span>{t.workspace.exportSettings}</span>
+          <Download size={13} />
+          <span>{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </button>
 
-        <button
-          type="button"
-          className="otv-btn otv-btn-primary"
-          onClick={() => void handlePublishShare()}
-        >
-          <Share2 size={14} />
-          <span>{t.workspace.publishShare}</span>
-        </button>
+        {!hostChrome && (
+          <button
+            type="button"
+            className="otv-btn otv-btn-primary"
+            onClick={() => void handlePublishShare()}
+          >
+            <Share2 size={14} />
+            <span>{t.workspace.publishShare}</span>
+          </button>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clapperboard, FileText, Film, Image as ImageIcon, Music, Plus, Scissors, Sparkles, X } from 'lucide-react';
+import { Box, Clapperboard, FileText, Film, Image as ImageIcon, Music, Plus, Scissors, Sparkles, X } from 'lucide-react';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -63,6 +63,15 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: 'FFmpeg 多片段裁剪拼接与音画混流导出',
     descEn: 'FFmpeg clip stitching & MP4 export',
     icon: <Scissors size={16} />,
+  },
+  {
+    type: 'stage3d',
+    labelZh: '3D 虚拟片场',
+    labelEn: '3D Director Stage',
+    descZh: 'Sculta 白模 + 人物站位 + 多机位/首尾帧运镜直连分镜',
+    descEn: 'Interactive 3D set, actor blocking & multi-cam shots',
+    isNew: true,
+    icon: <Box size={16} />,
   },
   {
     type: 'audio',

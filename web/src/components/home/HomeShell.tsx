@@ -24,7 +24,7 @@ import { PluginsView } from './PluginsView';
 import { ProjectsView } from './ProjectsView';
 import { UsageView } from './UsageView';
 
-export function HomeShell() {
+export function HomeShell({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
   const homeTab = useAppStore((s) => s.homeTab);
   const setHomeTab = useAppStore((s) => s.setHomeTab);
@@ -56,6 +56,7 @@ export function HomeShell() {
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
+      {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-nav-group">
           <div style={{ padding: '6px 10px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -210,9 +211,29 @@ export function HomeShell() {
           )}
         </div>
       </aside>
+      )}
 
-      <main className="otv-home-main">
+      <main className="otv-home-main" style={hostChrome ? { padding: '18px 20px' } : undefined}>
         <div className="otv-home-container">
+          {hostChrome && (homeTab === 'academy' || homeTab === 'featured' || homeTab === 'challenge') && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
+              {communityNav.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`otv-btn ${homeTab === item.id ? 'otv-btn-primary' : ''}`}
+                    style={{ height: 30, fontSize: 12, padding: '0 12px' }}
+                    onClick={() => setHomeTab(item.id)}
+                  >
+                    <Icon size={13} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {homeTab === 'home' && <HomeView />}
           {homeTab === 'projects' && <ProjectsView />}
           {homeTab === 'assets' && <AssetsView />}

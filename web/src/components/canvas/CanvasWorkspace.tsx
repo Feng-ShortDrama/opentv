@@ -27,6 +27,7 @@ import { DirectorNode } from './nodes/DirectorNode';
 import { EditorNode } from './nodes/EditorNode';
 import { ImageNode } from './nodes/ImageNode';
 import { ScriptNode } from './nodes/ScriptNode';
+import { Stage3DNode } from './nodes/Stage3DNode';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import './workspace-panels.css';
@@ -39,6 +40,7 @@ const NODE_TYPES: NodeTypes = {
   director: DirectorNode,
   editor: EditorNode,
   audio: AudioNode,
+  stage3d: Stage3DNode,
 };
 
 const CanvasInner: React.FC = () => {

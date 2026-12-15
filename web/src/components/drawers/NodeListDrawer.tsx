@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Box,
   Clapperboard,
   Copy,
   FileText,
@@ -24,6 +25,7 @@ const NODE_TYPE_LABELS_ZH: Record<NodeType, string> = {
   director: '导演台',
   editor: '剪辑器',
   audio: '音频',
+  stage3d: '3D 片场',
 };
 
 const NODE_TYPE_LABELS_EN: Record<NodeType, string> = {
@@ -34,6 +36,7 @@ const NODE_TYPE_LABELS_EN: Record<NodeType, string> = {
   director: 'Director',
   editor: 'Editor',
   audio: 'Audio',
+  stage3d: '3D Stage',
 };
 
 export function getNodeTypeIcon(nodeType: NodeType) {
@@ -52,6 +55,8 @@ export function getNodeTypeIcon(nodeType: NodeType) {
       return <Scissors size={14} />;
     case 'audio':
       return <Music size={14} />;
+    case 'stage3d':
+      return <Box size={14} />;
   }
 }
 

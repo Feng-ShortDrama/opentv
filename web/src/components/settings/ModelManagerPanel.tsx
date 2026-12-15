@@ -16,6 +16,7 @@ import {
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { LocalH3Card } from './LocalH3Card';
 
 export function ModelManagerPanel() {
   const t = useI18n();
@@ -176,6 +177,9 @@ export function ModelManagerPanel() {
         </div>
       </div>
 
+      {/* Local MiniMax H3 (Free) Card */}
+      <LocalH3Card />
+
       {/* Providers List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="otv-form-row">
@@ -217,6 +221,7 @@ export function ModelManagerPanel() {
                   onChange={(e) => setNewKind(e.target.value as ProviderKind)}
                 >
                   <option value="openai-compatible">OpenAI-Compatible</option>
+                  <option value="local-video">Local Video (MiniMax H3 / FreeVideo / ComfyUI)</option>
                   <option value="atlascloud">AtlasCloud</option>
                   <option value="fal">Fal.ai</option>
                   <option value="wavespeed">WaveSpeed</option>

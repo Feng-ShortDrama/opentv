@@ -20,6 +20,8 @@ extraResources:
     to: app-server/mcp
   - from: ../skills
     to: app-server/skills
+  - from: ../scripts/local-h3
+    to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
   - from: ../package.json

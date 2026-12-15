@@ -55,7 +55,8 @@ export type ModalState =
   | { kind: 'export' }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
-  | { kind: 'link-folder' };
+  | { kind: 'link-folder' }
+  | { kind: 'sculta-3d'; initialAssetPath?: string };
 
 export interface ToastItem {
   id: string;
@@ -116,6 +117,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
         director: 'AI 导演台',
         editor: '视频剪辑器',
         audio: '音频配音',
+        stage3d: '3D 虚拟片场',
       }
     : {
         text: 'Text Node',
@@ -125,6 +127,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
         director: 'AI Director',
         editor: 'FFmpeg Editor',
         audio: 'Audio & TTS',
+        stage3d: '3D Director Stage',
       };
 
   const base: CanvasNodeData = {
@@ -402,19 +405,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   announcementDismissed: false,
 
   bootstrap: async () => {
+    // Probe local CLI agents asynchronously so cold 5s CLI version probes never block initial Canvas paint.
+    void api
+      .listLocalAgents()
+      .then((localAgents) => {
+        set({ localAgents });
+      })
+      .catch(() => undefined);
+
     const results = await Promise.allSettled([
       api.getHealth(),
       api.listProjects(),
       api.listModels(),
       api.listProviders(),
       api.getAccountStatus(),
-      api.listLocalAgents(),
       api.getMcpConfig(),
       api.listJobs(),
       api.listTemplates(),
     ]);
 
-    const [healthR, projectsR, modelsR, providersR, accountR, agentsR, mcpR, jobsR, templatesR] = results;
+    const [healthR, projectsR, modelsR, providersR, accountR, mcpR, jobsR, templatesR] = results;
 
     set((state) => ({
       bootstrapped: true,
@@ -426,7 +436,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           : state.models,
       providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
       accountStatus: accountR.status === 'fulfilled' ? accountR.value : state.accountStatus,
-      localAgents: agentsR.status === 'fulfilled' ? agentsR.value : state.localAgents,
       mcpConfig: mcpR.status === 'fulfilled' ? mcpR.value : state.mcpConfig,
       jobs: jobsR.status === 'fulfilled' ? jobsR.value : state.jobs,
       templates: templatesR.status === 'fulfilled' ? templatesR.value : state.templates,
@@ -1721,6 +1730,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   openModal: (kind, section) => {
     if (kind === 'settings') {
       set({ modal: { kind: 'settings', section: section ?? 'models' } });
+    } else if (kind === 'sculta-3d') {
+      set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {
       set({ modal: { kind } as ModalState });
     }

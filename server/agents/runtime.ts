@@ -23,6 +23,7 @@ import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts
 import { getProviderService, ProviderService } from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import { discoverLocalAgents, resolveCliBinary, resolveDiscoveredAgentBinary } from './discovery.ts';
+import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
@@ -1048,6 +1049,18 @@ export class AgentRuntime {
         instructions,
         latestUserMsg,
       ];
+    } else if (session.agentId === 'dsh') {
+      const dshModel =
+        requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+          ? requestedModel
+          : agentInfo?.models[0] || 'deepseek-v4.1-flash-1214';
+      args = buildDshHeadlessArgs({
+        prompt: fullPrompt,
+        model: dshModel,
+        mode: session.mode,
+        mcpUrl,
+        cwd: project.rootDir,
+      });
     } else if (agentInfo?.argsTemplate?.length) {
       args = agentInfo.argsTemplate.map((t) =>
         t.replaceAll('{prompt}', fullPrompt).replaceAll('{cwd}', project.rootDir),
@@ -1122,6 +1135,17 @@ export class AgentRuntime {
       timeout.unref();
 
       const processLine = (line: string) => {
+        if (session.agentId === 'dsh') {
+          const parsed = parseDshOutputLine(line);
+          if (parsed.kind === 'delta' && parsed.text) {
+            emitDelta(parsed.text);
+          } else if (parsed.kind === 'tool' && parsed.toolCall) {
+            upsertTool(parsed.toolCall);
+          } else if (parsed.kind === 'error' && parsed.text) {
+            lastCliError = parsed.text;
+          }
+          return;
+        }
         const trimmed = line.trim();
         if (!trimmed) return;
         let ev: any;

@@ -106,6 +106,22 @@ export function getClientConfigs(
       ),
     },
     {
+      id: 'dsh',
+      name: 'DeepSeek Harness (DSH)',
+      format: 'json',
+      pathHint: '~/.dsh/profiles/web/cordis.patch.yml (or integrations/dsh/)',
+      configText: `# 1) Install the native OpenTV DSH Cordis plugin (Sidebar + Canvas + MCP + Action Cards):
+# npm run pack --prefix ${path.join(repoDir, 'integrations', 'dsh')}
+# dsh plugin --profile web add ${path.join(repoDir, 'integrations', 'dsh', 'dist', 'opentv-dsh-0.1.0.tgz')}
+#
+# 2) Add to cordis.patch.yml:
+- insert:
+    - id: opentv-workspace
+      name: opentv-dsh
+      config:
+        root: ${JSON.stringify(repoDir)}`,
+    },
+    {
       id: 'opencode',
       name: 'OpenCode',
       format: 'json',

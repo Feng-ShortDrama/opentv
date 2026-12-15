@@ -28,8 +28,16 @@ const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     label: 'Codex CLI',
     bin: 'codex',
     supportsMcp: true,
-    defaultModels: ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-astra'],
+    defaultModels: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra'],
     description: 'OpenAI Codex CLI (`codex exec --json`) with workspace access & MCP.',
+  },
+  {
+    id: 'dsh',
+    label: 'DeepSeek Harness (dsh)',
+    bin: 'dsh',
+    supportsMcp: true,
+    defaultModels: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat'],
+    description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
   },
   {
     id: 'agy',
@@ -338,6 +346,30 @@ async function probeBuiltinAgent(def: BuiltinAgentDef): Promise<{ info: LocalAge
     } catch {
       if (authRes.ok && /logged in|authenticated/i.test(authRes.text)) auth = 'ready';
       else if (/not logged in/i.test(authRes.text)) auth = 'missing';
+    }
+    return {
+      binPath,
+      info: {
+        id: def.id,
+        label: def.label,
+        bin: binPath,
+        installed: true,
+        version: parseVersion(verRes.text),
+        auth,
+        models,
+        supportsMcp: def.supportsMcp,
+        description: def.description,
+      },
+    };
+  }
+
+  if (def.id === 'dsh') {
+    const [verRes, dumpRes] = await Promise.all([
+      versionPromise,
+      safeExec(binPath, ['--profile', 'headless', '--help'], 4_000),
+    ]);
+    if (dumpRes.ok || /headless|dsh/i.test(dumpRes.text)) {
+      auth = 'ready';
     }
     return {
       binPath,
