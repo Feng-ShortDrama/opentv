@@ -53,6 +53,8 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
+          // Keep the shared provider catalog independently cacheable as agent UI grows.
+          if (normalized.endsWith('/shared/model-presets.ts')) return 'model-presets';
           if (!normalized.includes('/node_modules/')) {
             return undefined;
           }

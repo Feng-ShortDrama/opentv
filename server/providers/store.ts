@@ -529,8 +529,11 @@ export class ProviderService {
   async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
     if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
     const providers = await this.loadInternalProviders();
-    return providers.find((p) => p.enabled && p.id === expected.id &&
-      p.kind === expected.kind && p.baseUrl === expected.baseUrl)?.apiKey?.trim();
+    const provider = providers.find((p) => p.enabled && p.id === expected.id &&
+      p.kind === expected.kind && p.baseUrl === expected.baseUrl);
+    // Empty string is an enabled keyless endpoint. A missing match means settings changed.
+    if (!provider) return undefined;
+    return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
   }
 
   async listProviderDiagnostics() {

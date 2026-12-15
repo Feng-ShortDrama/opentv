@@ -392,7 +392,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
   const isRunning = node.data.status === 'running' || node.data.status === 'queued';
 
-  const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
+  const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model, 'canvas');
   const nodeModality = getModalityForNode(node.type);
   const boundTextModel = useMemo(
     () => (nodeModality === 'text' && node.data.model ? models.find((m) => m.id === node.data.model) : undefined),

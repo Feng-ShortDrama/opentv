@@ -55,6 +55,7 @@ export interface AgentModelInfo {
 
 /** 模型和钥匙的来源。本地实现读 vela 登录；以后托管版换成平台实现。钥匙只在服务端内存里。 */
 export interface AgentModelSource {
+  providerId?: string;
   id: string;
   /** 例如 https://amr-link.open-design.ai/v1 */
   baseUrl(): Promise<string | undefined>;

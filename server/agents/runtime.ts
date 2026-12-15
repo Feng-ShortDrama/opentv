@@ -1,3 +1,4 @@
+import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { spawn } from 'node:child_process';
@@ -2394,6 +2395,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       abortSignal.throwIfAborted();
       await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
 
+      const request = agentModelRequest(modelId);
       const response = await this.providers.generateText({
         stream: true,
         onDelta: (delta) => {
@@ -2403,7 +2405,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           });
           void callbacks.onMessageDelta(msgId, delta);
         },
-        model: modelId,
+        ...request,
         messages: conversation,
         tools: NATIVE_AGENT_TOOLS,
         temperature: 0.4,
@@ -2411,7 +2413,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         signal: abortSignal,
       });
 
-      modelId = response.modelId;
+      modelId = request.providerId ? agentProviderModelId(request.providerId, response.modelId) : response.modelId;
       session.modelId = modelId;
       if (response.usage) {
         await callbacks.onUsageUpdate({
@@ -3537,7 +3539,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const targetModel =
         session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
       const summaryRes = await this.providers.generateText({
-        model: targetModel,
+        ...agentModelRequest(targetModel),
         temperature: 0.2,
         maxTokens: 900,
         messages: [

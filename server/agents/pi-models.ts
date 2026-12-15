@@ -1,3 +1,4 @@
+import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import { SwitchError } from '../agent-models/error.ts';
@@ -54,12 +55,13 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
 
 async function compatibleSources(providers: ProviderService): Promise<AgentModelSource[]> {
   const configs = await providers.listProviders();
-  return configs.filter((p) => p.enabled && p.hasApiKey &&
-    (p.kind === 'atlascloud' || (p.kind === 'openai-compatible' && p.baseUrl)))
+  return configs.filter((p) => p.enabled &&
+    ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl)))
     .map((p) => {
       const base = (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '');
       return {
         id: 'opentv-byok-' + p.id,
+        providerId: p.id,
         async listModels(signal?: AbortSignal) {
           const rows = await providers.listModels({ providerId: p.id, modality: 'text', signal });
           const models = rows.map((row) => modelInfo({
@@ -80,37 +82,33 @@ export async function selectAgentModel(
   providers: ProviderService, requested: string, signal: AbortSignal,
   account = createVelaModelSource(providers.getAgentLinkProfile()),
 ) {
-  const signedIn = Boolean(await account.apiKey());
-  const accountId = requested.replace(/^opendesign:/, '');
-  let models: AgentModelInfo[] = [];
-  let unavailable = false;
-  if (signedIn) {
-    try {
-      models = await account.listModels(signal);
-    } catch {
+  const { providerId, model } = agentModelRequest(requested);
+  const signedIn = !providerId && Boolean(await account.apiKey());
+  const unavailable = () => new AgentTurnError('model_unavailable', 'Select an available model and provider.');
+  // Explicit selections never fall through to another endpoint. A legacy bare
+  // model can still resolve to a single local source, but never by list order.
+  if (!requested.startsWith('opendesign:') && (requested || !signedIn)) {
+    const matches = [];
+    for (const source of await compatibleSources(providers)) {
+      if (providerId && source.providerId !== providerId) continue;
       signal.throwIfAborted();
-      unavailable = true;
+      const choices = await source.listModels(signal);
+      if (!requested && choices.length) return { source, model: choices.find((m) => m.isDefault) ?? choices[0] };
+      const selected = choices.find((m) => m.id === model);
+      if (selected) matches.push({ source, model: selected });
     }
+    if (matches.length === 1) return matches[0];
+    if (providerId || matches.length > 1) throw unavailable();
   }
-  const match = models.find((m) => m.id === accountId);
-  if (match) return { source: account, model: match };
-  let fallback = models.find((m) => m.isDefault) ?? models[0];
-  let source = account;
-  if (requested || !fallback) {
-    for (const byok of await compatibleSources(providers)) {
-      signal.throwIfAborted();
-      const choices = await byok.listModels(signal);
-      const selected = choices.find((m) => m.id === requested);
-      if (selected) return { source: byok, model: selected };
-      if (!signedIn && !requested && choices.length) {
-        fallback = choices.find((m) => m.isDefault) ?? choices[0];
-        source = byok;
-        break;
-      }
-    }
-  }
-  if (unavailable) throw new AgentTurnError('model_unavailable', 'Cannot load the account model catalog.');
-  if (fallback) return { source, model: fallback };
   if (!signedIn) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
-  throw new AgentTurnError('model_unavailable', 'No text models available.');
+  const models = await account.listModels(signal).catch(() => {
+    signal.throwIfAborted();
+    throw new AgentTurnError('model_unavailable', 'Cannot load the account model catalog.');
+  });
+  const accountId = requested.replace(/^opendesign:/, '');
+  const match = models.find((m) => m.id === accountId);
+  if (!match && requested.startsWith('opendesign:')) throw unavailable();
+  const selected = match ?? models.find((m) => m.isDefault) ?? models[0];
+  if (!selected) throw unavailable();
+  return { source: account, model: selected };
 }

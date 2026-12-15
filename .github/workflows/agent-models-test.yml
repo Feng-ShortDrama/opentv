@@ -9,6 +9,7 @@ on:
       - 'web/**'
       - 'tests/agent-models/**'
       - 'tests/agents/**'
+      - 'tests/agent-stream-ui.test.ts'
       - 'tests/pi-*.test.ts'
       - 'scripts/test-*.mjs'
       - 'package*.json'

@@ -1,3 +1,4 @@
+import { agentProviderModelId } from '../../shared/agent-model-id.ts';
 import path from 'node:path';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import {
@@ -148,7 +149,8 @@ function history(turn: PiTurn, provider: string, model: string) {
   return manager;
 }
 
-async function responseError(response: Response): Promise<AgentTurnError> {
+async function responseError(response: Response, account: boolean): Promise<AgentTurnError> {
+  if (!account) return new AgentTurnError('model_unavailable', 'Provider request failed (HTTP ' + response.status + ').');
   const body = await readErrorBody(response.clone());
   const error = new LinkError(response.status, body);
   if (error.billing) {
@@ -191,13 +193,13 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const { source, model: info } = await selectAgentModel(deps.providers, turn.requested, signal);
   const [baseUrl, key] = await Promise.all([source.baseUrl(), source.apiKey()]);
   signal.throwIfAborted();
-  if (!baseUrl || !key) throw new AgentTurnError('not_signed_in', 'Authentication required.');
+  if (!baseUrl || key === undefined) throw new AgentTurnError('not_signed_in', 'Authentication required.');
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false,
     refreshOnCreate: false, signal,
   });
   runtime.registerProvider(source.id, {
-    baseUrl, api: 'openai-completions', authHeader: true,
+    baseUrl, api: 'openai-completions', authHeader: Boolean(key),
     headers: buildOpenDesignWorkspaceHeaders(await source.workspaceId?.()),
     models: [{
       id: info.id, name: info.name, reasoning: info.reasoning, input: info.input,
@@ -206,18 +208,22 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       compat: { supportsStore: false, supportsDeveloperRole: false },
     }],
   });
-  await runtime.setRuntimeApiKey(source.id, key);
+  // The completions SDK requires a non-empty value even for anonymous servers.
+  // Strip its synthetic header at the transport boundary below.
+  await runtime.setRuntimeApiKey(source.id, key || 'unused');
   const model = runtime.getModel(source.id, info.id);
   if (!model) throw new AgentTurnError('model_unavailable', 'Model unavailable.');
-  assistantMsg.modelId = source.id === 'opentv-vela' ? 'opendesign:' + model.id : model.id;
+  assistantMsg.modelId = source.providerId ? agentProviderModelId(source.providerId, model.id) : 'opendesign:' + model.id;
   let failure: AgentTurnError | undefined;
   // Pi formats provider errors as text. Capture structured billing fields before that conversion.
   const stream = runtime.streamSimple.bind(runtime);
   runtime.streamSimple = (model, messages, options) => stream(model, messages, {
     ...options,
     async fetch(input, init) {
-      const response = await fetch(input, { ...init, redirect: 'error' });
-      if (!response.ok) failure = await responseError(response);
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      if (!key) headers.delete('authorization');
+      const response = await fetch(input, { ...init, headers, redirect: 'error' });
+      if (!response.ok) failure = await responseError(response, source.id === 'opentv-vela');
       return response;
     },
   });

@@ -1,3 +1,4 @@
+import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
@@ -3700,12 +3701,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
-export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
+export function useAgentTextModels(agentId: 'opentv-native', selected?: string, scope?: 'canvas'): ReturnType<typeof selectTextModels>;
 export function useAgentTextModels(agentId: string, selected?: string): {
   textModels: (Pick<ModelDescriptor, 'id' | 'displayName'> & Partial<ModelDescriptor>)[];
   selectedModelId: string;
 };
-export function useAgentTextModels(agentId: string, selected?: string) {
+export function useAgentTextModels(agentId: string, selected?: string, scope?: 'canvas') {
   const agent = useAppStore(s => s.localAgents.find(a => a.id === agentId));
   const defaultAgent = useAppStore(s => s.userSettings.defaultAgent);
   const models = useAppStore((s) => s.models);
@@ -3714,9 +3715,9 @@ export function useAgentTextModels(agentId: string, selected?: string) {
   const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
   return useMemo(
     () => agentId === 'opentv-native'
-      ? selectTextModels(models, providers, signedIn, preferred, selected)
+      ? selectTextModels(models, providers, signedIn, preferred, selected, scope !== 'canvas')
       : selectCliModels(agent, selected, defaultAgent?.agentId === agentId ? defaultAgent.modelId : undefined),
-    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent],
+    [models, providers, signedIn, preferred, selected, agentId, agent, defaultAgent, scope],
   );
 }
 
@@ -3726,17 +3727,28 @@ function selectTextModels(
   signedIn?: boolean,
   preferred?: string,
   selected?: string,
+  agent = false,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  const available = scoped.filter(isModelAvailable);
-  const unavailable = scoped.filter((m) => !isModelAvailable(m));
+  const qualify = (m: ModelDescriptor) => agent && (m.providerKind === 'openai-compatible' ||
+    (m.providerKind === 'atlascloud' && atlas)) ? agentProviderModelId(m.providerId, m.id) : m.id;
+  const rows = scoped.map((m) => {
+    const id = qualify(m);
+    if (id === m.id) return m;
+    const provider = providers.find(p => p.id === m.providerId);
+    return { ...m, id, displayName: m.displayName + ' · ' + (provider?.name ?? m.providerId) };
+  });
+  const available = rows.filter(isModelAvailable);
+  const unavailable = rows.filter((m) => !isModelAvailable(m));
   const textModels = [...available, ...unavailable];
   const account = available.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find((m) => m.providerKind === 'opendesign-account');
-  const model = available.find((m) => m.id === selected)
-    ?? available.find((m) => m.id === preferred)
+  const resolve = (id?: string) => available.find(m => m.id === id)
+    ?? available.find(m => id && m.id === agentProviderModelId(m.providerId, id));
+  const model = resolve(selected)
+    ?? resolve(preferred)
     ?? (atlas && available.find((m) => m.providerId === atlas.id))
     ?? account ?? available[0];
   return { textModels, selectedModelId: model?.id ?? '' };

@@ -6,6 +6,7 @@ import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { agentProviderModelId } from '../shared/agent-model-id.ts';
 import type { AppEvent } from '../shared/types.ts';
 
 test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) => {
@@ -478,13 +479,13 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   });
 
   await t.test('AtlasCloud and compatible BYOK keep keys and model IDs bound to their own endpoints', async (t) => {
-    async function provider(kind: 'atlascloud' | 'openai-compatible', ids: string[]) {
+    async function provider(kind: 'atlascloud' | 'openai-compatible', ids: string[], id: string = kind, keyless = false) {
       const routes: string[] = [];
       const models: string[] = [];
-      const apiKey = 'fixture-' + kind;
+      const apiKey = keyless ? undefined : 'fixture-' + id;
       let matches = true;
       const server = httpServer(async (req, res) => {
-        matches &&= req.headers.authorization === 'Bearer ' + apiKey;
+        matches &&= req.headers.authorization === (apiKey ? 'Bearer ' + apiKey : undefined);
         routes.push(req.url!);
         if (req.url === (kind === 'atlascloud' ? '/api/v1/models' : '/v1/models')) {
           res.setHeader('Content-Type', 'application/json');
@@ -496,6 +497,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
         for await (const chunk of req) raw += chunk;
         const { model } = JSON.parse(raw);
         models.push(model);
+        if (model === 'no-credit') return res.writeHead(402).end('private response');
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const choices = [{ index: 0, delta: { role: 'assistant', content: kind }, finish_reason: 'stop' }];
         res.end('data: ' + JSON.stringify({ id: 'chat', model, choices }) + '\n\ndata: [DONE]\n\n');
@@ -507,7 +509,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       assert.ok(address && typeof address !== 'string');
       const baseUrl = 'http://127.0.0.1:' + address.port + (kind === 'atlascloud' ? '/' : '/v1/');
       await handle.providers.upsertProvider({
-        id: kind, name: kind, enabled: true, kind, apiKey, baseUrl, defaultTextModel: ids[0],
+        id, name: id, enabled: true, kind, apiKey, baseUrl, defaultTextModel: ids[0],
       });
       return { routes, models, authorized: () => matches };
     }
@@ -526,11 +528,31 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     await send('opendesign:gpt-4o', 'finished');
     await send('atlas-text', 'atlascloud');
     await send('fal:test', 'openai-compatible');
-    await send('opendesign:private', 'openai-compatible');
+    await send(agentProviderModelId('openai-compatible', 'opendesign:private'), 'openai-compatible');
     assert.deepEqual(compat.models, ['byok', 'fal:test', 'opendesign:private']);
-    assert.equal(compat.routes.filter((route) => route === '/v1/models').length, 3);
+    assert.equal(compat.routes.filter((route) => route === '/v1/models').length, 4);
     assert.deepEqual(atlas.models, ['atlas-text', 'atlas-text']);
     assert.ok(authorized && compat.authorized() && atlas.authorized());
+    const local = await provider('openai-compatible', ['gpt-4o', 'no-credit'], 'local:one', true);
+    const other = await provider('openai-compatible', ['gpt-4o'], 'other');
+    const localModel = agentProviderModelId('local:one', 'gpt-4o');
+    await send(localModel, 'openai-compatible');
+    assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.modelId, localModel);
+    await post('messages', { content: 'continue' });
+    await send(agentProviderModelId('other', 'gpt-4o'), 'openai-compatible');
+    await send('opendesign:gpt-4o', 'finished');
+    for (const modelId of ['gpt-4o', agentProviderModelId('missing', 'gpt-4o'), agentProviderModelId('local:one', 'no-credit')]) {
+      const error = next('agent:error');
+      await post('messages?wait=0', { content: 'hello', modelId });
+      const payload = (await error).payload;
+      assert.equal(payload?.code, 'model_unavailable');
+      assert.doesNotMatch(JSON.stringify(payload), /recharge|private response|insufficient_balance/);
+    }
+    assert.deepEqual(local.models, ['gpt-4o', 'gpt-4o', 'no-credit']);
+    assert.deepEqual(other.models, ['gpt-4o']);
+    assert.ok(local.authorized() && other.authorized());
+    await handle.providers.upsertProvider({ id: 'local:one', enabled: false });
+    await handle.providers.upsertProvider({ id: 'other', enabled: false });
     const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
     await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
     assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));
