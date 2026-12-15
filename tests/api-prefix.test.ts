@@ -183,7 +183,11 @@ test('standalone and mounted clients share routes and receive their own asset UR
     const latest = await api.getCanvas(project.id, canvas.id, AbortSignal.timeout(6000));
     assert.equal(latest.revision, saved.revision);
     assert.equal(latest.name, 'Saved canvas');
-    for (const stream of streams) assert.equal((await stream.read()).type, 'canvas:updated');
+    for (const stream of streams) {
+      let event = await stream.read();
+      while (event.type === 'job:progress') event = await stream.read();
+      assert.equal(event.type, 'canvas:updated');
+    }
     const { downloadUrl: zip } = await api.exportProject(project.id);
     assert.ok(zip.startsWith(prefix + '/jobs/'));
     assert.equal((await app.request(zip)).status, 200);

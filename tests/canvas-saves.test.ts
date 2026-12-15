@@ -92,18 +92,18 @@ test('take selection, entity extraction and stitching wait for the latest save a
     optimizeDeps: { noDiscovery: true },
   });
   t.after(async () => {
+    await mount.dispose();
     await server.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
   });
   Object.assign(globalThis, {
     document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { matchMedia: () => ({ matches: false }), setTimeout() {} },
+    window: { matchMedia: () => ({ matches: false }), setTimeout() {}, clearTimeout() {} },
   });
   const { useAppStore, initializeStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
   const mount = initializeStore({ get: () => null, set() {} });
-  t.after(() => mount.dispose());
   const { canvasSaves } = useAppStore.getState();
   const doc = { projectId: 'p', id: 'a', nodes: [], edges: [], updatedAt: '1' };
   useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });

@@ -187,8 +187,10 @@ export class HttpJobs {
       const message = error instanceof Error ? error.message : String(error);
       if (error instanceof NoAccountModelError) {
         this.save(queued, { status: 400, code: 'no_account_model_for_modality', modality: error.modality }, true);
-      } else if (error instanceof LinkError && error.billing) {
-        this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 400 : 402 }, true);
+      } else if (error instanceof LinkError) {
+        const status = error.billing?.code === 'insufficient_balance' ? 402 : error.status === 403 ? 403 : 400;
+        const code = status === 403 && !error.billing ? 'link_forbidden' : undefined;
+        this.save(queued, { billing: error.billing, code, status }, true);
       } else if (error instanceof OpenDesignMediaError) {
         if (error.status === 429) this.save(queued, { status: 429 }, true);
         else if (error.billing) this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402 }, true);
