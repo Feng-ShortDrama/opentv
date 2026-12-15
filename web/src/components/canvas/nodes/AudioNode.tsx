@@ -34,7 +34,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
-  const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model));
+  const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
   const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;
   const modeLabel =
     mode === 'text-to-music'

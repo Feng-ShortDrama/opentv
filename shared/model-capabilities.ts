@@ -150,7 +150,7 @@ export function getAllowedDurations(model?: ModelDescriptor): number[] {
 
 export function getSpeechVoices(model?: ModelDescriptor): string[] {
   if (model?.capabilities?.voices?.length) return model.capabilities.voices;
-  if (model?.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
+  if (model?.providerKind === 'atlascloud' && model.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
     return ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'];
   }
   return [];

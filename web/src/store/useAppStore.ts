@@ -327,8 +327,12 @@ function canvasKey(projectId: string, canvasId: string): string {
 export function selectAudioNodeModel(
   { models, providers, accountStatus }: Pick<AppState, 'models' | 'providers' | 'accountStatus'>,
   modelId = DEFAULT_MODEL_BY_MODALITY.audio,
+  providerId?: string,
 ) {
-  const direct = models.find(model => model.id === modelId);
+  const direct = models.find(model => model.modality === 'audio' && model.id === modelId &&
+    (!providerId || model.providerId === providerId));
+  if (providerId && providerId !== 'atlascloud' && providerId !== 'opendesign-account') return direct;
+  if (!providerId && direct && direct.providerKind !== 'atlascloud') return direct;
   if (modelId.startsWith('opendesign:') || !accountStatus?.signedIn ||
       providers.some(provider => provider.kind === 'atlascloud' && provider.enabled && provider.hasApiKey)) {
     return direct;
@@ -1545,7 +1549,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     };
     if (nodeType === 'audio') {
-      const model = selectAudioNodeModel(get(), newNode.data.model);
+      const model = selectAudioNodeModel(get(), newNode.data.model, opts?.data?.providerId);
       if (model && !opts?.data?.providerId) newNode.data.providerId = model.providerId;
       Object.assign(newNode.data, reconcileNodeParamsForModel('audio', newNode.data, model));
     }
@@ -1651,9 +1655,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    if (existingNode.type === 'audio' && dataPatch.model && dataPatch.model !== existingNode.data.model) {
-      const model = selectAudioNodeModel(get(), dataPatch.model);
-      const params = reconcileNodeParamsForModel('audio', { ...existingNode.data, ...dataPatch }, model);
+    if (existingNode.type === 'audio' && (
+      (dataPatch.model && dataPatch.model !== existingNode.data.model) ||
+      (dataPatch.providerId && dataPatch.providerId !== existingNode.data.providerId)
+    )) {
+      const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId);
+      const params = model ? reconcileNodeParamsForModel('audio', { ...existingNode.data, ...dataPatch }, model)
+        : { voiceId: dataPatch.voiceId, speakerVoice: dataPatch.speakerVoice };
       dataPatch = { ...dataPatch, providerId: dataPatch.providerId ?? model?.providerId, ...params };
     }
 

@@ -65,7 +65,7 @@ export const StoryboardView: React.FC = () => {
   const providers = useAppStore(state => state.providers);
   const accountStatus = useAppStore(state => state.accountStatus);
   const speechModel = (node?: CanvasNode) =>
-    node && selectAudioNodeModel({ models, providers, accountStatus }, node.data.model);
+    node && selectAudioNodeModel({ models, providers, accountStatus }, node.data.model, node.data.providerId);
   const speechVoice = (node?: CanvasNode) =>
     resolveSpeechVoice(speechModel(node), node?.data.speakerVoice || node?.data.voiceId);
   const setViewMode = useAppStore((s) => s.setViewMode);

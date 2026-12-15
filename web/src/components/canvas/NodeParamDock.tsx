@@ -67,7 +67,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { selectAudioNodeModel, useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -406,8 +406,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
         : selectedModelId
       : node.data.model;
   const currentModel = useMemo(
-    () => models.find((m) => m.id === modelId),
-    [models, modelId],
+    () => nodeModality === 'audio'
+      ? selectAudioNodeModel({ models, providers, accountStatus }, modelId, node.data.providerId)
+      : models.find((m) => m.id === modelId),
+    [models, modelId, nodeModality, node.data.providerId, providers, accountStatus],
   );
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
@@ -422,6 +424,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   );
   const mappedOpenDesignModel = useMemo(() => {
     if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
+    if (nodeModality === 'audio') return currentModel?.providerKind === 'opendesign-account' ? currentModel : undefined;
     if (modelId.startsWith('opendesign:')) return currentModel;
     return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
   }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
@@ -1862,10 +1865,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                       filteredModels.map((m: ModelDescriptor) => {
                         const available = isModelAvailable(m);
                         const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
-                        const active = available && m.id === modelId;
+                        const active = available && m.id === modelId &&
+                          (node.type !== 'audio' || !node.data.providerId || m.providerId === node.data.providerId);
                         return (
                           <Button
-                            key={m.id}
+                            key={`${m.providerId}:${m.id}`}
                             type="button"
                             variant="plain"
                             disabled={!available}

@@ -348,6 +348,22 @@ test('OPEND-7130: a catalog outage uses the individual schema without trusting u
   assert.equal(audio.length, 2);
 });
 
+test('OPEND-7130: expired voice catalogs cannot override a permission error or the current schema', async t => {
+  const { state, signIn, providers, audio } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { voices: ['el1'] } }];
+  await signIn();
+  await providers.listModels({ providerId: 'opendesign-account', modality: 'audio' });
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  const speak = () => generateOpenDesignAudio({ model: 'elevenlabs-v3', prompt: '对白', voice: 'el2' });
+  state.mediaStatus = 403;
+  await assert.rejects(speak(), /403/);
+  assert.equal(audio.length, 0);
+  state.mediaStatus = 503;
+  await speak();
+  assert.equal((audio[0].payload as { voice: string }).voice, 'el2');
+});
+
 test('OPEND-7124: invalid text fails locally and bare 400 is actionable without resubmitting', async t => {
   const { state, signIn, audio } = await createCatalogFixture(t);
   state.mediaModels = speechRows;
@@ -465,22 +481,29 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
     throw new Error('catalog unavailable');
   });
   const result = await callOpenTvMcpTool('opentv_update_node', {
-    projectId: project.id, nodeId: node.id, model: 'private-b',
+    projectId: project.id, nodeId: node.id, model: 'byteplus-tts-2',
   }, deps);
   assert.ok(!result.isError);
   const original = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
   const copy = (await deps.projectStore.getCanvas(project.id)).nodes[0].data;
   assert.deepEqual([original.model, original.providerId, original.voiceId, original.speakerVoice],
-    ['private-b', 'byok', undefined, undefined]);
+    ['byteplus-tts-2', 'byok', undefined, undefined]);
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
 test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
   state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
   await signIn();
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
+    customModels: [{
+      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
@@ -516,11 +539,31 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await page.waitForSelector('[data-testid="dock-params-btn"]');
   assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /el1/);
   await page.click('[data-testid="dock-models-btn"]');
-  await choose('.otv-dock-popover-models .otv-mention-item', 'byteplus-tts-2');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:byteplus-tts-2');
   await page.click('[data-testid="dock-params-btn"]');
   await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
   assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
     items.map(item => item.getAttribute('title'))), ['bp1', 'bp2']);
+  await page.click('[data-testid="dock-models-btn"]');
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"providerId":"byok"') === true),
+    choose('.otv-dock-popover-models .otv-mention-item', 'Private TTS'),
+  ]);
+  const track = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(item => item.type === 'audio')!;
+  assert.deepEqual([track.data.model, track.data.providerId, track.data.voiceId, track.data.speakerVoice],
+    ['byteplus-tts-2', 'byok', undefined, undefined]);
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /模型默认/);
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  await page.reload({ waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-models-btn"]');
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'google/gemini-2.5-flash-tts');
+  await page.click('[data-testid="dock-params-btn"]');
+  await page.waitForSelector('.otv-dock-popover-params .active[title="Zephyr"]');
+  assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
+    items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
 });
 
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {

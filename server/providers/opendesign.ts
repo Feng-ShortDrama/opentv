@@ -2382,7 +2382,7 @@ export async function generateOpenDesignAudio(opts: {
     if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
     const catalog = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
     let model = catalog.models.find(item => item.id === `opendesign:${modelId}`);
-    if (!model && catalog.warning) {
+    if (catalog.warning) {
       if (catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
       const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
       const response = await fetch(schemaUrl, {

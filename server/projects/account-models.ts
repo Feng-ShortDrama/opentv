@@ -7,7 +7,7 @@ import {
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
 import { getSpeechVoices, reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
-import { findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
+import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
 import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType } from '../../shared/types.ts';
 import type { ProviderService } from '../providers/store.ts';
 
@@ -89,9 +89,8 @@ export function reconcileAudioNodeModelUpdate(
   const id = resolveModelAlias(patch.model ?? current.model ?? '');
   const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
     (model.id === id || model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase())));
-  const curated = findCuratedModel(id);
   const target = matches.find(model => model.providerId === current.providerId) ?? matches[0] ??
-    (!patch.providerId || curated?.providerId === patch.providerId ? curated : undefined);
+    CURATED_MODELS.find(model => model.id === id && (!patch.providerId || model.providerId === patch.providerId));
   if (modelChanged && patch.providerId === undefined) {
     patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : current.providerId);
   }
