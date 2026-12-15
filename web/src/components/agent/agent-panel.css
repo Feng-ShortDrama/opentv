@@ -3231,6 +3231,13 @@
   color: var(--otv-text-1);
 }
 
+.otv-recovery-msg a {
+  display: inline-block;
+  color: var(--otv-text-1);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .otv-queue-toggle-left {
   display: inline-flex;
   align-items: center;

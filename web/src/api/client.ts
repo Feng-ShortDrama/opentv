@@ -1,3 +1,4 @@
+import { apiFetch, apiUrl } from './transport';
 import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
@@ -40,7 +41,7 @@ import type {
   AgentStatus,
   PreviewResult,
   RestoreResult,
-} from '../../../server/agent-models/types';
+} from '@shared/agent-models';
 import {
   detectClientSurface,
   getTrackingAttributionHeaders,
@@ -225,11 +226,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const dnt = isBrowserDntEnabled();
   const utmHeaders = dnt ? {} : getTrackingAttributionHeaders();
-  const res = await fetch(url, {
+  const res = await apiFetch(path, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
@@ -271,11 +272,11 @@ function unwrap<T>(data: unknown, key: string): T {
 
 export const api = {
   async getHealth(): Promise<HealthResponse> {
-    return request<HealthResponse>('/api/health');
+    return request<HealthResponse>('/health');
   },
 
   async listProjects(onWarning?: (message: string) => void): Promise<ProjectMetadata[]> {
-    const data = await request<{ warnings?: string[] }>('/api/projects');
+    const data = await request<{ warnings?: string[] }>('/projects');
     data.warnings?.forEach((message) => onWarning?.(message));
     return unwrap<ProjectMetadata[]>(data, 'projects');
   },
@@ -288,7 +289,7 @@ export const api = {
     rootDir?: string;
     initialPrompt?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/api/projects', {
+    const data = await request<Record<string, unknown>>('/projects', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -302,7 +303,7 @@ export const api = {
     canvases?: CanvasDocument[];
     activeCanvas?: CanvasDocument;
   }> {
-    const data = await request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}`);
+    const data = await request<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}`);
     if ('project' in data) {
       return {
         project: data.project as ProjectMetadata,
@@ -317,7 +318,7 @@ export const api = {
     projectId: string,
     patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'aspectRatio' | 'activeCanvasId' | 'tags'>>,
   ): Promise<ProjectMetadata> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
@@ -325,11 +326,11 @@ export const api = {
   },
 
   async deleteProject(projectId: string): Promise<void> {
-    await request(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    await request(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
   },
 
   async linkLocalFolder(rootDir: string, name?: string): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/api/projects/link', {
+    const data = await request<Record<string, unknown>>('/projects/link', {
       method: 'POST',
       body: JSON.stringify({ rootDir, name }),
     });
@@ -341,7 +342,7 @@ export const api = {
   async importProjectZip(file: File): Promise<{ project: ProjectMetadata }> {
     const form = new FormData();
     form.append('file', file);
-    const data = await request<Record<string, unknown>>('/api/projects/import', {
+    const data = await request<Record<string, unknown>>('/projects/import', {
       method: 'POST',
       body: form,
     });
@@ -349,48 +350,50 @@ export const api = {
   },
 
   getExportProjectUrl(projectId: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/export`;
+    return apiUrl(`/projects/${encodeURIComponent(projectId)}/export`);
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/canvases`);
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/canvases`);
     return unwrap<CanvasDocument[]>(data, 'canvases');
   },
 
   async createCanvas(projectId: string, name?: string): Promise<CanvasDocument> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/canvases`, {
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/canvases`, {
       method: 'POST',
       body: JSON.stringify({ name }),
     });
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async getCanvas(projectId: string, canvasId: string): Promise<CanvasDocument> {
+  async getCanvas(projectId: string, canvasId: string, signal?: AbortSignal): Promise<CanvasDocument> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      { signal },
     );
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
   async saveCanvas(projectId: string, canvas: CanvasDocument): Promise<CanvasDocument> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
-        body: JSON.stringify(canvas),
+        signal: AbortSignal.timeout(6000),
+        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
   async deleteCanvas(projectId: string, canvasId: string): Promise<void> {
-    await request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
+    await request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
       method: 'DELETE',
     });
   },
 
   async listAssets(projectId?: string, kind?: AssetItem['kind']): Promise<AssetItem[]> {
-    const url = projectId ? `/api/projects/${encodeURIComponent(projectId)}/assets` : '/api/assets';
+    const url = projectId ? `/projects/${encodeURIComponent(projectId)}/assets` : '/assets';
     const data = await request<unknown>(kind ? `${url}?kind=${kind}` : url);
     return unwrap<AssetItem[]>(data, 'assets');
   },
@@ -405,7 +408,7 @@ export const api = {
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
     if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
     });
@@ -413,7 +416,7 @@ export const api = {
   },
 
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
       method: 'POST',
       body: JSON.stringify({ sourceProjectId, relativePath }),
     });
@@ -422,18 +425,20 @@ export const api = {
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
     await request(
-      `/api/projects/${encodeURIComponent(projectId)}/assets?path=${encodeURIComponent(relativePath)}`,
+      `/projects/${encodeURIComponent(projectId)}/assets?path=${encodeURIComponent(relativePath)}`,
       { method: 'DELETE' },
     );
   },
 
-  getAssetFileUrl: buildAssetUrl,
+  getAssetFileUrl(projectId: string | null | undefined, asset: Parameters<typeof buildAssetUrl>[1]) {
+    return buildAssetUrl(projectId, asset, apiUrl());
+  },
 
   async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       body: JSON.stringify(overrides ?? {}),
     });
@@ -443,7 +448,7 @@ export const api = {
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       body: JSON.stringify({ nodeIds }),
     });
@@ -483,19 +488,19 @@ export const api = {
       fps?: number;
     },
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
+    return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     });
   },
 
   async listJobs(): Promise<WorkflowJob[]> {
-    const data = await request<unknown>('/api/jobs');
+    const data = await request<unknown>('/jobs');
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
   async cancelJob(jobId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
-    return request(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    return request(`/jobs/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -508,7 +513,7 @@ export const api = {
     index: number,
   ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
     return request(
-      `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
         body: JSON.stringify({}),
@@ -520,7 +525,7 @@ export const api = {
     projectId: string,
     input: { text: string; canvasId?: string; createCharacterNodes?: boolean },
   ): Promise<{ entities: StoryEntity[]; project?: ProjectMetadata; canvas?: CanvasDocument }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/extract-entities`, {
+    return request(`/projects/${encodeURIComponent(projectId)}/extract-entities`, {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -531,7 +536,7 @@ export const api = {
     if (opts?.locale) params.set('locale', opts.locale);
     if (opts?.refresh) params.set('refresh', '1');
     const qs = params.toString();
-    const data = await request<unknown>(qs ? `/api/templates?${qs}` : '/api/templates');
+    const data = await request<unknown>(qs ? `/templates?${qs}` : '/templates');
     return unwrap<WorkflowTemplate[]>(data, 'templates');
   },
 
@@ -544,7 +549,7 @@ export const api = {
     nodes: CanvasNode[];
     edges: CanvasEdge[];
   }): Promise<WorkflowTemplate> {
-    const data = await request<unknown>('/api/templates', {
+    const data = await request<unknown>('/templates', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -552,14 +557,14 @@ export const api = {
   },
 
   async deleteTemplate(templateId: string): Promise<void> {
-    await request(`/api/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' });
+    await request(`/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' });
   },
 
   async createProjectFromTemplate(input: {
     templateId: string;
     name?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    const data = await request<Record<string, unknown>>('/api/projects/from-template', {
+    const data = await request<Record<string, unknown>>('/projects/from-template', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -573,7 +578,7 @@ export const api = {
     input: { templateId: string; name?: string },
   ): Promise<CanvasDocument> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/canvases/from-template`,
+      `/projects/${encodeURIComponent(projectId)}/canvases/from-template`,
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -583,17 +588,17 @@ export const api = {
   },
 
   async getUsageAnalytics(): Promise<UsageAnalyticsSummary> {
-    const data = await request<unknown>('/api/analytics/usage');
+    const data = await request<unknown>('/analytics/usage');
     return unwrap<UsageAnalyticsSummary>(data, 'summary');
   },
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const data = await request<unknown>('/api/providers');
+    const data = await request<unknown>('/providers');
     return unwrap<ProviderConfig[]>(data, 'providers');
   },
 
   async upsertProvider(provider: ProviderConfig): Promise<ProviderConfig> {
-    const data = await request<unknown>('/api/providers', {
+    const data = await request<unknown>('/providers', {
       method: 'POST',
       body: JSON.stringify(provider),
     });
@@ -601,11 +606,11 @@ export const api = {
   },
 
   async deleteProvider(providerId: string): Promise<void> {
-    await request(`/api/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
+    await request(`/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
   },
 
   async testProvider(providerId: string): Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }> {
-    return request(`/api/providers/${encodeURIComponent(providerId)}/test`, {
+    return request(`/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -623,7 +628,7 @@ export const api = {
     if (opts?.q) params.set('q', opts.q);
     if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
-    const data = await request<unknown>(`/api/models${qs ? `?${qs}` : ''}`);
+    const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`);
     const models = unwrap<ModelDescriptor[]>(data, 'models');
     const rawWarnings =
       data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
@@ -638,12 +643,12 @@ export const api = {
   },
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
-    const data = await request<unknown>(`/api/account/status${refresh ? '?refresh=true' : ''}`);
+    const data = await request<unknown>(`/account/status${refresh ? '?refresh=true' : ''}`);
     return unwrap<AccountStatus>(data, 'account');
   },
 
   async getAccountBalanceUsd(signal: AbortSignal): Promise<number | null> {
-    const data = await request<{ availableUsd: number | null }>('/api/account/balance', { signal });
+    const data = await request<{ availableUsd: number | null }>('/account/balance', { signal });
     return data.availableUsd;
   },
 
@@ -652,7 +657,7 @@ export const api = {
     entryId?: string;
     entryOccurredAt?: string;
   }): Promise<AccountStatus> {
-    const data = await request<unknown>('/api/account/login', {
+    const data = await request<unknown>('/account/login', {
       method: 'POST',
       body: JSON.stringify(attribution ?? {}),
     });
@@ -660,7 +665,7 @@ export const api = {
   },
 
   async logoutAccount(): Promise<AccountStatus> {
-    const data = await request<unknown>('/api/account/logout', {
+    const data = await request<unknown>('/account/logout', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -668,7 +673,7 @@ export const api = {
   },
 
   async selectAccountWorkspace(workspaceId: string): Promise<AccountStatus> {
-    const data = await request<unknown>('/api/account/workspace', {
+    const data = await request<unknown>('/account/workspace', {
       method: 'POST',
       body: JSON.stringify({ workspaceId }),
     });
@@ -676,41 +681,41 @@ export const api = {
   },
 
   getAgentModelsStatus() {
-    return request<AgentModelsStatus>('/api/agent-models/status');
+    return request<AgentModelsStatus>('/agent-models/status');
   },
 
   listAgentModels(agent: AgentId) {
-    return request<{ models: AgentModel[] }>(`/api/agent-models/models?agent=${agent}`);
+    return request<{ models: AgentModel[] }>(`/agent-models/models?agent=${agent}`);
   },
 
   previewAgentModel(agent: AgentId, model: string) {
-    return request<PreviewResult>('/api/agent-models/preview', {
+    return request<PreviewResult>('/agent-models/preview', {
       method: 'POST',
       body: JSON.stringify({ agent, model }),
     });
   },
 
   enableAgentModel(agent: AgentId, model: string, previewId: string) {
-    return request<AgentStatus>('/api/agent-models/enable', {
+    return request<AgentStatus>('/agent-models/enable', {
       method: 'POST',
       body: JSON.stringify({ agent, model, previewId }),
     });
   },
 
   restoreAgentModels(agent: AgentId | 'all') {
-    return request<RestoreResult>('/api/agent-models/restore', {
+    return request<RestoreResult>('/agent-models/restore', {
       method: 'POST',
       body: JSON.stringify({ agent }),
     });
   },
 
   async listLocalAgents(refresh?: boolean): Promise<LocalAgentInfo[]> {
-    const data = await request<unknown>(`/api/agents${refresh ? '?refresh=true' : ''}`);
+    const data = await request<unknown>(`/agents${refresh ? '?refresh=true' : ''}`);
     return unwrap<LocalAgentInfo[]>(data, 'agents');
   },
 
   async saveCustomAgent(agent: LocalAgentInfo): Promise<LocalAgentInfo[]> {
-    const data = await request<unknown>('/api/agents/custom', {
+    const data = await request<unknown>('/agents/custom', {
       method: 'POST',
       body: JSON.stringify(agent),
     });
@@ -718,18 +723,18 @@ export const api = {
   },
 
   async deleteCustomAgent(agentId: string): Promise<void> {
-    await request(`/api/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+    await request(`/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
   async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
-    const data = await request<unknown>(`/api/agents/${encodeURIComponent(agentId)}/inspect`, {
+    const data = await request<unknown>(`/agents/${encodeURIComponent(agentId)}/inspect`, {
       method: 'POST',
     });
     return unwrap<LocalAgentInfo>(data, 'agent');
   },
 
   async listAgentTasks(): Promise<AgentTaskSummary[]> {
-    const data = await request<unknown>('/api/agent/tasks');
+    const data = await request<unknown>('/agent/tasks');
     return unwrap<AgentTaskSummary[]>(data, 'tasks');
   },
 
@@ -763,17 +768,17 @@ export const api = {
     relativePath: string,
   ): Promise<{ path: string; content: string; size: number; truncated: boolean }> {
     return request(
-      `/api/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(relativePath)}`,
+      `/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(relativePath)}`,
     );
   },
 
   async getSettings(): Promise<UserSettingsConfig> {
-    const data = await request<unknown>('/api/settings');
+    const data = await request<unknown>('/settings');
     return unwrap<UserSettingsConfig>(data, 'settings');
   },
 
   async updateSettings(patch: Partial<UserSettingsConfig>): Promise<UserSettingsConfig> {
-    const data = await request<unknown>('/api/settings', {
+    const data = await request<unknown>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
@@ -781,11 +786,11 @@ export const api = {
   },
 
   getDiagnosticsExportUrl(): string {
-    return '/api/diagnostics/export';
+    return apiUrl('/diagnostics/export');
   },
 
   async listAgentSessions(projectId: string): Promise<AgentSession[]> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions`);
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`);
     return unwrap<AgentSession[]>(data, 'sessions');
   },
 
@@ -801,7 +806,7 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<AgentSession> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     });
@@ -822,7 +827,7 @@ export const api = {
     },
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
       {
         method: 'PATCH',
         body: JSON.stringify(patch),
@@ -833,7 +838,7 @@ export const api = {
 
   async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {
     await request(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
       { method: 'DELETE' },
     );
   },
@@ -857,7 +862,7 @@ export const api = {
     },
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     return request(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -867,7 +872,7 @@ export const api = {
 
   async stopAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/stop`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/stop`,
       { method: 'POST' },
     );
     return unwrap<AgentSession>(data, 'session');
@@ -881,7 +886,7 @@ export const api = {
     alwaysAllow?: boolean,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/approve`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/approve`,
       {
         method: 'POST',
         body: JSON.stringify({ approvalId, decision, ...(alwaysAllow ? { alwaysAllow: true } : {}) }),
@@ -906,7 +911,7 @@ export const api = {
     },
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -922,7 +927,7 @@ export const api = {
     content: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
       {
         method: 'PATCH',
         body: JSON.stringify({ content }),
@@ -937,7 +942,7 @@ export const api = {
     queueId: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
       { method: 'DELETE' },
     );
     return unwrap<AgentSession>(data, 'session');
@@ -949,26 +954,26 @@ export const api = {
     queueId: string,
   ): Promise<{ session: AgentSession; queued: boolean }> {
     return request(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}/send`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}/send`,
       { method: 'POST' },
     );
   },
 
   async compactAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
       { method: 'POST' },
     );
     return unwrap<AgentSession>(data, 'session');
   },
 
   getAgentSessionExportUrl(projectId: string, sessionId: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`;
+    return apiUrl(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`);
   },
 
   async exportAgentSession(projectId: string, sessionId: string): Promise<string> {
-    const res = await fetch(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`,
+    const res = await apiFetch(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`,
     );
     if (!res.ok) throw new Error(`Export failed (${res.status})`);
     return res.text();
@@ -981,7 +986,7 @@ export const api = {
     feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
-      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/feedback`,
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/feedback`,
       {
         method: 'POST',
         body: JSON.stringify({ messageId, ...feedback }),
@@ -1008,22 +1013,22 @@ export const api = {
       canvasId?: string;
     },
   ): Promise<{ session: AgentSession }> {
-    return request(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return request(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {
-    return request<McpConfigResponse>('/api/mcp/config');
+    return request<McpConfigResponse>('/mcp/config');
   },
 
   async getScultaStatus(): Promise<ScultaStatus> {
-    return request<ScultaStatus>('/api/3d/sculta/status');
+    return request<ScultaStatus>('/3d/sculta/status');
   },
 
   async listScultaPresets(): Promise<ScultaPreset[]> {
-    const data = await request<unknown>('/api/3d/sculta/presets');
+    const data = await request<unknown>('/3d/sculta/presets');
     return unwrap<ScultaPreset[]>(data, 'presets');
   },
 
@@ -1040,7 +1045,7 @@ export const api = {
     },
   ): Promise<ScultaBuildResult> {
     return request<ScultaBuildResult>(
-      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
+      `/projects/${encodeURIComponent(projectId)}/3d/sculta/build`,
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1058,7 +1063,7 @@ export const api = {
     },
   ): Promise<{ previewAsset: AssetItem; durationMs: number }> {
     return request<{ previewAsset: AssetItem; durationMs: number }>(
-      `/api/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
+      `/projects/${encodeURIComponent(projectId)}/3d/sculta/render`,
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1068,7 +1073,7 @@ export const api = {
 
   async getLocalH3Status(refresh = false): Promise<LocalH3DoctorReport> {
     return request<LocalH3DoctorReport>(
-      `/api/local-h3/status${refresh ? '?refresh=true' : ''}`,
+      `/local-h3/status${refresh ? '?refresh=true' : ''}`,
     );
   },
 
@@ -1079,7 +1084,7 @@ export const api = {
     h3cModelDir?: string;
   }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
     return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
-      '/api/local-h3/connect',
+      '/local-h3/connect',
       {
         method: 'POST',
         body: JSON.stringify(input ?? {}),
@@ -1104,7 +1109,7 @@ export const api = {
       command: string;
       logPath: string;
       message: string;
-    }>('/api/local-h3/start', {
+    }>('/local-h3/start', {
       method: 'POST',
       body: JSON.stringify(input ?? {}),
     });
@@ -1121,11 +1126,11 @@ export const api = {
     progressDetail?: string;
     lines: string[];
   }> {
-    return request('/api/local-h3/logs');
+    return request('/local-h3/logs');
   },
 
   async checkMcpConnection(mode: 'both' | 'http' | 'stdio' = 'both'): Promise<McpCheckResponse> {
-    return request<McpCheckResponse>('/api/mcp/check', {
+    return request<McpCheckResponse>('/mcp/check', {
       method: 'POST',
       body: JSON.stringify({ mode }),
     });
@@ -1139,7 +1144,7 @@ export const api = {
     launcherOnly?: boolean;
     verify?: boolean;
   }): Promise<McpSetupResponse> {
-    return request<McpSetupResponse>('/api/mcp/setup', {
+    return request<McpSetupResponse>('/mcp/setup', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -1150,14 +1155,14 @@ export const api = {
     removeSkills?: boolean;
     force?: boolean;
   }): Promise<McpUninstallResponse> {
-    return request<McpUninstallResponse>('/api/mcp/uninstall', {
+    return request<McpUninstallResponse>('/mcp/uninstall', {
       method: 'POST',
       body: JSON.stringify(input),
     });
   },
 
   async syncMcpHosts(): Promise<McpSyncResponse> {
-    return request<McpSyncResponse>('/api/mcp/sync', {
+    return request<McpSyncResponse>('/mcp/sync', {
       method: 'POST',
       body: JSON.stringify({}),
     });

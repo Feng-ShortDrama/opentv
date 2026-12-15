@@ -55,6 +55,7 @@ import {
   stripStreamingChoiceCardFence,
 } from '@shared/agent-utils';
 import type { AgentMessage, AgentSession } from '@shared/types';
+import { BillingNotice } from '@/components/common/BillingNotice';
 import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -1956,9 +1957,11 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
                     ? '执行遇到问题'
                     : 'Conversation paused'}
             </strong>
-            <p className="otv-recovery-msg" title={formattedError.detail}>
-              {formattedError.summary}
-            </p>
+            <div className="otv-recovery-msg" title={formattedError.detail}>
+              {session.state === 'failed' && session.billing
+                ? <BillingNotice billing={session.billing} zh={isZh} />
+                : formattedError.summary}
+            </div>
             <div className="otv-recovery-actions">
               <Button
                 variant="plain"

@@ -95,6 +95,7 @@ export interface OpenTvConfigFile {
 export interface TextGenerationRequest {
   model?: string;
   providerId?: string;
+  conversationKey?: string;
   messages: ChatMessage[];
   tools?: ChatToolDefinition[];
   temperature?: number;
@@ -1445,6 +1446,7 @@ export class ProviderService {
       const res = await generateCompatibleText({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
+        conversationKey: req.conversationKey,
         model: model.id,
         messages: req.messages,
         tools: req.tools,
@@ -1929,6 +1931,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     async generateText(input: {
       model?: string;
       providerId?: string;
+      conversationKey?: string;
       prompt: string;
       systemPrompt?: string;
       temperature?: number;
@@ -1944,6 +1947,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const res = await service.generateText({
         model: input.model,
         providerId: input.providerId,
+        conversationKey: input.conversationKey,
         messages,
         temperature: input.temperature,
         maxTokens: input.maxTokens,

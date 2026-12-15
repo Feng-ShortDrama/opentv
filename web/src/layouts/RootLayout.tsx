@@ -1,3 +1,4 @@
+import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import { useEffect } from 'react';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
@@ -11,7 +12,7 @@ import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
-import { useAppStore, type HomeTab } from '../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
@@ -25,6 +26,7 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
 
 export function RootLayout() {
   useDocumentMeta();
+  useCanvasLeaveGuard();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -68,6 +70,7 @@ export function RootLayout() {
     const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
       if (targetProjectId) {
         const res = await openProject(targetProjectId).catch(() => null);
+        if (res?.stale) return;
         void navigate(
           buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
           { replace: true },
@@ -137,7 +140,7 @@ export function RootLayout() {
       }
     });
 
-    const onHostMessage = (event: MessageEvent) => {
+    const onHostMessage = async (event: MessageEvent) => {
       const data = event.data as {
         type?: string;
         theme?: string;
@@ -156,6 +159,7 @@ export function RootLayout() {
         if (nextView === 'canvas') {
           void openOrCreateDefaultCanvas(data.projectId, data.canvasId);
         } else if (nextView === 'new-project') {
+          if (!await confirmCanvasLeave()) return;
           const state = useAppStore.getState();
           void createProject({
             name:

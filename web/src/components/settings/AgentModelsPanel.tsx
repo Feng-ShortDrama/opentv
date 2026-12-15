@@ -8,7 +8,7 @@ import type {
   AgentStatus,
   PreviewResult,
   RestoreResult,
-} from '../../../../server/agent-models/types';
+} from '@shared/agent-models';
 import { api, ApiError, type AgentModel } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { AgentAvatar, ProviderAvatar } from '../common/BrandIcons';
