@@ -850,8 +850,8 @@ export const AgentPanel: React.FC = () => {
             }
           />
 
-          <div className="otv-agent-header-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)', flex: '1 1 0', minWidth: 0, overflow: 'hidden' }}>
+          <div className="otv-agent-composer-toolbar" data-testid="agent-composer-toolbar">
+            <div className="otv-agent-composer-left">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -863,7 +863,7 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
+                className="otv-agent-composer-icon-btn"
                 title={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 aria-label={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 icon={<Upload size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -873,7 +873,7 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
+                className="otv-agent-composer-icon-btn"
                 title={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 aria-label={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 icon={<AtSign size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -886,7 +886,7 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ width: 25, height: 25, flexShrink: 0 }}
+                className="otv-agent-composer-icon-btn"
                 title={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 aria-label={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 icon={<Slash size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -899,7 +899,8 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ height: 25, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', minWidth: 0, maxWidth: 108, overflow: 'hidden' }}
+                className="otv-agent-composer-agent-btn"
+                data-testid="agent-composer-agent-btn"
                 onClick={() => setConfigOpen((v) => !v)}
                 title={`${activeAgentLabel} · ${activeModelLabel}`}
               >
@@ -907,12 +908,13 @@ export const AgentPanel: React.FC = () => {
               </Button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
+            <div className="otv-agent-composer-right">
               <SelectDropdown
                 variant="ghost"
                 size="sm"
                 placement="top-end"
-                style={{ fontSize: 'var(--od-text-sm)' }}
+                className="otv-agent-composer-mode-trigger"
+                testId="agent-composer-mode"
                 value={execMode}
                 onValueChange={(val) => setExecMode(val as AgentExecutionMode)}
                 ariaLabel={isZh ? '执行模式' : 'Execution Mode'}
@@ -927,10 +929,17 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="primary"
                 size="sm"
-                className="otv-btn-primary"
+                className="otv-btn-primary otv-agent-composer-send-btn"
+                data-testid="agent-composer-send-btn"
                 loading={sending}
                 disabled={!input.trim() || !activeProjectId}
-                icon={sending ? undefined : <Send size={12} aria-hidden="true" />}
+                icon={
+                  sending ? undefined : (
+                    <span className="otv-agent-composer-send-icon">
+                      <Send size={12} aria-hidden="true" />
+                    </span>
+                  )
+                }
                 onClick={() => void handleSend()}
               >
                 <span>{isZh ? '发送' : 'Send'}</span>
