@@ -697,8 +697,10 @@ const CanvasInner: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Node Parameter Dock */}
-      {selectedNode && <NodeParamDock key={selectedNode.id} node={selectedNode} anchorStyle={dockAnchorStyle} />}
+      {/* Floating Node Parameter Dock (Stage3D has its own inline camera/blocking controls) */}
+      {selectedNode && selectedNode.type !== 'stage3d' && (
+        <NodeParamDock key={selectedNode.id} node={selectedNode} anchorStyle={dockAnchorStyle} />
+      )}
 
       {/* Full-Resolution Media Lightbox */}
       <MediaLightbox />
