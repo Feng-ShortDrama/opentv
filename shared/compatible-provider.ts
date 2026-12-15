@@ -2,7 +2,6 @@ import type { ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
 
-// Compatible providers support image generation and speech, but not video.
 // Never send an explicit account request to a different endpoint.
 export function compatibleMediaFallback(
   providers: readonly ProviderConfig[],

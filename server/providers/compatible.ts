@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readErrorBody } from './error-body.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
+import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
-import { downloadMediaOutput } from './atlascloud.ts';
+import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import type { VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
@@ -20,6 +25,21 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
   return headers;
 }
 
+function requestCompatibleApi(
+  opts: { baseUrl: string; apiKey?: string; signal?: AbortSignal },
+  endpoint: string,
+  body?: Record<string, unknown>,
+): Promise<Response> {
+  const timeout = AbortSignal.timeout(endpoint === '/models' ? 10_000 : 60_000);
+  return fetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
+    method: body ? 'POST' : 'GET',
+    headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: endpoint === '/models' ? 'follow' : 'error',
+    signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+  });
+}
+
 export async function testCompatibleConnection(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -27,12 +47,7 @@ export async function testCompatibleConnection(opts: {
 }): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
   const startedAt = Date.now();
   try {
-    const baseUrl = cleanBaseUrl(opts.baseUrl);
-    const res = await fetch(`${baseUrl}/models`, {
-      method: 'GET',
-      headers: compatHeaders(opts.apiKey, { Accept: 'application/json' }),
-      signal: opts.signal ?? AbortSignal.timeout(10_000),
-    });
+    const res = await requestCompatibleApi(opts, '/models');
     if (!res.ok) {
       return {
         ok: false,
@@ -57,6 +72,22 @@ export async function testCompatibleConnection(opts: {
   }
 }
 
+export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  if (!/^(?:doubao-)?seedance(?:[-.]|$)/i.test(model)) return false;
+  const endpoint = URL.parse(baseUrl);
+  return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
+    Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
+}
+
+function arkVideoModes(model: string): string[] {
+  if (/-t2v-/i.test(model)) return ['text-to-video'];
+  const modes = ['image-to-video'];
+  if (!/-i2v-/i.test(model)) modes.push('text-to-video');
+  if (!/-1-0-pro/i.test(model)) modes.push('first-last-frame');
+  if (!/-1-[05]-/.test(model) || /-1-0-lite-i2v-/i.test(model)) modes.push('reference-to-video');
+  return modes;
+}
+
 export async function listCompatibleModels(opts: {
   providerId: string;
   baseUrl: string;
@@ -74,12 +105,7 @@ export async function listCompatibleModels(opts: {
   }
 
   try {
-    const baseUrl = cleanBaseUrl(opts.baseUrl);
-    const res = await fetch(`${baseUrl}/models`, {
-      method: 'GET',
-      headers: compatHeaders(opts.apiKey, { Accept: 'application/json' }),
-      signal: opts.signal ?? AbortSignal.timeout(10_000),
-    });
+    const res = await requestCompatibleApi(opts, '/models');
     if (!res.ok) return [...results.values()];
     const json = (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null;
     const rows = Array.isArray(json?.data) ? json.data : [];
@@ -87,9 +113,10 @@ export async function listCompatibleModels(opts: {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
-      const modality = /tts|speech|whisper|audio/.test(lower)
+      const modes = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoModes(id) : undefined;
+      const modality = modes ? 'video' : /tts|speech|whisper|audio/.test(lower)
         ? 'audio'
-        : /dall-e|image|flux|sdxl|gpt-image/.test(lower)
+        : /dall-e|image|flux|sdxl|gpt-image|^(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
           ? 'image'
           : 'text';
       results.set(id, {
@@ -99,7 +126,15 @@ export async function listCompatibleModels(opts: {
         providerId: opts.providerId,
         providerKind: 'openai-compatible',
         modality,
-        categories: [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+        categories: modes?.map(mode => mode.toUpperCase()) ??
+          [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+        ...(modes && {
+          supportedModes: modes,
+          supportsFirstLastFrame: modes.includes('first-last-frame'),
+          supportsReferenceImages: modes.includes('reference-to-video'),
+          supportsAudioOutput: !lower.includes('-1-0-'),
+          capabilities: /-(flash|fast|mini)-/.test(lower) ? { resolutions: ['480p', '720p'] } : undefined,
+        }),
         costTier: 'standard',
       });
     }
@@ -225,6 +260,14 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   };
 }
 
+function compatibleErrorDetail(body: unknown, apiKey?: string) {
+  const error = (body as ArkTask | null)?.error ?? body as ArkTask['error'];
+  const message = typeof error === 'string' ? error :
+    [error?.code, error?.message].filter(value => typeof value === 'string').join(' ');
+  const safe = apiKey?.trim() ? message.replaceAll(apiKey.trim(), '***') : message;
+  return safe.replace(/Bearer\s+\S+|https?:\/\/\S+/gi, '***').slice(0, 400);
+}
+
 export async function generateCompatibleImage(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -247,8 +290,8 @@ export async function generateCompatibleImage(opts: {
     signal: opts.signal ?? AbortSignal.timeout(180_000),
   });
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Compatible image failed (HTTP ${res.status}): ${errText.slice(0, 400)}`);
+    const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
+    throw new Error(`Compatible image failed (HTTP ${res.status}): ${compatibleErrorDetail(body, opts.apiKey)}`);
   }
   const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
   const items = Array.isArray(json?.data) ? json.data : [];
@@ -264,6 +307,107 @@ export async function generateCompatibleImage(opts: {
     }
   }
   return out;
+}
+
+interface ArkTask {
+  id?: string;
+  status?: string;
+  content?: { video_url?: string };
+  error?: { code?: string; message?: string };
+}
+
+type ArkVideoOptions = VideoGenerationRequest & { baseUrl: string; apiKey: string; model: string };
+
+async function arkVideoContent(opts: ArkVideoOptions) {
+  const mode = opts.mode ? normalizeVideoMode(opts.mode)
+    : opts.lastImage ? 'first-last-frame' : opts.image ? 'image-to-video'
+      : opts.referenceImages?.length ? 'reference-to-video' : 'text-to-video';
+  if (!arkVideoModes(opts.model).includes(mode) || opts.video || opts.audio) {
+    throw new Error(`Ark model ${opts.model} does not support this video input mode (${mode}).`);
+  }
+  const refs = opts.referenceImages?.filter(ref => ref !== opts.image && ref !== opts.lastImage) ?? [];
+  if (mode !== 'reference-to-video' && refs.length) {
+    throw new Error('Ark reference images require reference-to-video mode without first or last frames.');
+  }
+  if ((mode === 'image-to-video' || mode === 'first-last-frame') !== Boolean(opts.image) ||
+      (mode === 'first-last-frame') !== Boolean(opts.lastImage) ||
+      (mode === 'reference-to-video' && !refs.length)) {
+    throw new Error(`Check first frame, last frame and reference images for Ark ${mode}.`);
+  }
+  const photo = async (input: string | Buffer, role: string) => ({
+    type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) },
+  });
+  return [
+    ...(opts.prompt.trim() ? [{ type: 'text', text: opts.prompt }] : []),
+    ...(opts.image ? [await photo(opts.image, 'first_frame')] : []),
+    ...(opts.lastImage ? [await photo(opts.lastImage, 'last_frame')] : []),
+    ...await Promise.all(refs.map(ref => photo(ref, 'reference_image'))),
+  ];
+}
+
+function rememberArkTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
+  accepted.set(key, pending);
+  const forget = () => accepted.delete(key);
+  void pending.then(() => setTimeout(forget, 60 * 60_000).unref(), forget);
+}
+
+export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<string, Promise<string>>) {
+  const tasks = '/contents/generations/tasks';
+  const timeout = AbortSignal.timeout(20 * 60_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  signal.throwIfAborted();
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('Install FFmpeg before generating Ark videos.');
+  const taskRequest = async (endpoint: string, body?: Record<string, unknown>): Promise<ArkTask> => {
+    const response = await requestCompatibleApi({ ...opts, signal }, endpoint, body);
+    const task = (response.ok ? await response.json().catch(() => {
+      throw new Error('Ark returned invalid video task JSON.');
+    }) : await readErrorBody(response)) as ArkTask | undefined;
+    if (!response.ok || task?.error) {
+      const reason = response.ok ? '' : ` (HTTP ${response.status})`;
+      throw new Error(`Ark video ${body ? 'submission' : 'generation'} failed${reason} ${compatibleErrorDetail(task, opts.apiKey)}`);
+    }
+    if (!task) throw new Error('Ark returned an empty video task response.');
+    return task;
+  };
+  const payload = {
+    model: opts.model,
+    content: await arkVideoContent(opts),
+    duration: opts.duration,
+    resolution: opts.resolution,
+    ratio: opts.aspectRatio === 'auto' ? 'adaptive' : opts.aspectRatio,
+    generate_audio: opts.model.includes('-1-0-') ? undefined : opts.generateAudio,
+    seed: opts.extraParams?.seed,
+  };
+  const submit = async () => {
+    const { id } = await taskRequest(tasks, payload);
+    if (typeof id !== 'string' || !id.trim()) throw new Error('Ark did not return a video task ID.');
+    return id;
+  };
+  const key = opts.idempotencyKey && createHash('sha256')
+    .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
+  if (key && !accepted.has(key)) rememberArkTask(accepted, key, submit());
+  const id = await (key ? accepted.get(key)! : submit());
+  for (;;) {
+    const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);
+    if (task.status === 'succeeded') {
+      const url = URL.parse(task.content?.video_url ?? '');
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('Ark task succeeded without a valid video_url.');
+      }
+      const response = await fetch(url.href, { signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+      if (!response.ok) throw new Error(`Ark video download failed (HTTP ${response.status}).`);
+      const buffer = Buffer.from(await response.arrayBuffer());
+      await validateMp4Buffer(buffer, ffmpeg, signal);
+      return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
+    }
+    if (task.status !== 'queued' && task.status !== 'running') {
+      const status = ['failed', 'expired', 'cancelled'].find(value => value === task.status);
+      throw new Error(`Ark video task did not complete (${status ?? 'unknown status'}).`);
+    }
+    await opts.onProgress?.(task.status);
+    await delay(3000, undefined, { signal });
+  }
 }
 
 export async function generateCompatibleSpeech(opts: {

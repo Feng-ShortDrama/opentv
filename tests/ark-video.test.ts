@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+
+const providerId = 'volcengine-ark';
+const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
+const tasks = `${baseUrl}/contents/generations/tasks`;
+const model = 'doubao-seedance-2-5-flash-261115';
+const image = 'doubao-seedream-5-0-flash-260915';
+const key = 'mock-ark-credential';
+const request = { providerId, model, prompt: 'roll' };
+const clip = 'https://media.example/clip.mp4?signature=private';
+const success = { status: 'succeeded', content: { video_url: clip } };
+const mp4 = execFileSync((await resolveMediaBinaries()).ffmpeg!, [
+  '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-',
+]);
+
+async function setup(context: TestContext, responses: Response[] = []) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-ark-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: providerId, baseUrl: `${baseUrl}/`, apiKey: key });
+  const calls: Array<{ url: string; method: string; body: unknown; auth: string | null }> = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === `${baseUrl}/models`) {
+      const ids = [model, 'doubao-seedance-1-5-pro-251215', image, 'doubao-seed-2-0-pro', 'doubao-tts'];
+      return Response.json({ data: ids.map(id => ({ id })) });
+    }
+    calls.push({ url, method: options.method ?? 'GET', body: options.body && JSON.parse(String(options.body)),
+      auth: new Headers(options.headers).get('authorization') });
+    return responses.shift() ?? Response.json({}, { status: 500 });
+  });
+  return { service, root, calls };
+}
+
+test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in text', async context => {
+  const { service } = await setup(context);
+  const models = await service.listModels({ providerId });
+  assert.deepEqual(models.map(entry => entry.modality), ['video', 'video', 'image', 'text', 'audio']);
+  assert.ok(models[0].supportedModes?.includes('image-to-video'));
+  assert.ok(models[0].supportedModes?.includes('reference-to-video'));
+  assert.ok(!models[1].supportedModes?.includes('reference-to-video'));
+  await service.upsertProvider({ id: providerId, customModels: [{ ...models[0], modality: 'text' }] });
+  assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
+});
+
+test('canvas passes Seedream output once as first frame, polls one Ark task and persists the video', async context => {
+  const { service, root, calls } = await setup(context, [
+    Response.json({ data: [{ b64_json: 'cG5n' }] }), Response.json({ id: 'cgt-1' }),
+    Response.json({ status: 'running' }), Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
+  ]);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Ark', kind: 'short-drama', aspectRatio: '16:9' });
+  const source = await store.addNode(project.id, canvas.id, { type: 'image', data: { ...request, model: image } });
+  const target = await store.addNode(project.id, canvas.id, {
+    type: 'video', data: { ...request, mode: 'image-to-video', durationSec: 4, resolution: '480p', seed: 0 },
+  });
+  await store.connectNodes(project.id, canvas.id, {
+    source: source.node.id, target: target.node.id, sourceHandle: 'out_image', targetHandle: 'first_frame',
+  });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, source.node.id);
+  await executor.runNode(project.id, canvas.id, target.node.id);
+  assert.deepEqual(calls.slice(1).map(call => [call.method, call.url, call.auth]), [
+    ['POST', tasks, `Bearer ${key}`], ['GET', `${tasks}/cgt-1`, `Bearer ${key}`],
+    ['GET', `${tasks}/cgt-1`, `Bearer ${key}`], ['GET', clip, null],
+  ]);
+  assert.deepEqual(calls[1].body, {
+    model, duration: 4, ratio: '16:9', resolution: '480p', generate_audio: false, seed: 0,
+    content: [{ type: 'text', text: 'roll' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,cG5n' }, role: 'first_frame' }],
+  });
+  const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(node => node.id === target.node.id)!;
+  assert.equal(saved.data.status, 'completed');
+  const asset = saved.data.outputAssets![0];
+  assert.equal(asset.kind, 'video');
+  assert.deepEqual(await readFile(await store.resolveAssetAbsolutePath(project.id, asset.relativePath)), mp4);
+});
+
+test('Ark separates text, ordered frame pairs and multi-reference inputs', async context => {
+  const frames = ['https://example.org/start.png', 'https://example.org/end.png'];
+  const { service, calls } = await setup(context, Array.from({ length: 3 }, () => [
+    Response.json({ id: 'cgt-2' }), Response.json(success), new Response(mp4),
+  ]).flat());
+  const result = await service.generateVideo({ ...request, aspectRatio: 'auto' });
+  assert.equal(result.predictionId, 'cgt-2');
+  assert.deepEqual(calls[0].body, { model, content: [{ type: 'text', text: 'roll' }], ratio: 'adaptive' });
+  await service.generateVideo({ ...request, mode: 'first-last-frame', image: frames[0], lastImage: frames[1], referenceImages: frames });
+  await service.generateVideo({ ...request, mode: 'reference-to-video', referenceImages: frames });
+  for (const [index, roles] of [[3, ['first_frame', 'last_frame']], [6, ['reference_image', 'reference_image']]] as const) {
+    assert.deepEqual((calls[index].body as { content: unknown[] }).content.slice(1),
+      frames.map((url, pos) => ({ type: 'image_url', role: roles[pos], image_url: { url } })));
+  }
+  await assert.rejects(service.generateVideo({ ...request, image: frames[0], referenceImages: frames }), /reference images/);
+  assert.equal(calls.length, 9);
+});
+
+test('Ark reports permission and terminal errors without resubmitting or leaking credentials', async context => {
+  const error = { code: 'ModelNotOpen', message: `未开通模型 Bearer ${key}` };
+  const { service, calls } = await setup(context, [
+    Response.json({ error }, { status: 403 }),
+    Response.json({ id: 'cgt-3' }), Response.json({ status: 'failed', error }),
+    Response.json({ id: 'cgt-4' }), Response.json({ status: 'expired' }),
+    Response.json({ id: 'cgt-5' }), Response.json(success), new Response(null, { status: 403 }),
+  ]);
+  for (const expected of [/403.*ModelNotOpen.*未开通/, /ModelNotOpen.*未开通/, /expired/, /403/]) {
+    await assert.rejects(service.generateVideo(request), (reason: Error) => {
+      assert.match(reason.message, expected);
+      assert.doesNotMatch(reason.message, /mock-ark-credential|signature=private/);
+      return true;
+    });
+  }
+  assert.equal(calls.length, 8);
+});
+
+test('Ark cancellation stops pending polls and invalid responses cannot create assets', async context => {
+  const { service, calls } = await setup(context, [
+    Response.json({ id: 'cgt-6' }), Response.json({ status: 'queued' }),
+    Response.json({}), Response.json({ id: 'cgt-7' }), Response.json({ status: 'succeeded' }),
+    Response.json({ id: 'cgt-8' }), Response.json(success), new Response(mp4.subarray(0, mp4.indexOf('mdat') + 4)),
+  ]);
+  const controller = new AbortController();
+  await assert.rejects(service.generateVideo({
+    ...request, signal: controller.signal, onProgress: status => {
+      if (status === 'queued') controller.abort();
+    },
+  }), { name: 'AbortError' });
+  assert.equal(calls.length, 2);
+  await assert.rejects(service.generateVideo(request), /task ID/);
+  await assert.rejects(service.generateVideo(request), /video_url/);
+  await assert.rejects(service.generateVideo(request), /invalid video/);
+  assert.equal(calls.length, 8);
+});
+
+test('Ark reuses the accepted task after interrupted polling with the same idempotency key', async context => {
+  const { service, calls } = await setup(context, [
+    Response.json({ id: 'cgt-9' }), new Response(null, { status: 503 }), Response.json(success), new Response(mp4),
+  ]);
+  const input = { ...request, idempotencyKey: 'same-job' };
+  await assert.rejects(service.generateVideo(input), /503/);
+  assert.equal((await service.generateVideo(input)).predictionId, 'cgt-9');
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('Ark image errors redact credentials and disabled Ark nodes cannot use AtlasCloud', async context => {
+  const error = { code: 'ModelNotOpen', message: `Bearer ${key}` };
+  const { service, calls } = await setup(context, [
+    Response.json({ error }, { status: 403 }), Response.json({ data: [{ url: clip }] }), new Response(null, { status: 403 }),
+  ]);
+  await assert.rejects(service.generateImage({ ...request, model: image }), (reason: Error) => {
+    assert.match(reason.message, /403.*ModelNotOpen/);
+    assert.ok(!reason.message.includes(key));
+    return true;
+  });
+  await assert.rejects(service.generateImage({ ...request, model: image }), /^Error: Failed to download generated media \(403\)$/);
+  await service.upsertProvider({ id: 'atlascloud', apiKey: 'mock-atlas' });
+  await service.upsertProvider({ id: providerId, enabled: false });
+  await assert.rejects(service.generateImage({ ...request, model: image }), /volcengine-ark.*disabled/);
+  await assert.rejects(service.generateVideo(request), /volcengine-ark.*disabled/);
+  assert.equal(calls.length, 3);
+});
+
+test('unrelated compatible endpoints do not receive Ark requests', async context => {
+  const { service, calls } = await setup(context);
+  await service.upsertProvider({ id: 'other', baseUrl: 'https://example.org/v1' });
+  await assert.rejects(service.generateVideo({ ...request, providerId: 'other' }), /does not support video/);
+  assert.deepEqual(calls.map(call => call.url), ['https://example.org/v1/models']);
+});
