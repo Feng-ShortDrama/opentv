@@ -283,7 +283,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
-                data-testid="sidebar-settings-btn"
+                data-testid="sidebar-membership-btn"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('pricing');
@@ -296,6 +296,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
+                data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
                   openModal('settings', 'models');

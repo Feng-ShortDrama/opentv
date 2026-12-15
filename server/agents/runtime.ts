@@ -53,6 +53,7 @@ import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import {
@@ -906,16 +907,6 @@ export class AgentRuntime {
     this.defaultMcpUrl = mcpUrl;
   }
 
-  private async sessionsDir(projectId: string): Promise<string> {
-    const rootDir = await this.resolveProjectDir(projectId);
-    return path.join(rootDir, 'agent', 'sessions');
-  }
-
-  private async sessionFile(projectId: string, sessionId: string): Promise<string> {
-    const dir = await this.sessionsDir(projectId);
-    return path.join(dir, `${sanitizeId(sessionId)}.json`);
-  }
-
   subscribeSession(sessionId: string, listener: (session: AgentSession) => void): () => void {
     let set = this.sessionListeners.get(sessionId);
     if (!set) {
@@ -954,7 +945,7 @@ export class AgentRuntime {
     }
   }
 
-  private async normalizeSession(session: AgentSession): Promise<AgentSession> {
+  private async normalizeSession(session: AgentSession, persist: boolean): Promise<AgentSession> {
     let dirty = false;
     const resolvedAgent = resolveAgentIdAlias(session.agentId || NATIVE_AGENT_ID);
     if (resolvedAgent !== session.agentId) {
@@ -993,31 +984,44 @@ export class AgentRuntime {
       dirty = true;
     }
 
-    if (dirty) {
+    if (dirty && persist) {
       await this.saveSession(session);
     }
     return session;
   }
 
-  async listSessions(projectId: string): Promise<AgentSession[]> {
-    let dir: string;
-    try {
-      dir = await this.sessionsDir(projectId);
-    } catch {
-      return [];
+  private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
+    for (const dir of SESSION_DIRECTORIES) {
+      try {
+        const raw = await readFile(path.join(root, dir, `${id}.json`), 'utf8');
+        const session = JSON.parse(raw) as AgentSession;
+        if (session?.id !== id || !Array.isArray(session.messages)) continue;
+        // A linked or imported folder may have been assigned a different ID.
+        session.projectId = projectId;
+        // Keep legacy files untouched. The first explicit save writes the
+        // current format atomically and shadows the original on later reads.
+        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS);
+      } catch {
+        // A missing or corrupt copy must not hide a readable conversation.
+      }
     }
+    return null;
+  }
+
+  async listSessions(projectId: string): Promise<AgentSession[]> {
     try {
-      const files = await readdir(dir);
-      const list: AgentSession[] = [];
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        try {
-          const raw = await readFile(path.join(dir, file), 'utf8');
-          const parsed = JSON.parse(raw) as AgentSession;
-          list.push(await this.normalizeSession(parsed));
-        } catch {
-          // ignore malformed session file
+      const root = await this.resolveProjectDir(projectId);
+      const ids = new Set<string>();
+      for (const dir of SESSION_DIRECTORIES) {
+        const files = await readdir(path.join(root, dir)).catch(() => []);
+        for (const file of files) {
+          if (/^[a-zA-Z0-9_-]+\.json$/.test(file)) ids.add(file.slice(0, -5));
         }
+      }
+      const list: AgentSession[] = [];
+      for (const id of ids) {
+        const session = await this.readSession(root, projectId, id);
+        if (session) list.push(session);
       }
       return list.sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -1045,19 +1049,15 @@ export class AgentRuntime {
 
   async getSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     try {
-      const file = await this.sessionFile(projectId, sessionId);
-      const raw = await readFile(file, 'utf8');
-      return await this.normalizeSession(JSON.parse(raw) as AgentSession);
+      return await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
     } catch {
       return null;
     }
   }
 
   async saveSession(session: AgentSession): Promise<AgentSession> {
-    const dir = await this.sessionsDir(session.projectId);
-    await mkdir(dir, { recursive: true });
-    const file = await this.sessionFile(session.projectId, session.id);
-    await writeJsonAtomic(file, session);
+    const root = await this.resolveProjectDir(session.projectId);
+    await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
     return session;
   }
 
@@ -1139,8 +1139,11 @@ export class AgentRuntime {
       this.activeRuns.delete(sessionId);
     }
     try {
-      const file = await this.sessionFile(projectId, sessionId);
-      await rm(file, { force: true });
+      const root = await this.resolveProjectDir(projectId);
+      // Delete the shadowed original first so it cannot reappear.
+      for (const dir of [...SESSION_DIRECTORIES].reverse()) {
+        await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
+      }
       emitEvent({
         type: 'agent:session',
         projectId,

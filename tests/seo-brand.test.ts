@@ -173,6 +173,19 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
   try {
     const { url } = await handle.listen(0, '127.0.0.1');
     const page = await browser.newPage();
+    // Keep the settings and metadata checks independent of GitHub availability.
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+      if (request.url() === 'https://api.github.com/repos/nexu-io/opentv') {
+        void request.respond({
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({ stargazers_count: 42 }),
+        });
+      } else {
+        void request.continue();
+      }
+    });
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const http500s: string[] = [];
