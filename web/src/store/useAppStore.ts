@@ -1,6 +1,10 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
-import { summarizeAgentSession } from '@shared/agent-utils';
+import {
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
 import {
@@ -314,8 +318,101 @@ function applyThemeToDom(theme: ThemeMode) {
   }
 }
 
-function canvasKey(projectId: string, canvasId: string): string {
+export function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
+}
+
+const sessionLoadSeq = new Map<string, number>();
+
+function bumpSessionLoadSeq(key: string): number {
+  const next = (sessionLoadSeq.get(key) ?? 0) + 1;
+  sessionLoadSeq.set(key, next);
+  return next;
+}
+
+function sortSessionsDesc(list: AgentSession[]): AgentSession[] {
+  return [...list].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+}
+
+function sortTasksDesc(list: AgentTaskSummary[]): AgentTaskSummary[] {
+  return [...list].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+}
+
+function isSessionSnapshotStale(existing: AgentSession | undefined, incoming: AgentSession): boolean {
+  if (!existing) return false;
+  const existingTs = new Date(existing.updatedAt).getTime();
+  const incomingTs = new Date(incoming.updatedAt).getTime();
+  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
+    if (incomingTs < existingTs) return true;
+    if (incomingTs > existingTs) return false;
+  }
+  if (incoming.messages.length < existing.messages.length) return true;
+  if (
+    incoming.messages.length === existing.messages.length &&
+    existing.state !== 'running' &&
+    incoming.state === 'running'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function upsertSessionInList(prevList: AgentSession[], next: AgentSession): AgentSession[] {
+  const map = new Map<string, AgentSession>();
+  for (const s of prevList) map.set(s.id, s);
+  map.set(next.id, next);
+  return sortSessionsDesc(Array.from(map.values()));
+}
+
+function mergeProjectSessionsForCanvas(
+  prevList: AgentSession[],
+  incoming: AgentSession[],
+  targetCanvasId: string,
+  legacyCanvasId?: string,
+): AgentSession[] {
+  const incomingIds = new Set(incoming.map((s) => s.id));
+  const preserved = prevList.filter(
+    (s) => !incomingIds.has(s.id) && !sessionBelongsToCanvas(s, targetCanvasId, legacyCanvasId),
+  );
+  const map = new Map<string, AgentSession>();
+  for (const s of preserved) map.set(s.id, s);
+  for (const s of incoming) map.set(s.id, s);
+  return sortSessionsDesc(Array.from(map.values()));
+}
+
+function reconcileDeletedSessionActiveMap(
+  activeSessionId: Record<string, string>,
+  remaining: AgentSession[],
+  projectId: string,
+  deletedId: string,
+  deletedCanvasId: string | undefined,
+  legacyCanvasId: string | undefined,
+): Record<string, string> {
+  const nextActive = { ...activeSessionId };
+  const prefix = `${projectId}:`;
+  const keysToCheck = new Set<string>();
+  for (const [k, v] of Object.entries(nextActive)) {
+    if (k.startsWith(prefix) && v === deletedId) {
+      keysToCheck.add(k);
+    }
+  }
+  const fallbackCanvas = deletedCanvasId || legacyCanvasId;
+  if (fallbackCanvas) {
+    const key = canvasKey(projectId, fallbackCanvas);
+    if (nextActive[key] === deletedId) keysToCheck.add(key);
+  }
+  for (const key of keysToCheck) {
+    const cid = key.slice(prefix.length);
+    const replacement = remaining.find((s) => sessionBelongsToCanvas(s, cid, legacyCanvasId));
+    nextActive[key] = replacement?.id ?? '';
+  }
+  return nextActive;
 }
 
 function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
@@ -619,7 +716,7 @@ export interface AppState {
   closeSettings: () => void;
 
   loadAgentTasks: () => Promise<void>;
-  loadSessions: (projectId: string) => Promise<void>;
+  loadSessions: (projectId: string, canvasId?: string) => Promise<void>;
   createSession: (
     projectId: string,
     opts?: {
@@ -629,9 +726,10 @@ export interface AppState {
       reasoning?: string;
       mode?: AgentExecutionMode;
       permissionMode?: AgentPermissionMode;
+      canvasId?: string;
     },
   ) => Promise<AgentSession>;
-  setActiveSession: (projectId: string, sessionId: string) => void;
+  setActiveSession: (projectId: string, sessionId: string, canvasId?: string) => void;
   updateAgentSession: (
     projectId: string,
     sessionId: string,
@@ -661,6 +759,7 @@ export interface AppState {
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       choiceCardResponse?: AgentChoiceCardResponse;
+      canvasId?: string;
     },
   ) => Promise<void>;
   stopAgentSession: (projectId: string, sessionId: string) => Promise<void>;
@@ -719,6 +818,7 @@ export interface AppState {
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       choiceCardResponse?: AgentChoiceCardResponse;
+      canvasId?: string;
     },
   ) => Promise<void>;
 
@@ -1051,7 +1151,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       void get().refreshProjectAssets(projectId);
-      void get().loadSessions(projectId);
+      void get().loadSessions(projectId, targetCanvasId);
       return { ok: true, project, canvasId: targetCanvasId };
     } catch (err) {
       if (navSeq !== workspaceNavSeq) {
@@ -1144,19 +1244,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     void get().refreshProjectAssets(project.id);
-    await get().loadSessions(project.id);
+    await get().loadSessions(project.id, targetCanvasId);
 
     if (input.launchAgent && input.initialPrompt?.trim()) {
       set({ agentDock: 'sidebar' });
-      const sessions = get().sessions[project.id] ?? [];
+      const legacyCanvasId = resolveLegacyCanvasId(project.canvases);
+      const sessions = (get().sessions[project.id] ?? []).filter((s) =>
+        sessionBelongsToCanvas(s, targetCanvasId, legacyCanvasId),
+      );
       const session =
         sessions[0] ??
         (await get().createSession(project.id, {
+          canvasId: targetCanvasId,
           agentId: input.agentId,
           modelId: input.modelId,
           reasoning: input.reasoning,
         }));
       void get().startAgentTurn(project.id, session.id, {
+        canvasId: targetCanvasId,
         content: input.initialPrompt.trim(),
         agentId: input.agentId,
         modelId: input.modelId,
@@ -1217,7 +1322,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       route: 'workspace',
     }));
     void get().refreshProjectAssets(project.id);
-    void get().loadSessions(project.id);
+    void get().loadSessions(project.id, targetCanvasId);
     return project;
   },
 
@@ -1253,6 +1358,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
       void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
+      void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };
     } catch (err) {
       if (navSeq !== workspaceNavSeq) {
@@ -1275,9 +1381,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeCanvasId: canvas.id,
         viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
+        activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' },
         selectedNodeId: null,
         selectedNodeIds: [],
       }));
+      void get().loadSessions(projectId, canvas.id);
       return canvas;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to create canvas', 'error');
@@ -1291,11 +1399,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { project } = await api.getProject(projectId);
       const nextCid = project.activeCanvasId ?? project.canvases?.[0]?.id ?? null;
       set((state) => {
+        const deletedKey = canvasKey(projectId, canvasId);
         const nextMap = { ...state.canvases };
-        delete nextMap[canvasKey(projectId, canvasId)];
+        delete nextMap[deletedKey];
+        const nextActiveSessions = { ...state.activeSessionId };
+        delete nextActiveSessions[deletedKey];
         return {
           projects: state.projects.map((p) => (p.id === projectId ? project : p)),
           canvases: nextMap,
+          activeSessionId: nextActiveSessions,
           activeCanvasId: state.activeCanvasId === canvasId ? nextCid : state.activeCanvasId,
         };
       });
@@ -2485,7 +2597,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().openCanvas(project.id, targetCanvasId);
     }
     void get().refreshProjectAssets(project.id);
-    void get().loadSessions(project.id);
+    void get().loadSessions(project.id, targetCanvasId);
     return project;
   },
 
@@ -2501,11 +2613,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeCanvasId: canvas.id,
         viewMode: 'canvas',
         canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
+        activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' },
         selectedNodeId: null,
         selectedNodeIds: [],
         canUndo: false,
         canRedo: false,
       }));
+      void get().loadSessions(projectId, canvas.id);
       return canvas;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to instantiate template', 'error');
@@ -2890,59 +3004,149 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadSessions: async (projectId) => {
+  loadSessions: async (projectId, canvasId) => {
+    const targetCanvasId = canvasId?.trim() || undefined;
+    if (targetCanvasId) {
+      const key = canvasKey(projectId, targetCanvasId);
+      const seq = bumpSessionLoadSeq(key);
+      try {
+        const list = await api.listAgentSessions(projectId, targetCanvasId);
+        if (sessionLoadSeq.get(key) !== seq) return;
+        set((state) => {
+          const proj = state.projects.find((p) => p.id === projectId);
+          const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
+          const merged = mergeProjectSessionsForCanvas(
+            state.sessions[projectId] ?? [],
+            list,
+            targetCanvasId,
+            legacyCanvasId,
+          );
+          const curActive = state.activeSessionId[key];
+          const nextActive = curActive && list.some((s) => s.id === curActive) ? curActive : list[0]?.id ?? '';
+          return {
+            sessions: { ...state.sessions, [projectId]: merged },
+            activeSessionId: {
+              ...state.activeSessionId,
+              [key]: nextActive,
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const projSeqKey = `project:${projectId}`;
+    const seq = bumpSessionLoadSeq(projSeqKey);
     try {
       const list = await api.listAgentSessions(projectId);
-      set((state) => ({
-        sessions: { ...state.sessions, [projectId]: list },
-        activeSessionId: {
-          ...state.activeSessionId,
-          [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
-        },
-      }));
+      set((state) => {
+        const prevList = state.sessions[projectId] ?? [];
+        const mutatedDuringFetch = sessionLoadSeq.get(projSeqKey) !== seq;
+        let nextList: AgentSession[];
+        if (mutatedDuringFetch) {
+          const map = new Map<string, AgentSession>();
+          for (const s of list) map.set(s.id, s);
+          for (const existing of prevList) {
+            const incoming = map.get(existing.id);
+            if (
+              !incoming ||
+              new Date(existing.updatedAt).getTime() > new Date(incoming.updatedAt).getTime() ||
+              (existing.state === 'running' && incoming.state !== 'running')
+            ) {
+              map.set(existing.id, existing);
+            }
+          }
+          nextList = sortSessionsDesc(Array.from(map.values()));
+        } else {
+          nextList = sortSessionsDesc(list);
+        }
+
+        const proj = state.projects.find((p) => p.id === projectId);
+        const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
+        const nextActive = { ...state.activeSessionId };
+        const prefix = `${projectId}:`;
+        for (const [key, sid] of Object.entries(nextActive)) {
+          if (!key.startsWith(prefix) || !sid) continue;
+          const cid = key.slice(prefix.length);
+          const stillValid = nextList.some(
+            (s) => s.id === sid && sessionBelongsToCanvas(s, cid, legacyCanvasId),
+          );
+          if (!stillValid) {
+            nextActive[key] =
+              nextList.find((s) => sessionBelongsToCanvas(s, cid, legacyCanvasId))?.id ?? '';
+          }
+        }
+        return {
+          sessions: { ...state.sessions, [projectId]: nextList },
+          activeSessionId: nextActive,
+        };
+      });
     } catch {
       // ignore
     }
   },
 
   createSession: async (projectId, opts) => {
+    const resolvedCanvasId =
+      opts?.canvasId?.trim() ||
+      (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
+      get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
+      undefined;
+    if (resolvedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, resolvedCanvasId));
+    bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
       ...opts,
-      canvasId: get().activeCanvasId ?? undefined,
+      canvasId: resolvedCanvasId,
     });
+    const finalCanvasId = session.canvasId?.trim() || resolvedCanvasId;
+    if (finalCanvasId) bumpSessionLoadSeq(canvasKey(projectId, finalCanvasId));
+    bumpSessionLoadSeq(`project:${projectId}`);
     const projectName = get().projects.find((p) => p.id === projectId)?.name;
     const summary = summarizeAgentSession(session, projectName);
     set((state) => ({
       sessions: {
         ...state.sessions,
-        [projectId]: [session, ...(state.sessions[projectId] ?? [])],
+        [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], session),
       },
-      activeSessionId: { ...state.activeSessionId, [projectId]: session.id },
-      agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)],
+      activeSessionId: finalCanvasId
+        ? { ...state.activeSessionId, [canvasKey(projectId, finalCanvasId)]: session.id }
+        : state.activeSessionId,
+      agentTasks: sortTasksDesc([summary, ...state.agentTasks.filter((t) => t.id !== session.id)]),
     }));
     return session;
   },
 
-  setActiveSession: (projectId, sessionId) => {
+  setActiveSession: (projectId, sessionId, canvasId) => {
+    const stateBefore = get();
+    const targetSession = stateBefore.sessions[projectId]?.find((s) => s.id === sessionId);
+    const proj = stateBefore.projects.find((p) => p.id === projectId);
+    const resolvedCanvasId =
+      canvasId?.trim() ||
+      targetSession?.canvasId?.trim() ||
+      (targetSession ? resolveLegacyCanvasId(proj?.canvases) : undefined) ||
+      (stateBefore.activeProjectId === projectId ? stateBefore.activeCanvasId ?? undefined : undefined);
+    if (!resolvedCanvasId) return;
+    const key = canvasKey(projectId, resolvedCanvasId);
     set((state) => ({
-      activeSessionId: { ...state.activeSessionId, [projectId]: sessionId },
+      activeSessionId: { ...state.activeSessionId, [key]: sessionId },
     }));
   },
 
   updateAgentSession: async (projectId, sessionId, patch) => {
     try {
       const session = await api.updateAgentSession(projectId, sessionId, patch);
+      if (session.canvasId) bumpSessionLoadSeq(canvasKey(projectId, session.canvasId));
+      bumpSessionLoadSeq(`project:${projectId}`);
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
         sessions: {
           ...state.sessions,
-          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+          [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], session),
         },
-        agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== session.id)].sort((a, b) => {
-          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-        }),
+        agentTasks: sortTasksDesc([summary, ...state.agentTasks.filter((t) => t.id !== session.id)]),
       }));
       return session;
     } catch (err) {
@@ -2953,16 +3157,29 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteAgentSession: async (projectId, sessionId) => {
     try {
+      const existing = get().sessions[projectId]?.find((s) => s.id === sessionId);
+      const existingCanvasId = existing?.canvasId?.trim();
+      if (existingCanvasId) bumpSessionLoadSeq(canvasKey(projectId, existingCanvasId));
+      bumpSessionLoadSeq(`project:${projectId}`);
       await api.deleteAgentSession(projectId, sessionId);
       set((state) => {
-        const remaining = (state.sessions[projectId] ?? []).filter((s) => s.id !== sessionId);
-        const curActive = state.activeSessionId[projectId];
+        const prevList = state.sessions[projectId] ?? [];
+        const deleted = prevList.find((s) => s.id === sessionId);
+        const remaining = prevList.filter((s) => s.id !== sessionId);
+        const proj = state.projects.find((p) => p.id === projectId);
+        const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
+        const deletedCanvasId = deleted?.canvasId?.trim() || existingCanvasId;
+        if (deletedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, deletedCanvasId));
         return {
           sessions: { ...state.sessions, [projectId]: remaining },
-          activeSessionId: {
-            ...state.activeSessionId,
-            [projectId]: curActive === sessionId ? remaining[0]?.id ?? '' : curActive,
-          },
+          activeSessionId: reconcileDeletedSessionActiveMap(
+            state.activeSessionId,
+            remaining,
+            projectId,
+            sessionId,
+            deletedCanvasId,
+            legacyCanvasId,
+          ),
           agentTasks: state.agentTasks.filter((t) => t.id !== sessionId),
         };
       });
@@ -2973,27 +3190,38 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   startAgentTurn: async (projectId, sessionId, payload) => {
     const targetCanvasId =
-      (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
-      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
-      get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
+      payload.canvasId?.trim() ||
+      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId?.trim() ||
+      (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
+      get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
       undefined;
+    if (targetCanvasId) bumpSessionLoadSeq(canvasKey(projectId, targetCanvasId));
+    bumpSessionLoadSeq(`project:${projectId}`);
     try {
       const res = await api.startAgentTurn(projectId, sessionId, {
         ...payload,
         canvasId: targetCanvasId,
       });
       if (res.session) {
+        const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
+        if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
+        bumpSessionLoadSeq(`project:${projectId}`);
         const projectName = get().projects.find((p) => p.id === projectId)?.name;
-        const summary = summarizeAgentSession(res.session, projectName);
-        set((state) => ({
-          sessions: {
-            ...state.sessions,
-            [projectId]: (state.sessions[projectId] ?? []).some((s) => s.id === sessionId)
-              ? (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? res.session : s))
-              : [res.session, ...(state.sessions[projectId] ?? [])],
-          },
-          agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)],
-        }));
+        set((state) => {
+          const prevList = state.sessions[projectId] ?? [];
+          const existing = prevList.find((s) => s.id === res.session.id);
+          if (isSessionSnapshotStale(existing, res.session)) {
+            return {};
+          }
+          const summary = summarizeAgentSession(res.session, projectName);
+          return {
+            sessions: {
+              ...state.sessions,
+              [projectId]: upsertSessionInList(prevList, res.session),
+            },
+            agentTasks: sortTasksDesc([summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)]),
+          };
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '发送消息失败';
@@ -3118,15 +3346,77 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openAgentTask: async (projectId, sessionId) => {
-    if (get().activeProjectId !== projectId || get().route !== 'workspace') {
-      await get().openProject(projectId);
+    const stateBefore = get();
+    let project = stateBefore.projects.find((p) => p.id === projectId);
+    if (!project) {
+      try {
+        const loaded = await api.getProject(projectId);
+        project = loaded.project;
+      } catch {
+        get().pushToast(
+          get().locale === 'zh-CN' ? '无法找到该会话所属项目' : 'Could not find the project for this session',
+          'error',
+        );
+        return;
+      }
     }
-    await get().loadSessions(projectId);
+
+    const cachedSession = stateBefore.sessions[projectId]?.find((s) => s.id === sessionId);
+    const cachedTask = stateBefore.agentTasks.find((t) => t.projectId === projectId && t.id === sessionId);
+    let sessionCanvasId = cachedSession?.canvasId ?? cachedTask?.canvasId;
+
+    if (sessionCanvasId === undefined && !cachedSession && !cachedTask) {
+      try {
+        const fetched = await api.getAgentSession(projectId, sessionId);
+        sessionCanvasId = fetched.canvasId;
+      } catch {
+        // Fall through to legacy canvas resolution
+      }
+    }
+
+    const resolveTargetCanvas = (canvases: ProjectMetadata['canvases']) => {
+      const bound = sessionCanvasId?.trim();
+      if (bound) {
+        return canvases.some((c) => c.id === bound) ? bound : undefined;
+      }
+      return resolveLegacyCanvasId(canvases);
+    };
+
+    let targetCanvasId = resolveTargetCanvas(project.canvases);
+    if (!targetCanvasId) {
+      try {
+        const refreshed = await api.getProject(projectId);
+        project = refreshed.project;
+        targetCanvasId = resolveTargetCanvas(project.canvases);
+      } catch {
+        // Keep undefined -> deleted canvas toast below
+      }
+    }
+
+    if (!targetCanvasId) {
+      get().pushToast(
+        get().locale === 'zh-CN' ? '该会话所属画布已删除' : "This session's canvas was deleted",
+        'warning',
+      );
+      return;
+    }
+
+    if (get().activeProjectId !== projectId || get().route !== 'workspace') {
+      const res = await get().openProject(projectId, targetCanvasId);
+      if (!res.ok) return;
+    } else if (get().activeCanvasId !== targetCanvasId) {
+      const res = await get().openCanvas(projectId, targetCanvasId);
+      if (!res.ok) return;
+    }
+
+    await get().loadSessions(projectId, targetCanvasId);
+    const key = canvasKey(projectId, targetCanvasId);
     set((state) => ({
       route: 'workspace',
-      activeSessionId: { ...state.activeSessionId, [projectId]: sessionId },
+      activeSessionId: { ...state.activeSessionId, [key]: sessionId },
       agentDock: state.agentDock === 'closed' ? 'sidebar' : state.agentDock,
     }));
+    navigateApp(buildWorkspacePath(projectId, get().viewMode, targetCanvasId));
   },
 
   requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
@@ -3176,10 +3466,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     const targetCanvasId =
-      (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
-      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
-      get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
+      payload.canvasId?.trim() ||
+      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId?.trim() ||
+      (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
+      get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
       undefined;
+    if (targetCanvasId) bumpSessionLoadSeq(canvasKey(projectId, targetCanvasId));
+    bumpSessionLoadSeq(`project:${projectId}`);
 
     try {
       const res = await api.sendAgentMessage(projectId, sessionId, {
@@ -3187,12 +3480,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         canvasId: targetCanvasId,
       });
       if (res.session) {
+        const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
+        if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
+        bumpSessionLoadSeq(`project:${projectId}`);
         set((state) => ({
           sessions: {
             ...state.sessions,
-            [projectId]: (state.sessions[projectId] ?? []).map((s) =>
-              s.id === sessionId ? res.session : s,
-            ),
+            [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], res.session),
           },
         }));
       }
@@ -3407,13 +3701,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       if (event.type === 'agent:done') {
-        void state.loadSessions(event.projectId);
         const sessCanvasId =
-          event.canvasId ??
-          state.sessions[event.projectId]?.find((s) => s.id === event.sessionId)?.canvasId ??
-          (state.activeProjectId === event.projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === event.projectId)?.activeCanvasId;
+          event.canvasId?.trim() ||
+          state.sessions[event.projectId]?.find((s) => s.id === event.sessionId)?.canvasId?.trim() ||
+          undefined;
         if (sessCanvasId) {
+          void state.loadSessions(event.projectId, sessCanvasId);
           void api
             .getCanvas(event.projectId, sessCanvasId)
             .then((c) => {
@@ -3433,49 +3726,59 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (event.type === 'agent:session' && event.projectId) {
       const deletedId = event.payload?.deleted ? (event.payload?.sessionId as string | undefined) : undefined;
       if (deletedId) {
-        set((s) => ({
-          sessions: {
-            ...s.sessions,
-            [event.projectId!]: (s.sessions[event.projectId!] ?? []).filter((sess) => sess.id !== deletedId),
-          },
-          agentTasks: s.agentTasks.filter((t) => t.id !== deletedId),
-        }));
+        bumpSessionLoadSeq(`project:${event.projectId}`);
+        set((s) => {
+          const prevList = s.sessions[event.projectId!] ?? [];
+          const deleted = prevList.find((sess) => sess.id === deletedId);
+          const remaining = prevList.filter((sess) => sess.id !== deletedId);
+          const proj = s.projects.find((p) => p.id === event.projectId);
+          const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
+          const deletedCanvasId = deleted?.canvasId?.trim() || event.canvasId?.trim() || undefined;
+          if (deletedCanvasId) bumpSessionLoadSeq(canvasKey(event.projectId!, deletedCanvasId));
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.projectId!]: remaining,
+            },
+            activeSessionId: reconcileDeletedSessionActiveMap(
+              s.activeSessionId,
+              remaining,
+              event.projectId!,
+              deletedId,
+              deletedCanvasId,
+              legacyCanvasId,
+            ),
+            agentTasks: s.agentTasks.filter((t) => t.id !== deletedId),
+          };
+        });
         return;
       }
 
       const incoming = event.payload?.session as AgentSession | undefined;
       if (!incoming) return;
+      const incomingCanvasId = incoming.canvasId?.trim() || event.canvasId?.trim() || undefined;
+      if (incomingCanvasId) bumpSessionLoadSeq(canvasKey(incoming.projectId, incomingCanvasId));
+      bumpSessionLoadSeq(`project:${incoming.projectId}`);
       const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
       const summary = summarizeAgentSession(incoming, projectName);
 
-      set((s) => {
-        const prevList = s.sessions[incoming.projectId] ?? [];
-        const exists = prevList.some((sess) => sess.id === incoming.id);
-        const nextList = exists
-          ? prevList.map((sess) => (sess.id === incoming.id ? incoming : sess))
-          : [incoming, ...prevList];
-        return {
-          sessions: { ...s.sessions, [incoming.projectId]: nextList },
-          agentTasks: [summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)].sort((a, b) => {
-            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-          }),
-        };
-      });
+      set((s) => ({
+        sessions: {
+          ...s.sessions,
+          [incoming.projectId]: upsertSessionInList(s.sessions[incoming.projectId] ?? [], incoming),
+        },
+        agentTasks: sortTasksDesc([summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)]),
+      }));
 
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
-        const sessCanvasId =
-          incoming.canvasId ??
-          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
-        if (sessCanvasId) {
+        if (incomingCanvasId) {
           void api
-            .getCanvas(incoming.projectId, sessCanvasId)
+            .getCanvas(incoming.projectId, incomingCanvasId)
             .then((c) => {
               set((s) => ({
                 canvases: {
                   ...s.canvases,
-                  [canvasKey(incoming.projectId, sessCanvasId)]: c,
+                  [canvasKey(incoming.projectId, incomingCanvasId)]: c,
                 },
               }));
             })

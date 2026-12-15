@@ -24,6 +24,8 @@ import {
   extractChoiceCardFromText,
   hasStreamingChoiceCardFence,
   normalizeOpenTvToolName,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
   stripStreamingChoiceCardFence,
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
@@ -82,6 +84,23 @@ import {
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export const NATIVE_AGENT_ID = 'opentv-native';
+
+export class SessionCanvasMismatchError extends Error {
+  readonly code = 'session_canvas_mismatch';
+  readonly sessionId: string;
+  readonly sessionCanvasId: string;
+  readonly requestedCanvasId: string;
+
+  constructor(sessionId: string, sessionCanvasId: string, requestedCanvasId: string) {
+    super(
+      `Agent session ${sessionId} is bound to canvas ${sessionCanvasId} and cannot run against canvas ${requestedCanvasId}`,
+    );
+    this.name = 'SessionCanvasMismatchError';
+    this.sessionId = sessionId;
+    this.sessionCanvasId = sessionCanvasId;
+    this.requestedCanvasId = requestedCanvasId;
+  }
+}
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -999,13 +1018,17 @@ export class AgentRuntime {
     return session;
   }
 
-  async listSessions(projectId: string): Promise<AgentSession[]> {
+  async listSessions(projectId: string, opts?: { canvasId?: string }): Promise<AgentSession[]> {
     let dir: string;
     try {
       dir = await this.sessionsDir(projectId);
     } catch {
       return [];
     }
+    const targetCanvasId = opts?.canvasId?.trim() || undefined;
+    const legacyCanvasId = targetCanvasId
+      ? resolveLegacyCanvasId((await this.projectStore.getProject(projectId).catch(() => null))?.canvases)
+      : undefined;
     try {
       const files = await readdir(dir);
       const list: AgentSession[] = [];
@@ -1014,7 +1037,11 @@ export class AgentRuntime {
         try {
           const raw = await readFile(path.join(dir, file), 'utf8');
           const parsed = JSON.parse(raw) as AgentSession;
-          list.push(await this.normalizeSession(parsed));
+          const normalized = await this.normalizeSession(parsed);
+          if (targetCanvasId && !sessionBelongsToCanvas(normalized, targetCanvasId, legacyCanvasId)) {
+            continue;
+          }
+          list.push(normalized);
         } catch {
           // ignore malformed session file
         }
@@ -1065,10 +1092,15 @@ export class AgentRuntime {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
+    let resolvedCanvasId = input.canvasId?.trim() || undefined;
+    if (!resolvedCanvasId) {
+      const project = await this.projectStore.getProject(projectId).catch(() => null);
+      resolvedCanvasId = project?.activeCanvasId || project?.canvases?.[0]?.id || undefined;
+    }
     const session: AgentSession = {
       id,
       projectId,
-      canvasId: input.canvasId,
+      canvasId: resolvedCanvasId,
       title: input.title || '新导演对话',
       agentId,
       modelId: input.modelId || DEFAULT_MODEL_BY_MODALITY.text,
@@ -2706,6 +2738,20 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         : await this.getSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
+    const requestedCanvasId = input.canvasId?.trim() || undefined;
+    if (session.canvasId && requestedCanvasId && session.canvasId !== requestedCanvasId) {
+      throw new SessionCanvasMismatchError(session.id, session.canvasId, requestedCanvasId);
+    }
+    if (!session.canvasId) {
+      if (requestedCanvasId) {
+        session.canvasId = requestedCanvasId;
+      } else {
+        const project = await this.projectStore.getProject(projectId).catch(() => null);
+        const fallbackCanvasId = project?.activeCanvasId || project?.canvases?.[0]?.id || undefined;
+        if (fallbackCanvasId) session.canvasId = fallbackCanvasId;
+      }
+    }
+
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {
         try {
@@ -2733,7 +2779,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       return { session: queuedSession, queued: true };
     }
 
-    if (input.canvasId) session.canvasId = input.canvasId;
     if (input.mode) session.mode = input.mode;
     if (input.permissionMode) session.permissionMode = input.permissionMode;
     if (input.reasoning !== undefined) session.reasoning = input.reasoning || undefined;
@@ -3194,6 +3239,21 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     await this.saveSession(session);
     this.emitSessionSnapshot(session, true);
     return session;
+  }
+
+  async stopCanvasSessions(projectId: string, canvasId: string): Promise<string[]> {
+    const target = canvasId.trim();
+    if (!target) return [];
+    const matchingIds: string[] = [];
+    for (const [sid, run] of this.activeRuns.entries()) {
+      if (run.projectId !== projectId) continue;
+      if (run.session.canvasId === target || (!run.session.canvasId && target === 'canvas-1')) {
+        matchingIds.push(sid);
+      }
+    }
+    if (matchingIds.length === 0) return [];
+    await Promise.allSettled(matchingIds.map((sid) => this.stopSession(projectId, sid)));
+    return matchingIds;
   }
 
   async compactSession(projectId: string, sessionId: string): Promise<AgentSession | null> {

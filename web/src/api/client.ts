@@ -717,9 +717,17 @@ export const api = {
     return '/api/diagnostics/export';
   },
 
-  async listAgentSessions(projectId: string): Promise<AgentSession[]> {
-    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions`);
+  async listAgentSessions(projectId: string, canvasId?: string): Promise<AgentSession[]> {
+    const qs = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : '';
+    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions${qs}`);
     return unwrap<AgentSession[]>(data, 'sessions');
+  },
+
+  async getAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+    );
+    return unwrap<AgentSession>(data, 'session');
   },
 
   async createAgentSession(

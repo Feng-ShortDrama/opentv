@@ -1018,3 +1018,26 @@ export function isReadOnlyAgentTool(event?: AgentToolEvent): boolean {
   if (event.readOnly === true) return true;
   return event.category === 'file_read' || event.category === 'search';
 }
+
+/**
+ * Legacy sessions created before canvas binding persisted `canvasId: undefined`.
+ * Attach them only to `'canvas-1'` while `'canvas-1'` still exists, so newly created
+ * canvases (e.g. Canvas 2) never adopt unbound history even if `'canvas-1'` is deleted.
+ */
+export function resolveLegacyCanvasId(
+  canvases?: ReadonlyArray<{ id: string }>,
+): string | undefined {
+  return canvases?.some((c) => c.id === 'canvas-1') ? 'canvas-1' : undefined;
+}
+
+export function sessionBelongsToCanvas(
+  session: Pick<AgentSession, 'canvasId'>,
+  targetCanvasId: string | null | undefined,
+  legacyCanvasId?: string,
+): boolean {
+  const target = targetCanvasId?.trim();
+  if (!target) return false;
+  const bound = session.canvasId?.trim();
+  if (bound) return bound === target;
+  return Boolean(legacyCanvasId && target === legacyCanvasId);
+}
