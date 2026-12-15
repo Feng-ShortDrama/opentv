@@ -430,10 +430,8 @@ export function getTemplatesFilePath(): string {
   );
 }
 
-function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
-} {
+async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
+  const routing = template.builtin && providers ? await loadGraphModels(providers) : undefined;
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = template.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;
@@ -442,6 +440,9 @@ function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
     clonedData.status = 'idle';
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
+    // A/B comparisons need distinct video families even when only one alternative exists.
+    const compare = template.id === 'tpl-ab-compare-h3-happywan' && node.type === 'video';
+    routing?.bind(node.type, clonedData, !compare);
     return {
       ...structuredClone(node),
       id: newId,
@@ -459,7 +460,7 @@ function cloneAndRemapTemplateGraph(template: WorkflowTemplate): {
       animated: false,
     }));
 
-  return { nodes, edges };
+  return { nodes, edges, ...routing?.report(nodes) };
 }
 
 function localizeTemplate(template: WorkflowTemplate, locale?: string): WorkflowTemplate {
@@ -661,9 +662,7 @@ export class TemplateStore {
       return { project, canvas, template };
     }
 
-    const { nodes, edges } = cloneAndRemapTemplateGraph(template);
-    const routing = template.builtin && opts.providers ? await loadGraphModels(opts.providers) : undefined;
-    if (routing) for (const node of nodes) routing.bind(node.type, node.data);
+    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
     const kind: ProjectMetadata['kind'] =
       template.kind ??
       (template.category === 'comic-drama'
@@ -682,7 +681,7 @@ export class TemplateStore {
       initialNodes: nodes,
       initialEdges: edges,
     });
-    return { project, canvas, template, ...routing?.report(nodes) };
+    return { project, canvas, template, ...report };
   }
 
   async instantiateCanvas(
@@ -702,15 +701,13 @@ export class TemplateStore {
       });
       return { canvas, template };
     }
-    const { nodes, edges } = cloneAndRemapTemplateGraph(template);
-    const routing = template.builtin && opts.providers ? await loadGraphModels(opts.providers) : undefined;
-    if (routing) for (const node of nodes) routing.bind(node.type, node.data);
+    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
     const canvas = await projectStore.createCanvas(projectId, {
       name: opts.name?.trim() || template.name,
       nodes,
       edges,
       activate: true,
     });
-    return { canvas, template, ...routing?.report(nodes) };
+    return { canvas, template, ...report };
   }
 }

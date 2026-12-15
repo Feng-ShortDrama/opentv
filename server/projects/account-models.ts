@@ -21,14 +21,15 @@ export async function loadGraphModels(service: ProviderService) {
   const { models, warnings } = await service.listModelsWithWarnings({ providerId: 'opendesign-account' });
   const defaults = (await service.getUserSettings()).defaultModels;
 
-  function bind(type: NodeType, data: Partial<CanvasNodeData>) {
+  function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
     const modality = accountModality(type, data);
     if (!modality) return;
     const candidates = accountCandidates(models, modality);
     const requested = data.model ?? '';
     const match = matchAccountPreset(requested, modality, candidates);
     // Only substitute a different family for new Atlas presets, never an explicit custom model.
-    if (!match && requested && data.providerId !== 'atlascloud' && !findCuratedModel(requested)) return;
+    if (!match && !allowAlternative) return;
+    if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
     const target = match ?? candidates.find(m => m.id === defaults?.[modality])
       ?? candidates.find(m => m.isDefault) ?? candidates[0];
     if (!target) return;

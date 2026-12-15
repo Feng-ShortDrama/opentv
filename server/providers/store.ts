@@ -169,7 +169,7 @@ export class NoAccountModelError extends Error {
   readonly modality: ModelModality;
 
   constructor(modality: ModelModality) {
-    super([false, true].map(zh => missingAccountModelMessage(modality, zh)).join(' '));
+    super(`${missingAccountModelMessage(modality, false)} ${missingAccountModelMessage(modality, true)}`);
     this.name = 'NoAccountModelError';
     this.modality = modality;
   }

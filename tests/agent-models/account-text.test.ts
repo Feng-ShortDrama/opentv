@@ -742,6 +742,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     return result;
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
+  const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
+  assert.notEqual(videos[0].data.model, videos[1].data.model);
   await open(ab.project.id, ab.canvas.id);
   const blocked = '[data-testid="blocked-nodes"] button';
   const banner = '[data-testid="dock-model-unavailable-banner"]';
@@ -754,7 +756,11 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const error = await response.json();
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
+  await page.waitForFunction(() => document.querySelector('.react-flow__node.selected')?.textContent?.includes('OpenDesign'));
   await capture('7080-keyframe');
+  await page.click(banner + ' button:first-child');
+  await page.waitForSelector('.otv-dock-popover');
+  await page.keyboard.press('Escape');
 
   await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: false });
   for (const [index, type] of (['script', 'director', 'text'] as const).entries()) {
@@ -787,6 +793,8 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.click(blocked);
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
+  await page.click(banner + ' button:last-child');
+  await page.waitForSelector('[data-testid="settings-nav-models"]');
   assert.equal(state.chats, 3);
   assert.equal(state.atlas, 0);
 });
