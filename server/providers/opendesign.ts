@@ -1475,7 +1475,7 @@ export async function generateOpenDesignVideo(opts: {
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  await pollOpenDesignTask(taskUrl, auth.token, 300_000, opts.signal);
+  await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal);
 
   const contentRes = await fetch(`${taskUrl}/content`, {
     headers: { Authorization: `Bearer ${auth.token}` },

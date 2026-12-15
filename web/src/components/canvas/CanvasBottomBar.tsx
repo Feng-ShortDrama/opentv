@@ -7,13 +7,16 @@ import {
   Laptop,
   LayoutGrid,
   Loader2,
+  Map as MapIcon,
   Maximize2,
   Mouse,
   MousePointer2,
   Play,
+  RefreshCw,
   SlidersHorizontal,
   Workflow,
 } from 'lucide-react';
+import { getStaleNodeIds } from '@shared/canvas-graph';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
@@ -49,7 +52,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const minimapVisible = useAppStore((s) => s.minimapVisible);
+  const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
+  const runStaleNodes = useAppStore((s) => s.runStaleNodes);
 
   const [barEl, setBarEl] = useState<HTMLDivElement | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -69,6 +75,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
+  const staleCount = canvas ? getStaleNodeIds(canvas.nodes).length : 0;
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
@@ -280,6 +287,16 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         onClick={onFitView}
       />
 
+      <IconButton
+        type="button"
+        variant={minimapVisible ? 'primary' : 'ghost'}
+        size="md"
+        title={isZh ? '小地图导航' : 'Toggle MiniMap'}
+        aria-label={isZh ? '小地图导航' : 'Toggle MiniMap'}
+        icon={<MapIcon size={14} aria-hidden="true" />}
+        onClick={toggleMinimap}
+      />
+
       {/* Zoom % Popover */}
       <Popover
         open={zoomMenuOpen}
@@ -368,6 +385,19 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       {nodeCount > 0 && (
         <>
           <Divider orientation="vertical" hairline="subtle" className="h-4" style={{ margin: '0 var(--od-space-2)' }} />
+          {staleCount > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              className="otv-badge-stale"
+              icon={<RefreshCw size={12} aria-hidden="true" />}
+              onClick={() => void runStaleNodes()}
+              title={isZh ? '仅重新运行上游已变更的过期节点' : 'Refresh only stale downstream nodes'}
+            >
+              <span>{isZh ? `刷新过期 (${staleCount})` : `Refresh Stale (${staleCount})`}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="primary"

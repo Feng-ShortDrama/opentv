@@ -86,7 +86,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
         sideOffset={4}
         positionerClassName="otv-od-positioner"
         className="otv-select-menu"
-        style={menuStyle}
+        style={{ maxHeight: 320, overflowY: 'auto', ...menuStyle }}
       >
         {options.map((opt) => {
           const isSelected = opt.value === value;

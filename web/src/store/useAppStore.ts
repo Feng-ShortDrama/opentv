@@ -3,6 +3,19 @@ import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
 import { selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
+import {
+  computeAlignedPositions,
+  findDownstreamNodeIds,
+  getStaleNodeIds,
+  markDownstreamStale,
+  type AlignMode,
+} from '@shared/canvas-graph';
+import {
+  canConnectPorts,
+  getNodeInputPorts,
+  reconcileEdgesForNodeMode,
+  resolveConnectionPlan,
+} from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
 import type {
@@ -168,6 +181,67 @@ const STORAGE_LOCALE = 'opentv.locale';
 const STORAGE_PRESETS = 'opentv.userPresets';
 const STORAGE_CANVAS_INPUT = 'opentv.canvasInputMode';
 const STORAGE_CANVAS_SCROLLBARS = 'opentv.canvasScrollbarMode';
+const STORAGE_CANVAS_MINIMAP = 'opentv.canvasMinimapVisible';
+
+const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
+  'prompt',
+  'negativePrompt',
+  'dialogueText',
+  'model',
+  'providerId',
+  'mode',
+  'aspectRatio',
+  'resolution',
+  'durationSec',
+  'generateAudio',
+  'voiceId',
+  'speakerVoice',
+  'audioTrackKind',
+  'seed',
+  'presets',
+  'inputAssets',
+  'scriptShots',
+  'outputAssets',
+  'outputText',
+];
+
+function isFieldEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function patchChangesStaleKeys(
+  prevData: CanvasNodeData,
+  patch: Partial<CanvasNodeData>,
+): { changed: boolean; isInputEdit: boolean } {
+  let changed = false;
+  let isInputEdit = false;
+  for (const key of STALE_TRIGGER_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    if (!isFieldEqual(prevData[key], patch[key])) {
+      changed = true;
+      if (key !== 'outputAssets' && key !== 'outputText') {
+        isInputEdit = true;
+      }
+    }
+  }
+  return { changed, isInputEdit };
+}
+
+function readStoredMinimapVisible(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_CANVAS_MINIMAP) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function readStoredTheme(): ThemeMode {
   try {
@@ -335,6 +409,9 @@ export interface AppState {
   canvases: Record<string, CanvasDocument>;
   selectedNodeId: string | null;
   selectedNodeIds: string[];
+  selectedEdgeIds: string[];
+  clipboard: { nodes: CanvasNode[]; edges: CanvasEdge[] } | null;
+  minimapVisible: boolean;
 
   projectAssets: Record<string, AssetItem[]>;
   allAssets: AssetItem[];
@@ -442,23 +519,40 @@ export interface AppState {
       position?: { x: number; y: number };
       data?: Partial<CanvasNodeData>;
       connectFromId?: string;
+      connectToId?: string;
+      sourceHandle?: string | null;
+      targetHandle?: string | null;
     },
   ) => CanvasNode | undefined;
   updateNode: (nodeId: string, dataPatch: Partial<CanvasNodeData>, persist?: boolean) => void;
   deleteNode: (nodeId: string) => void;
+  deleteNodes: (nodeIds: string[]) => void;
+  deleteEdges: (edgeIds: string[]) => void;
+  deleteElements: (nodeIds: string[], edgeIds: string[]) => void;
   duplicateNode: (nodeId: string) => CanvasNode | undefined;
+  duplicateSelectedNodes: (explicitIds?: string[]) => CanvasNode[];
+  copySelectedNodes: (explicitIds?: string[]) => number;
+  pasteClipboardNodes: (anchorFlowPos?: { x: number; y: number }) => CanvasNode[];
+  alignSelectedNodes: (
+    mode: AlignMode,
+    measured: Record<string, { width?: number; height?: number }>,
+  ) => void;
   branchNode: (nodeId: string) => CanvasNode | undefined;
   connectNodes: (source: string, target: string, sourceHandle?: string | null, targetHandle?: string | null) => void;
   selectNode: (nodeId: string | null) => void;
   setSelectedNodeIds: (ids: string[]) => void;
+  setSelectedEdgeIds: (ids: string[]) => void;
+  toggleMinimap: () => void;
   saveActiveCanvas: (immediate?: boolean) => Promise<void>;
 
-  pushHistorySnapshot: () => void;
+  pushHistorySnapshot: (explicitSnapshot?: CanvasHistorySnapshot) => void;
   undo: () => void;
   redo: () => void;
 
   runNode: (nodeId: string, overrides?: Record<string, unknown>) => Promise<void>;
   runWorkflow: (nodeIds?: string[]) => Promise<void>;
+  runStaleNodes: () => Promise<void>;
+  runFromNode: (nodeId: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
@@ -679,6 +773,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   canvases: {},
   selectedNodeId: null,
   selectedNodeIds: [],
+  selectedEdgeIds: [],
+  clipboard: null,
+  minimapVisible: readStoredMinimapVisible(),
 
   projectAssets: {},
   allAssets: [],
@@ -941,6 +1038,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           canvases: canvasMap,
           selectedNodeId: null,
           selectedNodeIds: [],
+          selectedEdgeIds: [],
           syncState: 'synced',
           canUndo: (state.historyPast[key]?.length ?? 0) > 0,
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
@@ -994,6 +1092,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeCanvasId: nextCanvasId,
       selectedNodeId: null,
       selectedNodeIds: [],
+      selectedEdgeIds: [],
       canUndo: nextKey ? (state.historyPast[nextKey]?.length ?? 0) > 0 : false,
       canRedo: nextKey ? (state.historyFuture[nextKey]?.length ?? 0) > 0 : false,
       viewMode: 'canvas',
@@ -1142,6 +1241,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
           selectedNodeIds: [],
+          selectedEdgeIds: [],
           syncState: 'synced',
           canUndo: (state.historyPast[key]?.length ?? 0) > 0,
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
@@ -1216,16 +1316,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     return projects.find((p) => p.id === activeProjectId);
   },
 
-  pushHistorySnapshot: () => {
+  pushHistorySnapshot: (explicitSnapshot) => {
     const { activeProjectId, activeCanvasId, canvases, historyPast } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
-    if (!current) return;
-    const snap: CanvasHistorySnapshot = structuredClone({
-      nodes: current.nodes,
-      edges: current.edges,
-    });
+    if (!current && !explicitSnapshot) return;
+    const snap: CanvasHistorySnapshot = explicitSnapshot
+      ? structuredClone(explicitSnapshot)
+      : structuredClone({
+          nodes: current!.nodes,
+          edges: current!.edges,
+        });
     const nextPast = [...(historyPast[key] ?? []), snap].slice(-50);
     set((state) => ({
       historyPast: { ...state.historyPast, [key]: nextPast },
@@ -1272,6 +1374,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         canRedo: nextFuture.length > 0,
         selectedNodeIds: nextSelected,
         selectedNodeId: nextSelected[0] ?? null,
+        selectedEdgeIds: [],
       };
     });
     void get().saveActiveCanvas();
@@ -1314,6 +1417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         canRedo: nextFuture.length > 0,
         selectedNodeIds: nextSelected,
         selectedNodeId: nextSelected[0] ?? null,
+        selectedEdgeIds: [],
       };
     });
     void get().saveActiveCanvas();
@@ -1348,17 +1452,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     const current = canvases[key];
     if (!current) return;
     if (recordHistory) get().pushHistorySnapshot();
-    set({
+    const validEdgeIds = new Set(edges.map((e) => e.id));
+    set((state) => ({
       canvases: {
-        ...canvases,
+        ...state.canvases,
         [key]: { ...current, edges, updatedAt: new Date().toISOString() },
       },
-    });
+      selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
+    }));
     if (persist) void get().saveActiveCanvas();
   },
 
   addNode: (nodeType, opts) => {
-    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio } = get();
+    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio, locale } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
@@ -1384,13 +1490,78 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     };
 
+    let nextNodes: CanvasNode[] = [...current.nodes, newNode];
     const nextEdges = [...current.edges];
     if (opts?.connectFromId) {
+      const sourceNode = current.nodes.find((n) => n.id === opts.connectFromId);
+      const check = sourceNode
+        ? canConnectPorts(
+            sourceNode.type,
+            opts.sourceHandle,
+            newNode.type,
+            opts.targetHandle,
+            newNode.data.mode,
+          )
+        : null;
       nextEdges.push({
-        id: `edge-${opts.connectFromId}-${id}`,
+        id: `edge-${opts.connectFromId}-${id}-${Date.now().toString(36)}`,
         source: opts.connectFromId,
         target: id,
+        sourceHandle: check?.resolvedSourceHandle ?? opts.sourceHandle ?? null,
+        targetHandle: check?.resolvedTargetHandle ?? opts.targetHandle ?? null,
       });
+    }
+    if (opts?.connectToId) {
+      const targetNode = current.nodes.find((n) => n.id === opts.connectToId);
+      const check = targetNode
+        ? canConnectPorts(
+            newNode.type,
+            opts.sourceHandle,
+            targetNode.type,
+            opts.targetHandle,
+            targetNode.data.mode,
+          )
+        : null;
+      const resolvedTargetHandle = check?.resolvedTargetHandle ?? opts.targetHandle ?? null;
+      if (targetNode && resolvedTargetHandle) {
+        const tgtPort = getNodeInputPorts(targetNode.type, targetNode.data.mode).find(
+          (p) => p.id === resolvedTargetHandle,
+        );
+        if (tgtPort && !tgtPort.multiple) {
+          for (let i = nextEdges.length - 1; i >= 0; i--) {
+            if (
+              nextEdges[i].target === opts.connectToId &&
+              (nextEdges[i].targetHandle ?? null) === resolvedTargetHandle
+            ) {
+              nextEdges.splice(i, 1);
+            }
+          }
+        }
+      }
+      nextEdges.push({
+        id: `edge-${id}-${opts.connectToId}-${Date.now().toString(36)}`,
+        source: id,
+        target: opts.connectToId,
+        sourceHandle: check?.resolvedSourceHandle ?? opts.sourceHandle ?? null,
+        targetHandle: resolvedTargetHandle,
+      });
+      const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
+      const nowIso = new Date().toISOString();
+      nextNodes = nextNodes.map((n) =>
+        n.id === opts.connectToId && n.data.status === 'completed'
+          ? {
+              ...n,
+              data: {
+                ...n.data,
+                stale: true,
+                staleReason: reason,
+                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+              },
+            }
+          : n,
+      );
+      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
+      nextNodes = marked.nodes;
     }
 
     set((state) => ({
@@ -1398,70 +1569,312 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...state.canvases,
         [key]: {
           ...current,
-          nodes: [...current.nodes, newNode],
+          nodes: nextNodes,
           edges: nextEdges,
           updatedAt: new Date().toISOString(),
         },
       },
       selectedNodeId: id,
       selectedNodeIds: [id],
+      selectedEdgeIds: [],
     }));
     void get().saveActiveCanvas();
     return newNode;
   },
 
   updateNode: (nodeId, dataPatch, persist = true) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
     if (!current) return;
+    const existingNode = current.nodes.find((n) => n.id === nodeId);
+    if (!existingNode) return;
 
-    const nextNodes = current.nodes.map((n) =>
-      n.id === nodeId ? { ...n, data: { ...n.data, ...dataPatch } } : n,
+    const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
+    const anyChanged = patchKeys.some((k) => !isFieldEqual(existingNode.data[k], dataPatch[k]));
+    if (!anyChanged) return;
+
+    const { changed: staleChanged, isInputEdit } = patchChangesStaleKeys(
+      existingNode.data,
+      dataPatch,
     );
-    set({
-      canvases: {
-        ...canvases,
-        [key]: { ...current, nodes: nextNodes, updatedAt: new Date().toISOString() },
-      },
+    const modeChanged =
+      Object.prototype.hasOwnProperty.call(dataPatch, 'mode') &&
+      existingNode.data.mode !== dataPatch.mode;
+
+    const nowIso = new Date().toISOString();
+    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const shouldMarkSelfStale =
+      persist &&
+      isInputEdit &&
+      existingNode.data.status === 'completed' &&
+      !Object.prototype.hasOwnProperty.call(dataPatch, 'stale') &&
+      !Object.prototype.hasOwnProperty.call(dataPatch, 'status');
+
+    let nextNodes = current.nodes.map((n) => {
+      if (n.id !== nodeId) return n;
+      const mergedData: CanvasNodeData = {
+        ...n.data,
+        ...dataPatch,
+        ...(shouldMarkSelfStale
+          ? {
+              stale: true,
+              staleReason: selfReason,
+              staleSince:
+                n.data.stale && n.data.staleReason === selfReason ? n.data.staleSince : nowIso,
+            }
+          : {}),
+      };
+      return { ...n, data: mergedData };
     });
-    if (persist) void get().saveActiveCanvas();
-  },
 
-  deleteNode: (nodeId) => {
-    const { activeProjectId, activeCanvasId, canvases, selectedNodeId } = get();
-    if (!activeProjectId || !activeCanvasId) return;
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const current = canvases[key];
-    if (!current) return;
+    let nextEdges = current.edges;
+    let removedIncompatible = 0;
+    if (modeChanged) {
+      const updatedTarget = nextNodes.find((n) => n.id === nodeId)!;
+      const nodesMap = new Map(nextNodes.map((n) => [n.id, n]));
+      const reconciled = reconcileEdgesForNodeMode(updatedTarget, current.edges, nodesMap);
+      nextEdges = reconciled.edges;
+      removedIncompatible = reconciled.removedCount;
+    }
 
-    get().pushHistorySnapshot();
-    const nextNodes = current.nodes.filter((n) => n.id !== nodeId);
-    const nextEdges = current.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+    if (persist && staleChanged) {
+      const sourceLabel = existingNode.data.label || nodeId;
+      const marked = markDownstreamStale(
+        nextNodes,
+        nextEdges,
+        [nodeId],
+        locale === 'zh-CN' ? `上游「${sourceLabel}」已修改` : `Upstream "${sourceLabel}" updated`,
+        nowIso,
+      );
+      nextNodes = marked.nodes;
+    }
+
+    const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: new Date().toISOString() },
+        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: nowIso },
       },
-      selectedNodeId: selectedNodeId === nodeId ? null : selectedNodeId,
-      selectedNodeIds: state.selectedNodeIds.filter((id) => id !== nodeId),
+      ...(nextEdges !== current.edges
+        ? { selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)) }
+        : {}),
     }));
+    if (removedIncompatible > 0) {
+      get().pushToast(
+        locale === 'zh-CN'
+          ? `切换模式后已自动移除 ${removedIncompatible} 条不兼容连线`
+          : `Removed ${removedIncompatible} incompatible connection(s) for new mode`,
+        'info',
+      );
+    }
+    if (persist) void get().saveActiveCanvas();
+  },
+
+  deleteElements: (nodeIds, edgeIds) => {
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
+    if (!activeProjectId || !activeCanvasId) return;
+    if (nodeIds.length === 0 && edgeIds.length === 0) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return;
+
+    const removeNodeSet = new Set(nodeIds);
+    const removeEdgeSet = new Set(edgeIds);
+    const hasNodeHit = current.nodes.some((n) => removeNodeSet.has(n.id));
+    const removedEdges = current.edges.filter(
+      (e) => removeEdgeSet.has(e.id) || removeNodeSet.has(e.source) || removeNodeSet.has(e.target),
+    );
+    if (!hasNodeHit && removedEdges.length === 0) return;
+
+    get().pushHistorySnapshot();
+    const nowIso = new Date().toISOString();
+    const survivingEdges = current.edges.filter(
+      (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
+    );
+    const affectedTargets = Array.from(
+      new Set(
+        removedEdges
+          .map((e) => e.target)
+          .filter((tid) => !removeNodeSet.has(tid)),
+      ),
+    );
+    const reason =
+      hasNodeHit && removedEdges.length > 0
+        ? locale === 'zh-CN'
+          ? '上游节点或连线已移除'
+          : 'Upstream node or connection removed'
+        : locale === 'zh-CN'
+          ? '上游连线已断开'
+          : 'Upstream connection removed';
+
+    let nextNodes = current.nodes
+      .filter((n) => !removeNodeSet.has(n.id))
+      .map((n) => {
+        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              stale: true,
+              staleReason: reason,
+              staleSince:
+                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+            },
+          };
+        }
+        return n;
+      });
+    if (affectedTargets.length > 0) {
+      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
+    }
+
+    const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
+    set((state) => {
+      const nextSelectedNodes = state.selectedNodeIds.filter((id) => !removeNodeSet.has(id));
+      return {
+        canvases: {
+          ...state.canvases,
+          [key]: { ...current, nodes: nextNodes, edges: survivingEdges, updatedAt: nowIso },
+        },
+        selectedNodeId: nextSelectedNodes[0] ?? null,
+        selectedNodeIds: nextSelectedNodes,
+        selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
+      };
+    });
     void get().saveActiveCanvas();
   },
 
+  deleteNode: (nodeId) => {
+    get().deleteElements([nodeId], []);
+  },
+
+  deleteNodes: (nodeIds) => {
+    get().deleteElements(nodeIds, []);
+  },
+
+  deleteEdges: (edgeIds) => {
+    get().deleteElements([], edgeIds);
+  },
+
   duplicateNode: (nodeId) => {
+    const duplicated = get().duplicateSelectedNodes([nodeId]);
+    return duplicated[0];
+  },
+
+  copySelectedNodes: (explicitIds) => {
     const canvas = get().getActiveCanvas();
-    const target = canvas?.nodes.find((n) => n.id === nodeId);
-    if (!target) return undefined;
-    return get().addNode(target.type, {
-      position: { x: target.position.x + 48, y: target.position.y + 48 },
-      data: {
-        ...target.data,
-        label: `${target.data.label} (Copy)`,
-        status: 'idle',
-      },
+    if (!canvas) return 0;
+    const ids = explicitIds && explicitIds.length > 0 ? explicitIds : get().selectedNodeIds;
+    if (ids.length === 0) return 0;
+    const idSet = new Set(ids);
+    const nodes = canvas.nodes.filter((n) => idSet.has(n.id));
+    if (nodes.length === 0) return 0;
+    const edges = canvas.edges.filter((e) => idSet.has(e.source) && idSet.has(e.target));
+    set({ clipboard: structuredClone({ nodes, edges }) });
+    return nodes.length;
+  },
+
+  pasteClipboardNodes: (anchorFlowPos) => {
+    const { activeProjectId, activeCanvasId, canvases, clipboard, locale } = get();
+    if (!activeProjectId || !activeCanvasId || !clipboard || clipboard.nodes.length === 0) return [];
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return [];
+
+    get().pushHistorySnapshot();
+    const minX = Math.min(...clipboard.nodes.map((n) => n.position.x));
+    const minY = Math.min(...clipboard.nodes.map((n) => n.position.y));
+    const offsetX = anchorFlowPos ? anchorFlowPos.x - minX : 48;
+    const offsetY = anchorFlowPos ? anchorFlowPos.y - minY : 48;
+    const idMap = new Map<string, string>();
+    const suffix = locale === 'zh-CN' ? ' (副本)' : ' (Copy)';
+
+    const pastedNodes: CanvasNode[] = clipboard.nodes.map((src, idx) => {
+      const nextId = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      idMap.set(src.id, nextId);
+      const clonedData = structuredClone(src.data);
+      return {
+        ...structuredClone(src),
+        id: nextId,
+        position: {
+          x: Math.round(src.position.x + offsetX),
+          y: Math.round(src.position.y + offsetY),
+        },
+        data: {
+          ...clonedData,
+          label: `${clonedData.label}${suffix}`,
+          status: 'idle',
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
+          errorMessage: undefined,
+        },
+      };
     });
+
+    const pastedEdges: CanvasEdge[] = clipboard.edges
+      .map((e, idx) => {
+        const s = idMap.get(e.source);
+        const t = idMap.get(e.target);
+        if (!s || !t) return null;
+        return {
+          ...structuredClone(e),
+          id: `edge-${s}-${t}-${idx}-${Date.now().toString(36)}`,
+          source: s,
+          target: t,
+        };
+      })
+      .filter((e): e is CanvasEdge => e !== null);
+
+    const pastedIds = pastedNodes.map((n) => n.id);
+    set((state) => ({
+      canvases: {
+        ...state.canvases,
+        [key]: {
+          ...current,
+          nodes: [...current.nodes, ...pastedNodes],
+          edges: [...current.edges, ...pastedEdges],
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      selectedNodeId: pastedIds[0] ?? null,
+      selectedNodeIds: pastedIds,
+      selectedEdgeIds: [],
+    }));
+    void get().saveActiveCanvas();
+    return pastedNodes;
+  },
+
+  duplicateSelectedNodes: (explicitIds) => {
+    const count = get().copySelectedNodes(explicitIds);
+    if (count === 0) return [];
+    return get().pasteClipboardNodes();
+  },
+
+  alignSelectedNodes: (mode, measured) => {
+    const { activeProjectId, activeCanvasId, canvases, selectedNodeIds } = get();
+    if (!activeProjectId || !activeCanvasId || selectedNodeIds.length < 2) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const current = canvases[key];
+    if (!current) return;
+
+    const aligned = computeAlignedPositions(current.nodes, selectedNodeIds, measured, mode);
+    if (aligned.size === 0) return;
+
+    get().pushHistorySnapshot();
+    const nextNodes = current.nodes.map((n) => {
+      const pos = aligned.get(n.id);
+      return pos ? { ...n, position: { x: Math.round(pos.x), y: Math.round(pos.y) } } : n;
+    });
+    set((state) => ({
+      canvases: {
+        ...state.canvases,
+        [key]: { ...current, nodes: nextNodes, updatedAt: new Date().toISOString() },
+      },
+    }));
+    void get().saveActiveCanvas();
   },
 
   branchNode: (nodeId) => {
@@ -1482,6 +1895,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...structuredClone(target.data),
         label: `${target.data.label} (Branch B)`,
         status: 'idle',
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+        errorMessage: undefined,
         outputAssets: undefined,
         outputText: undefined,
         takeHistory: undefined,
@@ -1515,35 +1932,84 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   connectNodes: (source, target, sourceHandle, targetHandle) => {
-    const { activeProjectId, activeCanvasId, canvases } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale } = get();
     if (!activeProjectId || !activeCanvasId || source === target) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
     if (!current) return;
 
-    const exists = current.edges.some(
-      (e) =>
-        e.source === source &&
-        e.target === target &&
-        (e.sourceHandle ?? null) === (sourceHandle ?? null) &&
-        (e.targetHandle ?? null) === (targetHandle ?? null),
+    const srcNode = current.nodes.find((n) => n.id === source);
+    const tgtNode = current.nodes.find((n) => n.id === target);
+    if (!srcNode || !tgtNode) return;
+
+    const nodesById = new Map(current.nodes.map((n) => [n.id, n]));
+    const plan = resolveConnectionPlan(
+      current.edges,
+      srcNode,
+      tgtNode,
+      sourceHandle,
+      targetHandle,
+      nodesById,
     );
-    if (exists) return;
+    if (plan.status === 'invalid') {
+      get().pushToast(
+        (locale === 'zh-CN' ? plan.check.reasonZh : plan.check.reasonEn) ??
+          (locale === 'zh-CN' ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
+        'warning',
+      );
+      return;
+    }
+    if (plan.status === 'duplicate') return;
 
     get().pushHistorySnapshot();
     const newEdge: CanvasEdge = {
       id: `edge-${source}-${target}-${Date.now().toString(36)}`,
       source,
       target,
-      sourceHandle: sourceHandle ?? null,
-      targetHandle: targetHandle ?? null,
+      sourceHandle: plan.resolvedSourceHandle,
+      targetHandle: plan.resolvedTargetHandle,
     };
 
+    const replaceSet = new Set(plan.replaceEdgeIds);
+    const baseEdges =
+      replaceSet.size > 0
+        ? current.edges.filter((e) => !replaceSet.has(e.id))
+        : current.edges;
+    const nextEdges = [...baseEdges, newEdge];
+
+    const reason =
+      locale === 'zh-CN'
+        ? `已接入上游「${srcNode.data.label}」`
+        : `Connected upstream "${srcNode.data.label}"`;
+    const nowIso = new Date().toISOString();
+    let nextNodes = current.nodes.map((n) =>
+      n.id === target && n.data.status === 'completed'
+        ? {
+            ...n,
+            data: {
+              ...n.data,
+              stale: true,
+              staleReason: reason,
+              staleSince:
+                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
+            },
+          }
+        : n,
+    );
+    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+
+    const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: { ...current, edges: [...current.edges, newEdge], updatedAt: new Date().toISOString() },
+        [key]: {
+          ...current,
+          nodes: nextNodes,
+          edges: nextEdges,
+          updatedAt: nowIso,
+        },
       },
+      selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
     }));
     void get().saveActiveCanvas();
   },
@@ -1554,13 +2020,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (
       state.selectedNodeId === nodeId &&
       state.selectedNodeIds.length === nextIds.length &&
-      state.selectedNodeIds[0] === nextIds[0]
+      state.selectedNodeIds[0] === nextIds[0] &&
+      state.selectedEdgeIds.length === 0
     ) {
       return;
     }
     set({
       selectedNodeId: nodeId,
       selectedNodeIds: nextIds,
+      selectedEdgeIds: [],
     });
   },
 
@@ -1584,6 +2052,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedNodeIds: filteredIds,
       selectedNodeId: nextPrimary,
     });
+  },
+
+  setSelectedEdgeIds: (ids) => {
+    const state = get();
+    const active =
+      state.activeProjectId && state.activeCanvasId
+        ? state.canvases[canvasKey(state.activeProjectId, state.activeCanvasId)]
+        : undefined;
+    const validSet = active ? new Set(active.edges.map((e) => e.id)) : null;
+    const filteredIds = validSet ? ids.filter((id) => validSet.has(id)) : ids;
+    if (
+      filteredIds.length === state.selectedEdgeIds.length &&
+      filteredIds.every((id, i) => id === state.selectedEdgeIds[i])
+    ) {
+      return;
+    }
+    set({ selectedEdgeIds: filteredIds });
+  },
+
+  toggleMinimap: () => {
+    const next = !get().minimapVisible;
+    try {
+      localStorage.setItem(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ minimapVisible: next });
   },
 
   saveActiveCanvas: async (immediate = false) => {
@@ -1686,7 +2181,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     await get().saveActiveCanvas(true);
-    get().updateNode(nodeId, { status: 'running', errorMessage: undefined }, false);
+    get().updateNode(
+      nodeId,
+      {
+        status: 'running',
+        errorMessage: undefined,
+        stale: false,
+        staleReason: undefined,
+        staleSince: undefined,
+      },
+      false,
+    );
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
       if (res.canvas) {
@@ -1749,6 +2254,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
+  },
+
+  runStaleNodes: async () => {
+    const canvas = get().getActiveCanvas();
+    if (!canvas) return;
+    const staleIds = getStaleNodeIds(canvas.nodes);
+    if (staleIds.length === 0) {
+      get().pushToast(
+        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        'info',
+      );
+      return;
+    }
+    await get().runWorkflow(staleIds);
+  },
+
+  runFromNode: async (nodeId) => {
+    const canvas = get().getActiveCanvas();
+    if (!canvas) return;
+    const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
+    await get().runWorkflow([nodeId, ...downstream]);
   },
 
   stitchCanvas: async (opts) => {
