@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { atomicWrite as writeTextAtomic, withConfigLock } from '../agent-models/engine/io.ts';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { mcpArgs, REPO_ROOT } from '../paths.ts';
@@ -202,17 +202,6 @@ async function readJsonTolerant<T>(filePath: string): Promise<T | null> {
     return JSON.parse(raw) as T;
   } catch {
     return null;
-  }
-}
-
-async function writeTextAtomic(filePath: string, content: string): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    await writeFile(tmpPath, content, 'utf8');
-    await rename(tmpPath, filePath);
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
   }
 }
 
@@ -587,7 +576,11 @@ async function applyManagedSkillCopies(
 let setupQueue: Promise<unknown> = Promise.resolve();
 
 export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupMcpHostResult> {
-  const run = setupQueue.catch(() => undefined).then(() => setupMcpHostUnlocked(options));
+  const env = options.env ?? process.env;
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const run = setupQueue.catch(() => undefined).then(() =>
+    withConfigLock(home, () => setupMcpHostUnlocked(options)),
+  );
   setupQueue = run.then(
     () => undefined,
     () => undefined,

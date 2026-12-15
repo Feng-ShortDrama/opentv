@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { Hono } from 'hono';
+import { createLink } from '../../server/agent-models/link.ts';
+import { createAgentService } from '../../server/agent-models/service.ts';
+import { agentRoutes } from '../../server/agent-models/routes.ts';
+import type { AgentAdapter } from '../../server/agent-models/types.ts';
+
+async function fixture(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-switch-'));
+  const file = path.join(home, 'settings.json');
+  const old = randomUUID();
+  const runtimeKey: string = randomUUID();
+  await writeFile(file, JSON.stringify({ key: old, model: 'original' }));
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    if (req.url !== '/v1/models' || req.headers.authorization !== 'Bearer ' + runtimeKey) {
+      res.writeHead(403).end();
+      return;
+    }
+    res.end(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.close();
+    await rm(home, { recursive: true, force: true });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const profile = { runtimeKey, linkBaseUrl: 'http://127.0.0.1:' + address.port };
+  const link = createLink(async () => profile);
+  const fake: AgentAdapter = {
+    id: 'codex', displayName: 'Test', restartHint: 'Restart',
+    async detect() { return { installed: true, configFiles: [file], notes: [] }; },
+    async planEnable(_, target) {
+      return [{ file, format: 'json', private: true, edits: [
+        { path: ['key'], value: target.apiKey, secret: true },
+        { path: ['model'], value: target.model },
+      ] }];
+    },
+    async verify(ctx, target) {
+      const current = JSON.parse((await ctx.readText(file))!);
+      return { ok: current.key === target.apiKey && current.model === target.model, problems: [] };
+    },
+  };
+  let time = 0;
+  const service = createAgentService({ home, adapters: [fake], link, now: () => time });
+  const app = new Hono().route('/api/agent-models', agentRoutes(service));
+  const origin = 'http://127.0.0.1:41730';
+  const request = (route: string, body?: unknown, headers: Record<string, string> = {}) =>
+    app.request(origin + '/api/agent-models/' + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { origin, 'content-type': 'application/json', ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  function redacted(data: unknown) {
+    const text = JSON.stringify(data);
+    assert.ok(!text.includes(old) && !text.includes(runtimeKey));
+  }
+  return { service, request, file, profile, old, redacted, home, calls: () => calls, expire: () => time += 121_000 };
+}
+
+const selection = { agent: 'codex', model: 'gpt-5.4' };
+
+test('HTTP status, cached Link models, redacted preview, enable, drift and partial restore', async t => {
+  const { file, request, home, calls, redacted, old } = await fixture(t);
+  const status = await (await request('status')).json();
+  assert.ok(status.signedIn && status.keyReady);
+  assert.equal(status.agents[0].state, 'original');
+  const models = await (await request('models?agent=codex')).json();
+  assert.equal(models.models[0].recommended, true);
+  const preview = await (await request('preview', selection)).json();
+  redacted(preview);
+  assert.equal(preview.files[0].changes[0].after, '••••••');
+  const body = { ...selection, previewId: preview.previewId };
+  assert.equal((await (await request('enable', body)).json()).state, 'switched');
+  assert.equal(calls(), 1);
+  redacted(await readFile(path.join(home, '.opentv', 'agent-models', 'state.json'), 'utf8'));
+  assert.equal((await (await request('enable', body)).json()).error.code, 'preview_expired');
+  const edited = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...edited, model: 'manual', extra: 42 }));
+  assert.equal((await (await request('status')).json()).agents[0].state, 'drifted');
+  const result = await (await request('restore', { agent: 'all' })).json();
+  redacted(result);
+  assert.deepEqual(result.conflicts.map((c: { field: string }) => c.field), ['model']);
+  const restored = JSON.parse(await readFile(file, 'utf8'));
+  assert.ok(restored.key === old);
+  assert.equal(restored.model, 'manual');
+  assert.equal(restored.extra, 42);
+});
+
+test('preview expires and changes to managed fields or account invalidate enable', async t => {
+  const { service, file, expire, profile } = await fixture(t);
+  const preview = () => service.preview('codex', selection.model);
+  const enable = (id: string) => service.enable('codex', selection.model, id);
+  const first = await preview();
+  expire();
+  await assert.rejects(enable(first.previewId), { code: 'preview_expired' });
+  const next = await preview();
+  await writeFile(file, '{}');
+  await assert.rejects(enable(next.previewId), { code: 'conflict' });
+  assert.equal(await readFile(file, 'utf8'), '{}');
+  const last = await preview();
+  profile.runtimeKey = '';
+  await assert.rejects(enable(last.previewId), { code: 'key_missing' });
+  await assert.rejects(createLink(async () => null).load('codex'), { code: 'not_signed_in' });
+});
+
+test('local routes reject cross-origin hosts, browser metadata, missing origin and bad requests', async t => {
+  const { request, calls } = await fixture(t);
+  for (const headers of [
+    { origin: 'http://127.0.0.1:41731' }, { origin: 'null' }, { origin: '' },
+    { host: 'external.invalid' }, { 'sec-fetch-site': 'cross-site' }, { 'content-type': 'text/plain' },
+  ] as Record<string, string>[]) {
+    const response = await request('preview', selection, headers);
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error.code, 'forbidden');
+  }
+  assert.equal((await request('models?agent=invalid')).status, 400);
+  assert.equal((await request('restore', { agent: '../x' })).status, 400);
+  assert.equal(calls(), 0);
+});
+
+test('active Vela profile uses linkUrl and never falls back to the control key', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-vela-'));
+  const previous = process.env.AMR_HOME;
+  process.env.AMR_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AMR_HOME;
+    else process.env.AMR_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  const linkUrl = 'http://127.0.0.1:1';
+  const prod = { controlKey: randomUUID(), linkUrl };
+  const file = path.join(home, 'config.json');
+  await writeFile(file, JSON.stringify({ profiles: { prod } }));
+  const link = createLink();
+  await assert.rejects(link.load('claude'), { code: 'key_missing' });
+  const runtimeKey = randomUUID();
+  await writeFile(file, JSON.stringify({ profiles: { prod: { ...prod, runtimeKey } } }));
+  const profile = await link.profile();
+  assert.equal(profile?.linkBaseUrl, linkUrl);
+  assert.ok(profile?.runtimeKey === runtimeKey);
+});
