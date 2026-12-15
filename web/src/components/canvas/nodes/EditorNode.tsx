@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Loader2, Maximize2, Pause, Play, Scissors } from 'lucide-react';
+import { Loader2, Pause, Play, Scissors } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
@@ -52,15 +52,20 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     });
   };
 
+  const preview = () => {
+    videoRef.current?.pause();
+    openMediaLightbox({ kind: 'video', url: finalUrl, title: nodeData.label, subtitle: trackSummary });
+  };
+
   return (
     <NodeFrame
       id={id}
       nodeType="editor"
       data={nodeData}
       selected={selected}
+      onPreview={finalUrl ? preview : undefined}
       mediaFrameless
       widthOverride={Math.max(width, 288)}
-      eyebrowRight={trackSummary}
     >
       {finalUrl ? (
         <div
@@ -68,8 +73,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           style={{ aspectRatio: finalAsset?.width && finalAsset?.height ? `${finalAsset.width} / ${finalAsset.height}` : cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            videoRef.current?.pause();
-            openMediaLightbox({ kind: 'video', url: finalUrl, title: nodeData.label, subtitle: trackSummary });
+            preview();
           }}
         >
           <video
@@ -89,21 +93,6 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             }}
           />
 
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-media-expand-btn nodrag"
-            title={isZh ? '全屏预览成片' : 'Expand final cut'}
-            aria-label={isZh ? '全屏预览成片' : 'Expand final cut'}
-            onClick={(e) => {
-              e.stopPropagation();
-              videoRef.current?.pause();
-              openMediaLightbox({ kind: 'video', url: finalUrl, title: nodeData.label, subtitle: trackSummary });
-            }}
-          >
-            <Maximize2 size={13} aria-hidden="true" />
-          </Button>
-
           <div className="otv-video-hud nodrag" onClick={(e) => e.stopPropagation()}>
             <Button
               type="button"
@@ -116,7 +105,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 if (v.paused) void v.play().catch(() => {});
                 else v.pause();
               }}
-              aria-label={playing ? 'Pause' : 'Play'}
+              aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
               {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
             </Button>

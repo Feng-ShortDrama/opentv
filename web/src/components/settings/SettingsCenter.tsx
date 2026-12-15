@@ -29,6 +29,7 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey, pinnedKey } from '../../platform/models';
@@ -38,6 +39,7 @@ import {
   subscribeTrackingStatus,
 } from '../../tracking/tracert';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
 import { LocalAgentsSection } from './LocalAgentsSection';
@@ -227,7 +229,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      if (!(await loginOpenDesign())) return;
+      if (!(await loginOpenDesign({ hookId: 'settings_account_signin' }))) return;
       pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
@@ -368,6 +370,39 @@ export function SettingsCenter() {
 
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
+                  <div className="otv-sc-row-label">
+                    {isZh ? 'OpenDesign Go 控制台' : 'OpenDesign Go Console'}
+                  </div>
+                  <div className="otv-sc-row-desc">
+                    {isZh
+                      ? '前往官网查看账号额度、云端积分与会员套餐方案'
+                      : 'Open OpenDesign Go to view account quotas, cloud credits, and subscription plans.'}
+                  </div>
+                </div>
+                {standalone && <AttributedOutboundLink
+                  targetKind={accountStatus?.signedIn ? 'billing_plan' : 'go'}
+                  hookId="settings_account_console"
+                  area="settings_account"
+                  element={accountStatus?.signedIn ? 'open_console' : 'open_go'}
+                  variant="secondary"
+                  size="lg"
+                  testId="settings-opendesign-go-link"
+                  icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                >
+                  <span>
+                    {accountStatus?.signedIn
+                      ? isZh
+                        ? '管理套餐与积分'
+                        : 'Manage billing'
+                      : isZh
+                        ? '访问 OpenDesign Go'
+                        : 'Open OpenDesign Go'}
+                  </span>
+                </AttributedOutboundLink>}
+              </div>
+
+              <div className="otv-sc-row">
+                <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '模型供应商' : 'Model providers'}</div>
                   <div className="otv-sc-row-desc">
                     {isZh
@@ -423,19 +458,53 @@ export function SettingsCenter() {
                     type="button"
                     variant="primary"
                     size="lg"
-                    onClick={() => openModal('pricing')}
+                    onClick={() => openModal('pricing', undefined, 'settings_usage_pricing')}
                   >
                     <span>{isZh ? '查看会员方案' : 'View plans'}</span>
                   </Button>
                 </div>
+                {standalone && (
+                <div className="otv-sc-row-actions">
+                  <AttributedOutboundLink
+                    targetKind={accountStatus?.signedIn ? 'billing_plan' : 'pricing'}
+                    hookId="settings_subscription_manage"
+                    area="settings_usage"
+                    element="manage_subscription"
+                    variant="secondary"
+                    size="lg"
+                    testId="settings-subscription-plans-link"
+                    icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                  >
+                    <span>
+                      {accountStatus?.signedIn
+                        ? isZh
+                          ? '升级 / 管理订阅'
+                          : 'Manage subscription'
+                        : isZh
+                          ? '官网套餐详情'
+                          : 'Official pricing'}
+                    </span>
+                  </AttributedOutboundLink>
+                  {accountStatus?.signedIn && (
+                    <AttributedOutboundLink
+                      targetKind="billing_recharge"
+                      hookId="settings_subscription_recharge"
+                      area="settings_usage"
+                      element="open_recharge"
+                      variant="secondary"
+                      size="lg"
+                      testId="settings-subscription-recharge-link"
+                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    >
+                      <span>{isZh ? '充值积分' : 'Top up credits'}</span>
+                    </AttributedOutboundLink>
+                  )}
+                </div>
+                )}
               </div>
             )}
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-card-pad">
-                <UsageView />
-              </div>
-            </div>
+            <UsageView embedded />
           </div>
         </div>
       );
@@ -520,7 +589,13 @@ export function SettingsCenter() {
                   size="lg"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
-                  value={userSettings.defaultAgent?.agentId ?? 'opentv-native'}
+                  value={
+                    !userSettings.defaultAgent?.agentId ||
+                    userSettings.defaultAgent.agentId === 'builtin' ||
+                    userSettings.defaultAgent.agentId === 'native'
+                      ? 'opentv-native'
+                      : userSettings.defaultAgent.agentId
+                  }
                   ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
                   onValueChange={async (val) => {
                     await setDefaultAgent(val);
@@ -533,6 +608,7 @@ export function SettingsCenter() {
                     },
                     ...localAgents.map((a) => ({
                       value: a.id,
+                      disabled: !a.installed,
                       label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
                     })),
                   ]}
@@ -562,9 +638,12 @@ export function SettingsCenter() {
               </div>
 
               {modalityRows.map((row) => {
-                const list = modelsByModality[row.id];
+                const list = [...modelsByModality[row.id]].sort(
+                  (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+                );
                 const saved = userSettings.defaultModels?.[row.id];
                 const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
+                const savedUnavailable = !!currentVal && !list.some(m => modelKey(m) === currentVal && isModelAvailable(m));
                 return (
                   <div key={row.id} className="otv-sc-row">
                     <div className="otv-sc-row-info">
@@ -575,7 +654,17 @@ export function SettingsCenter() {
                       size="lg"
                       placement="bottom-end"
                       style={{ minWidth: 200, maxWidth: 260 }}
-                      value={currentVal}
+                      value={savedUnavailable ? "" : currentVal}
+                      placeholder={
+                        savedUnavailable
+                          ? isZh
+                            ? '当前默认不可用，请重新选择'
+                            : 'Default unavailable — select one'
+                          : isZh
+                            ? '暂无可用模型'
+                            : 'No available models'
+                      }
+                      testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
@@ -584,11 +673,24 @@ export function SettingsCenter() {
                       }}
                       options={
                         list.length === 0
-                          ? [{ value: currentVal, label: currentVal || '—' }]
-                          : list.map((m) => ({
-                              value: modelKey(m),
-                              label: `${m.name} (${m.providerId})`,
-                            }))
+                          ? [{ value: currentVal, label: currentVal || '—', disabled: !currentVal }]
+                          : list.map((m) => {
+                              const available = isModelAvailable(m);
+                              const unavailableTag = !available
+                                ? isZh
+                                  ? m.disabledReason
+                                    ? ` · 不可用（${m.disabledReason}）`
+                                    : ' · 不可用'
+                                  : m.disabledReason
+                                    ? ` · Unavailable (${m.disabledReason})`
+                                    : ' · Unavailable'
+                                : '';
+                              return {
+                                value: modelKey(m),
+                                disabled: !available,
+                                label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
+                              };
+                            })
                       }
                     />
                   </div>
@@ -603,7 +705,7 @@ export function SettingsCenter() {
     if (section === 'mcp') {
       const clients = mcpConfig?.clients ?? [];
       const selectedClient = clients.find((c) => c.id === activeMcpClient) ?? clients[0];
-      const mcpToolCount = mcpConfig?.tools?.length ?? 28;
+      const mcpToolCount = mcpConfig?.tools?.length;
 
       return (
         <div className="otv-sc-page">
@@ -614,8 +716,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenTV 的 ${mcpToolCount} 个 Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount} Headless MCP tools.`}
+                  ? `将 OpenTV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 

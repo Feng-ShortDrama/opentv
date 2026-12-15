@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import JSZip from 'jszip';
 import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
   OPENTV_PRISM_PAGE_ID,
@@ -125,6 +126,8 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
     await execFileAsync('git', ['commit', '-m', 'seed template'], { cwd: repo });
 
     const zip1 = await buildDeterministicZip(bundleDir);
+    const archive = await JSZip.loadAsync(zip1);
+    assert.equal(archive.files['canvases/'].date.toISOString(), '2026-01-01T00:00:00.000Z');
     const zip2 = await buildDeterministicZip(bundleDir);
     assert.equal(sha256(zip1), sha256(zip2), 'Deterministic zip output must be byte-identical');
 
@@ -347,6 +350,43 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
     }
   });
 
+  it('requires an explicit HTTPS preview origin and keeps production on the public CDN', async () => {
+    const cacheDir = await makeTempDir('opentv-preview-');
+    const previous = process.env.OPENTV_PRISM_DEV_ORIGIN;
+    const requests: string[] = [];
+    const fetcher: typeof fetch = async (url) => {
+      requests.push(String(url));
+      return new Response(null, { status: 404 });
+    };
+    const options = { cacheDir, resourceId: 'res-1', fetcher };
+    try {
+      for (const origin of ['', 'http://preview.example.invalid', 'https://preview.example.invalid/path']) {
+        process.env.OPENTV_PRISM_DEV_ORIGIN = origin;
+        const catalog = new PrismTemplateCatalog({ ...options, env: 'dev' });
+        await catalog.sync();
+        assert.match((await catalog.getStatus()).lastError ?? '', /OPENTV_PRISM_DEV_ORIGIN/);
+        assert.equal(requests.length, 0);
+      }
+      process.env.OPENTV_PRISM_DEV_ORIGIN = 'https://preview.example.invalid/';
+      const preview = new PrismTemplateCatalog({ ...options, env: 'dev' });
+      const prod = new PrismTemplateCatalog({ ...options, env: 'prod' });
+      await preview.sync();
+      await prod.sync();
+      assert.deepEqual(requests, [
+        'https://preview.example.invalid/resources/res-1/channels/default/manifest.json',
+        'https://preview.example.invalid/resources/res-1/channels/default/main.json',
+        'https://r.open-design.ai/resources/res-1/channels/default/manifest.json',
+        'https://r.open-design.ai/resources/res-1/channels/default/main.json',
+      ]);
+      await assert.rejects(prod.downloadVerifiedBundle({
+        id: 'preview', bundleUrl: 'https://preview.example.invalid/test.zip', bundleSha256: 'a'.repeat(64),
+      }), /untrusted/);
+    } finally {
+      if (previous === undefined) delete process.env.OPENTV_PRISM_DEV_ORIGIN;
+      else process.env.OPENTV_PRISM_DEV_ORIGIN = previous;
+    }
+  });
+
   it('python Warp deploy scripts compile and preserve editorial order & CMS-only cards', async () => {
     await execFileAsync('python3', ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'], {
       cwd: REPO_ROOT,
@@ -384,7 +424,7 @@ assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
 assert zh[1]["nodeCount"] == 1
 assert zh[2]["isVisible"] is False
 
-# Verify empty optional env vars fallback, fail-closed whoami scopes, and readback verification
+# Verify required configuration, fail-closed whoami scopes, and readback verification
 import os
 import prism_dev_warp as pw
 old_env = dict(os.environ)
@@ -393,18 +433,26 @@ try:
         "PRISM_TOKEN": "prm_test",
         "OPENTV_PRISM_WORKSPACE": "ws-1",
         "OPENTV_PRISM_RESOURCE_ID": "res-1",
-        "OPENTV_PRISM_MACHINE_WARP_URL": "https://warp.powerformer.com/w/prism-dev-machine-api",
+        "OPENTV_PRISM_MACHINE_WARP_URL": "https://gateway.example.invalid/api",
         "OPENTV_PRISM_MACHINE_WARP_TOKEN": "wrp_m",
-        "OPENTV_PRISM_CHANNELS_WARP_URL": "https://warp.powerformer.com/w/prism-dev-channels",
+        "OPENTV_PRISM_CHANNELS_WARP_URL": "https://gateway.example.invalid/channels",
         "OPENTV_PRISM_CHANNELS_WARP_TOKEN": "wrp_c",
-        "OPENTV_PRISM_FILES_WARP_URL": "",
-        "OPENTV_PRISM_DEV_CHANNEL_URL": "",
-        "OPENTV_PRISM_INTERNAL_ORIGIN": "",
+        "OPENTV_PRISM_DEV_CHANNEL_URL": "https://preview.example.invalid/catalog/main.json",
     })
     cfg = pw.PrismWarpConfig.from_env()
-    assert cfg.files_warp_url == "https://warp.powerformer.com/w/prism-dev-files"
-    assert cfg.dev_channel_url == "https://r.powerformer.net/resources/res-1/channels/default/main.json"
-    assert cfg.internal_origin == "https://r-internal.powerformer.net"
+    client = pw.PrismDevWarpClient(cfg)
+    client._request_json = lambda url, **kw: url
+    assert client.get_dev_channel_main() == "https://gateway.example.invalid/channels/catalog/main.json"
+    for name in ("OPENTV_PRISM_MACHINE_WARP_URL", "OPENTV_PRISM_CHANNELS_WARP_URL", "OPENTV_PRISM_DEV_CHANNEL_URL"):
+        original = os.environ[name]
+        for invalid in (" ", "http://example.invalid"):
+            os.environ[name] = invalid
+            try:
+                pw.PrismWarpConfig.from_env()
+                raise AssertionError(f"should reject invalid {name}")
+            except pw.PrismWarpError as exc:
+                assert name in str(exc)
+        os.environ[name] = original
 finally:
     os.environ.clear()
     os.environ.update(old_env)

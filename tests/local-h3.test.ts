@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -99,6 +99,44 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const viaModule = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     assert.equal(viaModule.hardware.platform, report.hardware.platform);
     assert.equal(viaModule.services.length, 4);
+  });
+
+  it('doctor-h3.mjs does not report h3c as running while transformer shards are still downloading', async () => {
+    const fakeInstallDir = await makeTempDir('opentv-h3c-partial-');
+    const h3BinDir = path.join(fakeInstallDir, 'h3.c');
+    const transformerDir = path.join(fakeInstallDir, 'models', 'MiniMax-H3', 'FL2VA', 'transformer');
+    await mkdir(h3BinDir, { recursive: true });
+    await mkdir(transformerDir, { recursive: true });
+
+    const fakeH3Bin = path.join(h3BinDir, 'h3');
+    await writeFile(fakeH3Bin, '#!/bin/sh\nexit 0\n', 'utf8');
+    await chmod(fakeH3Bin, 0o755);
+    await writeFile(path.join(transformerDir, 'config.json'), '{}', 'utf8');
+    await writeFile(path.join(transformerDir, 'model-00001-of-00013.safetensors'), 'partial-1', 'utf8');
+    await writeFile(path.join(transformerDir, 'model-00002-of-00013.safetensors.incomplete'), 'wip', 'utf8');
+
+    const doctorPath = path.join(REPO_ROOT, 'scripts', 'local-h3', 'doctor-h3.mjs');
+    const partialOut = await execFileAsync(
+      process.execPath,
+      [doctorPath, '--json', '--install-dir', fakeInstallDir],
+      { cwd: REPO_ROOT, timeout: 10_000 },
+    );
+    const partialReport = JSON.parse(partialOut.stdout) as LocalH3DoctorReport;
+    const partialH3c = partialReport.services.find((s) => s.engine === 'h3c');
+    assert.equal(partialH3c?.installed, true);
+    assert.equal(partialH3c?.running, false, 'partial sharded download must NOT report h3c as running');
+
+    // Once incomplete files are gone and .fl2va-complete marker is written, h3c becomes ready
+    await rm(path.join(transformerDir, 'model-00002-of-00013.safetensors.incomplete'));
+    await writeFile(path.join(fakeInstallDir, 'models', 'MiniMax-H3', '.fl2va-complete'), 'ok\n', 'utf8');
+    const readyOut = await execFileAsync(
+      process.execPath,
+      [doctorPath, '--json', '--install-dir', fakeInstallDir],
+      { cwd: REPO_ROOT, timeout: 10_000 },
+    );
+    const readyReport = JSON.parse(readyOut.stdout) as LocalH3DoctorReport;
+    const readyH3c = readyReport.services.find((s) => s.engine === 'h3c');
+    assert.equal(readyH3c?.running, true);
   });
 
   it('register-h3.mjs upserts local-minimax-h3 while preserving existing providers, API keys, and customAgents', async () => {

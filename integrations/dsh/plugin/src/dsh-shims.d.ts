@@ -13,10 +13,15 @@ declare module '@deepseek-ai/dsh-mcp-client' {
   export function apply(ctx: unknown, config: StdioConfig): Promise<void>;
 }
 
+declare module '@deepseek-ai/dsh-tools' {
+  export function defineTool<T = unknown>(definition: Record<string, unknown>): T;
+}
+
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right' {
   export interface SidebarRightTabNavigation {
     params?: {
       projectId?: string;
+      canvasId?: string;
       templateId?: string;
       page?: string;
       clone?: boolean;

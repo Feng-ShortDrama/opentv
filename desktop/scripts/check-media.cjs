@@ -13,4 +13,6 @@ module.exports = ({ electronPlatformName, arch }) => {
     throw new Error(`Missing desktop media tools. ${hint}`);
   }
   if (actual !== expected) throw new Error(`Found media for ${actual}. ${hint}`);
+  const licenses = path.join(__dirname, '..', '.stage', 'THIRD_PARTY_LICENSES');
+  if (!readFileSync(licenses, 'utf8').trim()) throw new Error('Empty THIRD_PARTY_LICENSES');
 };

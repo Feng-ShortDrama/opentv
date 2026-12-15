@@ -102,8 +102,9 @@ async function storeFixture(t: TestContext) {
   const storage = new Map<string, string>();
   const timers: Array<() => Promise<void>> = [];
   const stubs = {
-    document: { documentElement: { setAttribute() {}, style: {} } },
+    document: { addEventListener() {}, removeEventListener() {}, documentElement: { setAttribute() {}, style: {} } },
     window: {
+      addEventListener() {}, removeEventListener() {}, clearTimeout() {},
       location: { origin: 'http://localhost' },
       setTimeout(callback: () => Promise<void>) { timers.push(callback); },
     },

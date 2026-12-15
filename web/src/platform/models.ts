@@ -90,7 +90,7 @@ export function agentSelection(models: ModelDescriptor[], choice: string | undef
     textModels,
     selectedModelId,
     selectedKey: choice ?? (selected ? modelKey(selected) : selectedModelId),
-    unavailable: ambiguous || Boolean(choice && !selected),
+    unavailable: selected?.available === false || ambiguous || Boolean(choice && !selected),
   };
 }
 

@@ -160,6 +160,8 @@ async function launch(previous) {
     });
     const mcp = await check.json();
     assert.ok(mcp.http?.ok && mcp.stdio?.ok, JSON.stringify(mcp));
+    await page.click('[data-testid="home-import-menu"]');
+    await page.waitForSelector('[data-testid="link-folder-btn"]', { visible: true });
     await page.click('[data-testid="link-folder-btn"]');
     await page.waitForSelector('[data-testid="link-folder-modal"] .otv-modal-body button');
     await checkAccount(page, origin);

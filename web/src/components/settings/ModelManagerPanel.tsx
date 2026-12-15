@@ -177,7 +177,7 @@ export function ModelManagerPanel() {
                 variant="primary"
                 size="lg"
                 icon={<LogIn size={13} aria-hidden="true" />}
-                onClick={() => void loginOpenDesign()}
+                onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
               >
                 <span>{t.app.signIn}</span>
               </Button>
@@ -363,7 +363,7 @@ export function ModelManagerPanel() {
                         variant="ghost"
                         size="sm"
                         onClick={() => setRevealedKeys((prev) => ({ ...prev, [p.id]: !revealed }))}
-                        aria-label="Toggle API key visibility"
+                        aria-label={revealed ? (locale === 'zh-CN' ? '隐藏密钥' : 'Hide API key') : (locale === 'zh-CN' ? '显示密钥' : 'Show API key')}
                         icon={revealed ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
                       />
                     </div>

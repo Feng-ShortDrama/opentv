@@ -12,7 +12,8 @@ type Upgrade = BillingV1['methods']['openUpgrade'];
 
 // Optional standalone metadata never appears in host query parameters.
 type Account = SessionAccount & { local?: AccountStatus };
-type Catalog = Omit<ModelCatalog, 'models'> & { models: (ModelInfo & { descriptor?: ModelDescriptor })[] };
+type Attribution = { hookId?: import('../../../shared/tracking-config.ts').OpenTvHookId; entryId?: string; entryOccurredAt?: string };
+type Catalog = Omit<ModelCatalog, 'models'> & { warnings?: import('../../../shared/types.ts').ModelCatalogWarning[]; models: (ModelInfo & { descriptor?: ModelDescriptor })[] };
 
 export interface Capabilities {
   session: Events<SessionV1['events']> & {
@@ -28,15 +29,16 @@ export interface Capabilities {
   // Product actions, not session@1 RPCs. A host may own either action and
   // deliver the new account asynchronously via accountChanged.
   auth?: {
-    login?(): Result<{ started: boolean; account?: Account }>;
+    login?(attribution?: Attribution): Result<{ started: boolean; account?: Account }>;
     logout?(): Result<{ account?: Account }>;
   };
 }
 
 interface StandaloneApi {
   getAccountStatus(refresh?: boolean): Promise<AccountStatus>;
-  startAccountLogin(): Promise<AccountStatus>;
+  startAccountLogin(attribution?: Attribution): Promise<AccountStatus>;
   logoutAccount(): Promise<AccountStatus>;
+  listModelsWithWarnings?(opts: { modality?: ModelModality; refresh?: boolean }): Promise<{ models: ModelDescriptor[]; warnings: import('../../../shared/types.ts').ModelCatalogWarning[] }>;
   listModels(opts: { modality?: ModelModality; refresh?: boolean }): Promise<ModelDescriptor[]>;
 }
 
@@ -81,7 +83,7 @@ export function createStandaloneCapabilities(
       getAccount: (params) => localResult(async () => toAccount(await api.getAccountStatus(params?.refresh))),
     },
     auth: {
-      login: () => localResult(async () => ({ started: true, account: toAccount(await api.startAccountLogin()) })),
+      login: (attribution) => localResult(async () => ({ started: true, account: toAccount(await api.startAccountLogin(attribution)) })),
       logout: () => localResult(async () => ({ account: toAccount(await api.logoutAccount()) })),
     },
     billing: {
@@ -94,10 +96,12 @@ export function createStandaloneCapabilities(
     models: {
       listModels: ({ kind, refresh } = {}) => localResult<Catalog>(async () => {
         if (kind !== undefined && !isModality(kind)) return { status: 'empty', models: [], defaults: {} };
-        const list = await api.listModels({ modality: kind, refresh });
+        const opts = { modality: kind, refresh };
+        const { models: list, warnings } = api.listModelsWithWarnings
+          ? await api.listModelsWithWarnings(opts) : { models: await api.listModels(opts), warnings: [] };
         return {
           status: list.length ? 'ready' : 'empty',
-          gateway: 'custom',
+          gateway: 'custom', warnings,
           defaults: modelDefaults(list, getDefaults()),
           models: list.map((descriptor) => ({
             id: modelKey(descriptor),

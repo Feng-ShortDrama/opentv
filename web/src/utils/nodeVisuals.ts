@@ -1,4 +1,4 @@
-import type { AspectRatio, CanvasNodeData, ModelDescriptor } from '@shared/types';
+import type { AspectRatio, ModelDescriptor } from '@shared/types';
 
 export interface MediaPreviewPayload {
   kind: 'image' | 'video';
@@ -51,18 +51,4 @@ export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: numb
     default:
       return { width: 288, cssAspect: '16 / 10' };
   }
-}
-
-export function formatNodeSpecSummary(data: CanvasNodeData, nodeType: string): string {
-  const parts: string[] = [];
-  if (data.aspectRatio && data.aspectRatio !== 'auto' && nodeType !== 'audio' && nodeType !== 'text') {
-    parts.push(data.aspectRatio);
-  }
-  if (data.resolution && (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor')) {
-    parts.push(data.resolution.toUpperCase());
-  }
-  if (data.durationSec && nodeType === 'video') {
-    parts.push(`${data.durationSec}s`);
-  }
-  return parts.join(' · ');
 }

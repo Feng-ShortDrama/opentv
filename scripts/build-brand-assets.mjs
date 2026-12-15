@@ -101,10 +101,10 @@ function buildOgHtml({ locale, canvasPreviewUri, neonThumbUri, changanThumbUri }
     : 'Code-to-Everything AI Video Studio<br><span class="accent">1/10-Cost</span> Short Dramas &amp; Motion Comics';
   const subcopy = isZh
     ? '无限画布与故事板双视图 · GPT 6.3 Astra / Codex / Antigravity 编排 MiniMax H3、HappyWan 与 MAGI-2，本地文件夹即工程，一键合成带 SRT 字幕的成品 MP4。'
-    : 'Infinite Canvas ↔ Storyboard Studio · Pair GPT 6.3 Astra, Codex &amp; Antigravity with MiniMax H3 ($0.015/s), HappyWan &amp; MAGI-2. Local-first projects, 22 MCP tools &amp; FFmpeg SRT export.';
+    : 'Infinite Canvas ↔ Storyboard Studio · Pair GPT 6.3 Astra, Codex &amp; Antigravity with MiniMax H3 ($0.015/s), HappyWan &amp; MAGI-2. Local-first projects, built-in MCP tools &amp; FFmpeg SRT export.';
   const pills = isZh
-    ? ['MiniMax H3 $0.015/s', 'HappyWan $0.045/s', 'MAGI-2', '22 MCP 工具']
-    : ['MiniMax H3 $0.015/s', 'HappyWan $0.045/s', 'MAGI-2', '22 MCP Tools'];
+    ? ['MiniMax H3 $0.015/s', 'HappyWan $0.045/s', 'MAGI-2', '内置 MCP 工具']
+    : ['MiniMax H3 $0.015/s', 'HappyWan $0.045/s', 'MAGI-2', 'Built-in MCP Tools'];
   const stat1Label = isZh ? '实测视频降本' : 'Verified Video Savings';
   const stat1Val = isZh ? '最高省 76%' : 'Up to 76% Less';
   const stat2Label = isZh ? '单集 60s 预算' : '60s Episode Cost';

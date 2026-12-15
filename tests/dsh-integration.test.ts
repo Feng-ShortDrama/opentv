@@ -262,6 +262,15 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(serverCode.includes('/opentv-dsh/status'), 'server bundle registers status endpoint');
     assert.ok(serverCode.includes('/opentv-dsh/projects'), 'server bundle registers projects proxy endpoint');
     assert.ok(serverCode.includes('/opentv-dsh/templates'), 'server bundle registers templates endpoint');
+    assert.ok(serverCode.includes('/opentv-dsh/ui-events'), 'server bundle registers ui-events SSE endpoint');
+    assert.ok(serverCode.includes('opentv_dsh_open_panel'), 'server bundle registers DSH-native panel control tool');
+    assert.ok(serverCode.includes('opentv_dsh_quick_brief'), 'server bundle registers 10s quick brief card tool');
+    assert.ok(serverCode.includes('opentv_dsh_storyboard_review'), 'server bundle registers storyboard approval card tool');
+    assert.ok(serverCode.includes('opentv_dsh_pick_take'), 'server bundle registers 2x2 take/camera picker card tool');
+    assert.ok(serverCode.includes('/opentv-dsh/card-submit'), 'server bundle registers card-submit route');
+    assert.ok(serverCode.includes('/opentv-dsh/live-progress'), 'server bundle registers live-progress proxy route');
+    assert.ok(serverCode.includes('ui:opentv-dsh-studio-cards'), 'server bundle registers DSH systemPrompt guidance');
+    assert.ok(serverCode.includes('OPENTV_HOST'), 'server bundle marks MCP stdio child with OPENTV_HOST=dsh');
     assert.ok(serverCode.includes('opentv'), 'server bundle wires opentv mcp serverName');
 
     const clientCode = await readFile(result.clientEntry, 'utf8');
@@ -285,6 +294,10 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(
       clientCode.includes('opentv:studio-ready'),
       'client bundle dispatches opentv:studio-ready event on iframe load',
+    );
+    assert.ok(
+      clientCode.includes('/opentv-dsh/ui-events'),
+      'client bundle subscribes to /opentv-dsh/ui-events for agent panel control',
     );
     assert.ok(
       clientCode.includes('一键复刻并在右屏打开画布'),
@@ -359,13 +372,14 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(loadedModule, 'client bundle should register exports via __ModuleLoader__');
     const clientExports = loadedModule as Record<string, any>;
 
-    // Verify buildStudioIframeUrl supports projectId, templateId, page, clone & loopback guard.
+    // Verify buildStudioIframeUrl supports projectId, canvasId, templateId, page, clone & loopback guard.
     assert.equal(
       clientExports.buildStudioIframeUrl('http://127.0.0.1:41730', 'dark', {
         projectId: 'proj-1',
+        canvasId: 'canvas-2',
         page: 'storyboard',
       }),
-      'http://127.0.0.1:41730/?hostChrome=1&theme=dark&projectId=proj-1&page=storyboard',
+      'http://127.0.0.1:41730/?hostChrome=1&theme=dark&projectId=proj-1&canvasId=canvas-2&page=storyboard',
     );
     assert.equal(
       clientExports.buildStudioIframeUrl('http://evil.example.com:9999', 'light', {
@@ -506,6 +520,27 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.equal(registeredActionCards[0]?.action, clientExports.OPENTV_TEMPLATE_ACTION);
     assert.equal(registeredActionCards[0]?.locale, 'opentvTemplateRecommendations');
     assert.equal(typeof registeredActionCards[0]?.Body, 'function');
+
+    // 6. Native inline chat tool.call.toolview renderers (10 OpenTV & DSH tools)
+    const toolViewKeys = new Set(
+      registeredSlots
+        .filter((s) => s.descriptor.name === 'tool.call.toolview')
+        .map((s) => s.descriptor.key),
+    );
+    for (const expectedKey of [
+      'mcp__opentv__opentv_run_node',
+      'mcp__opentv__opentv_stitch_video',
+      'mcp__opentv__opentv_run_workflow',
+      'mcp__opentv__opentv_local_h3_status',
+      'mcp__opentv__opentv_build_3d_sculta',
+      'mcp__opentv__opentv_render_3d_views',
+      'opentv_dsh_quick_brief',
+      'opentv_dsh_storyboard_review',
+      'opentv_dsh_pick_take',
+      'opentv_dsh_open_panel',
+    ]) {
+      assert.ok(toolViewKeys.has(expectedKey), `Expected tool.call.toolview renderer for ${expectedKey}`);
+    }
 
     // Registers standby fallback shell.overlay (renders null unless native sidebarRight is absent).
     assert.equal(
