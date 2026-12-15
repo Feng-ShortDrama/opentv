@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  Award,
-  BookOpen,
   Cloud,
-  Coins,
   FolderKanban,
-  Gem,
   HelpCircle,
   Images,
   Keyboard,
@@ -61,19 +57,18 @@ function SidebarUsage({ signedIn }: { signedIn: boolean }) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}` : t.app.usageDetails;
+  const fallbackLabel = signedIn ? 'OpenDesign Cloud' : t.app.byokMode;
+  const description = amount ? `${t.app.cloudBalance} ${amount}` : fallbackLabel;
 
   return (
-    <NavLink
-      to={homeTabToPath('usage')}
+    <span
       className="otv-sidebar-usage"
       data-testid="account-usage"
       title={description}
-      aria-label={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      {amount ? <><span>{t.app.balance} </span>{amount}</> : t.app.usageDetails}
-    </NavLink>
+      {amount ? <><span>{t.app.balance} </span>{amount}</> : fallbackLabel}
+    </span>
   );
 }
 
@@ -109,10 +104,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     { id: 'plugins', label: t.app.plugins, icon: Puzzle },
   ];
 
-  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof BookOpen }> = [
-    { id: 'academy', label: t.app.academy, icon: BookOpen },
+  const communityNav: Array<{ id: HomeTab; label: string; icon: typeof Sparkles }> = [
     { id: 'featured', label: t.app.featured, icon: Sparkles },
-    { id: 'challenge', label: t.app.challenge, icon: Award },
   ];
 
   const isZh = locale === 'zh-CN';
@@ -162,30 +155,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
-          <NavLink
-            to={homeTabToPath('usage')}
-            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
-            data-testid="nav-usage"
-          >
-            <Coins size={15} strokeWidth={1.7} />
-            <span>{t.app.creditsCost}</span>
-          </NavLink>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item otv-nav-item--member"
-            data-testid="sidebar-pricing-btn"
-            onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
-          >
-            <span className="otv-nav-item--member-left">
-              <Gem size={15} strokeWidth={1.7} />
-              <span>{t.app.memberCenter}</span>
-            </span>
-            <span className="otv-member-micro-pill">
-              {accountStatus?.signedIn ? 'PRO' : '1/10'}
-            </span>
-          </Button>
-
           {!accountStatus?.signedIn && (
             <Button
               type="button"
@@ -294,19 +263,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
-                data-testid="sidebar-membership-btn"
-                onClick={() => {
-                  setShowUserMenu(false);
-                  openModal('pricing');
-                }}
-              >
-                <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                <span>{t.app.memberCenter}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
                 data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
@@ -381,27 +337,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >
         <div className="otv-home-container">
-          {hostChrome && (matchedTab === 'academy' || matchedTab === 'featured' || matchedTab === 'challenge') && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', marginBottom: 'var(--od-space-14)' }}>
-              {communityNav.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Button
-                    key={item.id}
-                    type="button"
-                    variant={matchedTab === item.id ? 'primary' : 'secondary'}
-                    size="md"
-                    onClick={() => void navigate(homeTabToPath(item.id))}
-                  >
-                    <Icon size={13} aria-hidden="true" />
-                    <span>{item.label}</span>
-                  </Button>
-                );
-              })}
-            </div>
-          )}
           <LazyBoundary
-            variant="page"
+            variant="content"
             resetKey={location.pathname}
             onGoHome={() => void navigate('/')}
           >

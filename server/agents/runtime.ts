@@ -141,6 +141,72 @@ interface ResolvedMentions {
   contextLines: string[];
   textModelOverride?: string;
   preferredMediaModels: string[];
+  localImagePaths: string[];
+}
+
+const ATTACHMENT_EXCERPT_MAX_BYTES = 16 * 1024;
+const MAX_TURN_IMAGES = 8;
+const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+function isExcerptTextFile(mimeType?: string, filename?: string): boolean {
+  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('text/')) return true;
+  if (
+    /^application\/(?:json|javascript|typescript|xml|yaml|x-yaml|x-subrip|x-shellscript|x-python)$/i.test(
+      mime,
+    )
+  ) {
+    return true;
+  }
+  const ext = path.extname(filename || '').toLowerCase();
+  return [
+    '.txt',
+    '.md',
+    '.markdown',
+    '.csv',
+    '.fountain',
+    '.srt',
+    '.vtt',
+    '.lrc',
+    '.ass',
+    '.ssa',
+    '.json',
+    '.yaml',
+    '.yml',
+    '.xml',
+    '.toml',
+    '.ts',
+    '.tsx',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '.cjs',
+    '.py',
+    '.sh',
+    '.html',
+    '.css',
+    '.scss',
+    '.sql',
+    '.svg',
+  ].includes(ext);
+}
+
+function isCodexLocalImageFile(mimeType?: string, filename?: string): boolean {
+  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
+    return true;
+  }
+  const ext = path.extname(filename || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
+}
+
+function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
+  if (buf.length <= maxBytes) return buf;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end > 0 ? end : maxBytes);
 }
 
 interface ActiveRunEntry {
@@ -603,6 +669,57 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   }
 }
 
+export function resolveNativeTurnMaxTokens(modelId: string): number {
+  const id = (modelId || '').trim().toLowerCase();
+  const isModernClaude =
+    /(?:claude|sonnet|opus|haiku)/.test(id) &&
+    !/claude-(?:2|instant|3-opus|3-sonnet|3-haiku)/.test(id);
+  const isModernOpenAi = /(?:gpt-4\.1|gpt-5|gpt-6|\bo[134](?:[-.]|$))/.test(id);
+  const isModernGemini = /gemini-[2-9]/.test(id);
+  const isHighCapDeepSeek = /deepseek-(?:r1|reasoner|v[4-9])/.test(id);
+  const isModernQwen = /qwen[-.]?3/.test(id);
+
+  if (isModernClaude || isModernOpenAi || isModernGemini || isHighCapDeepSeek || isModernQwen) {
+    return 16384;
+  }
+  return 8192;
+}
+
+export function isLengthTruncatedFinishReason(finishReason?: string): boolean {
+  const norm = (finishReason || '').trim().toLowerCase();
+  return norm === 'length' || norm === 'max_tokens' || norm === 'max_output_tokens';
+}
+
+export function parseToolArgumentsJson(
+  raw: string,
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (!raw || !raw.trim()) {
+    return { ok: true, args: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Tool arguments must be a JSON object' };
+    }
+    return { ok: true, args: parsed as Record<string, unknown> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function looksLikePendingUserQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const lastLine =
+    trimmed
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1) ?? '';
+  const cleaned = lastLine.replace(/[*_`~)"'」】\]]+$/g, '').trim();
+  return cleaned.endsWith('?') || cleaned.endsWith('？');
+}
+
 function summarizeNode(node: CanvasNode): Record<string, unknown> {
   return {
     id: node.id,
@@ -894,6 +1011,8 @@ export class AgentRuntime {
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
+  private readonly pendingEmitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingEmitSessions = new Map<string, AgentSession>();
 
   constructor(deps: AgentRuntimeDeps) {
     this.projectStore = deps.projectStore;
@@ -925,13 +1044,16 @@ export class AgentRuntime {
     };
   }
 
-  private emitSessionSnapshot(session: AgentSession, immediate = true): void {
-    const now = Date.now();
-    const prev = this.lastEmitAt.get(session.id) ?? 0;
-    if (!immediate && now - prev < 80) {
-      return;
+  private clearPendingEmit(sessionId: string): void {
+    const timer = this.pendingEmitTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingEmitTimers.delete(sessionId);
     }
-    this.lastEmitAt.set(session.id, now);
+    this.pendingEmitSessions.delete(sessionId);
+  }
+
+  private dispatchSessionSnapshot(session: AgentSession): void {
     emitEvent({
       type: 'agent:session',
       projectId: session.projectId,
@@ -947,6 +1069,41 @@ export class AgentRuntime {
           // ignore listener errors
         }
       }
+    }
+  }
+
+  private emitSessionSnapshot(session: AgentSession, immediate = true): void {
+    const STREAM_EMIT_INTERVAL_MS = 60;
+    const now = Date.now();
+    if (immediate) {
+      this.clearPendingEmit(session.id);
+      this.lastEmitAt.set(session.id, now);
+      this.dispatchSessionSnapshot(session);
+      return;
+    }
+
+    const prev = this.lastEmitAt.get(session.id) ?? 0;
+    const elapsed = now - prev;
+    if (elapsed >= STREAM_EMIT_INTERVAL_MS && !this.pendingEmitTimers.has(session.id)) {
+      this.lastEmitAt.set(session.id, now);
+      this.dispatchSessionSnapshot(session);
+      return;
+    }
+
+    // Coalesce rapid streaming updates and guarantee trailing-edge delivery.
+    this.pendingEmitSessions.set(session.id, session);
+    if (!this.pendingEmitTimers.has(session.id)) {
+      const waitMs = Math.max(10, STREAM_EMIT_INTERVAL_MS - elapsed);
+      const timer = setTimeout(() => {
+        this.pendingEmitTimers.delete(session.id);
+        const latest = this.pendingEmitSessions.get(session.id);
+        this.pendingEmitSessions.delete(session.id);
+        if (!latest) return;
+        this.lastEmitAt.set(session.id, Date.now());
+        this.dispatchSessionSnapshot(latest);
+      }, waitMs);
+      timer.unref?.();
+      this.pendingEmitTimers.set(session.id, timer);
     }
   }
 
@@ -966,27 +1123,39 @@ export class AgentRuntime {
       dirty = true;
     }
 
-    // Recover orphaned `running` / `waiting` sessions across server restarts
+    // Recover orphaned `running` / `waiting` sessions across server restarts.
+    // A session waiting on a stateless ChoiceCard (without active tool approvals) simply returns to idle.
     if ((session.state === 'running' || session.state === 'waiting') && !this.activeRuns.has(session.id)) {
-      session.state = 'cancelled';
-      session.turnActivity = undefined;
-      session.approvals = undefined;
-      session.messages = session.messages.map((m) => {
-        if (m.status === 'streaming' || m.streaming) {
-          return { ...m, status: 'completed', streaming: false };
-        }
-        if (m.toolEvent && m.toolEvent.status === 'running') {
-          return {
-            ...m,
-            toolEvent: { ...m.toolEvent, status: 'failed', finishedAt: Date.now() },
-          };
-        }
-        return m;
-      });
-      session.error = '服务重启或连接断开，上次执行已安全中断，可继续发送消息。';
-      session.errorCode = 'PROCESS_EXITED';
-      session.updatedAt = new Date().toISOString();
-      dirty = true;
+      const lastAssistant = [...session.messages].reverse().find((m) => m.role === 'assistant');
+      const isChoiceCardWaitOnly =
+        session.state === 'waiting' &&
+        !(session.approvals?.length) &&
+        Boolean(lastAssistant?.choiceCard && !lastAssistant.choiceCard.submitted && !lastAssistant.streaming);
+      if (isChoiceCardWaitOnly) {
+        session.state = 'idle';
+        session.turnActivity = undefined;
+        dirty = true;
+      } else {
+        session.state = 'cancelled';
+        session.turnActivity = undefined;
+        session.approvals = undefined;
+        session.messages = session.messages.map((m) => {
+          if (m.status === 'streaming' || m.streaming) {
+            return { ...m, status: 'completed', streaming: false };
+          }
+          if (m.toolEvent && m.toolEvent.status === 'running') {
+            return {
+              ...m,
+              toolEvent: { ...m.toolEvent, status: 'failed', finishedAt: Date.now() },
+            };
+          }
+          return m;
+        });
+        session.error = '服务重启或连接断开，上次执行已安全中断，可继续发送消息。';
+        session.errorCode = 'PROCESS_EXITED';
+        session.updatedAt = new Date().toISOString();
+        dirty = true;
+      }
     }
 
     if (dirty && persist) {
@@ -1136,6 +1305,7 @@ export class AgentRuntime {
   }
 
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
+    this.clearPendingEmit(sessionId);
     const active = this.activeRuns.get(sessionId);
     if (active) {
       active.stopped = true;
@@ -1166,19 +1336,112 @@ export class AgentRuntime {
     content: string,
     mentions: MentionItem[] = [],
     selectedNodeIds: string[] = [],
+    attachments: AssetRef[] = [],
   ): Promise<ResolvedMentions> {
-    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const hasInlineModel = /@model:[^\s,;]+/i.test(content);
+    const hasInlineNode = /@node:[^\s,;]+/i.test(content);
+    const hasInlineEntity = /@entity:[^\s,;]+/i.test(content);
+    if (
+      !mentions.length &&
+      !selectedNodeIds.length &&
+      !attachments.length &&
+      !hasInlineModel &&
+      !hasInlineNode &&
+      !hasInlineEntity
+    ) {
+      return { contextLines: [], preferredMediaModels: [], localImagePaths: [] };
+    }
+
+    const needsModelCatalog = hasInlineModel || mentions.some((m) => m.kind === 'model');
+    const needsCanvas = hasInlineNode || selectedNodeIds.length > 0 || mentions.some((m) => m.kind === 'node');
+    const needsProject = needsCanvas || hasInlineEntity || mentions.some((m) => m.kind === 'entity');
+    const needsFiles =
+      attachments.length > 0 || mentions.some((m) => m.kind === 'file' || m.kind === 'asset');
+
+    const [project, allModels, projectDirRaw] = await Promise.all([
+      needsProject ? this.projectStore.getProject(projectId).catch(() => null) : Promise.resolve(null),
+      needsModelCatalog ? this.providers.listModels({}).catch(() => []) : Promise.resolve([]),
+      needsFiles ? this.resolveProjectDir(projectId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const projectRoot = projectDirRaw ? path.resolve(projectDirRaw) : null;
     const targetCanvasId = canvasId || project?.activeCanvasId;
-    const canvas = targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null;
-    const allModels = await this.providers.listModels({}).catch(() => []);
+    const canvas =
+      needsCanvas && targetCanvasId
+        ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null)
+        : null;
 
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
+    const localImagePaths: string[] = [];
     let textModelOverride: string | undefined;
 
     const seenNodeIds = new Set<string>();
     const seenModels = new Set<string>();
     const seenEntities = new Set<string>();
+    const seenFiles = new Set<string>();
+    const seenImages = new Set<string>();
+
+    const appendFileContext = async (
+      relPath: string,
+      meta: {
+        label?: string;
+        kind?: string;
+        mimeType?: string;
+        sizeBytes?: number;
+        width?: number;
+        height?: number;
+        durationSec?: number;
+      },
+      prefix: string,
+    ) => {
+      const cleanRel = relPath.trim();
+      if (!cleanRel || !projectRoot) return;
+      const resolved = path.resolve(projectRoot, cleanRel);
+      if (resolved !== projectRoot && !resolved.startsWith(`${projectRoot}${path.sep}`)) {
+        return;
+      }
+      if (seenFiles.has(resolved)) return;
+      seenFiles.add(resolved);
+
+      const info = await stat(resolved).catch(() => null);
+      const sizeBytes = meta.sizeBytes ?? (info?.isFile() ? info.size : undefined);
+      const details: string[] = [];
+      if (meta.kind) details.push(`kind=${meta.kind}`);
+      details.push(`relativePath=${path.relative(projectRoot, resolved).replace(/\\/g, '/')}`);
+      details.push(`path=${resolved}`);
+      if (meta.mimeType) details.push(`mime=${meta.mimeType}`);
+      if (typeof sizeBytes === 'number') details.push(`size=${sizeBytes}B`);
+      if (meta.width && meta.height) details.push(`${meta.width}x${meta.height}`);
+      if (meta.durationSec) details.push(`${meta.durationSec.toFixed(1)}s`);
+
+      contextLines.push(`- ${prefix} "${meta.label || path.basename(resolved)}" (${details.join(', ')})`);
+
+      if (info?.isFile()) {
+        if (
+          isCodexLocalImageFile(meta.mimeType, resolved) &&
+          info.size > 0 &&
+          info.size <= MAX_CODEX_IMAGE_BYTES &&
+          !seenImages.has(resolved) &&
+          localImagePaths.length < MAX_TURN_IMAGES
+        ) {
+          seenImages.add(resolved);
+          localImagePaths.push(resolved);
+        }
+
+        if (isExcerptTextFile(meta.mimeType, resolved) && info.size > 0 && info.size <= 5 * 1024 * 1024) {
+          const buf = await readFile(resolved).catch(() => null);
+          if (buf && !buf.subarray(0, 1024).includes(0)) {
+            const sliced = sliceUtf8Bytes(buf, ATTACHMENT_EXCERPT_MAX_BYTES);
+            const excerpt = sliced.toString('utf8');
+            const truncNote =
+              buf.length > sliced.length
+                ? `\n[内容已截断：显示 ${sliced.length}/${buf.length} 字节，请直接读取 ${resolved} 获取完整内容]`
+                : '';
+            contextLines.push(`\`\`\`\n${excerpt}${truncNote}\n\`\`\``);
+          }
+        }
+      }
+    };
 
     const recordModelMention = (modelRef: string, label?: string, modalityHint?: string) => {
       const clean = modelRef.trim();
@@ -1231,9 +1494,39 @@ export class AgentRuntime {
       } else if (m.kind === 'entity') {
         recordEntityMention(m.id || m.value, m.label);
       } else if (m.kind === 'asset') {
-        contextLines.push(`- 提及媒体素材 @asset:${m.label} (${m.value})`);
+        const rel = m.relativePath || m.value;
+        if (rel && projectRoot) {
+          await appendFileContext(rel, { label: m.label, kind: 'asset' }, '提及媒体素材');
+        } else {
+          contextLines.push(`- 提及媒体素材 @asset:${m.label} (${m.value})`);
+        }
       } else if (m.kind === 'file') {
-        contextLines.push(`- 提及项目文件 @file:${m.relativePath || m.value}`);
+        const rel = m.relativePath || m.value;
+        if (rel && projectRoot) {
+          await appendFileContext(rel, { label: m.label, kind: 'file' }, '提及项目文件');
+        } else {
+          contextLines.push(`- 提及项目文件 @file:${m.relativePath || m.value}`);
+        }
+      }
+    }
+
+    for (const att of attachments) {
+      if (att.relativePath && projectRoot) {
+        await appendFileContext(
+          att.relativePath,
+          {
+            label: att.name,
+            kind: att.kind,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            width: att.width,
+            height: att.height,
+            durationSec: att.durationSec,
+          },
+          '用户附件',
+        );
+      } else {
+        contextLines.push(`- 用户附件 "${att.name}" (kind=${att.kind}, path=${att.relativePath})`);
       }
     }
 
@@ -1267,7 +1560,7 @@ export class AgentRuntime {
       }
     }
 
-    return { contextLines, textModelOverride, preferredMediaModels };
+    return { contextLines, textModelOverride, preferredMediaModels, localImagePaths };
   }
 
   private async buildCanvasSystemPrompt(
@@ -1276,11 +1569,16 @@ export class AgentRuntime {
     mode: AgentExecutionMode = 'auto',
     extraGuidance?: string,
   ): Promise<{ systemPrompt: string; projectDir: string }> {
-    const project = await this.projectStore.getProject(projectId);
+    const [project, allModels] = await Promise.all([
+      this.projectStore.getProject(projectId),
+      (typeof this.providers.listModelsFast === 'function'
+        ? this.providers.listModelsFast(250)
+        : this.providers.listModels({})
+      ).catch(() => []),
+    ]);
     const projectDir = project.rootDir;
     const targetCanvasId = canvasId || project.activeCanvasId || 'canvas-1';
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
-    const allModels = await this.providers.listModels({}).catch(() => []);
     const modelLines = allModels
       .filter(isModelAvailable)
       .slice(0, 35)
@@ -1294,18 +1592,18 @@ export class AgentRuntime {
 
     const modeHint =
       mode === 'plan'
-        ? '当前为【方案规划模式】：请优先调用 `update_plan` 制定清晰的分步骤制作计划并先用文字/选择卡确认方案，暂不自动批量生成高费用视频。'
+        ? '当前为【方案规划模式】：请先调用 `update_plan` 制定清晰的分步骤制作计划，再用简洁的 Markdown 和一个结构化 `opentv-choice-card` 选择卡逐步引导用户确认方向，暂不直接修改画布或生成高费用媒体。'
         : mode === 'canvas-only'
-          ? '当前为【仅搭建画布模式】：创建并连接节点、写入提示词和人物设定即可，不要触发耗费积分的云端视频/图片生成执行。'
-          : '当前为【全自动执行模式】：你可以分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
+          ? '当前为【仅搭建画布模式】：先调用 `update_plan` 拆解步骤，再创建并连接节点、写入提示词和人物设定，不要触发耗费积分的云端视频/图片生成执行。'
+          : '当前为【全自动执行模式】：对于多步骤创作任务，请先调用 `update_plan` 拆解清晰步骤并在每阶段更新进度，然后按步骤分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
 
-    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），可以在回复末尾输出一个交互式选择卡：
+    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），请先用 1 句简短引语说明，并在回复末尾输出**唯一一个**交互式选择卡（建议 1–3 组、每组 2–4 个选项、每组预选 1 个推荐默认项，UI 会按步骤引导用户逐项确认）：
 \`\`\`opentv-choice-card
 {
-  "title": "简短决策标题",
-  "subtitle": "可选补充说明",
+  "title": "确认短片创作方向",
+  "subtitle": "可按步骤微调，或直接按推荐方案开始",
   "defaultActionLabel": "按推荐默认开始",
-  "confirmActionLabel": "确认选择",
+  "confirmActionLabel": "确认并开始",
   "groups": [
     {
       "id": "style",
@@ -1335,8 +1633,11 @@ ${entitiesSummary ? `项目角色/场景设定库 (Story Entities):\n${entitiesS
 可用精选模型目录:
 ${modelLines}
 
-可用 MCP / 原生工作流建议:
-- 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
+执行与排版规范:
+- 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
+- 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
+- 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
+- 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌或裸露内部实现细节。
 - 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
 ${choiceHint}
 ${extraGuidance ? `\n${extraGuidance}` : ''}
@@ -1357,20 +1658,29 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     kind: AgentApproval['kind'],
     title: string,
     detail: string,
+    meta?: { target?: string; summary?: string; tool?: string; stepIndex?: number; stepTotal?: number },
   ): Promise<boolean> {
     const active = this.activeRuns.get(sessionId);
     if (!active || active.stopped) return false;
 
-    const approvalId = `apr-${randomUUID().slice(0, 8)}`;
     const session = active.session;
+    // If the user switched to Auto / Always allow mid-turn, immediately accept without pausing again.
+    if (session.permissionMode === 'auto') {
+      return true;
+    }
 
+    const approvalId = `apr-${randomUUID().slice(0, 8)}`;
     const now = Date.now();
     const approval: AgentApproval = {
       id: approvalId,
       kind,
       title,
       detail,
-      summary: detail.slice(0, 120),
+      summary: meta?.summary || detail.slice(0, 120),
+      ...(meta?.target ? { target: meta.target } : {}),
+      ...(meta?.tool ? { tool: meta.tool } : {}),
+      ...(meta?.stepIndex !== undefined ? { stepIndex: meta.stepIndex } : {}),
+      ...(meta?.stepTotal !== undefined ? { stepTotal: meta.stepTotal } : {}),
     };
     session.state = 'waiting';
     session.approvals = [...(session.approvals ?? []), approval];
@@ -1394,19 +1704,34 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     approvalId: string,
     decision: 'approve' | 'deny',
+    alwaysAllow = false,
   ): Promise<AgentSession | null> {
     const approved = decision === 'approve';
     const active = this.activeRuns.get(sessionId);
-    const resolver = active?.pendingApprovals.get(approvalId);
-    if (resolver) {
-      active?.pendingApprovals.delete(approvalId);
-      resolver(approved);
-    }
-
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
-    session.approvals = (session.approvals ?? []).filter((a) => a.id !== approvalId);
-    if (session.state === 'waiting') {
+
+    const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
+
+    if (approved && alwaysAllow) {
+      session.permissionMode = 'auto';
+      if (active) {
+        for (const [id, resolver] of active.pendingApprovals.entries()) {
+          active.pendingApprovals.delete(id);
+          resolversToRun.push({ resolve: resolver, value: true });
+        }
+      }
+      session.approvals = [];
+    } else {
+      const resolver = active?.pendingApprovals.get(approvalId);
+      if (resolver) {
+        active?.pendingApprovals.delete(approvalId);
+        resolversToRun.push({ resolve: resolver, value: approved });
+      }
+      session.approvals = (session.approvals ?? []).filter((a) => a.id !== approvalId);
+    }
+
+    if (session.state === 'waiting' && !(session.approvals?.length)) {
       session.state = active ? 'running' : 'idle';
       if (active) {
         const now = Date.now();
@@ -1414,14 +1739,25 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           ...(session.turnActivity ?? { startedAt: now, updatedAt: now, phase: 'thinking' }),
           phase: 'thinking',
           updatedAt: now,
-          label: approved ? '已确认，继续执行' : '已拒绝此操作',
+          label: approved
+            ? alwaysAllow
+              ? '已设为自动执行，继续推进'
+              : '已确认，正在执行该步骤'
+            : '已跳过此步骤，继续调整',
         };
       }
     }
     session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
     this.emitSessionSnapshot(session, true);
-    return session;
+    const snapshot = structuredClone(session);
+
+    // Unblock waiting tool calls AFTER persisting & emitting the resumed state so
+    // fast tools never race ahead of approveAction's own save/emit cycle.
+    for (const item of resolversToRun) {
+      item.resolve(item.value);
+    }
+    return snapshot;
   }
 
   async executeNativeTool(
@@ -1847,6 +2183,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
+        if (nodesInput.length === 0 && edgesInput.length === 0 && args.replaceExisting !== true) {
+          throw new Error('batch_build_workflow requires at least one node in "nodes" or edge in "edges".');
+        }
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
           projectId,
           defaultCanvasId,
@@ -1881,7 +2220,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 type: nodeType,
                 position: item.position ?? { x: 100 + (idx % 4) * 320, y: 100 + Math.floor(idx / 4) * 260 },
                 data: {
-                  label: item.label || item.type,
+                  label: item.label || item.title || item.type,
                   nodeType,
                   status: 'idle',
                   ...(item.prompt ? { prompt: item.prompt } : {}),
@@ -1901,8 +2240,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
             const createdEdges: string[] = [];
             for (const edge of edgesInput) {
-              const rawSrc = edge.source ?? edge.sourceKey;
-              const rawTgt = edge.target ?? edge.targetKey;
+              const rawSrc = edge.source ?? edge.sourceKey ?? edge.sourceNodeId;
+              const rawTgt = edge.target ?? edge.targetKey ?? edge.targetNodeId;
               if (typeof rawSrc !== 'string' || !rawSrc.trim() || typeof rawTgt !== 'string' || !rawTgt.trim()) {
                 throw new Error('Each edge requires source/sourceKey and target/targetKey');
               }
@@ -2227,20 +2566,89 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
     const conversation: ChatMessage[] = [{ role: 'system', content: systemPrompt }, ...recentHistory];
     let finalAssistantText = '';
-    const msgId = `msg-native-${randomUUID().slice(0, 8)}`;
+    let finalMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
 
-    for (let step = 0; step < 8; step++) {
+    const GATED_NATIVE_TOOLS = new Set([
+      'batch_build_workflow',
+      'create_canvas_node',
+      'add_node',
+      'delete_node',
+      'write_canvas_file',
+      'instantiate_template',
+      'run_node',
+      'run_workflow',
+      'stitch_video',
+      'stitch_video_clips',
+    ]);
+
+    const MAX_NATIVE_AGENT_STEPS = 24;
+    const MAX_TRUNCATION_RETRIES = 2;
+    const MAX_INCOMPLETE_PLAN_RETRIES = 1;
+    const CANVAS_MUTATING_NATIVE_TOOLS = new Set([
+      'batch_build_workflow',
+      'create_canvas_node',
+      'add_node',
+      'connect_nodes',
+      'instantiate_template',
+    ]);
+
+    let latestPlan: AgentPlanEntry[] = [];
+    let canvasMutated = false;
+    let lengthTruncationRetries = 0;
+    let incompletePlanRetries = 0;
+    let completedNormally = false;
+
+    for (let step = 0; step < MAX_NATIVE_AGENT_STEPS; step++) {
       abortSignal.throwIfAborted();
-      await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
+      await callbacks.onStatus('thinking', step === 0 ? '正在思考规划…' : `正在分析并推进第 ${step + 1} 轮…`);
+
+      const stepMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
+      const stepReasoningId = `reasoning-native-${randomUUID().slice(0, 8)}`;
+      let reasoningStartedAt: number | null = null;
+      let streamedReasoning = '';
+      let reasoningFinalized = false;
+      let streamedContent = '';
+
+      const finalizeReasoningIfNeeded = async () => {
+        if (!reasoningFinalized && streamedReasoning.trim()) {
+          reasoningFinalized = true;
+          const dur = reasoningStartedAt ? Math.max(0, Date.now() - reasoningStartedAt) : undefined;
+          await callbacks.onReasoningComplete(stepReasoningId, streamedReasoning.trim(), dur);
+        }
+      };
 
       const response = await this.providers.generateText({
         model: modelId,
         messages: conversation,
         tools: NATIVE_AGENT_TOOLS,
         temperature: 0.4,
-        maxTokens: 2800,
+        maxTokens: resolveNativeTurnMaxTokens(modelId),
+        stream: true,
+        onReasoningDelta: async (delta) => {
+          if (!delta) return;
+          if (reasoningStartedAt === null) {
+            reasoningStartedAt = Date.now();
+            await callbacks.onStatus('thinking', '正在深入思考…');
+          }
+          streamedReasoning += delta;
+          await callbacks.onReasoningDelta(stepReasoningId, delta);
+        },
+        onDelta: async (delta) => {
+          if (!delta) return;
+          await finalizeReasoningIfNeeded();
+          if (!streamedContent) {
+            await callbacks.onStatus('streaming', '正在撰写回复…');
+          }
+          streamedContent += delta;
+          await callbacks.onMessageDelta(stepMsgId, delta, 'partial_answer');
+        },
         signal: abortSignal,
       });
+
+      if (!streamedReasoning && response.reasoning?.trim()) {
+        streamedReasoning = response.reasoning.trim();
+      }
+      await finalizeReasoningIfNeeded();
 
       if (response.usage) {
         await callbacks.onUsageUpdate({
@@ -2250,10 +2658,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
       }
 
+      const fullStepContent = (response.content || streamedContent || '').trim();
+
       if (response.toolCalls && response.toolCalls.length > 0) {
-        if (response.content?.trim()) {
-          const commentaryId = `msg-commentary-${randomUUID().slice(0, 6)}`;
-          await callbacks.onMessageComplete(commentaryId, response.content.trim(), 'commentary');
+        if (fullStepContent) {
+          await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
         }
 
         conversation.push({
@@ -2262,27 +2671,43 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           tool_calls: response.toolCalls,
         });
 
+        const gatedIndices: number[] = [];
+        response.toolCalls.forEach((tc, idx) => {
+          const rawName = (tc.function?.name || '').trim();
+          const norm = rawName ? normalizeOpenTvToolName(rawName) : '';
+          if (norm && GATED_NATIVE_TOOLS.has(norm)) gatedIndices.push(idx);
+        });
+        let gatedCursor = 0;
+        let executedValidTool = false;
+
         for (const tc of response.toolCalls) {
           abortSignal.throwIfAborted();
-          const parsedArgs = safeParseJsonObject(tc.function.arguments);
-          const normName = normalizeOpenTvToolName(tc.function.name);
-          const classified = classifyAgentTool(normName, parsedArgs);
+          const rawName = (tc.function?.name || '').trim();
+          const normName = rawName ? normalizeOpenTvToolName(rawName) : '';
+          const parsed = parseToolArgumentsJson(tc.function?.arguments ?? '');
+          const parsedArgs = parsed.ok ? parsed.args : {};
+          const displayTool = normName || 'unknown_tool';
+          const classified = classifyAgentTool(displayTool, parsedArgs);
           const startedAt = Date.now();
           const toolEv: AgentToolEvent = {
             callId: tc.id,
-            tool: normName,
+            tool: displayTool,
             label: classified.label,
             status: 'running',
             category: classified.category,
+            readOnly: classified.readOnly,
+            healKey: classified.healKey,
             ...(classified.fileOp ? { fileOp: classified.fileOp } : {}),
             ...(classified.files ? { files: classified.files } : {}),
             ...(classified.nodeId ? { nodeId: classified.nodeId } : {}),
             ...(classified.summary ? { summary: classified.summary } : {}),
-            inputPreview: JSON.stringify(parsedArgs, null, 2).slice(0, 1800),
+            inputPreview: parsed.ok
+              ? JSON.stringify(parsedArgs, null, 2).slice(0, 1800)
+              : String(tc.function?.arguments || '').slice(0, 1800),
             startedAt,
           };
 
-          await callbacks.onStatus('tool', toolEv.label, normName);
+          await callbacks.onStatus('tool', toolEv.label, displayTool);
           await callbacks.onToolStarted(toolEv);
 
           let toolResult: unknown;
@@ -2291,26 +2716,72 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           let finishedNodeId = classified.nodeId;
 
           try {
-            if (
-              session.permissionMode === 'on-request' &&
-              ['write_canvas_file', 'stitch_video_clips', 'run_node', 'run_workflow'].includes(normName)
-            ) {
-              const allowed = await callbacks.onApprovalRequest(
-                normName === 'write_canvas_file' ? 'file' : 'tool',
-                `确认执行: ${classified.label}`,
-                JSON.stringify(parsedArgs, null, 2).slice(0, 600),
+            if (!normName) {
+              throw new Error('Tool call was missing a function name (likely truncated by max_tokens). Retry with a complete tool call.');
+            }
+            if (!parsed.ok) {
+              throw new Error(
+                isLengthTruncatedFinishReason(response.finishReason)
+                  ? `Tool "${normName}" arguments JSON was truncated by max_tokens (finishReason=${response.finishReason}). Split large workflows into smaller batch_build_workflow or create_canvas_node calls with concise prompts and retry.`
+                  : `Tool "${normName}" arguments must be a valid JSON object (${parsed.error}). Retry with valid JSON.`,
               );
+            }
+
+            if (session.permissionMode === 'on-request' && GATED_NATIVE_TOOLS.has(normName)) {
+              gatedCursor += 1;
+              const approvalKind: AgentApproval['kind'] =
+                normName === 'write_canvas_file'
+                  ? 'file'
+                  : normName === 'run_node' ||
+                      normName === 'run_workflow' ||
+                      normName === 'stitch_video' ||
+                      normName === 'stitch_video_clips'
+                    ? 'generation'
+                    : normName === 'batch_build_workflow' ||
+                        normName === 'create_canvas_node' ||
+                        normName === 'add_node' ||
+                        normName === 'delete_node' ||
+                        normName === 'instantiate_template'
+                      ? 'canvas'
+                      : 'tool';
+              await callbacks.onToolUpdated({ ...toolEv, waitingApproval: true });
+              const allowed = await callbacks.onApprovalRequest(
+                approvalKind,
+                classified.label,
+                JSON.stringify(parsedArgs, null, 2).slice(0, 1200),
+                {
+                  tool: normName,
+                  target:
+                    (typeof parsedArgs.title === 'string' && parsedArgs.title) ||
+                    (typeof parsedArgs.label === 'string' && parsedArgs.label) ||
+                    (typeof parsedArgs.relativePath === 'string' && parsedArgs.relativePath) ||
+                    (typeof parsedArgs.nodeId === 'string' && parsedArgs.nodeId) ||
+                    classified.summary,
+                  summary: classified.summary,
+                  stepIndex: gatedCursor,
+                  stepTotal: gatedIndices.length,
+                },
+              );
+              await callbacks.onToolUpdated({ ...toolEv, waitingApproval: false });
               if (!allowed) {
-                throw new Error('用户取消了该操作');
+                throw new Error('用户跳过了此步骤');
               }
             }
 
             const execOut = await this.executeNativeToolInternal(session, normName, parsedArgs, projectDir);
             toolResult = execOut.result;
+            executedValidTool = true;
             if (execOut.fileOps?.length) finishedFileOps = execOut.fileOps;
             if (execOut.nodeId) finishedNodeId = execOut.nodeId;
             if (execOut.plan) {
+              latestPlan = execOut.plan;
               await callbacks.onPlanUpdate(execOut.plan);
+            }
+            if (
+              CANVAS_MUTATING_NATIVE_TOOLS.has(normName) ||
+              (normName === 'extract_entities' && parsedArgs.createCharacterNodes === true)
+            ) {
+              canvasMutated = true;
             }
           } catch (err) {
             ok = false;
@@ -2330,6 +2801,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           await callbacks.onToolFinished(
             {
               ...toolEv,
+              waitingApproval: false,
               status: ok ? 'completed' : 'failed',
               ...(finishedFileOps ? { files: finishedFileOps, fileOp: finishedFileOps[0] } : {}),
               ...(finishedNodeId ? { nodeId: finishedNodeId } : {}),
@@ -2348,15 +2820,70 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             content: JSON.stringify(toolResult),
           });
         }
+        if (executedValidTool) {
+          lengthTruncationRetries = 0;
+        }
         continue;
       }
 
-      finalAssistantText = response.content || '已完成当前任务。';
+      if (isLengthTruncatedFinishReason(response.finishReason)) {
+        if (lengthTruncationRetries < MAX_TRUNCATION_RETRIES) {
+          lengthTruncationRetries += 1;
+          if (fullStepContent) {
+            await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
+            conversation.push({ role: 'assistant', content: fullStepContent });
+          }
+          conversation.push({
+            role: 'user',
+            content:
+              '上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。',
+          });
+          continue;
+        }
+        finalMsgId = stepMsgId;
+        finalAssistantText = fullStepContent
+          ? `${fullStepContent}\n\n（注：输出达到模型单次长度上限被截断，请回复「继续」以接着完成剩余工作流搭建。）`
+          : '输出达到模型单次长度上限被截断，请回复「继续」以接着完成工作流搭建。';
+        completedNormally = true;
+        break;
+      }
+
+      const hasUnfinishedPlan =
+        latestPlan.some((e) => e.status === 'in_progress') &&
+        latestPlan.some((e) => e.status === 'pending');
+      if (
+        session.mode !== 'plan' &&
+        incompletePlanRetries < MAX_INCOMPLETE_PLAN_RETRIES &&
+        !canvasMutated &&
+        hasUnfinishedPlan &&
+        !extractChoiceCardFromText(fullStepContent).choiceCard &&
+        !looksLikePendingUserQuestion(fullStepContent)
+      ) {
+        incompletePlanRetries += 1;
+        if (fullStepContent) {
+          await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
+          conversation.push({ role: 'assistant', content: fullStepContent });
+        }
+        conversation.push({
+          role: 'user',
+          content:
+            '当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。',
+        });
+        continue;
+      }
+
+      finalMsgId = stepMsgId;
+      finalAssistantText = fullStepContent || '已完成当前任务。';
+      completedNormally = true;
       break;
     }
 
-    await callbacks.onStatus('streaming');
-    await callbacks.onMessageComplete(msgId, finalAssistantText || '已完成。', 'final_answer');
+    if (!completedNormally && !finalAssistantText) {
+      finalAssistantText = `已达到单轮最大执行步数上限（${MAX_NATIVE_AGENT_STEPS} 步），已完成前序步骤。你可以回复「继续」让我接着完成剩余工作流。`;
+    }
+
+    await callbacks.onStatus('streaming', '正在整理回复…');
+    await callbacks.onMessageComplete(finalMsgId, finalAssistantText || '已完成。', 'final_answer');
   }
 
   private buildMcpServersForAcp(): AcpMcpServerEntry[] {
@@ -2385,6 +2912,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     mcpUrl: string | undefined,
     abortSignal: AbortSignal,
     callbacks: ProviderAdapterCallbacks,
+    localImagePaths: string[] = [],
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
@@ -2423,6 +2951,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         mode: session.mode,
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
+        localImagePaths,
         signal: abortSignal,
         callbacks,
       });
@@ -2441,6 +2970,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         mode: session.mode,
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
+        localImagePaths,
         signal: abortSignal,
         callbacks,
       });
@@ -2775,12 +3305,19 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       session.agentId = nextAgent;
     }
 
+    const effectiveContent =
+      input.content.trim() ||
+      (input.attachments?.length
+        ? `请查看并处理我附带的文件（${input.attachments.map((a) => a.name).join('、')}）。`
+        : '');
+
     const resolvedMentions = await this.resolveMentions(
       projectId,
       session.canvasId,
-      input.content,
+      effectiveContent,
       input.mentions,
       input.selectedNodeIds,
+      input.attachments,
     );
     const chosenModel =
       input.modelId || resolvedMentions.textModelOverride || session.modelId || DEFAULT_MODEL_BY_MODALITY.text;
@@ -2804,7 +3341,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const userMsg: AgentMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
       role: 'user',
-      content: input.content,
+      content: effectiveContent,
       createdAt: new Date().toISOString(),
       status: 'completed',
       mentions: input.mentions,
@@ -2815,7 +3352,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     session.messages.push(userMsg);
 
     if (!session.titleCustomized && (session.title === '新导演对话' || session.title === 'New Session')) {
-      session.title = input.content.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
+      session.title = effectiveContent.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
     }
 
     const turnStartedAt = Date.now();
@@ -2882,6 +3419,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const projectId = session.projectId;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
+    const rawMessageTexts = new Map<string, string>();
+    const rawReasoningTexts = new Map<string, string>();
     let lastAssistantMessage: AgentMessage | undefined;
     let turnUsage: AgentUsage | undefined;
 
@@ -2916,25 +3455,39 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (entry) entry.liveHandle = handle;
       },
       onStatus: async (phase, label, activeToolName) => {
-        const curPlan = session.turnActivity?.plan;
+        const prev = session.turnActivity;
+        const nextLabel = label || undefined;
+        const nextTool = activeToolName || undefined;
+        if (
+          prev &&
+          prev.phase === phase &&
+          (prev.label ?? undefined) === nextLabel &&
+          (prev.activeToolName ?? undefined) === nextTool
+        ) {
+          return;
+        }
+        const curPlan = prev?.plan;
         session.turnActivity = {
           startedAt: turnStartedAt,
           updatedAt: Date.now(),
           phase,
-          ...(label ? { label } : {}),
-          ...(activeToolName ? { activeToolName } : {}),
+          ...(nextLabel ? { label: nextLabel } : {}),
+          ...(nextTool ? { activeToolName: nextTool } : {}),
           ...(curPlan?.length ? { plan: curPlan } : {}),
           ...(turnUsage ? { usage: turnUsage } : {}),
         };
-        this.emitSessionSnapshot(session, phase !== 'streaming');
+        const isStateTransition = prev?.phase !== phase || prev?.activeToolName !== nextTool;
+        this.emitSessionSnapshot(session, isStateTransition);
       },
       onReasoningDelta: async (id, delta) => {
         const existing = session.messages.find((m) => m.id === id);
+        const nextRaw = `${rawReasoningTexts.get(id) ?? existing?.content ?? ''}${delta}`;
+        rawReasoningTexts.set(id, nextRaw);
         await upsertMessage(
           {
             id,
             role: 'reasoning',
-            content: `${existing?.content ?? ''}${delta}`,
+            content: nextRaw,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
             status: 'streaming',
             streaming: true,
@@ -2943,6 +3496,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onReasoningComplete: async (id, text, durationMs) => {
+        rawReasoningTexts.delete(id);
         if (!text.trim()) return;
         const existing = session.messages.find((m) => m.id === id);
         await upsertMessage(
@@ -2960,9 +3514,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       },
       onMessageDelta: async (id, delta, phase) => {
         const existing = session.messages.find((m) => m.id === id);
-        const rawText = `${existing?.content ?? ''}${delta}`;
+        const rawText = `${rawMessageTexts.get(id) ?? existing?.content ?? ''}${delta}`;
+        rawMessageTexts.set(id, rawText);
         const streamingChoice = hasStreamingChoiceCardFence(rawText);
-        const cleanText = streamingChoice ? stripStreamingChoiceCardFence(rawText) : rawText;
+        const cleanText = stripStreamingChoiceCardFence(rawText);
         await upsertMessage(
           {
             id,
@@ -2980,12 +3535,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onMessageComplete: async (id, text, phase) => {
+        const fallbackRaw = rawMessageTexts.get(id);
+        rawMessageTexts.delete(id);
+        const finalRaw = text || fallbackRaw || '';
         const existing = session.messages.find((m) => m.id === id);
-        const extracted = extractChoiceCardFromText(text);
+        const extracted = extractChoiceCardFromText(finalRaw);
         const msg: AgentMessage = {
           id,
           role: 'assistant',
-          content: extracted ? extracted.text : text,
+          content: extracted ? extracted.text : finalRaw,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
           agentId: session.agentId,
           modelId: chosenModel,
@@ -2995,7 +3553,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           choiceCardStreaming: false,
           ...(extracted?.choiceCard ? { choiceCard: extracted.choiceCard } : {}),
         };
-        lastAssistantMessage = msg;
+        if (msg.phase !== 'commentary') {
+          lastAssistantMessage = msg;
+        }
         await upsertMessage(msg, true);
       },
       onToolStarted: async (ev) => {
@@ -3062,8 +3622,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       onUsageUpdate: async (usage) => {
         turnUsage = usage;
       },
-      onApprovalRequest: async (kind, title, detail) => {
-        return this.requestApproval(sessionId, projectId, kind, title, detail);
+      onApprovalRequest: async (kind, title, detail, meta) => {
+        return this.requestApproval(sessionId, projectId, kind, title, detail, meta);
       },
     };
 
@@ -3097,11 +3657,12 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         await this.runLocalCliTurn(
           session,
           projectDir,
-          `${input.content}${mentionBlock}`,
+          `${_userMsg.content}${mentionBlock}`,
           systemPrompt,
           input.mcpUrl || this.defaultMcpUrl,
           abortController.signal,
           callbacks,
+          resolvedMentions.localImagePaths,
         );
       }
 
@@ -3142,7 +3703,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       if (turnUsage) session.lastTurnUsage = turnUsage;
       session.turnActivity = undefined;
       session.approvals = undefined;
-      session.state = lastAssistantMessage.choiceCard ? 'waiting' : 'idle';
+      session.state = 'idle';
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);

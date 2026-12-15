@@ -45,6 +45,14 @@ export interface StitchClipInput {
   trimStartSec?: number;
   trimEndSec?: number;
   volume?: number;
+  speed?: number;
+  muted?: boolean;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  filterPreset?: string;
+  transitionIn?: string;
+  transitionDurationSec?: number;
 }
 
 export interface StitchAudioInput {
@@ -54,6 +62,9 @@ export interface StitchAudioInput {
   clipIndex?: number;
   volume?: number;
   loop?: boolean;
+  trimStartSec?: number;
+  durationSec?: number;
+  muted?: boolean;
 }
 
 export interface SubtitleCue {
@@ -288,6 +299,66 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
   return ['-c:v', encoder, '-b:v', String(bitrate)];
 }
 
+const VALID_XFADE_TRANSITIONS = new Set([
+  'fade',
+  'dissolve',
+  'wipeleft',
+  'wiperight',
+  'slideleft',
+]);
+
+function resolveFilterPreset(preset?: string): string | null {
+  switch (preset) {
+    case 'noir':
+      return 'hue=s=0,eq=contrast=1.15';
+    case 'cinema':
+      return 'eq=contrast=1.08:saturation=0.92';
+    case 'warm':
+      return 'colorbalance=rs=.08:gs=.02:bs=-.08';
+    case 'cool':
+      return 'colorbalance=rs=-.08:gs=.02:bs=.10';
+    case 'vivid':
+      return 'eq=contrast=1.08:saturation=1.28';
+    default:
+      return null;
+  }
+}
+
+function buildClipVideoFilter(
+  clip: StitchClipInput,
+  width: number,
+  height: number,
+  fps: number,
+  speed: number,
+  isImage: boolean,
+): string {
+  const parts: string[] = [
+    `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`,
+  ];
+  const presetFilter = resolveFilterPreset(clip.filterPreset);
+  if (presetFilter) {
+    parts.push(presetFilter);
+  }
+  const eqParams: string[] = [];
+  if (clip.brightness !== undefined && Number.isFinite(clip.brightness) && clip.brightness !== 0) {
+    eqParams.push(`brightness=${Math.max(-1, Math.min(1, clip.brightness)).toFixed(3)}`);
+  }
+  if (clip.contrast !== undefined && Number.isFinite(clip.contrast) && clip.contrast !== 1) {
+    eqParams.push(`contrast=${Math.max(0, Math.min(3, clip.contrast)).toFixed(3)}`);
+  }
+  if (clip.saturation !== undefined && Number.isFinite(clip.saturation) && clip.saturation !== 1) {
+    eqParams.push(`saturation=${Math.max(0, Math.min(3, clip.saturation)).toFixed(3)}`);
+  }
+  if (eqParams.length > 0) {
+    parts.push(`eq=${eqParams.join(':')}`);
+  }
+  if (!isImage && speed !== 1) {
+    parts.push(`setpts=PTS/${speed.toFixed(4)}`);
+  }
+  parts.push(`fps=${fps}`, 'format=yuv420p');
+  return parts.join(',');
+}
+
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
   if (!options.clips || options.clips.length === 0) {
     throw new Error('stitchClips requires at least one input clip');
@@ -309,7 +380,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
   try {
     const normalizedPaths: string[] = [];
-    const vf = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},format=yuv420p`;
 
     for (let i = 0; i < options.clips.length; i++) {
       const clip = options.clips[i];
@@ -320,6 +390,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       if (isImage) {
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
+        const imageVf = buildClipVideoFilter(clip, width, height, fps, 1, true);
         await runFfmpeg(ffmpeg, [
           '-y',
           '-loop',
@@ -335,7 +406,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           '-i',
           'anullsrc=channel_layout=stereo:sample_rate=44100',
           '-vf',
-          vf,
+          imageVf,
           ...videoArgs,
           '-pix_fmt',
           'yuv420p',
@@ -359,18 +430,36 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
 
+      const speed =
+        clip.speed !== undefined && Number.isFinite(clip.speed)
+          ? Math.max(0.5, Math.min(2.0, clip.speed))
+          : 1;
+      const vf = buildClipVideoFilter(clip, width, height, fps, speed, false);
+
       const args: string[] = ['-y'];
       if (clip.trimStartSec !== undefined && clip.trimStartSec > 0) {
         args.push('-ss', String(clip.trimStartSec));
       }
+      const hasTrimRange = clip.trimEndSec !== undefined && clip.trimEndSec > 0;
+      const trimSourceDur = hasTrimRange
+        ? Math.max(0.2, clip.trimEndSec! - (clip.trimStartSec ?? 0))
+        : undefined;
+      if (trimSourceDur !== undefined) {
+        args.push('-t', String(trimSourceDur));
+      }
       args.push('-i', absClipPath);
 
-      const useOriginalAudio = keepClipAudio && probe.hasAudio;
+      const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
       if (!useOriginalAudio) {
-        const silentDur = Math.max(
-          0.5,
-          clip.durationSec ?? (probe.durationSec > 0 ? probe.durationSec : 5),
-        );
+        const rawSourceDur =
+          trimSourceDur !== undefined
+            ? trimSourceDur
+            : clip.durationSec !== undefined && clip.durationSec > 0
+              ? clip.durationSec * speed
+              : probe.durationSec > 0
+                ? probe.durationSec
+                : 5;
+        const silentDur = Math.max(0.5, rawSourceDur / speed);
         args.push(
           '-f',
           'lavfi',
@@ -381,19 +470,23 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         );
       }
 
-      if (clip.trimEndSec !== undefined && clip.trimEndSec > 0) {
-        const dur = Math.max(0.2, clip.trimEndSec - (clip.trimStartSec ?? 0));
-        args.push('-t', String(dur));
-      } else if (clip.durationSec !== undefined && clip.durationSec > 0) {
+      if (trimSourceDur === undefined && clip.durationSec !== undefined && clip.durationSec > 0) {
         args.push('-t', String(clip.durationSec));
       }
 
       args.push('-vf', vf);
 
       if (useOriginalAudio) {
+        const afParts: string[] = [];
+        if (speed !== 1) {
+          afParts.push(`atempo=${speed.toFixed(4)}`);
+        }
         const clipVol = clip.volume ?? 1;
         if (clipVol !== 1) {
-          args.push('-af', `volume=${clipVol}`);
+          afParts.push(`volume=${Math.max(0, clipVol)}`);
+        }
+        if (afParts.length > 0) {
+          args.push('-af', afParts.join(','));
         }
         args.push('-map', '0:v:0', '-map', '0:a:0');
       } else {
@@ -419,29 +512,127 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       normalizedPaths.push(segPath);
     }
 
-    const concatListPath = path.join(tempDir, 'concat.txt');
-    const concatContent = normalizedPaths
-      .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
-      .join('\n');
-    await writeFile(concatListPath, concatContent, 'utf8');
+    const hasTransitions =
+      normalizedPaths.length >= 2 &&
+      options.clips
+        .slice(1)
+        .some((c) => Boolean(c.transitionIn && VALID_XFADE_TRANSITIONS.has(c.transitionIn)));
 
     const stitchedVideoPath = path.join(tempDir, 'stitched-video.mp4');
-    await runFfmpeg(ffmpeg, [
-      '-y',
-      '-f',
-      'concat',
-      '-safe',
-      '0',
-      '-i',
-      concatListPath,
-      '-c',
-      'copy',
-      '-movflags',
-      '+faststart',
-      stitchedVideoPath,
-    ]);
+    let xfadeSucceeded = false;
 
-    const audioTracks = (options.audioTracks ?? []).filter((a) => existsSync(a.path));
+    if (hasTransitions) {
+      try {
+        const segDurations: number[] = [];
+        for (let i = 0; i < normalizedPaths.length; i++) {
+          const segProbe = await probeMedia(normalizedPaths[i]);
+          segDurations.push(Math.max(0.4, segProbe.durationSec || options.clips[i]?.durationSec || 3));
+        }
+
+        const xfadeArgs: string[] = ['-y'];
+        for (const p of normalizedPaths) {
+          xfadeArgs.push('-i', p);
+        }
+
+        const filterSteps: string[] = [];
+        let currentV = '[0:v]';
+        let currentA = '[0:a]';
+        let currentDur = segDurations[0];
+
+        for (let i = 1; i < normalizedPaths.length; i++) {
+          const clip = options.clips[i];
+          const tType =
+            clip?.transitionIn && VALID_XFADE_TRANSITIONS.has(clip.transitionIn)
+              ? clip.transitionIn
+              : null;
+          const outV = i === normalizedPaths.length - 1 ? '[vout]' : `[vx${i}]`;
+          const outA = i === normalizedPaths.length - 1 ? '[aout]' : `[ax${i}]`;
+
+          if (tType) {
+            const reqDur = clip?.transitionDurationSec ?? 0.5;
+            const transDur = Math.max(
+              0.1,
+              Math.min(reqDur, currentDur * 0.45, segDurations[i] * 0.45),
+            );
+            if (currentDur > transDur + 0.05 && segDurations[i] > transDur + 0.05) {
+              const offset = Math.max(0, Number((currentDur - transDur).toFixed(3)));
+              filterSteps.push(
+                `${currentV}[${i}:v]xfade=transition=${tType}:duration=${transDur.toFixed(3)}:offset=${offset}${outV}`,
+              );
+              filterSteps.push(
+                `${currentA}[${i}:a]acrossfade=d=${transDur.toFixed(3)}:c1=tri:c2=tri${outA}`,
+              );
+              currentDur = currentDur + segDurations[i] - transDur;
+            } else {
+              filterSteps.push(`${currentV}[${i}:v]concat=n=2:v=1:a=0${outV}`);
+              filterSteps.push(`${currentA}[${i}:a]concat=n=2:v=0:a=1${outA}`);
+              currentDur = currentDur + segDurations[i];
+            }
+          } else {
+            filterSteps.push(`${currentV}[${i}:v]concat=n=2:v=1:a=0${outV}`);
+            filterSteps.push(`${currentA}[${i}:a]concat=n=2:v=0:a=1${outA}`);
+            currentDur = currentDur + segDurations[i];
+          }
+
+          currentV = outV;
+          currentA = outA;
+        }
+
+        xfadeArgs.push(
+          '-filter_complex',
+          filterSteps.join(';'),
+          '-map',
+          '[vout]',
+          '-map',
+          '[aout]',
+          ...videoArgs,
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          '-movflags',
+          '+faststart',
+          stitchedVideoPath,
+        );
+        await runFfmpeg(ffmpeg, xfadeArgs);
+        xfadeSucceeded = true;
+      } catch {
+        xfadeSucceeded = false;
+      }
+    }
+
+    if (!xfadeSucceeded) {
+      const concatListPath = path.join(tempDir, 'concat.txt');
+      const concatContent = normalizedPaths
+        .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
+        .join('\n');
+      await writeFile(concatListPath, concatContent, 'utf8');
+
+      await runFfmpeg(ffmpeg, [
+        '-y',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        concatListPath,
+        '-c',
+        'copy',
+        '-movflags',
+        '+faststart',
+        stitchedVideoPath,
+      ]);
+    }
+
+    const audioTracks = (options.audioTracks ?? []).filter(
+      (a) => a.muted !== true && existsSync(a.path),
+    );
     const hasExtraAudio = audioTracks.length > 0;
     const resolvedSrt =
       options.subtitlesSrt?.trim() ||
@@ -475,8 +666,16 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
         const chain: string[] = [
           'aformat=sample_rates=44100:channel_layouts=stereo',
-          `volume=${vol}`,
         ];
+        const hasTrimStart = track.trimStartSec !== undefined && track.trimStartSec > 0;
+        const hasTrimDur = track.durationSec !== undefined && track.durationSec > 0;
+        if (hasTrimStart || hasTrimDur) {
+          const trimArgs: string[] = [];
+          if (hasTrimStart) trimArgs.push(`start=${track.trimStartSec}`);
+          if (hasTrimDur) trimArgs.push(`duration=${track.durationSec}`);
+          chain.push(`atrim=${trimArgs.join(':')},asetpts=PTS-STARTPTS`);
+        }
+        chain.push(`volume=${vol}`);
         if (delayMs > 0) {
           chain.push(`adelay=${delayMs}|${delayMs}`);
         }

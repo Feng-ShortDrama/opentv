@@ -57,56 +57,96 @@ export async function testCompatibleConnection(opts: {
   }
 }
 
+const COMPATIBLE_MODELS_TTL_MS = 60_000;
+const compatibleModelsCache = new Map<string, { fetchedAt: number; models: ModelDescriptor[] }>();
+const compatibleModelsInFlight = new Map<string, Promise<ModelDescriptor[]>>();
+
+export function clearCompatibleModelsCache(providerId?: string): void {
+  if (!providerId) {
+    compatibleModelsCache.clear();
+    return;
+  }
+  for (const key of compatibleModelsCache.keys()) {
+    if (key.startsWith(`${providerId}:`)) compatibleModelsCache.delete(key);
+  }
+}
+
 export async function listCompatibleModels(opts: {
   providerId: string;
   baseUrl: string;
   apiKey?: string;
   customModels?: ModelDescriptor[];
+  forceRefresh?: boolean;
   signal?: AbortSignal;
 }): Promise<ModelDescriptor[]> {
-  const results = new Map<string, ModelDescriptor>();
-  for (const custom of opts.customModels ?? []) {
-    results.set(custom.id, {
-      ...custom,
-      providerId: opts.providerId,
-      providerKind: 'openai-compatible',
-    });
+  const baseUrl = cleanBaseUrl(opts.baseUrl);
+  const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
+  const cacheKey = `${opts.providerId}:${baseUrl}:${opts.apiKey ? opts.apiKey.slice(-6) : ''}:${customSig}`;
+  const now = Date.now();
+  const cached = compatibleModelsCache.get(cacheKey);
+  if (!opts.forceRefresh && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
+    return cached.models;
+  }
+  if (!opts.forceRefresh) {
+    const inflight = compatibleModelsInFlight.get(cacheKey);
+    if (inflight) return inflight;
   }
 
-  try {
-    const baseUrl = cleanBaseUrl(opts.baseUrl);
-    const res = await fetch(`${baseUrl}/models`, {
-      method: 'GET',
-      headers: compatHeaders(opts.apiKey, { Accept: 'application/json' }),
-      signal: opts.signal ?? AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return [...results.values()];
-    const json = (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null;
-    const rows = Array.isArray(json?.data) ? json.data : [];
-    for (const row of rows) {
-      const id = typeof row?.id === 'string' ? row.id.trim() : '';
-      if (!id || results.has(id)) continue;
-      const lower = id.toLowerCase();
-      const modality = /tts|speech|whisper|audio/.test(lower)
-        ? 'audio'
-        : /dall-e|image|flux|sdxl|gpt-image/.test(lower)
-          ? 'image'
-          : 'text';
-      results.set(id, {
-        id,
-        name: id,
-        displayName: id,
+  const run = (async (): Promise<ModelDescriptor[]> => {
+    const results = new Map<string, ModelDescriptor>();
+    for (const custom of opts.customModels ?? []) {
+      results.set(custom.id, {
+        ...custom,
         providerId: opts.providerId,
         providerKind: 'openai-compatible',
-        modality,
-        categories: [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
-        costTier: 'standard',
       });
     }
-  } catch {
-    /* keep customModels */
-  }
-  return [...results.values()];
+
+    try {
+      const res = await fetch(`${baseUrl}/models`, {
+        method: 'GET',
+        headers: compatHeaders(opts.apiKey, { Accept: 'application/json' }),
+        signal: opts.signal ?? AbortSignal.timeout(4_500),
+      });
+      if (!res.ok) {
+        const fallback = [...results.values()];
+        compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: fallback });
+        return fallback;
+      }
+      const json = (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null;
+      const rows = Array.isArray(json?.data) ? json.data : [];
+      for (const row of rows) {
+        const id = typeof row?.id === 'string' ? row.id.trim() : '';
+        if (!id || results.has(id)) continue;
+        const lower = id.toLowerCase();
+        const modality = /tts|speech|whisper|audio/.test(lower)
+          ? 'audio'
+          : /dall-e|image|flux|sdxl|gpt-image/.test(lower)
+            ? 'image'
+            : 'text';
+        results.set(id, {
+          id,
+          name: id,
+          displayName: id,
+          providerId: opts.providerId,
+          providerKind: 'openai-compatible',
+          modality,
+          categories: [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
+          costTier: 'standard',
+        });
+      }
+    } catch {
+      /* keep customModels */
+    }
+    const list = [...results.values()];
+    compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
+    return list;
+  })().finally(() => {
+    compatibleModelsInFlight.delete(cacheKey);
+  });
+
+  compatibleModelsInFlight.set(cacheKey, run);
+  return run;
 }
 
 export interface CompatibleTextOptions {
@@ -120,6 +160,7 @@ export interface CompatibleTextOptions {
   stream?: boolean;
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
   redirect?: RequestRedirect;
   httpError?: (status: number | undefined, body: unknown) => Error;
@@ -127,7 +168,7 @@ export interface CompatibleTextOptions {
 
 export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
-  const useStream = Boolean(opts.stream || opts.onDelta);
+  const useStream = Boolean(opts.stream || opts.onDelta || opts.onReasoningDelta);
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -155,10 +196,21 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
     const json = (await response.json()) as any;
     if (json?.error != null && opts.httpError) throw opts.httpError(undefined, json);
     const choice = json?.choices?.[0];
+    const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? undefined;
     return {
       content: choice?.message?.content ?? '',
+      ...(reasoning ? { reasoning } : {}),
       toolCalls: Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [],
       finishReason: choice?.finish_reason,
+      ...(json?.usage
+        ? {
+            usage: {
+              promptTokens: json.usage.prompt_tokens,
+              completionTokens: json.usage.completion_tokens,
+              totalTokens: json.usage.total_tokens,
+            },
+          }
+        : {}),
     };
   }
 
@@ -167,7 +219,9 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let finishReason: string | undefined;
+  let usage: AtlasTextResponse['usage'];
   const toolMap = new Map<number, ChatToolCall>();
 
   while (true) {
@@ -191,25 +245,54 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
         void reader.cancel().catch(() => {});
         throw opts.httpError(undefined, chunk);
       }
+      if (chunk?.usage) {
+        usage = {
+          promptTokens: chunk.usage.prompt_tokens,
+          completionTokens: chunk.usage.completion_tokens,
+          totalTokens: chunk.usage.total_tokens,
+        };
+      }
       const choice = chunk?.choices?.[0];
       if (!choice) continue;
       if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
       const delta = choice.delta;
       if (!delta) continue;
+      const reasoningPiece =
+        typeof delta.reasoning_content === 'string' && delta.reasoning_content
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string' && delta.reasoning
+            ? delta.reasoning
+            : '';
+      if (reasoningPiece) {
+        reasoning += reasoningPiece;
+        await opts.onReasoningDelta?.(reasoningPiece);
+      }
       if (typeof delta.content === 'string' && delta.content) {
         content += delta.content;
         await opts.onDelta?.(delta.content);
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
-          const idx = typeof tc.index === 'number' ? tc.index : 0;
+          let idx: number;
+          if (typeof tc.index === 'number') {
+            idx = tc.index;
+          } else if (typeof tc.id === 'string' && tc.id) {
+            const matched = [...toolMap.entries()].find(([, v]) => v.id === tc.id);
+            idx = matched ? matched[0] : toolMap.size;
+          } else {
+            idx = Math.max(0, toolMap.size - 1);
+          }
           const existing = toolMap.get(idx) ?? {
             id: tc.id || `call_${idx}`,
             type: 'function' as const,
             function: { name: '', arguments: '' },
           };
           if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
-          if (typeof tc.function?.name === 'string') existing.function.name += tc.function.name;
+          if (typeof tc.function?.name === 'string' && tc.function.name) {
+            if (existing.function.name !== tc.function.name) {
+              existing.function.name += tc.function.name;
+            }
+          }
           if (typeof tc.function?.arguments === 'string') existing.function.arguments += tc.function.arguments;
           toolMap.set(idx, existing);
         }
@@ -220,8 +303,10 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
 
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
     finishReason,
+    ...(usage ? { usage } : {}),
   };
 }
 

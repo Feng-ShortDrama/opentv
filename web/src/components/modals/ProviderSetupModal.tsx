@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { AgentExecutionMode, NodeType } from '@shared/types';
+import type {
+  AgentExecutionMode,
+  AgentPermissionMode,
+  AspectRatio,
+  MentionItem,
+  NodeType,
+} from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -32,8 +38,14 @@ export type ProviderSetupPendingAction =
   | {
       kind: 'home-launch';
       prompt: string;
+      files?: File[];
       agentId: string;
       modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      aspectRatio?: AspectRatio;
+      mentions?: MentionItem[];
     }
   | {
       kind: 'agent-message';
@@ -115,16 +127,23 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       } else if (pendingAction.kind === 'run-workflow') {
         await runWorkflow(pendingAction.nodeIds);
       } else if (pendingAction.kind === 'home-launch') {
-        const shortTitle = pendingAction.prompt.replace(/\s+/g, ' ').slice(0, 18);
+        const trimmedPrompt = pendingAction.prompt.trim();
+        const firstStem = pendingAction.files?.[0]?.name.replace(/\.[^.]+$/, '') || '';
+        const shortTitle = (trimmedPrompt || firstStem).replace(/\s+/g, ' ').slice(0, 18);
         const created = await createProject({
           name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
           kind: 'short-drama',
-          aspectRatio: '9:16',
-          description: pendingAction.prompt,
-          initialPrompt: pendingAction.prompt,
+          aspectRatio: pendingAction.aspectRatio ?? '9:16',
+          description: trimmedPrompt || undefined,
+          initialPrompt: trimmedPrompt || undefined,
+          initialFiles: pendingAction.files,
           launchAgent: true,
           agentId: pendingAction.agentId,
           modelId: pendingAction.modelId,
+          reasoning: pendingAction.reasoning,
+          mode: pendingAction.mode,
+          permissionMode: pendingAction.permissionMode,
+          mentions: pendingAction.mentions,
         });
         const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
         navigateApp(buildWorkspacePath(created.id, 'canvas', cid));

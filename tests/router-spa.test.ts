@@ -146,10 +146,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         '/assets/',
         '/mcp-hub',
         '/plugins',
-        '/usage',
-        '/academy',
         '/featured',
-        '/challenge',
         '/projects/demo-proj',
         '/projects/demo-proj/canvas',
         '/projects/demo-proj/canvas/canvas-1',
@@ -252,8 +249,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       'Expected lazy SettingsCenter chunk',
     );
     assert.ok(
-      jsFiles.some((f) => f.startsWith('PricingModal-')),
-      'Expected lazy PricingModal chunk',
+      jsFiles.some((f) => f.startsWith('HelpModal-')),
+      'Expected lazy HelpModal chunk',
     );
 
     for (const file of jsFiles) {
@@ -552,18 +549,14 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.click('[data-testid="settings-go-back"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Also verify lazy overlay modal (PricingModal) loads on demand
+      // Also verify lazy overlay modal (HelpModal) loads on demand
       await page.click('[data-testid="nav-home"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-home-sidebar button')];
-        const memberBtn = btns.find((b) => (b.textContent || '').includes('会员'));
-        (memberBtn as HTMLButtonElement | undefined)?.click();
-      });
-      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+      await page.click('.otv-home-help-fab');
+      await page.waitForSelector('.otv-modal', { timeout: 10_000 });
       assert.ok(
-        requestedAssets.some((p) => p.includes('PricingModal')),
-        'Expected PricingModal chunk to load lazily when opened',
+        requestedAssets.some((p) => p.includes('HelpModal')),
+        'Expected HelpModal chunk to load lazily when opened',
       );
       await page.keyboard.press('Escape');
 
@@ -602,7 +595,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  it('OPEND-7064: keeps PricingModal cost banner and scrollable modal cards unclipped across locales and viewports', async (t) => {
+  it('keeps HelpModal cards unclipped in short viewports and verifies removed commercialization entries', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromeBinary = resolveChromeBinary();
     if (!existsSync(indexPath) || !chromeBinary) {
@@ -610,8 +603,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       return;
     }
 
-    const projectsRoot = await makeTempDir('opentv-pricing-banner-proj-');
-    const cfgDir = await makeTempDir('opentv-pricing-banner-cfg-');
+    const projectsRoot = await makeTempDir('opentv-help-modal-proj-');
+    const cfgDir = await makeTempDir('opentv-help-modal-cfg-');
 
     const handle = await createServer({
       port: 0,
@@ -631,155 +624,41 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
 
     try {
       const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 760 });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      const cases: Array<{
-        locale: 'zh-CN' | 'en-US';
-        width: number;
-        height: number;
-        expectedTitle: string;
-        expectedDesc: string;
-      }> = [
-        {
-          locale: 'zh-CN',
-          width: 1280,
-          height: 760,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: '智能优选 MiniMax H3',
-        },
-        {
-          locale: 'zh-CN',
-          width: 1280,
-          height: 580,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: '大幅降低每一集的创作预算',
-        },
-        {
-          locale: 'en-US',
-          width: 1280,
-          height: 760,
-          expectedTitle: 'Cinema-grade AI short dramas at 1/10th the cost',
-          expectedDesc: 'Smart routing across MiniMax H3',
-        },
-        {
-          locale: 'zh-CN',
-          width: 720,
-          height: 640,
-          expectedTitle: '影视级 AI 短剧制作，成本直降 80%–90%',
-          expectedDesc: 'HappyWan 与 Nano Banana 3',
-        },
-      ];
-
-      for (const tc of cases) {
-        await page.setViewport({ width: tc.width, height: tc.height });
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-        await page.evaluate((loc) => {
-          localStorage.setItem('opentv.locale', loc);
-        }, tc.locale);
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-
-        if (tc.width <= 720) {
-          // Compact navigation keeps Membership in the user menu.
-          await page.click('[data-testid="sidebar-user-btn"]');
-          await page.click('[data-testid="sidebar-membership-btn"]');
-        } else {
-          await page.click('[data-testid="sidebar-pricing-btn"]');
-        }
-        await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-
-        const perks = await page.$$eval('[data-testid="pricing-modal"] .otv-plan-perks', (lists) =>
-          lists.map((list) => [...list.querySelectorAll('li')].map((item) => item.textContent ?? '')),
+      // Removed commercialization & community entries must not render in sidebar or user popover
+      for (const removedTestId of [
+        'nav-academy',
+        'nav-challenge',
+        'nav-usage',
+        'sidebar-pricing-btn',
+      ]) {
+        assert.equal(
+          await page.$(`[data-testid="${removedTestId}"]`),
+          null,
+          `Expected ${removedTestId} to be removed`,
         );
-        assert.deepEqual(perks.map((list) => list.length), [3, 3]);
-        for (const perk of perks.flat()) {
-          assert.ok(perk.trim());
-          assert.equal(/\p{Script=Han}/u.test(perk), tc.locale === 'zh-CN', perk);
-        }
+      }
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
+      assert.equal(
+        await page.$('[data-testid="sidebar-membership-btn"]'),
+        null,
+        'Expected sidebar-membership-btn to be removed from user popover',
+      );
+      await page.keyboard.press('Escape');
 
-        const result = await page.evaluate(() => {
-          const body = document.querySelector<HTMLElement>('[data-testid="pricing-modal"] .otv-modal-body');
-          if (!body) return null;
-          const banner = body.querySelector<HTMLElement>('.otv-member-pass');
-          if (!banner) return null;
-          const titleRow = banner.querySelector('.otv-member-pass-title');
-          const desc = banner.querySelector('.otv-member-pass-desc');
-          const icon = banner.querySelector('.otv-member-eyebrow svg');
-          const bRect = banner.getBoundingClientRect();
-          const tRect = titleRow?.getBoundingClientRect();
-          const dRect = desc?.getBoundingClientRect();
-          const iRect = icon?.getBoundingClientRect();
-
-          // Verify scrolling works and restores banner cleanly
-          const initialScrollH = body.scrollHeight;
-          const initialClientH = body.clientHeight;
-          body.scrollTop = body.scrollHeight;
-          const scrolledTop = body.scrollTop;
-          body.scrollTop = 0;
-
-          const planCards = [...body.querySelectorAll('.otv-plan-grid .otv-plan-card')].map((el) => ({
-            clientH: (el as HTMLElement).clientHeight,
-            scrollH: (el as HTMLElement).scrollHeight,
-          }));
-
-          return {
-            bodyClientH: initialClientH,
-            bodyScrollH: initialScrollH,
-            scrolledTop,
-            bannerClientH: banner.clientHeight,
-            bannerScrollH: banner.scrollHeight,
-            bannerTop: bRect.top,
-            bannerBottom: bRect.bottom,
-            titleText: titleRow?.textContent ?? '',
-            descText: desc?.textContent ?? '',
-            titleTop: tRect?.top ?? 0,
-            titleBottom: tRect?.bottom ?? 0,
-            descTop: dRect?.top ?? 0,
-            descBottom: dRect?.bottom ?? 0,
-            descHeight: dRect?.height ?? 0,
-            iconWidth: iRect?.width ?? 0,
-            planCards,
-          };
-        });
-
-        assert.ok(result, `Expected PricingModal banner metrics for ${tc.locale} ${tc.width}x${tc.height}`);
-        assert.ok(
-          result.titleText.includes(tc.expectedTitle),
-          `Expected title "${tc.expectedTitle}", got "${result.titleText}"`,
-        );
-        assert.ok(
-          result.descText.includes(tc.expectedDesc),
-          `Expected description "${tc.expectedDesc}", got "${result.descText}"`,
-        );
-        assert.ok(
-          result.bannerClientH >= result.bannerScrollH - 1,
-          `Pricing banner is clipped (${tc.locale} ${tc.width}x${tc.height}): clientHeight=${result.bannerClientH}, scrollHeight=${result.bannerScrollH}`,
-        );
-        assert.ok(
-          result.titleTop >= result.bannerTop + 8 && result.titleBottom <= result.bannerBottom - 8,
-          `Pricing banner title is misaligned or clipped (${tc.locale} ${tc.width}x${tc.height})`,
-        );
-        assert.ok(
-          result.descHeight > 12 && result.descTop >= result.titleBottom && result.descBottom <= result.bannerBottom - 8,
-          `Pricing banner explanation is clipped or hidden (${tc.locale} ${tc.width}x${tc.height}): desc=[${result.descTop},${result.descBottom}], banner=[${result.bannerTop},${result.bannerBottom}]`,
-        );
-        assert.ok(result.iconWidth >= 12, `Banner icon collapsed horizontally: width=${result.iconWidth}`);
-        assert.ok(
-          result.bodyScrollH > result.bodyClientH && result.scrolledTop > 0,
-          `Expected PricingModal body to scroll at ${tc.width}x${tc.height}: scrollH=${result.bodyScrollH}, clientH=${result.bodyClientH}, scrolledTop=${result.scrolledTop}`,
-        );
-        assert.equal(result.planCards.length, 2);
-        for (const card of result.planCards) {
-          assert.ok(
-            card.clientH >= card.scrollH - 1,
-            `Plan card clipped inside PricingModal: clientH=${card.clientH}, scrollH=${card.scrollH}`,
-          );
-        }
-
-        await page.keyboard.press('Escape');
+      // Direct navigation to removed routes falls through to friendly 404
+      for (const removedRoute of ['/academy', '/challenge', '/usage']) {
+        await page.goto(`${url}${removedRoute}`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="not-found-page"]', { timeout: 10_000 });
       }
 
-      // Also verify sibling modal cards (HelpModal) do not get vertically crushed in short viewports
+      // Also verify modal cards (HelpModal) do not get vertically crushed in short viewports
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
       await page.setViewport({ width: 1280, height: 420 });
       await page.click('.otv-home-help-fab');
       await page.waitForSelector('.otv-modal .otv-modal-body .otv-card', { timeout: 10_000 });

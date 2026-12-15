@@ -1,18 +1,80 @@
-import React, { useEffect } from 'react';
-import { Box, Clapperboard, Film, Layers, Mic, Plus, Scissors, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Box,
+  ChevronRight,
+  Clapperboard,
+  Code2,
+  Film,
+  Layers,
+  Mic,
+  Plus,
+  Scissors,
+  Search,
+  Sparkles,
+  Trash2,
+  Video,
+  Wand2,
+} from 'lucide-react';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
+import type { WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
+import { FloatingDrawerShell } from './FloatingDrawerShell';
+
+interface ToolItem {
+  id: string;
+  title: string;
+  desc: string;
+  badgeClass: string;
+  icon: React.ReactNode;
+  keywords: string;
+  onClick: () => void;
+}
+
+interface ToolSection {
+  id: string;
+  title: string;
+  items: ToolItem[];
+}
+
+function resolveTemplateCover(tpl: WorkflowTemplate): string {
+  if (tpl.coverImageUrl) return tpl.coverImageUrl;
+  const hay = `${tpl.id} ${tpl.name} ${tpl.category}`.toLowerCase();
+  if (hay.includes('changan') || hay.includes('comic') || hay.includes('漫剧')) {
+    return '/covers/cyber-changan.jpg';
+  }
+  if (hay.includes('lipsync') || hay.includes('口型') || hay.includes('digital')) {
+    return '/covers/digital-lipsync.jpg';
+  }
+  if (hay.includes('mecha') || hay.includes('sci') || hay.includes('机甲')) {
+    return '/covers/mecha-wasteland.jpg';
+  }
+  if (hay.includes('midnight') || hay.includes('call') || hay.includes('午夜')) {
+    return '/covers/midnight-call.jpg';
+  }
+  if (hay.includes('twist') || hay.includes('revenge') || hay.includes('反转')) {
+    return '/covers/twist-revenge.jpg';
+  }
+  if (hay.includes('xianxia') || hay.includes('sword') || hay.includes('仙侠')) {
+    return '/covers/xianxia-sword.jpg';
+  }
+  if (hay.includes('3d') || hay.includes('stage') || hay.includes('ab')) {
+    return '/covers/ab-compare.jpg';
+  }
+  return '/covers/neon-rain.jpg';
+}
 
 export const AllToolsDrawer: React.FC = () => {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const viewMode = useAppStore((s) => s.viewMode);
+  const drawerPinned = useAppStore((s) => s.drawerPinned);
   const templates = useAppStore((s) => s.templates);
   const refreshTemplates = useAppStore((s) => s.refreshTemplates);
   const createCanvasFromTemplate = useAppStore((s) => s.createCanvasFromTemplate);
@@ -22,13 +84,37 @@ export const AllToolsDrawer: React.FC = () => {
   const getActiveCanvas = useAppStore((s) => s.getActiveCanvas);
   const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
   const openModal = useAppStore((s) => s.openModal);
+  const openDirector3D = useAppStore((s) => s.openDirector3D);
+  const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [query, setQuery] = useState('');
   const isZh = locale === 'zh-CN';
 
   useEffect(() => {
     void refreshTemplates();
   }, [refreshTemplates]);
+
+  const closeIfFloating = () => {
+    if (!drawerPinned) {
+      setActiveDrawer(null);
+    }
+  };
+
+  const wireAndOpenVideoEditor = () => {
+    const canvas = getActiveCanvas();
+    const existingVideos = (canvas?.nodes ?? []).filter((n) => n.type === 'video');
+    const existingAudios = (canvas?.nodes ?? []).filter((n) => n.type === 'audio');
+    const editor = addNode('editor', {
+      data: { label: isZh ? '多轨剪辑工作台' : 'Multi-Track Video Editor', aspectRatio: '9:16' },
+    });
+    if (editor) {
+      for (const v of existingVideos) connectNodes(v.id, editor.id);
+      for (const a of existingAudios) connectNodes(a.id, editor.id);
+      openVideoEditor(editor.id);
+      closeIfFloating();
+    }
+  };
 
   const spawnUpscale = () => {
     addNode('image', {
@@ -41,6 +127,7 @@ export const AllToolsDrawer: React.FC = () => {
       },
     });
     pushToast(isZh ? '已创建高清放大节点' : 'Created HD Upscale node', 'success');
+    closeIfFloating();
   };
 
   const spawnFirstLastVideo = () => {
@@ -65,6 +152,7 @@ export const AllToolsDrawer: React.FC = () => {
     if (first && vid) connectNodes(first.id, vid.id);
     if (last && vid) connectNodes(last.id, vid.id);
     pushToast(isZh ? '已搭建首尾帧生视频工作流' : 'Created first/last-frame video workflow', 'success');
+    closeIfFloating();
   };
 
   const spawnLipSync = () => {
@@ -99,6 +187,7 @@ export const AllToolsDrawer: React.FC = () => {
     if (vidSrc && syncNode) connectNodes(vidSrc.id, syncNode.id);
     if (audioSrc && syncNode) connectNodes(audioSrc.id, syncNode.id);
     pushToast(isZh ? '已搭建唇形同步（对口型）工作流' : 'Created Lip-Sync workflow', 'success');
+    closeIfFloating();
   };
 
   const spawnVideoExtend = () => {
@@ -112,6 +201,64 @@ export const AllToolsDrawer: React.FC = () => {
       },
     });
     pushToast(isZh ? '已创建视频续写节点' : 'Created Video Extend node', 'success');
+    closeIfFloating();
+  };
+
+  const wireStitcher = () => {
+    const canvas = getActiveCanvas();
+    const existingVideos = (canvas?.nodes ?? []).filter((n) => n.type === 'video');
+    const existingAudios = (canvas?.nodes ?? []).filter((n) => n.type === 'audio');
+    const editor = addNode('editor', {
+      data: { label: isZh ? 'FFmpeg 视频拼接导出' : 'FFmpeg Stitcher', aspectRatio: '9:16' },
+    });
+    if (editor) {
+      for (const v of existingVideos) connectNodes(v.id, editor.id);
+      for (const a of existingAudios) connectNodes(a.id, editor.id);
+    }
+    pushToast(
+      isZh
+        ? `已创建剪辑器并自动关联 ${existingVideos.length} 个视频 + ${existingAudios.length} 个音频`
+        : `Wired ${existingVideos.length} video + ${existingAudios.length} audio nodes`,
+      'success',
+    );
+    closeIfFloating();
+  };
+
+  const openNewDirector3D = () => {
+    const node = addNode('stage3d', {
+      data: { label: isZh ? '3D 导演台' : '3D Director Stage' },
+    });
+    if (node) {
+      openDirector3D(node.id);
+      closeIfFloating();
+    }
+  };
+
+  const spawnStage3DV2VPipeline = () => {
+    const stage = addNode('stage3d', {
+      position: { x: 140, y: 180 },
+      data: {
+        label: isZh ? '3D 运镜白模' : '3D Blockout Stage',
+      },
+    });
+    const vid = addNode('video', {
+      position: { x: 520, y: 180 },
+      data: {
+        label: isZh ? '3D 白模重绘视频' : '3D Blockout V2V',
+        mode: 'image-to-video',
+        model: 'minimax/h3-developer/image-to-video',
+        durationSec: 5,
+        prompt: isZh
+          ? '保持 3D 白模空间透视与人物站位构图，渲染为电影级写实光影画面，镜头平稳推进'
+          : 'Preserve 3D spatial blocking and camera perspective, render into photorealistic cinema footage',
+      },
+    });
+    if (stage && vid) connectNodes(stage.id, vid.id);
+    pushToast(
+      isZh ? '已搭建 3D 运镜白模 → 视频重绘工作流' : 'Created 3D Blockout -> V2V pipeline',
+      'success',
+    );
+    closeIfFloating();
   };
 
   const spawnBatchStoryboard = () => {
@@ -134,6 +281,7 @@ export const AllToolsDrawer: React.FC = () => {
     });
     if (txt && dir) connectNodes(txt.id, dir.id);
     pushToast(isZh ? '已创建分镜批量生成工作流，点击导演台即可拆解' : 'Created batch storyboard workflow', 'success');
+    closeIfFloating();
   };
 
   const spawnDramaPipeline = (kind: 'short' | 'comic') => {
@@ -207,194 +355,300 @@ export const AllToolsDrawer: React.FC = () => {
           : 'Scaffolded Short Drama pipeline',
       'success',
     );
+    closeIfFloating();
   };
 
-  const wireStitcher = () => {
-    const canvas = getActiveCanvas();
-    const existingVideos = (canvas?.nodes ?? []).filter((n) => n.type === 'video');
-    const existingAudios = (canvas?.nodes ?? []).filter((n) => n.type === 'audio');
-    const editor = addNode('editor', {
-      data: { label: isZh ? 'FFmpeg 视频拼接导出' : 'FFmpeg Stitcher', aspectRatio: '9:16' },
-    });
-    if (editor) {
-      for (const v of existingVideos) connectNodes(v.id, editor.id);
-      for (const a of existingAudios) connectNodes(a.id, editor.id);
-    }
-    pushToast(
-      isZh
-        ? `已创建剪辑器并自动关联 ${existingVideos.length} 个视频 + ${existingAudios.length} 个音频`
-        : `Wired ${existingVideos.length} video + ${existingAudios.length} audio nodes`,
-      'success',
-    );
-  };
-
-  const tools = [
+  const sections: ToolSection[] = [
     {
-      id: 'stage3d-node',
-      title: isZh ? '放置 3D 虚拟片场节点（一景多机位）' : 'Add 3D Director Stage Node',
-      desc: isZh ? '画布内直接拖 3D 白模 + 人物站位 + 多机位同步分镜 / A→B 运镜' : 'Interactive 3D blocking + multi-cam sync directly on canvas',
-      icon: <Box size={16} />,
-      onClick: () => {
-        addNode('stage3d');
-        pushToast(isZh ? '已添加 3D 虚拟片场节点到画布' : 'Added 3D Director Stage node to canvas', 'success');
-      },
+      id: 'editing-enhance',
+      title: isZh ? '剪辑与视频增强' : 'Editing & Video Enhancement',
+      items: [
+        {
+          id: 'multi-track-editor',
+          title: isZh ? '多轨剪辑工作台' : 'Multi-Track NLE Studio',
+          desc: isZh
+            ? '自动汇总画布视频/音频并打开时间线多轨剪辑与字幕工作台'
+            : 'Wire canvas clips/audio into an editor and open the NLE workbench',
+          badgeClass: 'otv-node-badge-editor',
+          icon: <Scissors size={16} aria-hidden="true" />,
+          keywords: 'editor timeline nle subtitle 多轨 剪辑 工作台',
+          onClick: wireAndOpenVideoEditor,
+        },
+        {
+          id: 'upscale',
+          title: isZh ? '高清放大' : 'HD Upscale',
+          desc: isZh ? '图片/视频画质超分重构 ($0.01)' : 'Image & video upscaling ($0.01)',
+          badgeClass: 'otv-node-badge-image',
+          icon: <Wand2 size={16} aria-hidden="true" />,
+          keywords: 'upscale hd 超分 放大',
+          onClick: spawnUpscale,
+        },
+        {
+          id: 'flf',
+          title: isZh ? '首尾帧过渡' : 'First & Last Frame',
+          desc: isZh ? '连接首尾帧图片生成丝滑转场 (FLUX 3)' : 'Interpolate start & end keyframes',
+          badgeClass: 'otv-node-badge-video',
+          icon: <Film size={16} aria-hidden="true" />,
+          keywords: 'first last frame transition 首尾帧 过渡',
+          onClick: spawnFirstLastVideo,
+        },
+        {
+          id: 'extend',
+          title: isZh ? '视频续写' : 'Video Extend',
+          desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
+          badgeClass: 'otv-node-badge-video',
+          icon: <Plus size={16} aria-hidden="true" />,
+          keywords: 'extend happywan 续写 延长',
+          onClick: spawnVideoExtend,
+        },
+        {
+          id: 'lipsync',
+          title: isZh ? '口型同步 (Lip-Sync)' : 'Lip-Sync Dialogue',
+          desc: isZh ? '人物视频 + 配音音轨精准对口型 ($0.013)' : 'Sync mouth motion to speech ($0.013)',
+          badgeClass: 'otv-node-badge-audio',
+          icon: <Mic size={16} aria-hidden="true" />,
+          keywords: 'lipsync veed 口型 对口型 配音',
+          onClick: spawnLipSync,
+        },
+        {
+          id: 'stitch',
+          title: isZh ? '视频快速拼接' : 'Quick FFmpeg Stitch',
+          desc: isZh ? '一键创建 FFmpeg 节点汇总画布视频与音轨' : 'Wire all canvas clips & audio into FFmpeg',
+          badgeClass: 'otv-node-badge-editor',
+          icon: <Clapperboard size={16} aria-hidden="true" />,
+          keywords: 'stitch ffmpeg concat 拼接 合成',
+          onClick: wireStitcher,
+        },
+      ],
     },
     {
-      id: 'sculta-3d',
-      title: isZh ? 'Sculta 3D 代码建模弹窗' : 'Sculta 3D Code Studio',
-      desc: isZh ? '编写/微调纯 Rust Sculta-Pipe 代码并导出 GLB + 4 视角图' : 'Edit Sculta-Pipe 3D scripts & capture angles',
-      icon: <Box size={16} />,
-      onClick: () => openModal('sculta-3d'),
+      id: '3d-stage',
+      title: isZh ? '3D 建模与虚拟片场' : '3D Modeling & Virtual Stage',
+      items: [
+        {
+          id: 'director-3d-workbench',
+          title: isZh ? '3D 导演台' : '3D Director Stage',
+          desc: isZh
+            ? '新建 3D 片场节点并打开交互式搭景、角色走位与多机位工作台'
+            : 'Create a 3D Stage node and open the interactive 3D director workbench',
+          badgeClass: 'otv-node-badge-stage3d',
+          icon: <Box size={16} aria-hidden="true" />,
+          keywords: '3d director stage mannequin blocking 导演台 虚拟片场',
+          onClick: openNewDirector3D,
+        },
+        {
+          id: 'sculta-3d',
+          title: isZh ? 'Sculta 参数化 3D 代码工作室' : 'Sculta 3D Code Studio',
+          desc: isZh
+            ? '编写/微调纯 Rust Sculta-Pipe 代码并导出 GLB + 4 视角图'
+            : 'Edit Sculta-Pipe 3D scripts & export GLB + 4 camera angles',
+          badgeClass: 'otv-node-badge-stage3d',
+          icon: <Code2 size={16} aria-hidden="true" />,
+          keywords: 'sculta 3d rust glb code 参数化 建模',
+          onClick: () => {
+            openModal('sculta-3d');
+            closeIfFloating();
+          },
+        },
+        {
+          id: 'stage3d-v2v',
+          title: isZh ? '3D 运镜白模重绘 (V2V)' : '3D Camera Blockout (V2V)',
+          desc: isZh
+            ? '搭建 3D 导演台 → 视频重绘链路，以白模透视与机位直出电影镜头'
+            : 'Wire 3D stage camera blockout into AI video rendering',
+          badgeClass: 'otv-node-badge-video',
+          icon: <Video size={16} aria-hidden="true" />,
+          keywords: '3d v2v blockout camera 白模 重绘 运镜',
+          onClick: spawnStage3DV2VPipeline,
+        },
+      ],
     },
     {
-      id: 'upscale',
-      title: isZh ? '高清放大' : 'HD Upscale',
-      desc: isZh ? '图片/视频画质超分重构 ($0.01)' : 'Image & video upscaling ($0.01)',
-      icon: <Wand2 size={16} />,
-      onClick: spawnUpscale,
-    },
-    {
-      id: 'flf',
-      title: isZh ? '首尾帧生视频' : 'First & Last Frame Video',
-      desc: isZh ? '连接首尾帧图片生成丝滑转场 (FLUX 3)' : 'Interpolate start & end keyframes',
-      icon: <Film size={16} />,
-      onClick: spawnFirstLastVideo,
-    },
-    {
-      id: 'lipsync',
-      title: isZh ? '口型同步 (Lip-Sync)' : 'Lip-Sync Dialogue',
-      desc: isZh ? '人物视频 + 配音音轨精准对口型 ($0.013)' : 'Sync mouth motion to speech ($0.013)',
-      icon: <Mic size={16} />,
-      onClick: spawnLipSync,
-    },
-    {
-      id: 'extend',
-      title: isZh ? '视频续写' : 'Video Extend',
-      desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
-      icon: <Plus size={16} />,
-      onClick: spawnVideoExtend,
-    },
-    {
-      id: 'batch-sb',
-      title: isZh ? '分镜批量生成' : 'Batch Storyboard',
-      desc: isZh ? '故事输入 -> AI 导演台自动生成多镜工作流' : 'Premise -> AI Director auto-DAG',
-      icon: <Layers size={16} />,
-      onClick: spawnBatchStoryboard,
-    },
-    {
-      id: 'short-drama',
-      title: isZh ? '短剧一键成片' : 'One-Click Short Drama',
-      desc: isZh ? '剧本 -> 9:16 关键帧 -> H3 $0.015/s -> 配音合成' : '9:16 drama pipeline with 1/10-cost models',
-      icon: <Clapperboard size={16} />,
-      onClick: () => spawnDramaPipeline('short'),
-    },
-    {
-      id: 'comic-drama',
-      title: isZh ? '漫剧一键成片' : 'One-Click Motion Comic',
-      desc: isZh ? '国风赛博漫剧画风 -> 动效视频 -> TTS 成片' : 'Motion comic panels -> I2V -> TTS -> MP4',
-      icon: <Sparkles size={16} />,
-      onClick: () => spawnDramaPipeline('comic'),
-    },
-    {
-      id: 'stitch',
-      title: isZh ? '视频剪辑拼接' : 'FFmpeg Video Stitch',
-      desc: isZh ? '自动汇聚画布所有视频/音频并导出 MP4' : 'Wire all canvas clips & audio into FFmpeg',
-      icon: <Scissors size={16} />,
-      onClick: wireStitcher,
+      id: 'ai-director',
+      title: isZh ? 'AI 导演与一键成片' : 'AI Director & One-Click Pipelines',
+      items: [
+        {
+          id: 'batch-sb',
+          title: isZh ? '分镜批量生成' : 'Batch Storyboard',
+          desc: isZh ? '故事输入 -> AI 导演台自动生成多镜工作流' : 'Premise -> AI Director auto-DAG',
+          badgeClass: 'otv-node-badge-director',
+          icon: <Layers size={16} aria-hidden="true" />,
+          keywords: 'storyboard director batch 分镜 批量 导演',
+          onClick: spawnBatchStoryboard,
+        },
+        {
+          id: 'short-drama',
+          title: isZh ? '短剧一键成片' : 'One-Click Short Drama',
+          desc: isZh ? '剧本 -> 9:16 关键帧 -> H3 $0.015/s -> 配音合成' : '9:16 drama pipeline with 1/10-cost models',
+          badgeClass: 'otv-node-badge-script',
+          icon: <Clapperboard size={16} aria-hidden="true" />,
+          keywords: 'short drama 9:16 短剧 成片',
+          onClick: () => spawnDramaPipeline('short'),
+        },
+        {
+          id: 'comic-drama',
+          title: isZh ? '漫剧一键成片' : 'One-Click Motion Comic',
+          desc: isZh ? '国风赛博漫剧画风 -> 动效视频 -> TTS 成片' : 'Motion comic panels -> I2V -> TTS -> MP4',
+          badgeClass: 'otv-node-badge-director',
+          icon: <Sparkles size={16} aria-hidden="true" />,
+          keywords: 'comic donghua 漫剧 国风 赛博',
+          onClick: () => spawnDramaPipeline('comic'),
+        },
+      ],
     },
   ];
 
+  const trimmedQuery = query.trim().toLowerCase();
+
+  const filteredSections = useMemo(() => {
+    if (!trimmedQuery) return sections;
+    return sections
+      .map((sec) => ({
+        ...sec,
+        items: sec.items.filter(
+          (item) =>
+            item.title.toLowerCase().includes(trimmedQuery) ||
+            item.desc.toLowerCase().includes(trimmedQuery) ||
+            item.keywords.toLowerCase().includes(trimmedQuery),
+        ),
+      }))
+      .filter((sec) => sec.items.length > 0);
+  }, [sections, trimmedQuery]);
+
+  const filteredTemplates = useMemo(() => {
+    if (!trimmedQuery) return templates;
+    return templates.filter(
+      (tpl) =>
+        tpl.name.toLowerCase().includes(trimmedQuery) ||
+        tpl.description.toLowerCase().includes(trimmedQuery) ||
+        tpl.tags.some((t) => t.toLowerCase().includes(trimmedQuery)),
+    );
+  }, [templates, trimmedQuery]);
+
   return (
-    <aside className="otv-drawer" aria-label={isZh ? '全部功能' : 'All Tools'}>
-      <div className="otv-drawer-header">
-        <h3 className="otv-drawer-title">{isZh ? '全部功能' : 'All Tools'}</h3>
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
-          icon={<X size={15} aria-hidden="true" />}
-          onClick={() => setActiveDrawer(null)}
+    <FloatingDrawerShell
+      ariaLabel={isZh ? '全部功能' : 'All Tools'}
+      title={isZh ? '全部功能' : 'All Tools'}
+      expandable
+    >
+      <div className="otv-search-wrap">
+        <Search size={14} className="otv-subtle" aria-hidden="true" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={isZh ? '搜索工具、3D 能力或工作流模板...' : 'Search tools, 3D ops, or templates...'}
+          aria-label={isZh ? '搜索功能' : 'Search tools'}
         />
       </div>
 
-      <div className="otv-drawer-body">
-        <div className="otv-subtle" style={{ fontSize: 11.5 }}>
-          {isZh ? '一键在画布搭建影视工作流模板或媒体处理链路。' : 'One-click workflow templates & media ops.'}
+      {filteredSections.length === 0 && filteredTemplates.length === 0 ? (
+        <div className="otv-muted otv-drawer-empty">
+          {isZh ? '没有匹配的功能或模板。' : 'No matching tools or templates.'}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {tools.map((tool) => (
-            <Button key={tool.id} type="button" variant="plain" className="otv-menu-node-item" onClick={tool.onClick}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <span className="otv-menu-node-icon">{tool.icon}</span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{tool.title}</span>
-                  <span className="otv-muted" style={{ fontSize: 11.5 }}>
-                    {tool.desc}
-                  </span>
-                </div>
+      ) : (
+        <>
+          {filteredSections.map((section) => (
+            <section key={section.id} className="otv-tool-section">
+              <div className="otv-tool-section-head">
+                <span className="otv-tool-section-title">{section.title}</span>
               </div>
-            </Button>
+              <div className="otv-tool-list">
+                {section.items.map((tool) => (
+                  <Button
+                    key={tool.id}
+                    type="button"
+                    variant="plain"
+                    className="otv-menu-node-item"
+                    onClick={tool.onClick}
+                  >
+                    <div className="otv-menu-item-lead">
+                      <span className={cn('otv-menu-node-icon', tool.badgeClass)}>{tool.icon}</span>
+                      <div className="otv-menu-item-copy">
+                        <span className="otv-menu-item-title">{tool.title}</span>
+                        <span className="otv-muted otv-menu-item-desc">{tool.desc}</span>
+                      </div>
+                    </div>
+                    <ChevronRight size={14} className="otv-tool-row-chevron" aria-hidden="true" />
+                  </Button>
+                ))}
+              </div>
+            </section>
           ))}
-        </div>
 
-        {templates.length > 0 && (
-          <>
-            <Divider hairline="subtle" />
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 12, fontWeight: 600 }}>
-                {isZh ? '工作流模板库' : 'Workflow Templates'}
-              </span>
-              <Badge count={templates.length} variant="neutral" size="sm" />
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {templates.map((tpl) => (
-                <div key={tpl.id} className="otv-preset-card" style={{ cursor: 'default' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>{tpl.name}</span>
-                    {!tpl.builtin && (
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        aria-label={isZh ? '删除自定义模板' : 'Delete template'}
-                        title={isZh ? '删除自定义模板' : 'Delete template'}
-                        icon={<Trash2 size={12} aria-hidden="true" />}
-                        onClick={() => void deleteTemplate(tpl.id)}
-                      />
-                    )}
-                  </div>
-                  <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
-                    {tpl.description}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span className="otv-badge">
-                      {tpl.aspectRatio} · {tpl.nodes.length} {isZh ? '节点' : 'nodes'}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="xs"
-                      onClick={async () => {
-                        const created = await createCanvasFromTemplate(tpl.id, tpl.name);
-                        if (created && activeProjectId) {
-                          if (tpl.id === 'tpl-comic-changan-16x9' && viewMode === 'canvas') setActiveDrawer(null);
-                          void navigate(buildWorkspacePath(activeProjectId, viewMode, created.id), {
-                            state: { remixedTemplateId: tpl.id },
-                          });
-                        }
-                      }}
-                    >
-                      {isZh ? '新建模板画布' : 'Use Template'}
-                    </Button>
-                  </div>
+          {filteredTemplates.length > 0 && (
+            <>
+              <Divider hairline="subtle" />
+              <section className="otv-tool-section">
+                <div className="otv-tool-section-head">
+                  <span className="otv-tool-section-title">
+                    {isZh ? '工作流模板库' : 'Workflow Templates'}
+                  </span>
+                  <Badge count={filteredTemplates.length} variant="neutral" size="sm" />
                 </div>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-    </aside>
+
+                <div className="otv-template-grid">
+                  {filteredTemplates.map((tpl) => {
+                    const coverSrc = resolveTemplateCover(tpl);
+                    return (
+                      <div key={tpl.id} className="otv-template-card">
+                        <div className="otv-template-cover">
+                          <img src={coverSrc} alt={tpl.name} loading="lazy" />
+                          <div className="otv-template-cover-scrim" />
+                          <div className="otv-template-cover-badges">
+                            <span className="otv-badge">
+                              {tpl.aspectRatio} · {tpl.nodes.length} {isZh ? '节点' : 'nodes'}
+                            </span>
+                            {!tpl.builtin && (
+                              <IconButton
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                aria-label={isZh ? '删除自定义模板' : 'Delete template'}
+                                title={isZh ? '删除自定义模板' : 'Delete template'}
+                                icon={<Trash2 size={12} aria-hidden="true" />}
+                                onClick={() => void deleteTemplate(tpl.id)}
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="otv-template-body">
+                          <div className="otv-template-title">{tpl.name}</div>
+                          <div className="otv-muted otv-template-desc">{tpl.description}</div>
+                          <div className="otv-template-actions">
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="xs"
+                              onClick={async () => {
+                                const created = await createCanvasFromTemplate(tpl.id, tpl.name);
+                                if (created && activeProjectId) {
+                                  if (
+                                    !drawerPinned ||
+                                    (tpl.id === 'tpl-comic-changan-16x9' && viewMode === 'canvas')
+                                  ) {
+                                    setActiveDrawer(null);
+                                  }
+                                  void navigate(buildWorkspacePath(activeProjectId, viewMode, created.id), {
+                                    state: { remixedTemplateId: tpl.id },
+                                  });
+                                }
+                              }}
+                            >
+                              {isZh ? '使用模板' : 'Use Template'}
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          )}
+        </>
+      )}
+    </FloatingDrawerShell>
   );
 };

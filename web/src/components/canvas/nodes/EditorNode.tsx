@@ -1,12 +1,29 @@
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Loader2, Pause, Play, Scissors } from 'lucide-react';
+import {
+  Captions,
+  Clapperboard,
+  Film,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  Scissors,
+  Sparkles,
+} from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import type { CanvasNodeData } from '@shared/types';
+import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
+import {
+  buildInitialTimelineFromCanvas,
+  rippleCompactVideoTrack,
+} from '@/components/workbenches/videoeditor/timelineUtils';
+import '@/components/workbenches/videoeditor/video-editor.css';
 import { useAppStore } from '@/store/useAppStore';
 import { getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
+
+type EditorQuickTemplate = 'montage' | 'talking-head' | 'drama-batch';
 
 export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
@@ -14,6 +31,8 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const isZh = locale === 'zh-CN';
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -24,13 +43,45 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const upstreamIds = new Set(
     (canvas?.edges ?? []).filter((e) => e.target === id).map((e) => e.source),
   );
-  const upstreamNodes = (canvas?.nodes ?? []).filter((n) => upstreamIds.has(n.id));
-  const clipAssets = upstreamNodes
-    .filter((n) => n.type === 'video')
-    .flatMap((n) => n.data.outputAssets ?? []);
+  const upstreamNodes = (canvas?.nodes ?? [])
+    .filter((n) => upstreamIds.has(n.id))
+    .sort((a, b) => {
+      const dy = a.position.y - b.position.y;
+      if (Math.abs(dy) > 20) return dy;
+      const dx = a.position.x - b.position.x;
+      if (dx !== 0) return dx;
+      return a.id.localeCompare(b.id);
+    });
+
+  const videoAssets = upstreamNodes
+    .filter((n) => n.type === 'video' || n.type === 'editor')
+    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'video'));
+  const imageAssets = upstreamNodes
+    .filter((n) => n.type === 'image' || n.type === 'stage3d')
+    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'image'));
+  const visualAssets = upstreamNodes.flatMap((n) => {
+    if (n.type === 'video' || n.type === 'editor') {
+      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'video');
+    }
+    if (n.type === 'image' || n.type === 'stage3d') {
+      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'image');
+    }
+    return [];
+  });
   const audioAssets = upstreamNodes
     .filter((n) => n.type === 'audio')
-    .flatMap((n) => n.data.outputAssets ?? []);
+    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'audio'));
+
+  const savedTimeline = nodeData.editorTimeline;
+  const timelineVideoCount = savedTimeline
+    ? savedTimeline.clips.filter((c) => c.track === 'video').length
+    : visualAssets.length;
+  const timelineAudioCount = savedTimeline
+    ? savedTimeline.clips.filter((c) => c.track !== 'video').length
+    : audioAssets.length;
+  const timelineSubtitleCount = savedTimeline ? savedTimeline.subtitles.length : 0;
+
+  const hasRenderableClips = timelineVideoCount > 0 || visualAssets.length > 0;
 
   const finalAsset = nodeData.outputAssets?.[0];
   const finalUrl = finalAsset
@@ -38,18 +89,109 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     : '';
 
   const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
-  const trackSummary = isZh
-    ? `${clipAssets.length} 片段 · ${audioAssets.length} 音轨`
-    : `${clipAssets.length} clips · ${audioAssets.length} audio`;
+  const trackSummary = savedTimeline
+    ? isZh
+      ? `${timelineVideoCount} 画面 · ${timelineAudioCount} 音轨 · ${timelineSubtitleCount} 字幕`
+      : `${timelineVideoCount} visual · ${timelineAudioCount} audio · ${timelineSubtitleCount} subs`
+    : visualAssets.length === 0 && audioAssets.length === 0
+      ? isZh
+        ? '连接视频、图片或音频节点，或进入工作台编排'
+        : 'Connect video/image/audio nodes or open workbench'
+      : isZh
+        ? `${videoAssets.length} 视频 · ${imageAssets.length} 图片 · ${audioAssets.length} 音轨`
+        : `${videoAssets.length} video · ${imageAssets.length} image · ${audioAssets.length} audio`;
 
   const handleStitch = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (savedTimeline && savedTimeline.clips.some((c) => c.track === 'video')) {
+      const compacted: EditorTimelineState = {
+        ...savedTimeline,
+        clips: rippleCompactVideoTrack(savedTimeline.clips),
+      };
+      void stitchCanvas({
+        nodeId: id,
+        timeline: compacted,
+        aspectRatio: compacted.aspectRatio,
+        resolution: compacted.resolution,
+        fps: compacted.fps,
+        keepClipAudio: compacted.keepClipAudio,
+        burnSubtitles: compacted.burnSubtitles,
+      });
+      return;
+    }
+
     void stitchCanvas({
       nodeId: id,
-      clipPaths: clipAssets.map((a) => a.relativePath),
+      clipPaths: visualAssets.map((a) => a.relativePath),
       audioPaths: audioAssets.map((a) => a.relativePath),
       aspectRatio: nodeData.aspectRatio ?? '9:16',
     });
+  };
+
+  const handleOpenWorkbench = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    openVideoEditor(id);
+  };
+
+  const handleApplyTemplate = (e: React.MouseEvent, tpl: EditorQuickTemplate) => {
+    e.stopPropagation();
+    const base = savedTimeline ?? buildInitialTimelineFromCanvas(id, canvas, activeProjectId);
+    let next: EditorTimelineState = base;
+
+    if (tpl === 'montage') {
+      let seenFirstVideo = false;
+      next = {
+        ...base,
+        aspectRatio: '16:9',
+        clips: base.clips.map((c) => {
+          if (c.track !== 'video') return c;
+          if (!seenFirstVideo) {
+            seenFirstVideo = true;
+            return c;
+          }
+          return { ...c, transitionIn: 'dissolve', transitionDurationSec: 0.5 };
+        }),
+      };
+    } else if (tpl === 'talking-head') {
+      const hasSubs = base.subtitles.length > 0;
+      next = {
+        ...base,
+        aspectRatio: '9:16',
+        burnSubtitles: true,
+        subtitles: hasSubs
+          ? base.subtitles
+          : [
+              {
+                id: `sub-tpl-${Date.now().toString(36)}`,
+                startSec: 0,
+                endSec: 2.5,
+                text: isZh ? '开场口播字幕示例' : 'Opening talking-head subtitle',
+              },
+            ],
+      };
+    } else if (tpl === 'drama-batch') {
+      let seenFirstVideo = false;
+      next = {
+        ...base,
+        aspectRatio: '9:16',
+        burnSubtitles: true,
+        clips: base.clips.map((c) => {
+          if (c.track !== 'video') return c;
+          const patched = { ...c, filterPreset: 'cinema' as const };
+          if (!seenFirstVideo) {
+            seenFirstVideo = true;
+            return patched;
+          }
+          return { ...patched, transitionIn: 'fade' as const, transitionDurationSec: 0.4 };
+        }),
+      };
+    }
+
+    updateNode(id, {
+      editorTimeline: next,
+      aspectRatio: next.aspectRatio,
+    });
+    openVideoEditor(id);
   };
 
   const preview = () => {
@@ -65,15 +207,23 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       selected={selected}
       onPreview={finalUrl ? preview : undefined}
       mediaFrameless
-      widthOverride={Math.max(width, 288)}
+      widthOverride={Math.max(width, 296)}
+      eyebrowRight={
+        savedTimeline ? `${savedTimeline.aspectRatio} · ${savedTimeline.resolution}` : undefined
+      }
     >
       {finalUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
-          style={{ aspectRatio: finalAsset?.width && finalAsset?.height ? `${finalAsset.width} / ${finalAsset.height}` : cssAspect }}
+          style={{
+            aspectRatio:
+              finalAsset?.width && finalAsset?.height
+                ? `${finalAsset.width} / ${finalAsset.height}`
+                : cssAspect,
+          }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            preview();
+            openVideoEditor(id);
           }}
         >
           <video
@@ -110,35 +260,120 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
             </Button>
             <span className="otv-video-hud-time" style={{ flex: 1 }}>
-              {isZh ? '成片已合成' : 'Final Cut Ready'}
+              {isZh ? '成片已就绪' : 'Render Ready'}
             </span>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-editor-hud-action"
-              disabled={isRunning}
-              onClick={handleStitch}
-            >
-              {isRunning ? <Loader2 size={11} className="otv-spin" /> : <Scissors size={11} aria-hidden="true" />}
-              <span>{isZh ? '重新合成' : 'Re-stitch'}</span>
-            </Button>
+            <div className="otv-editor-hud-group">
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-video-hud-btn"
+                disabled={isRunning || !hasRenderableClips}
+                title={
+                  hasRenderableClips
+                    ? isZh
+                      ? '快速重新渲染'
+                      : 'Quick re-render'
+                    : isZh
+                      ? '请先连接视频或图片节点'
+                      : 'Connect clips first'
+                }
+                aria-label={isZh ? '重新渲染' : 'Re-render'}
+                onClick={handleStitch}
+              >
+                {isRunning ? (
+                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={11} aria-hidden="true" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-editor-hud-action"
+                data-testid="open-video-editor-btn"
+                onClick={handleOpenWorkbench}
+              >
+                <Clapperboard size={11} aria-hidden="true" />
+                <span>{isZh ? '打开剪辑工作台' : 'Open Editor'}</span>
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
-        <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
-          <Scissors size={22} strokeWidth={1.5} className="otv-subtle" />
-          <div className="otv-media-empty-prompt">{trackSummary}</div>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            className="nodrag"
-            loading={isRunning}
-            icon={isRunning ? undefined : <Scissors size={13} aria-hidden="true" />}
-            onClick={handleStitch}
-          >
-            <span>{isZh ? 'FFmpeg 合成成片' : 'Stitch Final MP4'}</span>
-          </Button>
+        <div
+          className="otv-editor-empty nodrag"
+          style={{ minHeight: 168 }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            openVideoEditor(id);
+          }}
+        >
+          <div className="otv-editor-empty-head">
+            <div className="otv-editor-empty-icon">
+              <Clapperboard size={19} strokeWidth={1.6} aria-hidden="true" />
+            </div>
+            <div className="otv-editor-empty-summary">{trackSummary}</div>
+          </div>
+
+          <div className="otv-editor-templates">
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="otv-editor-tpl-pill"
+              icon={<Film size={11} aria-hidden="true" />}
+              onClick={(e) => handleApplyTemplate(e, 'montage')}
+            >
+              <span>{isZh ? '混剪成片' : 'Montage'}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="otv-editor-tpl-pill"
+              icon={<Captions size={11} aria-hidden="true" />}
+              onClick={(e) => handleApplyTemplate(e, 'talking-head')}
+            >
+              <span>{isZh ? '口播字幕' : 'Subtitles'}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="otv-editor-tpl-pill"
+              icon={<Sparkles size={11} aria-hidden="true" />}
+              onClick={(e) => handleApplyTemplate(e, 'drama-batch')}
+            >
+              <span>{isZh ? '批量短剧' : 'Short Drama'}</span>
+            </Button>
+          </div>
+
+          <div className="otv-editor-card-actions">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="open-video-editor-btn"
+              icon={<Clapperboard size={13} aria-hidden="true" />}
+              onClick={handleOpenWorkbench}
+            >
+              <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
+            </Button>
+
+            {hasRenderableClips && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={isRunning}
+                disabled={isRunning}
+                icon={isRunning ? undefined : <Scissors size={12} aria-hidden="true" />}
+                onClick={handleStitch}
+              >
+                <span>{isZh ? '快速合成' : 'Quick Stitch'}</span>
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </NodeFrame>

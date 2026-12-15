@@ -23,6 +23,7 @@ import type {
   AssetRef,
   AssetRole,
   CanvasDocument,
+  EditorTimelineState,
   LocalAgentInfo,
   MaterialCategory,
   MentionItem,
@@ -63,6 +64,8 @@ import {
   buildSrtFromShots,
   ffmpegMedia,
   getMediaToolStatus,
+  type StitchAudioInput,
+  type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
 import {
@@ -221,6 +224,27 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
     case 'auto':
     default:
       return { width: 1080, height: 1920 };
+  }
+}
+
+function dimensionsForTimeline(
+  aspectRatio: AspectRatio | undefined,
+  resolution: '720p' | '1080p' | undefined,
+): { width: number; height: number } {
+  const is1080 = resolution === '1080p';
+  switch (aspectRatio) {
+    case '16:9':
+      return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+    case '1:1':
+      return is1080 ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+    case '4:3':
+      return is1080 ? { width: 1440, height: 1080 } : { width: 960, height: 720 };
+    case '3:4':
+      return is1080 ? { width: 1080, height: 1440 } : { width: 720, height: 960 };
+    case '9:16':
+    case 'auto':
+    default:
+      return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
   }
 }
 
@@ -948,7 +972,14 @@ export async function createServer(
       buffer = Buffer.from(await c.req.arrayBuffer());
     }
 
-    const asset = await store.saveAssetBuffer(projectId, {
+    if (!buffer.length) {
+      return c.json({ error: 'Uploaded file cannot be empty' }, 400);
+    }
+    if (buffer.length > 50 * 1024 * 1024) {
+      return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
+    }
+
+    let asset = await store.saveAssetBuffer(projectId, {
       buffer,
       filename,
       kind: kind ?? inferAssetKindFromFilename(filename),
@@ -959,6 +990,24 @@ export async function createServer(
       nodeId,
       source: 'uploaded',
     });
+
+    const isSvg = filename.toLowerCase().endsWith('.svg') || mimeType?.toLowerCase().includes('svg');
+    if ((asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image') && !isSvg) {
+      try {
+        const absPath = await store.resolveAssetAbsolutePath(projectId, asset.relativePath);
+        const probe = await ffmpegMedia.probeMedia(absPath);
+        if (probe.width > 0 || probe.height > 0 || probe.durationSec > 0) {
+          asset = await store.registerExistingAsset(projectId, asset.relativePath, {
+            ...asset,
+            width: probe.width || asset.width,
+            height: probe.height || asset.height,
+            durationSec: probe.durationSec || asset.durationSec,
+          });
+        }
+      } catch {
+        // Optional media probe — never fail upload if ffprobe is unavailable or unsupported
+      }
+    }
 
     emitEvent({
       type: 'assets:updated',
@@ -1064,6 +1113,55 @@ export async function createServer(
         'Cache-Control': 'no-cache',
       },
     });
+  });
+
+  app.get('/api/projects/:id/media/probe', async (c) => {
+    const projectId = c.req.param('id');
+    const relPath = c.req.query('path')?.trim() || '';
+    if (!relPath) {
+      return c.json({ error: 'Query param "path" is required' }, 400);
+    }
+
+    let absPath: string;
+    try {
+      absPath = await store.resolveAssetAbsolutePath(projectId, relPath);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Forbidden path' },
+        403,
+      );
+    }
+
+    if (!existsSync(absPath)) {
+      return c.json({ error: 'Asset file not found' }, 404);
+    }
+
+    try {
+      const probe = await ffmpegMedia.probeMedia(absPath);
+      return c.json({
+        durationSec: probe.durationSec,
+        width: probe.width,
+        height: probe.height,
+        hasAudio: probe.hasAudio,
+        hasVideo: probe.hasVideo,
+        ...(probe.fps !== undefined ? { fps: probe.fps } : {}),
+      });
+    } catch {
+      const ext = path.extname(absPath).toLowerCase();
+      const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.svg'].includes(ext);
+      const isAudio = ['.mp3', '.wav', '.aac', '.m4a', '.ogg', '.flac'].includes(ext);
+      const indexed = await store
+        .listProjectAssets(projectId)
+        .then((items) => items.find((item) => item.relativePath === relPath))
+        .catch(() => undefined);
+      return c.json({
+        durationSec: indexed?.durationSec ?? 0,
+        width: indexed?.width ?? 0,
+        height: indexed?.height ?? 0,
+        hasAudio: isAudio,
+        hasVideo: isImage || indexed?.kind === 'video' || indexed?.kind === 'image',
+      });
+    }
   });
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
@@ -1216,90 +1314,167 @@ export async function createServer(
       subtitles?: SubtitleCue[];
       generateSrt?: boolean;
       burnSubtitles?: boolean;
+      timeline?: EditorTimelineState;
+      keepClipAudio?: boolean;
+      resolution?: '720p' | '1080p';
+      fps?: number;
     };
 
     const project = await store.getProject(projectId);
     let canvas = await store.getCanvas(projectId, canvasId);
 
-    const clipRelPaths: string[] = body.clipPaths?.length
-      ? body.clipPaths
-      : [...canvas.nodes]
-          .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
-          .sort((a, b) =>
-            Math.abs(a.position.y - b.position.y) > 20
-              ? a.position.y - b.position.y
-              : a.position.x - b.position.x,
-          )
-          .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
+    const timeline = body.timeline;
+    const absClips: StitchClipInput[] = [];
+    let absAudios: StitchAudioInput[] = [];
+    let resolvedSrt = body.subtitlesSrt;
+    let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
-    if (clipRelPaths.length === 0) {
-      // Fall back to generated image frames if no video clips exist yet
-      for (const n of [...canvas.nodes].sort((a, b) =>
-        Math.abs(a.position.y - b.position.y) > 20
-          ? a.position.y - b.position.y
-          : a.position.x - b.position.x,
-      )) {
-        if (n.type === 'image' && n.data.outputAssets?.length) {
-          clipRelPaths.push(n.data.outputAssets[0].relativePath);
-        }
+    if (timeline) {
+      const videoTimelineClips = [...timeline.clips]
+        .filter((cl) => cl.track === 'video')
+        .sort((a, b) => a.startSec - b.startSec);
+
+      if (videoTimelineClips.length === 0) {
+        return c.json(
+          { error: '没有可合并的视频或画面片段，请先添加片段到时间线。' },
+          400,
+        );
       }
-    }
 
-    if (clipRelPaths.length === 0) {
-      return c.json(
-        { error: '没有可合并的视频或画面片段，请先生成镜头。' },
-        400,
-      );
-    }
+      for (const cl of videoTimelineClips) {
+        const abs = path.isAbsolute(cl.assetPath)
+          ? cl.assetPath
+          : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+        absClips.push({
+          path: abs,
+          trimStartSec: cl.trimStartSec,
+          trimEndSec: cl.trimEndSec,
+          durationSec: cl.durationSec,
+          speed: cl.speed,
+          volume: cl.volume,
+          muted: cl.muted,
+          brightness: cl.brightness,
+          contrast: cl.contrast,
+          saturation: cl.saturation,
+          filterPreset: cl.filterPreset,
+          transitionIn: cl.transitionIn,
+          transitionDurationSec: cl.transitionDurationSec,
+        });
+      }
 
-    const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-      body.audioPaths?.length
-        ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+      for (const cl of timeline.clips) {
+        if (cl.track === 'video' || cl.muted) continue;
+        const abs = path.isAbsolute(cl.assetPath)
+          ? cl.assetPath
+          : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+        const role: 'voiceover' | 'bgm' | 'sfx' =
+          cl.track === 'audio-bgm' ? 'bgm' : cl.track === 'audio-sfx' ? 'sfx' : 'voiceover';
+        absAudios.push({
+          path: abs,
+          role,
+          startSec: cl.startSec,
+          trimStartSec: cl.trimStartSec,
+          durationSec: cl.durationSec,
+          volume: cl.volume ?? (role === 'bgm' ? 0.25 : 1.0),
+        });
+      }
+
+      if (timeline.subtitles?.length) {
+        subtitleCues = timeline.subtitles.map((s) => ({
+          startSec: s.startSec,
+          endSec: s.endSec,
+          text: s.text,
+        }));
+        resolvedSrt = buildSrtFromCues(subtitleCues);
+      }
+    } else {
+      const clipRelPaths: string[] = body.clipPaths?.length
+        ? body.clipPaths
         : [...canvas.nodes]
-            .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+            .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
             .sort((a, b) =>
               Math.abs(a.position.y - b.position.y) > 20
                 ? a.position.y - b.position.y
                 : a.position.x - b.position.x,
             )
-            .flatMap((n) =>
-              n.data.outputAssets!.map((a) => ({
-                path: a.relativePath,
-                role:
-                  n.data.audioTrackKind ??
-                  (a.role === 'bgm'
-                    ? ('bgm' as const)
-                    : a.role === 'sfx'
-                      ? ('sfx' as const)
-                      : ('voiceover' as const)),
-              })),
-            );
+            .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-    const absClips: Array<{ path: string }> = [];
-    for (const rel of clipRelPaths) {
-      const abs = path.isAbsolute(rel)
-        ? rel
-        : await store.resolveAssetAbsolutePath(projectId, rel);
-      absClips.push({ path: abs });
+      if (clipRelPaths.length === 0) {
+        // Fall back to generated image frames if no video clips exist yet
+        for (const n of [...canvas.nodes].sort((a, b) =>
+          Math.abs(a.position.y - b.position.y) > 20
+            ? a.position.y - b.position.y
+            : a.position.x - b.position.x,
+        )) {
+          if (n.type === 'image' && n.data.outputAssets?.length) {
+            clipRelPaths.push(n.data.outputAssets[0].relativePath);
+          }
+        }
+      }
+
+      if (clipRelPaths.length === 0) {
+        return c.json(
+          { error: '没有可合并的视频或画面片段，请先生成镜头。' },
+          400,
+        );
+      }
+
+      const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
+        body.audioPaths?.length
+          ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+          : [...canvas.nodes]
+              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .sort((a, b) =>
+                Math.abs(a.position.y - b.position.y) > 20
+                  ? a.position.y - b.position.y
+                  : a.position.x - b.position.x,
+              )
+              .flatMap((n) =>
+                n.data.outputAssets!.map((a) => ({
+                  path: a.relativePath,
+                  role:
+                    n.data.audioTrackKind ??
+                    (a.role === 'bgm'
+                      ? ('bgm' as const)
+                      : a.role === 'sfx'
+                        ? ('sfx' as const)
+                        : ('voiceover' as const)),
+                })),
+              );
+
+      for (const rel of clipRelPaths) {
+        const abs = path.isAbsolute(rel)
+          ? rel
+          : await store.resolveAssetAbsolutePath(projectId, rel);
+        absClips.push({ path: abs });
+      }
+
+      const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+      for (const entry of audioRelPaths) {
+        const abs = path.isAbsolute(entry.path)
+          ? entry.path
+          : await store.resolveAssetAbsolutePath(projectId, entry.path);
+        rawAudios.push({
+          path: abs,
+          role: entry.role,
+          volume: entry.role === 'bgm' ? 0.25 : 1.0,
+        });
+      }
+      absAudios = await ffmpegMedia.alignSequentialAudioTracks(
+        absClips,
+        rawAudios,
+      );
     }
 
-    const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
-    for (const entry of audioRelPaths) {
-      const abs = path.isAbsolute(entry.path)
-        ? entry.path
-        : await store.resolveAssetAbsolutePath(projectId, entry.path);
-      rawAudios.push({
-        path: abs,
-        role: entry.role,
-        volume: entry.role === 'bgm' ? 0.25 : 1.0,
-      });
-    }
-    const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
-      absClips,
-      rawAudios,
-    );
+    const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
+    const effectiveResolution = timeline?.resolution ?? body.resolution;
+    const dims =
+      timeline || effectiveResolution
+        ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+        : dimensionsForAspectRatio(effectiveAspectRatio);
+    const effectiveFps = timeline?.fps ?? body.fps ?? 24;
+    const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
 
-    const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
     const outName = body.outputName?.trim()
       ? body.outputName.trim().endsWith('.mp4')
         ? body.outputName.trim()
@@ -1308,11 +1483,10 @@ export async function createServer(
     const relativePath = `assets/videos/${outName}`;
     const absOutputPath = path.join(project.rootDir, relativePath);
 
-    let resolvedSrt = body.subtitlesSrt;
-    if (!resolvedSrt && body.subtitles?.length) {
-      resolvedSrt = buildSrtFromCues(body.subtitles);
+    if (!resolvedSrt && subtitleCues?.length) {
+      resolvedSrt = buildSrtFromCues(subtitleCues);
     }
-    if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
+    if (!resolvedSrt && (body.generateSrt || body.burnSubtitles || timeline?.burnSubtitles)) {
       const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
       if (shots.length > 0) {
         resolvedSrt = buildSrtFromShots(shots);
@@ -1354,9 +1528,10 @@ export async function createServer(
         outputPath: absOutputPath,
         width: dims.width,
         height: dims.height,
-        fps: 24,
+        fps: effectiveFps,
+        keepClipAudio: effectiveKeepClipAudio,
         subtitlesSrt: resolvedSrt,
-        subtitles: body.subtitles,
+        subtitles: subtitleCues,
       });
     } catch (error) {
       tracker.trackExportFinished({
@@ -1364,7 +1539,7 @@ export async function createServer(
         durationMs: Date.now() - stitchStartedMs,
         outcome: 'failure',
         clipCount: absClips.length,
-        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+        hasSubtitles: Boolean(resolvedSrt || subtitleCues?.length),
         error,
         ctx: stitchCtx,
       });
@@ -1420,6 +1595,14 @@ export async function createServer(
         data: {
           status: 'completed',
           outputAssets: [assetRef],
+          ...(timeline
+            ? {
+                editorTimeline: {
+                  ...timeline,
+                  lastRenderedAssetPath: asset.relativePath,
+                },
+              }
+            : {}),
           stale: false,
           staleReason: undefined,
           staleSince: undefined,
@@ -1980,6 +2163,12 @@ export async function createServer(
     return c.json({ tasks });
   });
 
+  app.get('/api/projects/:id/files', async (c) => {
+    const projectId = c.req.param('id');
+    const files = await store.listProjectFiles(projectId);
+    return c.json({ files });
+  });
+
   app.get('/api/projects/:id/files/content', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
@@ -2097,12 +2286,14 @@ export async function createServer(
     const body = (await c.req.json()) as {
       approvalId: string;
       decision: 'approve' | 'deny';
+      alwaysAllow?: boolean;
     };
     const session = await agentRuntime.approveAction(
       c.req.param('id'),
       c.req.param('sid'),
       body.approvalId,
       body.decision,
+      Boolean(body.alwaysAllow),
     );
     if (!session) return c.json({ error: 'Session not found' }, 404);
     return c.json({ session });

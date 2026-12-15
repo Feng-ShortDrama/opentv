@@ -113,6 +113,19 @@
   gap: 6px;
 }
 
+.otv-sc-page-header--with-icon {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--od-space-12);
+}
+
+.otv-sc-page-header--with-icon > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+}
+
 .otv-sc-page-title {
   margin: 0;
   font-size: 20px;
@@ -1121,4 +1134,10 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--od-space-8);
+}
+
+.otv-sc-page .otv-od-tabs-wrap [role='tab'] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
 }

@@ -1,16 +1,25 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Plus, Users } from 'lucide-react';
+import { ChevronRight, Clapperboard, Plus, Sparkles, Users } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, ScriptShot } from '@shared/types';
+import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
+import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+
+const STARTER_SCRIPT_ZH =
+  '雨夜霓虹街头，侦探林夜撑伞回头看向暗巷深处，女黑客苏晚手握全息终端低声警告：“只有三分钟，数据马上销毁。”';
+const STARTER_SCRIPT_EN =
+  'On a neon-lit rainy street, Detective Lin Ye turns toward a dark alley as hacker Su Wan holds a glowing holo-pad: "Three minutes before the data wipes."';
 
 export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const project = useAppStore((s) => s.getActiveProject());
   const updateNode = useAppStore((s) => s.updateNode);
+  const runNode = useAppStore((s) => s.runNode);
+  const selectNode = useAppStore((s) => s.selectNode);
   const extractEntities = useAppStore((s) => s.extractEntities);
   const [extracting, setExtracting] = useState(false);
   const isZh = locale === 'zh-CN';
@@ -18,8 +27,9 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const shots = nodeData.scriptShots ?? [];
   const entities = project?.entities ?? [];
 
-  const handleExtract = async () => {
+  const handleExtract = async (overrideText?: string) => {
     const sourceText =
+      overrideText?.trim() ||
       nodeData.prompt?.trim() ||
       nodeData.outputText?.trim() ||
       shots.map((s) => `${s.title}: ${s.visualPrompt || s.scene} ${s.dialogue ?? ''}`).join('\n');
@@ -45,6 +55,28 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       durationSec: 5,
     };
     updateNode(id, { scriptShots: [...shots, newShot] });
+  };
+
+  const handleGenerateShotsFromScript = () => {
+    const existing = nodeData.prompt?.trim();
+    if (!existing) {
+      const starter = isZh ? STARTER_SCRIPT_ZH : STARTER_SCRIPT_EN;
+      updateNode(id, { prompt: starter });
+      selectNode(id);
+      return;
+    }
+    void runNode(id);
+  };
+
+  const handleQuickExtract = () => {
+    const existing = nodeData.prompt?.trim() || nodeData.outputText?.trim();
+    if (!existing) {
+      const starter = isZh ? STARTER_SCRIPT_ZH : STARTER_SCRIPT_EN;
+      updateNode(id, { prompt: starter });
+      void handleExtract(starter);
+      return;
+    }
+    void handleExtract(existing);
   };
 
   return (
@@ -89,17 +121,87 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           ))}
         </div>
       ) : (
-        <textarea
-          className="otv-node-clean-textarea nodrag nowheel"
-          rows={4}
-          value={nodeData.prompt ?? ''}
-          onChange={(e) => updateNode(id, { prompt: e.target.value })}
-          placeholder={isZh ? '输入剧本台词或分镜描述…' : 'Enter script or shotlist description…'}
-        />
+        <>
+          <div className="otv-script-empty-header">
+            <span className="otv-empty-icon-badge otv-empty-icon-badge--script" aria-hidden="true">
+              <Clapperboard size={16} strokeWidth={1.7} />
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
+              <span className="otv-empty-title">
+                {isZh ? '剧本与分镜拆解' : 'Script & Shotlist'}
+              </span>
+              <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
+                {isZh ? '输入故事梗概或点击下方快速开始' : 'Write premise or choose an action below'}
+              </span>
+            </div>
+          </div>
+
+          <textarea
+            className="otv-node-clean-textarea nodrag nowheel"
+            rows={3}
+            value={nodeData.prompt ?? ''}
+            onChange={(e) => updateNode(id, { prompt: e.target.value })}
+            placeholder={isZh ? '输入剧本台词或分镜描述…' : 'Enter script or shotlist description…'}
+          />
+
+          <div className="otv-empty-try-list nodrag">
+            <Button
+              type="button"
+              variant="plain"
+              size="xs"
+              className="otv-empty-try-row"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleGenerateShotsFromScript();
+              }}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span className="otv-empty-try-label">
+                {isZh ? '剧本生成分镜' : 'Generate Shots from Script'}
+              </span>
+              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              size="xs"
+              className="otv-empty-try-row"
+              onClick={(e) => {
+                e.stopPropagation();
+                addShot();
+              }}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span className="otv-empty-try-label">
+                {isZh ? '手动添加分镜' : 'Add Shot Manually'}
+              </span>
+              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              size="xs"
+              className="otv-empty-try-row"
+              loading={extracting}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleQuickExtract();
+              }}
+            >
+              {!extracting && getMaterialCategoryIcon('character', 13)}
+              <span className="otv-empty-try-label">
+                {isZh ? '提取角色设定' : 'Extract Character Sheet'}
+              </span>
+              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+            </Button>
+          </div>
+        </>
       )}
 
       {entities.length > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
           {entities.slice(0, 6).map((ent) => (
             <span
               key={ent.id}
@@ -112,23 +214,25 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       )}
 
-      <div className="otv-node-footer-actions nodrag">
-        <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 28 }}>
-          <Plus size={12} aria-hidden="true" />
-          <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          loading={extracting}
-          style={{ flex: '0 0 auto', height: 28 }}
-          onClick={() => void handleExtract()}
-        >
-          {!extracting && <Users size={12} aria-hidden="true" />}
-          <span>{isZh ? '提取角色' : 'Entities'}</span>
-        </Button>
-      </div>
+      {shots.length > 0 && (
+        <div className="otv-node-footer-actions nodrag">
+          <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 28 }}>
+            <Plus size={12} aria-hidden="true" />
+            <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            loading={extracting}
+            style={{ flex: '0 0 auto', height: 28 }}
+            onClick={() => void handleExtract()}
+          >
+            {!extracting && <Users size={12} aria-hidden="true" />}
+            <span>{isZh ? '提取角色' : 'Entities'}</span>
+          </Button>
+        </div>
+      )}
     </NodeFrame>
   );
 };

@@ -1,11 +1,15 @@
 import React, { useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Pause, Play, Volume2 } from 'lucide-react';
+import { AudioLines, ChevronRight, Mic, Music, Pause, Play, Volume2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
+import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
+import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
+import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
 const WAVE_BARS = [9, 17, 13, 22, 16, 25, 14, 19, 11, 21, 15, 18, 10, 16, 12, 20];
@@ -17,10 +21,20 @@ function fmtTime(sec: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
+function formatVoiceDisplay(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.includes('_') || trimmed.length > 18) return undefined;
+  return trimmed;
+}
+
 export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const models = useAppStore((s) => s.models);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -31,15 +45,28 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const output = nodeData.outputAssets?.[0];
   const audioUrl = output
     ? api.getAssetFileUrl(activeProjectId, output)
-    : '';
+    : nodeData.uploadState === 'uploading'
+      ? (getUploadPreviewUrl(id) ?? '')
+      : '';
 
   const modeLabel =
-    nodeData.mode === 'text-to-music'
-      ? 'BGM'
-      : nodeData.mode === 'text-to-sfx'
-        ? 'SFX'
-        : 'TTS';
-  const eyebrowRight = [modeLabel, nodeData.voiceId || nodeData.speakerVoice].filter(Boolean).join(' · ');
+    !nodeData.model && output
+      ? isZh
+        ? '音频素材'
+        : 'Audio'
+      : nodeData.mode === 'text-to-music'
+        ? isZh
+          ? '背景配乐'
+          : 'Music'
+        : nodeData.mode === 'text-to-sfx'
+          ? isZh
+            ? '环境音效'
+            : 'Sound Effect'
+          : isZh
+            ? '角色配音'
+            : 'Voiceover';
+  const voiceDisplay = formatVoiceDisplay(nodeData.voiceId || nodeData.speakerVoice);
+  const eyebrowRight = [modeLabel, voiceDisplay].filter(Boolean).join(' · ');
 
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
@@ -50,6 +77,56 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (el.paused) void el.play().catch(() => {});
     else el.pause();
   };
+
+  const applyQuickAudioMode = (
+    mode: 'text-to-speech' | 'text-to-music' | 'text-to-sfx',
+    audioTrackKind: 'voiceover' | 'bgm' | 'sfx',
+    fallbackModel: string,
+  ) => {
+    const currentModel = models.find((m) => m.id === nodeData.model);
+    const supported = (currentModel?.supportedModes ?? []).map((m) => normalizeAudioMode(m));
+    const patch: Partial<CanvasNodeData> = { mode, audioTrackKind };
+    if (!supported.includes(mode)) {
+      patch.model = fallbackModel;
+    }
+    updateNode(id, patch);
+    selectNode(id);
+  };
+
+  const quickTryItems: Array<{
+    mode: 'text-to-speech' | 'text-to-music' | 'text-to-sfx';
+    audioTrackKind: 'voiceover' | 'bgm' | 'sfx';
+    model: string;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      mode: 'text-to-speech',
+      audioTrackKind: 'voiceover',
+      model: 'google/gemini-2.5-flash-tts',
+      label: isZh ? '配音旁白' : 'Voiceover TTS',
+      icon: <Mic size={13} aria-hidden="true" />,
+    },
+    {
+      mode: 'text-to-music',
+      audioTrackKind: 'bgm',
+      model: 'minimax/music-3.0',
+      label: isZh ? '音乐配乐' : 'Background Music',
+      icon: <Music size={13} aria-hidden="true" />,
+    },
+    {
+      mode: 'text-to-sfx',
+      audioTrackKind: 'sfx',
+      model: 'elevenlabs/sfx-v3/text-to-sound-effects',
+      label: isZh ? '场景音效' : 'Scene SFX',
+      icon: <AudioLines size={13} aria-hidden="true" />,
+    },
+  ];
+
+  const activeAudioMode =
+    nodeData.mode === 'text-to-music' || nodeData.mode === 'text-to-sfx'
+      ? nodeData.mode
+      : 'text-to-speech';
 
   return (
     <NodeFrame
@@ -123,15 +200,46 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <span className="otv-audio-time">{fmtTime(playing ? currentTime : duration)}</span>
         </div>
       ) : (
-        <div className="otv-audio-empty">
-          <div className="otv-audio-wave-bars" style={{ height: 22 }}>
-            {WAVE_BARS.slice(0, 10).map((h, idx) => (
-              <span key={idx} className="otv-audio-bar" style={{ height: Math.round(h * 0.72) }} />
-            ))}
-            <Volume2 size={13} className="otv-subtle" style={{ marginLeft: 'var(--od-space-4)' }} />
+        <div className="otv-audio-empty otv-audio-empty-rich">
+          <div className="otv-empty-header">
+            <span className="otv-empty-icon-badge otv-empty-icon-badge--audio" aria-hidden="true">
+              {activeAudioMode === 'text-to-music' ? (
+                <Music size={16} strokeWidth={1.7} />
+              ) : activeAudioMode === 'text-to-sfx' ? (
+                getMaterialCategoryIcon('rhythm', 16)
+              ) : (
+                <Volume2 size={16} strokeWidth={1.7} />
+              )}
+            </span>
+            <span className="otv-empty-title">
+              {isZh ? '配音、配乐或场景音效' : 'Voiceover, BGM, or SFX'}
+            </span>
+            {(nodeData.dialogueText || nodeData.prompt) && (
+              <div className="otv-audio-dialogue">
+                {nodeData.dialogueText || nodeData.prompt}
+              </div>
+            )}
           </div>
-          <div className="otv-audio-dialogue">
-            {nodeData.dialogueText || nodeData.prompt || (isZh ? '选中后在下方输入台词或音效描述…' : 'Enter dialogue or SFX prompt below…')}
+
+          <div className="otv-empty-try-list nodrag">
+            {quickTryItems.map((item) => (
+              <Button
+                key={item.mode}
+                type="button"
+                variant="plain"
+                size="xs"
+                className="otv-empty-try-row"
+                data-active={activeAudioMode === item.mode ? 'true' : 'false'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  applyQuickAudioMode(item.mode, item.audioTrackKind, item.model);
+                }}
+              >
+                {item.icon}
+                <span className="otv-empty-try-label">{item.label}</span>
+                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              </Button>
+            ))}
           </div>
         </div>
       )}

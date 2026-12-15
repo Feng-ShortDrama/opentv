@@ -70,6 +70,11 @@ export function ModelPicker({ trigger, options, value, onValueChange, placement,
                   data-testid={testId ? `${testId}-option-${item.value}` : undefined}
                   title={item.label}
                 >
+                  {item.icon && (
+                    <span className="otv-select-option-icon" aria-hidden="true">
+                      {item.icon}
+                    </span>
+                  )}
                   <span className="otv-select-option-label">{item.label}</span>
                   <Combobox.ItemIndicator><Check size={14} aria-hidden="true" /></Combobox.ItemIndicator>
                 </Combobox.Item>

@@ -12,6 +12,7 @@ import {
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
+import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
 import { NodeActions } from './NodeActions';
@@ -54,6 +55,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isZh = locale === 'zh-CN';
 
   const isRunning = data.status === 'running' || data.status === 'queued';
+  const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
   const isStale = data.status === 'completed' && data.stale === true;
 
@@ -66,7 +68,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const portSignature = `${inputPorts.map((p) => p.id).join(',')}|${outputPorts.map((p) => p.id).join(',')}`;
   useLayoutEffect(() => {
     updateNodeInternals(id);
-  }, [id, portSignature, updateNodeInternals]);
+  }, [id, portSignature, widthOverride, updateNodeInternals]);
 
   const getPortCompatClass = (
     port: PortSpec,
@@ -157,7 +159,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isRunning || isUploading ? <Loader2 size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={data.label}>
             {data.label}
@@ -191,7 +193,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {!isMultiSelect && (hovered || active) && (
-        <NodeActions id={id} hovered={hovered} busy={isRunning} onPreview={onPreview} />
+        <NodeActions id={id} hovered={hovered} busy={isRunning || isUploading} onPreview={onPreview} />
       )}
 
       {inputPorts.map((port, idx) => {
@@ -210,11 +212,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               `otv-port-ch-${port.channel}`,
               compatClass,
             )}
-            title={
-              isZh
-                ? `${portLabel}（点击快速添加上游，或拖线连接）`
-                : `${portLabel} (Click to add upstream or drag to connect)`
-            }
+            title={portLabel}
             onMouseDown={handlePortMouseDown}
             onClick={(e) => handlePortClick(e, 'upstream', port)}
           >
@@ -229,11 +227,18 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         {children}
 
         {isRunning && (
-          <div className="otv-node-running-veil">
-            <div role="status" className="otv-node-running-pill">
-              <Loader2 size={13} className="otv-spin" />
-              <span>{data.status === 'queued' ? (isZh ? '排队中…' : 'Queued…') : isZh ? '生成中…' : 'Generating…'}</span>
-            </div>
+          <NodeGenerationOverlay
+            nodeId={id}
+            nodeType={nodeType}
+            status={data.status}
+            isZh={isZh}
+          />
+        )}
+
+        {!isRunning && isUploading && (
+          <div role="status" className="otv-node-uploading-badge">
+            <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+            <span>{isZh ? '上传中…' : 'Uploading…'}</span>
           </div>
         )}
       </div>
@@ -312,7 +317,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     icon={<KeyRound size={11} aria-hidden="true" />}
                     onClick={() => openSettings('providers')}
                   >
-                    <span>{isZh ? '切 BYOK' : 'Use BYOK'}</span>
+                    <span>{isZh ? '配置密钥' : 'Use Own Key'}</span>
                   </Button>
                 )}
               </div>
@@ -336,12 +341,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               'otv-handle otv-handle-right otv-handle-port',
               `otv-port-ch-${port.channel}`,
               compatClass,
+              isUploading && 'otv-handle-disabled',
             )}
-            title={
-              isZh
-                ? `${portLabel}（点击快速引用创建下游，或拖线连接）`
-                : `${portLabel} (Click to spawn downstream or drag to connect)`
-            }
+            title={portLabel}
             onMouseDown={handlePortMouseDown}
             onClick={(e) => handlePortClick(e, 'downstream', port)}
           >

@@ -1,0 +1,1293 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Captions,
+  Check,
+  Clapperboard,
+  Download,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Music,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { Button, buttonClasses } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
+import type {
+  AssetItem,
+  AssetRef,
+  CanvasNode,
+  EditorTimelineClip,
+  EditorTimelineState,
+  EditorTrackKind,
+} from '@shared/types';
+import { api } from '@/api/client';
+import { useAppStore } from '@/store/useAppStore';
+import { openMediaLightbox } from '@/utils/nodeVisuals';
+import { EditorInspector } from './EditorInspector';
+import { EditorPreviewMonitor } from './EditorPreviewMonitor';
+import { EditorTimeline, type EditorSelection } from './EditorTimeline';
+import {
+  buildInitialTimelineFromCanvas,
+  clampNum,
+  computeActualContentEndSec,
+  DEFAULT_AUDIO_DURATION_SEC,
+  DEFAULT_IMAGE_DURATION_SEC,
+  DEFAULT_VIDEO_DURATION_SEC,
+  findSplittableClipAtTime,
+  importSubtitlesFromCanvas,
+  MIN_CLIP_DURATION_SEC,
+  rippleCompactVideoTrack,
+  roundSec,
+  sortNodesLeftToRight,
+  splitClipAtTime,
+  type SubtitleStyleKind,
+} from './timelineUtils';
+import './video-editor.css';
+
+export interface VideoEditorWorkbenchProps {
+  nodeId?: string;
+}
+
+type MediaBinTab = 'canvas' | 'assets' | 'subtitles';
+
+const ASPECT_OPTIONS: ReadonlyArray<EditorTimelineState['aspectRatio']> = [
+  '16:9',
+  '9:16',
+  '1:1',
+  '4:3',
+];
+
+const RESOLUTION_OPTIONS: ReadonlyArray<EditorTimelineState['resolution']> = ['720p', '1080p'];
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ nodeId }) => {
+  const locale = useAppStore((s) => s.locale);
+  const modal = useAppStore((s) => s.modal);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const canvas = useAppStore((s) => s.getActiveCanvas());
+  const projectAssets = useAppStore((s) => s.projectAssets);
+  const jobs = useAppStore((s) => s.jobs);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const stitchCanvas = useAppStore((s) => s.stitchCanvas);
+  const uploadAsset = useAppStore((s) => s.uploadAsset);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const closeModal = useAppStore((s) => s.closeModal);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const isZh = locale === 'zh-CN';
+  const effectiveNodeId =
+    nodeId || (modal?.kind === 'video-editor' ? modal.nodeId : '');
+
+  const editorNode = useMemo(
+    () => canvas?.nodes.find((n) => n.id === effectiveNodeId),
+    [canvas?.nodes, effectiveNodeId],
+  );
+
+  const [timeline, setTimeline] = useState<EditorTimelineState>(() => {
+    if (editorNode?.data.editorTimeline) {
+      return editorNode.data.editorTimeline;
+    }
+    return buildInitialTimelineFromCanvas(effectiveNodeId, canvas, activeProjectId);
+  });
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+
+  const [pastHistory, setPastHistory] = useState<EditorTimelineState[]>([]);
+  const [futureHistory, setFutureHistory] = useState<EditorTimelineState[]>([]);
+  const [playheadSec, setPlayheadSec] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [selection, setSelection] = useState<EditorSelection>(() => {
+    const firstVideo = timeline.clips.find((c) => c.track === 'video');
+    const firstClip = firstVideo ?? timeline.clips[0];
+    if (firstClip) return { kind: 'clip', id: firstClip.id };
+    if (timeline.subtitles[0]) return { kind: 'subtitle', id: timeline.subtitles[0].id };
+    return null;
+  });
+  const [timelineHeight, setTimelineHeight] = useState(296);
+  const [mediaTab, setMediaTab] = useState<MediaBinTab>('canvas');
+  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const [uploading, setUploading] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [latestRender, setLatestRender] = useState<AssetItem | null>(null);
+  const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
+  const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const persistTimerRef = useRef<number | null>(null);
+
+  // Hydrate assets when opening
+  useEffect(() => {
+    if (activeProjectId) {
+      void refreshProjectAssets(activeProjectId);
+    }
+  }, [activeProjectId, refreshProjectAssets]);
+
+  // Probe real durations once on mount for video/audio clips missing sourceDurationSec
+  const didProbeInitialRef = useRef(false);
+  useEffect(() => {
+    if (didProbeInitialRef.current || !activeProjectId) return;
+    didProbeInitialRef.current = true;
+    const candidates = timelineRef.current.clips.filter(
+      (c) =>
+        (c.kind === 'video' || c.kind === 'audio') &&
+        Boolean(c.assetPath) &&
+        c.sourceDurationSec === undefined,
+    );
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const probedByPath = new Map<string, number>();
+      for (const clip of candidates) {
+        if (cancelled || !clip.assetPath || probedByPath.has(clip.assetPath)) continue;
+        try {
+          const probe = await api.probeMedia(activeProjectId, clip.assetPath);
+          if (probe.durationSec > 0) {
+            probedByPath.set(clip.assetPath, roundSec(probe.durationSec));
+          }
+        } catch {
+          // Ignore probe failures for offline/mock assets
+        }
+      }
+      if (cancelled || probedByPath.size === 0) return;
+
+      const latest = timelineRef.current;
+      let changed = false;
+      const nextClips = latest.clips.map((c) => {
+        if (!c.assetPath || c.sourceDurationSec !== undefined) return c;
+        const probedDur = probedByPath.get(c.assetPath);
+        if (!probedDur || probedDur <= 0) return c;
+        changed = true;
+        const speed = clampNum(c.speed ?? 1, 0.5, 2.0);
+        const isUntrimmed =
+          (c.trimStartSec ?? 0) === 0 &&
+          (c.trimEndSec === undefined ||
+            Math.abs(c.trimEndSec - c.durationSec * speed) < 0.05);
+        const fallbackDur =
+          c.kind === 'audio' ? DEFAULT_AUDIO_DURATION_SEC : DEFAULT_VIDEO_DURATION_SEC;
+        const looksLikeFallback = Math.abs(c.durationSec - fallbackDur) < 0.05;
+        if (isUntrimmed && looksLikeFallback && Math.abs(c.durationSec - probedDur) > 0.15) {
+          const nextDur = roundSec(Math.max(MIN_CLIP_DURATION_SEC, probedDur / speed));
+          return {
+            ...c,
+            sourceDurationSec: probedDur,
+            durationSec: nextDur,
+            trimEndSec: probedDur,
+          };
+        }
+        return { ...c, sourceDurationSec: probedDur };
+      });
+      if (changed) {
+        const nextTimeline = { ...latest, clips: nextClips };
+        timelineRef.current = nextTimeline;
+        setTimeline(nextTimeline);
+        if (effectiveNodeId) {
+          updateNode(effectiveNodeId, {
+            editorTimeline: nextTimeline,
+            aspectRatio: nextTimeline.aspectRatio,
+            resolution: nextTimeline.resolution,
+            fps: nextTimeline.fps,
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, effectiveNodeId, updateNode]);
+
+  // Persist timeline edits to EditorNode in canvas store
+  const persistTimelineToNode = useCallback(
+    (next: EditorTimelineState, immediate = false) => {
+      if (!effectiveNodeId) return;
+      setSaveState('saving');
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      const commit = () => {
+        updateNode(effectiveNodeId, {
+          editorTimeline: next,
+          aspectRatio: next.aspectRatio,
+          resolution: next.resolution,
+          fps: next.fps,
+        });
+        setSaveState('saved');
+      };
+      if (immediate) {
+        commit();
+      } else {
+        persistTimerRef.current = window.setTimeout(commit, 160);
+      }
+    },
+    [effectiveNodeId, updateNode],
+  );
+
+  // Persist initial auto-assembled timeline once if node had no editorTimeline yet
+  const didInitialSaveRef = useRef(false);
+  useEffect(() => {
+    if (didInitialSaveRef.current || !effectiveNodeId) return;
+    didInitialSaveRef.current = true;
+    if (!editorNode?.data.editorTimeline) {
+      persistTimelineToNode(timeline, true);
+    }
+  }, [effectiveNodeId, editorNode?.data.editorTimeline, persistTimelineToNode, timeline]);
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleChangeTimeline = useCallback(
+    (next: EditorTimelineState, recordHistory = true) => {
+      const prevTimeline = timelineRef.current;
+      if (recordHistory) {
+        setPastHistory((prev) => [...prev.slice(-39), prevTimeline]);
+        setFutureHistory([]);
+      }
+      timelineRef.current = next;
+      setTimeline(next);
+      persistTimelineToNode(next, recordHistory);
+    },
+    [persistTimelineToNode],
+  );
+
+  const handleCommitSnapshot = useCallback(
+    (snapshotBeforeDrag: EditorTimelineState, latestTimeline?: EditorTimelineState) => {
+      const finalTimeline = latestTimeline ?? timelineRef.current;
+      timelineRef.current = finalTimeline;
+      setTimeline(finalTimeline);
+      setPastHistory((prev) => [...prev.slice(-39), snapshotBeforeDrag]);
+      setFutureHistory([]);
+      persistTimelineToNode(finalTimeline, true);
+    },
+    [persistTimelineToNode],
+  );
+
+  const handleUndo = useCallback(() => {
+    setPastHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const previous = prev[prev.length - 1];
+      const current = timelineRef.current;
+      setFutureHistory((fut) => [current, ...fut.slice(0, 39)]);
+      timelineRef.current = previous;
+      setTimeline(previous);
+      persistTimelineToNode(previous, true);
+      return prev.slice(0, -1);
+    });
+  }, [persistTimelineToNode]);
+
+  const handleRedo = useCallback(() => {
+    setFutureHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[0];
+      const current = timelineRef.current;
+      setPastHistory((past) => [...past.slice(-39), current]);
+      timelineRef.current = next;
+      setTimeline(next);
+      persistTimelineToNode(next, true);
+      return prev.slice(1);
+    });
+  }, [persistTimelineToNode]);
+
+  const handleResolveClipSourceDuration = useCallback(
+    (clipId: string, durationSec: number) => {
+      if (!Number.isFinite(durationSec) || durationSec <= 0) return;
+      const rounded = roundSec(durationSec);
+      const latest = timelineRef.current;
+      const target = latest.clips.find((c) => c.id === clipId);
+      if (!target || target.kind !== 'video') return;
+      if (target.sourceDurationSec !== undefined && rounded <= target.sourceDurationSec + 0.05) {
+        return;
+      }
+      const nextClips = latest.clips.map((c) =>
+        c.id === clipId || (target.assetPath && c.assetPath === target.assetPath && (c.sourceDurationSec === undefined || rounded > c.sourceDurationSec + 0.05))
+          ? { ...c, sourceDurationSec: rounded }
+          : c,
+      );
+      const nextTimeline = { ...latest, clips: nextClips };
+      timelineRef.current = nextTimeline;
+      setTimeline(nextTimeline);
+      persistTimelineToNode(nextTimeline, false);
+    },
+    [persistTimelineToNode],
+  );
+
+  const handleStartTimelineResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const startHeight = timelineHeight;
+      const onMove = (ev: PointerEvent) => {
+        const delta = startY - ev.clientY;
+        const maxAllowed = Math.min(520, Math.max(260, window.innerHeight - 240));
+        setTimelineHeight(clampNum(Math.round(startHeight + delta), 220, maxAllowed));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [timelineHeight],
+  );
+
+  // Animate render progress while stitch request is in-flight
+  const activeStitchJob = useMemo(
+    () =>
+      jobs.find(
+        (j) =>
+          j.kind === 'stitch' &&
+          j.nodeId === effectiveNodeId &&
+          (j.status === 'running' || j.status === 'queued'),
+      ),
+    [jobs, effectiveNodeId],
+  );
+
+  useEffect(() => {
+    if (!rendering) return;
+    const id = window.setInterval(() => {
+      setRenderProgress((prev) => {
+        if (activeStitchJob && activeStitchJob.progress > prev) {
+          return Math.min(96, activeStitchJob.progress);
+        }
+        return prev >= 92 ? 92 : Math.min(92, prev + Math.max(2, (92 - prev) * 0.14));
+      });
+    }, 240);
+    return () => window.clearInterval(id);
+  }, [rendering, activeStitchJob]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (!rendering) {
+          closeModal();
+        }
+        return;
+      }
+
+      if (isEditableTarget(e.target)) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        const total = computeActualContentEndSec(timelineRef.current);
+        if (total <= 0) return;
+        if (!playing && playheadSec >= total - 0.05) {
+          setPlayheadSec(0);
+        }
+        setPlaying((p) => !p);
+        return;
+      }
+
+      if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
+        const current = timelineRef.current;
+        const target = findSplittableClipAtTime(
+          current.clips,
+          playheadSec,
+          selection?.kind === 'clip' ? selection.id : null,
+        );
+        if (target) {
+          e.preventDefault();
+          const prevIds = new Set(current.clips.map((c) => c.id));
+          const nextClips = splitClipAtTime(current.clips, target.id, playheadSec);
+          if (nextClips !== current.clips) {
+            handleChangeTimeline({ ...current, clips: nextClips }, true);
+            const rightClip = nextClips.find((c) => !prevIds.has(c.id));
+            if (rightClip) {
+              setSelection({ kind: 'clip', id: rightClip.id });
+            }
+          }
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selection?.kind === 'clip') {
+          e.preventDefault();
+          handleChangeTimeline(
+            { ...timeline, clips: timeline.clips.filter((c) => c.id !== selection.id) },
+            true,
+          );
+          setSelection(null);
+        } else if (selection?.kind === 'subtitle') {
+          e.preventDefault();
+          handleChangeTimeline(
+            {
+              ...timeline,
+              subtitles: timeline.subtitles.filter((s) => s.id !== selection.id),
+            },
+            true,
+          );
+          setSelection(null);
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setPlaying(false);
+        setPlayheadSec((t) => Math.max(0, Number((t - 0.1).toFixed(2))));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setPlaying(false);
+        const total = computeActualContentEndSec(timelineRef.current);
+        setPlayheadSec((t) => Math.min(total, Number((t + 0.1).toFixed(2))));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    closeModal,
+    handleChangeTimeline,
+    handleRedo,
+    handleUndo,
+    playing,
+    playheadSec,
+    rendering,
+    selection,
+    timeline,
+  ]);
+
+  // Collect canvas media sources (wired first, then all canvas media nodes)
+  const canvasMediaEntries = useMemo(() => {
+    const nodes = canvas?.nodes ?? [];
+    const upstreamIds = new Set(
+      (canvas?.edges ?? [])
+        .filter((e) => e.target === effectiveNodeId)
+        .map((e) => e.source),
+    );
+    const items: Array<{
+      node: CanvasNode;
+      asset: AssetRef;
+      connected: boolean;
+      trackHint: EditorTrackKind;
+    }> = [];
+
+    const ordered = sortNodesLeftToRight(
+      nodes.filter((n) => n.id !== effectiveNodeId && (n.data.outputAssets?.length ?? 0) > 0),
+    );
+    ordered.sort((a, b) => {
+      const aUp = upstreamIds.has(a.id) ? 0 : 1;
+      const bUp = upstreamIds.has(b.id) ? 0 : 1;
+      return aUp - bUp;
+    });
+
+    for (const node of ordered) {
+      for (const asset of node.data.outputAssets ?? []) {
+        if (asset.kind !== 'video' && asset.kind !== 'image' && asset.kind !== 'audio') {
+          continue;
+        }
+        let trackHint: EditorTrackKind = 'video';
+        if (asset.kind === 'audio') {
+          if (
+            node.data.audioTrackKind === 'bgm' ||
+            asset.role === 'bgm' ||
+            node.data.mode === 'text-to-music'
+          ) {
+            trackHint = 'audio-bgm';
+          } else if (
+            node.data.audioTrackKind === 'sfx' ||
+            asset.role === 'sfx' ||
+            node.data.mode === 'text-to-sfx'
+          ) {
+            trackHint = 'audio-sfx';
+          } else {
+            trackHint = 'audio-vo';
+          }
+        }
+        items.push({
+          node,
+          asset,
+          connected: upstreamIds.has(node.id),
+          trackHint,
+        });
+      }
+    }
+    return items;
+  }, [canvas?.edges, canvas?.nodes, effectiveNodeId]);
+
+  const libraryMediaAssets = useMemo(() => {
+    if (!activeProjectId) return [];
+    return (projectAssets[activeProjectId] ?? []).filter(
+      (a) => a.kind === 'video' || a.kind === 'image' || a.kind === 'audio',
+    );
+  }, [activeProjectId, projectAssets]);
+
+  // Add asset to timeline with real media probing
+  const addAssetToTimeline = async (
+    asset: AssetRef,
+    opts?: { label?: string; sourceNodeId?: string; trackHint?: EditorTrackKind; fallbackDuration?: number },
+  ) => {
+    let probedDuration = asset.durationSec ?? opts?.fallbackDuration;
+    if (activeProjectId && asset.relativePath && (asset.kind === 'video' || asset.kind === 'audio')) {
+      try {
+        const probe = await api.probeMedia(activeProjectId, asset.relativePath);
+        if (probe.durationSec > 0) {
+          probedDuration = probe.durationSec;
+        }
+      } catch {
+        // Fallback cleanly to stored/default duration
+      }
+    }
+
+    const kind: EditorTimelineClip['kind'] =
+      asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'image' : 'video';
+
+    const track: EditorTrackKind =
+      kind === 'audio'
+        ? opts?.trackHint && opts.trackHint !== 'video'
+          ? opts.trackHint
+          : asset.role === 'bgm'
+            ? 'audio-bgm'
+            : asset.role === 'sfx'
+              ? 'audio-sfx'
+              : 'audio-vo'
+        : 'video';
+
+    const defaultDur =
+      kind === 'image'
+        ? DEFAULT_IMAGE_DURATION_SEC
+        : kind === 'audio'
+          ? DEFAULT_AUDIO_DURATION_SEC
+          : DEFAULT_VIDEO_DURATION_SEC;
+
+    const durationSec = roundSec(
+      Math.max(MIN_CLIP_DURATION_SEC, probedDuration && probedDuration > 0 ? probedDuration : defaultDur),
+    );
+
+    const sameTrackClips = timeline.clips.filter((c) =>
+      track === 'video'
+        ? c.track === 'video'
+        : track === 'audio-vo'
+          ? c.track === 'audio-vo'
+          : c.track === 'audio-bgm' || c.track === 'audio-sfx',
+    );
+    const trackEnd = sameTrackClips.reduce(
+      (max, c) => Math.max(max, c.startSec + c.durationSec),
+      0,
+    );
+
+    const thumbUrl = activeProjectId ? api.getAssetFileUrl(activeProjectId, asset) : asset.url;
+    const newClip: EditorTimelineClip = {
+      id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label: opts?.label || asset.name || 'Clip',
+      track,
+      assetPath: asset.relativePath,
+      kind,
+      startSec: roundSec(trackEnd),
+      durationSec,
+      ...(kind !== 'image' ? { sourceDurationSec: durationSec } : {}),
+      trimStartSec: 0,
+      trimEndSec: durationSec,
+      speed: 1,
+      volume: track === 'audio-bgm' ? 0.25 : track === 'audio-sfx' ? 0.8 : 1,
+      muted: false,
+      brightness: 0,
+      contrast: 1,
+      saturation: 1,
+      filterPreset: 'none',
+      transitionIn: 'none',
+      transitionDurationSec: 0.5,
+      ...(opts?.sourceNodeId ? { sourceNodeId: opts.sourceNodeId } : {}),
+      ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
+    };
+
+    handleChangeTimeline({ ...timeline, clips: [...timeline.clips, newClip] }, true);
+    setSelection({ kind: 'clip', id: newClip.id });
+    pushToast(
+      isZh ? `已添加「${newClip.label}」到时间线` : `Added "${newClip.label}" to timeline`,
+      'success',
+    );
+  };
+
+  const handleUploadLocalFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !activeProjectId) return;
+    setUploading(true);
+    try {
+      for (const file of Array.from(files)) {
+        const uploaded = await uploadAsset(activeProjectId, file);
+        await addAssetToTimeline(uploaded, { label: uploaded.name });
+      }
+      await refreshProjectAssets(activeProjectId);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleImportScriptSubtitles = () => {
+    const imported = importSubtitlesFromCanvas(canvas);
+    if (imported.length === 0) {
+      pushToast(
+        isZh ? '画布中未找到带台词的脚本分镜节点' : 'No script shots with dialogue found on canvas',
+        'info',
+      );
+      return;
+    }
+    const existingKeys = new Set(
+      timeline.subtitles.map((s) => `${s.startSec.toFixed(1)}:${s.text.trim()}`),
+    );
+    const additions = imported.filter(
+      (s) => !existingKeys.has(`${s.startSec.toFixed(1)}:${s.text.trim()}`),
+    );
+    if (additions.length === 0) {
+      pushToast(isZh ? '脚本台词已全部在字幕轨中' : 'All script dialogues already imported', 'info');
+      return;
+    }
+    handleChangeTimeline(
+      {
+        ...timeline,
+        burnSubtitles: true,
+        subtitles: [...timeline.subtitles, ...additions],
+      },
+      true,
+    );
+    pushToast(
+      isZh ? `已从脚本导入 ${additions.length} 条字幕` : `Imported ${additions.length} subtitle cues`,
+      'success',
+    );
+  };
+
+  const handleRenderExport = async () => {
+    const videoClips = timeline.clips.filter((c) => c.track === 'video');
+    if (videoClips.length === 0) {
+      pushToast(
+        isZh ? '请先添加至少一个视频或图片片段到时间线' : 'Add at least one video or image clip first',
+        'error',
+      );
+      return;
+    }
+    setPlaying(false);
+    setRendering(true);
+    setRenderProgress(10);
+
+    try {
+      const compactedClips = rippleCompactVideoTrack(timeline.clips);
+      const exportTimeline: EditorTimelineState = {
+        ...timeline,
+        clips: compactedClips,
+        subtitles: timeline.burnSubtitles === false ? [] : timeline.subtitles,
+      };
+      const asset = await stitchCanvas({
+        nodeId: effectiveNodeId,
+        timeline: exportTimeline,
+        aspectRatio: timeline.aspectRatio,
+        resolution: timeline.resolution,
+        fps: timeline.fps,
+        keepClipAudio: timeline.keepClipAudio,
+        burnSubtitles: timeline.burnSubtitles,
+      });
+
+      if (asset) {
+        setRenderProgress(100);
+        setLatestRender(asset);
+        const updatedTimeline: EditorTimelineState = {
+          ...timeline,
+          lastRenderedAssetPath: asset.relativePath,
+        };
+        setTimeline(updatedTimeline);
+        persistTimelineToNode(updatedTimeline, true);
+      }
+    } finally {
+      window.setTimeout(() => {
+        setRendering(false);
+        setRenderProgress(0);
+      }, 450);
+    }
+  };
+
+  const latestAssetRef: AssetRef | undefined =
+    latestRender ??
+    editorNode?.data.outputAssets?.[0] ??
+    (timeline.lastRenderedAssetPath
+      ? {
+          id: 'latest-render',
+          relativePath: timeline.lastRenderedAssetPath,
+          kind: 'video',
+          name: `${editorNode?.data.label || 'final'}.mp4`,
+          createdAt: '',
+        }
+      : undefined);
+
+  const latestDownloadUrl =
+    latestAssetRef && activeProjectId
+      ? api.getAssetFileUrl(activeProjectId, latestAssetRef)
+      : '';
+
+  const nodeTitle = editorNode?.data.label || (isZh ? '多轨剪辑器' : 'Video Editor');
+
+  return (
+    <div
+      className="otv-ve-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isZh ? '多轨剪辑工作台' : 'Video Editor Workbench'}
+      data-testid="video-editor-workbench"
+    >
+      {/* Top Workbench Header */}
+      <header className="otv-ve-header">
+        <div className="otv-ve-header-left">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={rendering}
+            icon={<X size={15} aria-hidden="true" />}
+            onClick={closeModal}
+            data-testid="close-video-editor-btn"
+          >
+            <span>{isZh ? '剪辑工作台' : 'Video Editor'}</span>
+          </Button>
+
+          <span className="otv-ve-header-sep" aria-hidden="true" />
+
+          <div className="otv-ve-node-badge">
+            <Clapperboard size={14} aria-hidden="true" />
+            <span>{nodeTitle}</span>
+          </div>
+        </div>
+
+        <div className="otv-ve-header-center">
+          <div className="otv-ve-seg-group" role="group" aria-label={isZh ? '画面比例' : 'Aspect Ratio'}>
+            {ASPECT_OPTIONS.map((ar) => (
+              <Button
+                key={ar}
+                type="button"
+                size="xs"
+                variant={timeline.aspectRatio === ar ? 'primary' : 'ghost'}
+                onClick={() =>
+                  handleChangeTimeline({ ...timeline, aspectRatio: ar }, true)
+                }
+              >
+                {ar}
+              </Button>
+            ))}
+          </div>
+
+          <div className="otv-ve-seg-group" role="group" aria-label={isZh ? '分辨率' : 'Resolution'}>
+            {RESOLUTION_OPTIONS.map((res) => (
+              <Button
+                key={res}
+                type="button"
+                size="xs"
+                variant={timeline.resolution === res ? 'primary' : 'ghost'}
+                onClick={() =>
+                  handleChangeTimeline({ ...timeline, resolution: res }, true)
+                }
+              >
+                {res.toUpperCase()}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <div className="otv-ve-header-right">
+          <span className="otv-ve-save-pill" data-saving={saveState === 'saving' ? 'true' : 'false'}>
+            {saveState === 'saving' ? (
+              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+            ) : (
+              <Check size={12} aria-hidden="true" />
+            )}
+            <span>
+              {saveState === 'saving'
+                ? isZh
+                  ? '保存中…'
+                  : 'Saving…'
+                : isZh
+                  ? '已自动保存'
+                  : 'Saved'}
+            </span>
+          </span>
+
+          {latestDownloadUrl && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<Play size={13} aria-hidden="true" />}
+                onClick={() =>
+                  openMediaLightbox({
+                    kind: 'video',
+                    url: latestDownloadUrl,
+                    title: nodeTitle,
+                    subtitle: `${timeline.aspectRatio} · ${timeline.resolution.toUpperCase()}`,
+                  })
+                }
+              >
+                <span>{isZh ? '播成片' : 'Play Cut'}</span>
+              </Button>
+              <a
+                href={latestDownloadUrl}
+                download={latestAssetRef?.name || 'opentv-final.mp4'}
+                className={buttonClasses('secondary', 'sm')}
+                title={isZh ? '下载最新导出的 MP4 成片' : 'Download latest rendered MP4'}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>{isZh ? '下载' : 'Download'}</span>
+              </a>
+            </>
+          )}
+
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={rendering}
+            disabled={rendering}
+            icon={rendering ? undefined : <Sparkles size={14} aria-hidden="true" />}
+            onClick={() => void handleRenderExport()}
+            data-testid="render-export-btn"
+          >
+            <span>
+              {rendering
+                ? isZh
+                  ? `渲染中 ${Math.round(renderProgress)}%`
+                  : `Rendering ${Math.round(renderProgress)}%`
+                : isZh
+                  ? '渲染导出成片'
+                  : 'Render & Export'}
+            </span>
+          </Button>
+        </div>
+      </header>
+
+      {rendering && (
+        <div className="otv-ve-render-progress" aria-live="polite">
+          <div
+            className="otv-ve-render-progress-bar"
+            style={{ width: `${Math.max(6, Math.min(100, renderProgress))}%` }}
+          />
+        </div>
+      )}
+
+      {/* Main Studio Workspace: Media Bin | Preview Monitor | Inspector */}
+      <div className="otv-ve-main">
+        {/* Left Media Bin Panel */}
+        <aside className="otv-ve-bin" aria-label={isZh ? '素材与字幕库' : 'Media Bin'}>
+          <Tabs
+            variant="line"
+            size="sm"
+            value={mediaTab}
+            onValueChange={(v) => setMediaTab(v as MediaBinTab)}
+            className="otv-ve-bin-tabs"
+          >
+            <TabsList className="otv-ve-bin-tablist">
+              <TabsIndicator />
+              <TabsTrigger value="canvas" icon={<Layers size={13} aria-hidden="true" />}>
+                {isZh ? '画布素材' : 'Canvas'}
+              </TabsTrigger>
+              <TabsTrigger value="assets" icon={<FolderOpen size={13} aria-hidden="true" />}>
+                {isZh ? '资产库' : 'Assets'}
+              </TabsTrigger>
+              <TabsTrigger value="subtitles" icon={<Captions size={13} aria-hidden="true" />}>
+                {isZh ? '字幕' : 'Subtitles'}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsPanel value="canvas" className="otv-ve-bin-panel">
+              <div className="otv-ve-bin-scroll">
+                {canvasMediaEntries.length === 0 ? (
+                  <div className="otv-ve-bin-empty">
+                    <Layers size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <span>
+                      {isZh
+                        ? '画布中暂无已生成的视频、图片或音频节点'
+                        : 'No generated video, image, or audio nodes on canvas yet'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="otv-ve-media-list">
+                    {canvasMediaEntries.map((item) => {
+                      const thumbUrl = activeProjectId
+                        ? api.getAssetFileUrl(activeProjectId, item.asset)
+                        : '';
+                      const isVisual = item.asset.kind !== 'audio';
+                      return (
+                        <div key={`${item.node.id}-${item.asset.id}`} className="otv-ve-media-card">
+                          <div className="otv-ve-media-thumb">
+                            {item.asset.kind === 'image' && thumbUrl ? (
+                              <img src={thumbUrl} alt={item.node.data.label} />
+                            ) : item.asset.kind === 'video' && thumbUrl ? (
+                              <video src={thumbUrl} muted preload="metadata" />
+                            ) : item.asset.kind === 'audio' ? (
+                              <Music size={18} aria-hidden="true" />
+                            ) : (
+                              <ImageIcon size={18} aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="otv-ve-media-meta">
+                            <div className="otv-ve-media-name-row">
+                              <span className="otv-ve-media-name" title={item.node.data.label}>
+                                {item.node.data.label}
+                              </span>
+                              {item.connected && (
+                                <span className="otv-ve-pill-badge is-brand">
+                                  {isZh ? '已连线' : 'Wired'}
+                                </span>
+                              )}
+                            </div>
+                            <span className="otv-ve-media-sub">
+                              {isVisual
+                                ? item.asset.kind === 'video'
+                                  ? isZh
+                                    ? '视频'
+                                    : 'Video'
+                                  : isZh
+                                    ? '图片'
+                                    : 'Image'
+                                : item.trackHint === 'audio-bgm'
+                                  ? 'BGM'
+                                  : item.trackHint === 'audio-sfx'
+                                    ? 'SFX'
+                                    : isZh
+                                      ? '配音'
+                                      : 'Voice'}
+                              {item.asset.durationSec ? ` · ${item.asset.durationSec.toFixed(1)}s` : ''}
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            icon={<Plus size={12} aria-hidden="true" />}
+                            onClick={() =>
+                              void addAssetToTimeline(item.asset, {
+                                label: item.node.data.label,
+                                sourceNodeId: item.node.id,
+                                trackHint: item.trackHint,
+                                fallbackDuration: item.node.data.durationSec,
+                              })
+                            }
+                          >
+                            {isZh ? '加入' : 'Add'}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </TabsPanel>
+
+            <TabsPanel value="assets" className="otv-ve-bin-panel">
+              <div className="otv-ve-bin-actions">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="video/*,audio/*,image/*"
+                  className="otv-ve-hidden-input"
+                  onChange={(e) => void handleUploadLocalFiles(e.target.files)}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={uploading}
+                  disabled={!activeProjectId}
+                  icon={<Upload size={13} aria-hidden="true" />}
+                  className="otv-ve-full-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <span>
+                    {uploading
+                      ? isZh
+                        ? '正在上传并探测时长…'
+                        : 'Uploading…'
+                      : isZh
+                        ? '上传本地素材'
+                        : 'Upload Media'}
+                  </span>
+                </Button>
+              </div>
+
+              <div className="otv-ve-bin-scroll">
+                {libraryMediaAssets.length === 0 ? (
+                  <div className="otv-ve-bin-empty">
+                    <FolderOpen size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <span>
+                      {isZh
+                        ? '项目资产库暂无媒体文件，点击上方按钮上传'
+                        : 'No project media assets yet'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="otv-ve-media-list">
+                    {libraryMediaAssets.map((asset) => {
+                      const thumbUrl = activeProjectId
+                        ? api.getAssetFileUrl(activeProjectId, asset)
+                        : '';
+                      return (
+                        <div key={asset.id} className="otv-ve-media-card">
+                          <div className="otv-ve-media-thumb">
+                            {asset.kind === 'image' && thumbUrl ? (
+                              <img src={thumbUrl} alt={asset.name} />
+                            ) : asset.kind === 'video' && thumbUrl ? (
+                              <video src={thumbUrl} muted preload="metadata" />
+                            ) : asset.kind === 'audio' ? (
+                              <Music size={18} aria-hidden="true" />
+                            ) : (
+                              <Film size={18} aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="otv-ve-media-meta">
+                            <span className="otv-ve-media-name" title={asset.name}>
+                              {asset.name}
+                            </span>
+                            <span className="otv-ve-media-sub">
+                              {asset.kind === 'video'
+                                ? isZh
+                                  ? '视频'
+                                  : 'Video'
+                                : asset.kind === 'image'
+                                  ? isZh
+                                    ? '图片'
+                                    : 'Image'
+                                  : isZh
+                                    ? '音频'
+                                    : 'Audio'}
+                              {asset.durationSec ? ` · ${asset.durationSec.toFixed(1)}s` : ''}
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            icon={<Plus size={12} aria-hidden="true" />}
+                            onClick={() => void addAssetToTimeline(asset, { label: asset.name })}
+                          >
+                            {isZh ? '加入' : 'Add'}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </TabsPanel>
+
+            <TabsPanel value="subtitles" className="otv-ve-bin-panel">
+              <div className="otv-ve-bin-actions otv-ve-bin-actions-row">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  icon={<Plus size={12} aria-hidden="true" />}
+                  onClick={() => {
+                    const startSec = roundSec(playheadSec);
+                    const created = {
+                      id: `sub-${Date.now().toString(36)}`,
+                      startSec,
+                      endSec: roundSec(startSec + 2.5),
+                      text: isZh ? '请输入字幕台词' : 'Subtitle text',
+                    };
+                    handleChangeTimeline(
+                      {
+                        ...timeline,
+                        burnSubtitles: true,
+                        subtitles: [...timeline.subtitles, created],
+                      },
+                      true,
+                    );
+                    setSelection({ kind: 'subtitle', id: created.id });
+                  }}
+                >
+                  {isZh ? '添加字幕' : '+ Subtitle'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  icon={<Captions size={12} aria-hidden="true" />}
+                  onClick={handleImportScriptSubtitles}
+                >
+                  {isZh ? '导入脚本' : 'From Script'}
+                </Button>
+              </div>
+
+              <div className="otv-ve-bin-scroll">
+                {timeline.subtitles.length === 0 ? (
+                  <div className="otv-ve-bin-empty">
+                    <Captions size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <span>
+                      {isZh
+                        ? '暂无字幕，点击上方按钮添加或从脚本节点导入台词'
+                        : 'No subtitles yet — add one or import from script shots'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="otv-ve-sub-list">
+                    {[...timeline.subtitles]
+                      .sort((a, b) => a.startSec - b.startSec)
+                      .map((sub) => {
+                        const isSel =
+                          selection?.kind === 'subtitle' && selection.id === sub.id;
+                        return (
+                          <div
+                            key={sub.id}
+                            role="button"
+                            tabIndex={0}
+                            className={`otv-ve-sub-cue-card ${isSel ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              setPlaying(false);
+                              setPlayheadSec(sub.startSec);
+                              setSelection({ kind: 'subtitle', id: sub.id });
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPlayheadSec(sub.startSec);
+                                setSelection({ kind: 'subtitle', id: sub.id });
+                              }
+                            }}
+                          >
+                            <div className="otv-ve-sub-cue-head">
+                              <span className="otv-ve-sub-cue-time">
+                                {sub.startSec.toFixed(1)}s – {sub.endSec.toFixed(1)}s
+                              </span>
+                              <IconButton
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                aria-label={isZh ? '删除字幕' : 'Delete subtitle'}
+                                icon={<Trash2 size={12} aria-hidden="true" />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleChangeTimeline(
+                                    {
+                                      ...timeline,
+                                      subtitles: timeline.subtitles.filter((s) => s.id !== sub.id),
+                                    },
+                                    true,
+                                  );
+                                  if (isSel) setSelection(null);
+                                }}
+                              />
+                            </div>
+                            <p className="otv-ve-sub-cue-text">{sub.text}</p>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            </TabsPanel>
+          </Tabs>
+        </aside>
+
+        {/* Center Preview Monitor */}
+        <main className="otv-ve-center">
+          <EditorPreviewMonitor
+            timeline={timeline}
+            projectId={activeProjectId}
+            playheadSec={playheadSec}
+            playing={playing}
+            muted={muted}
+            isZh={isZh}
+            subtitleStyles={subtitleStyles}
+            defaultSubtitleStyle={defaultSubtitleStyle}
+            onPlayheadChange={setPlayheadSec}
+            onPlayingChange={setPlaying}
+            onToggleMute={() => setMuted((m) => !m)}
+            onResolveClipSourceDuration={handleResolveClipSourceDuration}
+          />
+        </main>
+
+        {/* Right Property Inspector */}
+        <aside className="otv-ve-right" aria-label={isZh ? '属性检查器' : 'Inspector'}>
+          <EditorInspector
+            timeline={timeline}
+            selection={selection}
+            playheadSec={playheadSec}
+            isZh={isZh}
+            subtitleStyles={subtitleStyles}
+            defaultSubtitleStyle={defaultSubtitleStyle}
+            onChangeTimeline={handleChangeTimeline}
+            onChangeSubtitleStyle={(subId, st) =>
+              setSubtitleStyles((prev) => ({ ...prev, [subId]: st }))
+            }
+            onChangeDefaultSubtitleStyle={setDefaultSubtitleStyle}
+            onSelect={setSelection}
+          />
+        </aside>
+      </div>
+
+      {/* Bottom Multitrack Timeline */}
+      <section
+        className="otv-ve-bottom"
+        style={{ height: timelineHeight }}
+        aria-label={isZh ? '多轨时间线' : 'Multitrack Timeline'}
+      >
+        <div
+          className="otv-ve-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={isZh ? '调整时间线区域高度' : 'Resize timeline height'}
+          onPointerDown={handleStartTimelineResize}
+        />
+        <EditorTimeline
+          timeline={timeline}
+          playheadSec={playheadSec}
+          selection={selection}
+          canUndo={pastHistory.length > 0}
+          canRedo={futureHistory.length > 0}
+          isZh={isZh}
+          onPlayheadChange={setPlayheadSec}
+          onSelect={setSelection}
+          onChangeTimeline={handleChangeTimeline}
+          onCommitSnapshot={handleCommitSnapshot}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onRequestAddMedia={(track) => {
+            if (track === 'subtitle') {
+              setMediaTab('subtitles');
+            } else {
+              setMediaTab('canvas');
+            }
+          }}
+        />
+      </section>
+    </div>
+  );
+};

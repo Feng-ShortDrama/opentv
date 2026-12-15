@@ -197,7 +197,7 @@ export function FeaturedTemplateWall({
         </div>
       ) : (
         <div className="otv-featured-header">
-          <h2>{t.home.featuredTemplates}</h2>
+          <h1>{t.home.featuredTemplates}</h1>
           <Button type="button" variant="ghost" size="md" onClick={() => void navigate('/featured')}>
             {zh ? '全部模板' : 'All templates'} <ArrowRight size={13} aria-hidden="true" />
           </Button>

@@ -488,6 +488,17 @@ export function getQuickSpawnOptions(
           sourceHandle,
           targetHandle: 'prompt',
         },
+        {
+          id: 'down-stage3d-brief',
+          nodeType: 'stage3d',
+          labelZh: '3D 导演台',
+          labelEn: '3D Director Stage',
+          descZh: '将场景描述接入 3D 虚拟片场进行走位与多机位拍摄',
+          descEn: 'Send scene brief into 3D Director Stage',
+          channel: 'text',
+          sourceHandle,
+          targetHandle: 'prompt',
+        },
       ];
       if (anchorType !== 'director') {
         options.push({
@@ -578,6 +589,29 @@ export function getQuickSpawnOptions(
           sourceHandle,
           targetHandle: 'ref_image',
         },
+        {
+          id: 'down-director-ref',
+          nodeType: 'director',
+          mode: 'director',
+          labelZh: 'AI 导演台',
+          labelEn: 'AI Director',
+          descZh: '以此参考图作为视觉设定交给 AI 导演拆解分镜',
+          descEn: 'Use reference image to guide AI Director storyboard',
+          channel: 'image',
+          sourceHandle,
+          targetHandle: 'ref_image',
+        },
+        {
+          id: 'down-stage3d-ref',
+          nodeType: 'stage3d',
+          labelZh: '3D 导演台',
+          labelEn: '3D Director Stage',
+          descZh: '将参考图接入 3D 虚拟片场用于机位精绘与风格参考',
+          descEn: 'Send reference image into 3D Director Stage',
+          channel: 'image',
+          sourceHandle,
+          targetHandle: 'ref_image',
+        },
       ];
     case 'video':
       return [
@@ -624,6 +658,18 @@ export function getQuickSpawnOptions(
           labelEn: 'Upscale Video',
           descZh: '提升视频分辨率与细节锐度',
           descEn: 'Enhance video resolution and sharpness',
+          channel: 'video',
+          sourceHandle,
+          targetHandle: 'video',
+        },
+        {
+          id: 'down-video-v2v',
+          nodeType: 'video',
+          mode: 'video-to-video',
+          labelZh: '视频重绘 (V2V)',
+          labelEn: 'Video to Video (V2V)',
+          descZh: '基于源视频运动轨迹重绘画面风格与质感',
+          descEn: 'Restyle motion video while preserving trajectory',
           channel: 'video',
           sourceHandle,
           targetHandle: 'video',

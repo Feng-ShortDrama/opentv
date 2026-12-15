@@ -765,8 +765,8 @@ export function validateCanvasNodeInputs(
         }
       }
     }
-    if (up.type === 'image') {
-      if (willRunUpstream) {
+    if (up.type === 'image' || up.type === 'stage3d') {
+      if (up.type === 'image' && willRunUpstream) {
         imageEntries.push({ key: `__planned_image__:${up.id}`, targetHandle });
       } else {
         const refs = (

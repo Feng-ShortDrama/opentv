@@ -11,9 +11,10 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { OpenTvMark } from '../common/OpenTvMark';
 import { ProjectSwitcher, useProjectActions } from './ProjectSwitcher';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -126,7 +127,15 @@ export function ProjectTabBar() {
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
         >
           {homeTab ? (
-            <span className="otv-wordmark">OpenTV</span>
+            <Link
+              to="/"
+              className="otv-brand-lockup"
+              aria-label="OpenTV"
+              data-testid="sidebar-brand-link"
+            >
+              <OpenTvMark size={20} className="otv-brand-lockup-mark" />
+              <span className="otv-wordmark">OpenTV</span>
+            </Link>
           ) : (
             <IconButton
               type="button"
@@ -220,7 +229,7 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
+            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('settings', 'providers')}>
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>

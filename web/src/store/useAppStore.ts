@@ -1,8 +1,13 @@
 import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { summarizeAgentSession } from '@shared/agent-utils';
-import { selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import { pollBrowserLogin } from './login-poll';
+import {
+  readLastAgentSelection,
+  writeLastAgentSelection,
+  type RememberedAgentSelection,
+} from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
   findDownstreamNodeIds,
@@ -13,6 +18,7 @@ import {
 import {
   canConnectPorts,
   getNodeInputPorts,
+  getNodeOutputPorts,
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
@@ -29,6 +35,7 @@ import type {
   AgentChoiceCardResponse,
   AgentExecutionMode,
   AgentFollowUpMode,
+  AgentMessage,
   AgentPermissionMode,
   AgentSession,
   AgentTaskSummary,
@@ -43,6 +50,7 @@ import type {
   CanvasNode,
   CanvasNodeData,
   ConsistencyLock,
+  EditorTimelineState,
   LocalAgentInfo,
   MaterialPreset,
   MentionItem,
@@ -53,7 +61,6 @@ import type {
   ProjectMetadata,
   ProviderConfig,
   StoryEntity,
-  UsageAnalyticsSummary,
   UserSettingsConfig,
   WorkflowJob,
   WorkflowTemplate,
@@ -74,6 +81,7 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { classifyNodeError } from '../utils/monetization';
 import {
   needsProviderSetupForAgent,
@@ -86,7 +94,6 @@ export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
   | 'account'
-  | 'usage'
   | 'providers'
   | 'local-h3'
   | 'defaults'
@@ -101,10 +108,9 @@ export type SettingsSection =
 export function normalizeSettingsSection(section?: string): SettingsSection {
   switch (section) {
     case 'account':
-      return 'account';
     case 'usage':
     case 'subscription':
-      return 'usage';
+      return 'account';
     case 'providers':
     case 'models':
       return 'providers';
@@ -149,12 +155,13 @@ export type CanvasToolMode = 'select' | 'pan';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
-  | { kind: 'pricing' }
   | { kind: 'export' }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
+  | { kind: 'director-3d'; nodeId: string }
+  | { kind: 'video-editor'; nodeId: string }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface ToastItem {
@@ -190,6 +197,7 @@ const STORAGE_PRESETS = 'opentv.userPresets';
 const STORAGE_CANVAS_INPUT = 'opentv.canvasInputMode';
 const STORAGE_CANVAS_SCROLLBARS = 'opentv.canvasScrollbarMode';
 const STORAGE_CANVAS_MINIMAP = 'opentv.canvasMinimapVisible';
+export const STORAGE_DRAWER_PINNED = 'opentv.drawerPinned';
 
 const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'prompt',
@@ -243,9 +251,121 @@ function patchChangesStaleKeys(
   return { changed, isInputEdit };
 }
 
+function isSameAgentMessage(a: AgentMessage, b: AgentMessage): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.role !== b.role ||
+    a.content !== b.content ||
+    a.status !== b.status ||
+    a.streaming !== b.streaming ||
+    a.phase !== b.phase ||
+    a.durationMs !== b.durationMs ||
+    a.choiceCardStreaming !== b.choiceCardStreaming
+  ) {
+    return false;
+  }
+  if (a.choiceCard?.id !== b.choiceCard?.id) return false;
+  if (a.choiceCard?.submitted?.submittedAt !== b.choiceCard?.submitted?.submittedAt) return false;
+  if (a.choiceCardResponse?.cardId !== b.choiceCardResponse?.cardId) return false;
+  const ta = a.toolEvent;
+  const tb = b.toolEvent;
+  if (ta || tb) {
+    if (!ta || !tb) return false;
+    if (
+      ta.callId !== tb.callId ||
+      ta.status !== tb.status ||
+      ta.waitingApproval !== tb.waitingApproval ||
+      ta.label !== tb.label ||
+      ta.summary !== tb.summary ||
+      ta.durationMs !== tb.durationMs ||
+      ta.outputPreview !== tb.outputPreview
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function reconcileIncomingSession(prev: AgentSession | undefined, incoming: AgentSession): AgentSession {
+  if (!prev) return incoming;
+  // Guard against delayed create-session SSE (empty + idle) clobbering an optimistic running turn.
+  if (
+    prev.state === 'running' &&
+    prev.messages.some((m) => m.id.startsWith('optimistic-')) &&
+    incoming.state === 'idle' &&
+    incoming.messages.length === 0
+  ) {
+    return prev;
+  }
+  if (!prev.messages.length || !incoming.messages.length) return incoming;
+
+  const prevById = new Map<string, AgentMessage>();
+  for (const m of prev.messages) prevById.set(m.id, m);
+
+  let reusedAny = false;
+  const reconciledMessages = incoming.messages.map((m) => {
+    const existing = prevById.get(m.id);
+    if (existing && isSameAgentMessage(existing, m)) {
+      reusedAny = true;
+      return existing;
+    }
+    return m;
+  });
+
+  if (!reusedAny) return incoming;
+  return { ...incoming, messages: reconciledMessages };
+}
+
+function isTaskSummaryUnchanged(a: AgentTaskSummary, b: AgentTaskSummary): boolean {
+  return (
+    a.id === b.id &&
+    a.projectId === b.projectId &&
+    a.projectName === b.projectName &&
+    a.title === b.title &&
+    a.agentId === b.agentId &&
+    a.modelId === b.modelId &&
+    a.reasoning === b.reasoning &&
+    a.state === b.state &&
+    Boolean(a.pinned) === Boolean(b.pinned) &&
+    a.messageCount === b.messageCount &&
+    a.queuedCount === b.queuedCount &&
+    a.lastTurnId === b.lastTurnId &&
+    a.activeLabel === b.activeLabel &&
+    a.canvasId === b.canvasId
+  );
+}
+
+function mergeAgentTasks(prevTasks: AgentTaskSummary[], summary: AgentTaskSummary): AgentTaskSummary[] {
+  const existingIdx = prevTasks.findIndex((t) => t.id === summary.id);
+  if (existingIdx >= 0) {
+    const existing = prevTasks[existingIdx];
+    // During streaming deltas, visible summary fields rarely change — preserve exact array ref
+    // so CanvasSubBar and task badges do zero redundant re-renders.
+    if (
+      isTaskSummaryUnchanged(existing, summary) &&
+      (existingIdx === 0 || (existing.state === 'running' && summary.state === 'running'))
+    ) {
+      return prevTasks;
+    }
+  }
+  return [summary, ...prevTasks.filter((t) => t.id !== summary.id)].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+}
+
 function readStoredMinimapVisible(): boolean {
   try {
     return localStorage.getItem(STORAGE_CANVAS_MINIMAP) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredDrawerPinned(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_DRAWER_PINNED) === '1';
   } catch {
     return false;
   }
@@ -391,7 +511,11 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
+const saveCanvasTimers = new Map<string, number>();
+const pendingCanvasEdits: Record<string, number> = {};
+const inFlightSaveCount: Record<string, number> = {};
+const canvasSaveQueues = new Map<string, Promise<void>>();
+const lastSavedCanvasRevisions = new Map<string, string>();
 let modelRequest = 0;
 let loginAttempt = 0;
 let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
@@ -409,6 +533,7 @@ export interface AppState {
   settingsSection: SettingsSection;
   homeTab: HomeTab;
   userSettings: UserSettingsConfig;
+  lastAgentSelection: RememberedAgentSelection | null;
 
   projects: ProjectMetadata[];
   openProjectIds: string[];
@@ -431,16 +556,17 @@ export interface AppState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   localAgents: LocalAgentInfo[];
+  allLocalAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  pendingAgentMention: MentionItem | null;
   filePreview: { projectId: string; path: string; line?: number } | null;
   jobs: WorkflowJob[];
   mcpConfig: McpConfigResponse | null;
   templates: WorkflowTemplate[];
-  usageAnalytics: UsageAnalyticsSummary | null;
 
   historyPast: Record<string, CanvasHistorySnapshot[]>;
   historyFuture: Record<string, CanvasHistorySnapshot[]>;
@@ -448,6 +574,8 @@ export interface AppState {
   canRedo: boolean;
 
   activeDrawer: DrawerKind;
+  drawerPinned: boolean;
+  drawerExpanded: boolean;
   viewMode: ViewMode;
   agentDock: AgentDockMode;
   canvasToolMode: CanvasToolMode;
@@ -500,10 +628,14 @@ export interface AppState {
     aspectRatio?: AspectRatio;
     description?: string;
     initialPrompt?: string;
+    initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
     modelId?: string;
     reasoning?: string;
+    mode?: AgentExecutionMode;
+    permissionMode?: AgentPermissionMode;
+    mentions?: MentionItem[];
   }) => Promise<ProjectMetadata>;
   updateProject: (
     projectId: string,
@@ -577,6 +709,10 @@ export interface AppState {
     subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
     generateSrt?: boolean;
     burnSubtitles?: boolean;
+    timeline?: EditorTimelineState;
+    keepClipAudio?: boolean;
+    resolution?: '720p' | '1080p';
+    fps?: number;
   }) => Promise<AssetItem | undefined>;
 
   refreshTemplates: () => Promise<void>;
@@ -589,7 +725,6 @@ export interface AppState {
   deleteTemplate: (templateId: string) => Promise<void>;
   createProjectFromTemplate: (templateId: string, name?: string) => Promise<ProjectMetadata>;
   createCanvasFromTemplate: (templateId: string, name?: string) => Promise<CanvasDocument | undefined>;
-  refreshUsageAnalytics: () => Promise<void>;
 
   refreshProjectAssets: (projectId: string) => Promise<void>;
   refreshAllAssets: () => Promise<void>;
@@ -618,6 +753,7 @@ export interface AppState {
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
   setDefaultModel: (modality: ModelModality, modelId: string) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
+  rememberAgentSelection: (next: { agentId: string; modelId?: string; reasoning?: string }) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
@@ -654,7 +790,7 @@ export interface AppState {
   deleteAgentSession: (projectId: string, sessionId: string) => Promise<void>;
   startAgentTurn: (
     projectId: string,
-    sessionId: string,
+    sessionId: string | null,
     payload: {
       content: string;
       agentId?: string;
@@ -675,6 +811,7 @@ export interface AppState {
     sessionId: string,
     approvalId: string,
     decision: 'approve' | 'deny',
+    alwaysAllow?: boolean,
   ) => Promise<void>;
   enqueueAgentMessage: (
     projectId: string,
@@ -708,6 +845,7 @@ export interface AppState {
   ) => Promise<void>;
   openAgentTask: (projectId: string, sessionId: string) => Promise<void>;
   requestFocusNode: (nodeId: string | null) => void;
+  queueAgentMention: (item: MentionItem | null) => void;
   openFilePreview: (projectId: string, filePath: string, line?: number) => void;
   closeFilePreview: () => void;
   sendAgentMessage: (
@@ -730,6 +868,10 @@ export interface AppState {
 
   setActiveDrawer: (drawer: DrawerKind) => void;
   toggleDrawer: (drawer: Exclude<DrawerKind, null>) => void;
+  setDrawerPinned: (pinned: boolean) => void;
+  toggleDrawerPinned: () => void;
+  setDrawerExpanded: (expanded: boolean) => void;
+  toggleDrawerExpanded: () => void;
   setViewMode: (mode: ViewMode) => void;
   setAgentDock: (dock: AgentDockMode) => void;
   setCanvasToolMode: (mode: CanvasToolMode) => void;
@@ -740,6 +882,8 @@ export interface AppState {
     section?: string,
     hookId?: OpenTvHookId,
   ) => void;
+  openDirector3D: (nodeId: string) => void;
+  openVideoEditor: (nodeId: string) => void;
   closeModal: () => void;
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
@@ -764,6 +908,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   returnRoute: 'home',
   settingsSection: 'general',
   homeTab: 'home',
+  lastAgentSelection: readLastAgentSelection(),
   userSettings: {
     defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
@@ -801,16 +946,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   modelWarnings: [],
   accountStatus: null,
   localAgents: [],
+  allLocalAgents: [],
   customAgents: [],
   sessions: {},
   activeSessionId: {},
   agentTasks: [],
   focusNodeId: null,
+  pendingAgentMention: null,
   filePreview: null,
   jobs: [],
   mcpConfig: null,
   templates: [],
-  usageAnalytics: null,
 
   historyPast: {},
   historyFuture: {},
@@ -818,6 +964,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   canRedo: false,
 
   activeDrawer: null,
+  drawerPinned: readStoredDrawerPinned(),
+  drawerExpanded: false,
   viewMode: 'canvas',
   agentDock: 'sidebar',
   canvasToolMode: 'select',
@@ -953,8 +1101,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else if (homeTab === 'mcp' || homeTab === 'plugins') {
       void get().refreshAgents();
       void get().refreshMcpConfig();
-    } else if (homeTab === 'usage') {
-      void get().refreshUsageAnalytics();
     } else if (homeTab === 'featured') {
       void get().refreshTemplates();
     }
@@ -1155,25 +1301,44 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().openCanvas(project.id, targetCanvasId);
     }
 
-    void get().refreshProjectAssets(project.id);
+    let uploadedAttachments: AssetRef[] = [];
+    if (input.initialFiles?.length) {
+      for (const file of input.initialFiles) {
+        const asset = await api.uploadAsset(project.id, file);
+        uploadedAttachments.push(asset);
+      }
+      void get().refreshProjectAssets(project.id);
+    } else {
+      void get().refreshProjectAssets(project.id);
+    }
     await get().loadSessions(project.id);
 
-    if (input.launchAgent && input.initialPrompt?.trim()) {
+    if (input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
       set({ agentDock: 'sidebar' });
       const sessions = get().sessions[project.id] ?? [];
+      const effectiveMode = input.mode ?? 'auto';
+      const effectivePermissionMode = input.permissionMode ?? 'auto';
       const session =
         sessions[0] ??
         (await get().createSession(project.id, {
           agentId: input.agentId,
           modelId: input.modelId,
           reasoning: input.reasoning,
+          mode: effectiveMode,
+          permissionMode: effectivePermissionMode,
         }));
+      const effectiveContent =
+        input.initialPrompt?.trim() ||
+        `请查看并处理我上传的文件（${uploadedAttachments.map((a) => a.name).join('、')}）。`;
       void get().startAgentTurn(project.id, session.id, {
-        content: input.initialPrompt.trim(),
+        content: effectiveContent,
         agentId: input.agentId,
         modelId: input.modelId,
         reasoning: input.reasoning,
-        mode: 'auto',
+        mode: effectiveMode,
+        permissionMode: effectivePermissionMode,
+        mentions: input.mentions?.length ? input.mentions : undefined,
+        attachments: uploadedAttachments.length ? uploadedAttachments : undefined,
       });
     }
 
@@ -1705,6 +1870,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
     if (!hasNodeHit && removedEdges.length === 0) return;
 
+    for (const id of nodeIds) {
+      clearUploadPreviewUrl(id);
+    }
+
     get().pushHistorySnapshot();
     const nowIso = new Date().toISOString();
     const survivingEdges = current.edges.filter(
@@ -1955,23 +2124,92 @@ export const useAppStore = create<AppState>((set, get) => ({
     const current = canvases[key];
     if (!current) return;
 
-    const srcNode = current.nodes.find((n) => n.id === source);
-    const tgtNode = current.nodes.find((n) => n.id === target);
+    let srcNode = current.nodes.find((n) => n.id === source);
+    let tgtNode = current.nodes.find((n) => n.id === target);
     if (!srcNode || !tgtNode) return;
 
-    const nodesById = new Map(current.nodes.map((n) => [n.id, n]));
-    const plan = resolveConnectionPlan(
-      current.edges,
+    const isZh = locale === 'zh-CN';
+    if (srcNode.data.uploadState === 'uploading' || tgtNode.data.uploadState === 'uploading') {
+      const involvesEditor = tgtNode.type === 'editor' || srcNode.type === 'editor';
+      get().pushToast(
+        involvesEditor
+          ? isZh
+            ? '请等待视频/音频上传完成后再连线至剪辑台'
+            : 'Please wait for media upload to finish before connecting to Editor'
+          : isZh
+            ? '请等待素材上传完成后再连线'
+            : 'Please wait for asset upload to finish before connecting',
+        'warning',
+      );
+      return;
+    }
+
+    let nodesWorking = current.nodes;
+    let edgesWorking = current.edges;
+    let nodesById = new Map(nodesWorking.map((n) => [n.id, n]));
+    let plan = resolveConnectionPlan(
+      edgesWorking,
       srcNode,
       tgtNode,
       sourceHandle,
       targetHandle,
       nodesById,
     );
+
+    let switchedModeMessage: string | null = null;
+    if (plan.status === 'invalid' && tgtNode.type === 'video' && !targetHandle?.trim()) {
+      const srcChannel = getNodeOutputPorts(srcNode.type)[0]?.channel;
+      const hasFrameEdges = edgesWorking.some((e) => {
+        if (e.target !== tgtNode!.id) return false;
+        const h = e.targetHandle?.trim();
+        if (h === 'first_frame' || h === 'last_frame') return true;
+        if (!h || h === 'in') {
+          const edgeSrc = nodesById.get(e.source);
+          return edgeSrc ? getNodeOutputPorts(edgeSrc.type)[0]?.channel === 'image' : false;
+        }
+        return false;
+      });
+      const autoMode =
+        !hasFrameEdges && srcChannel === 'video'
+          ? 'video-to-video'
+          : !hasFrameEdges && srcChannel === 'audio'
+            ? 'lipsync'
+            : null;
+      if (autoMode) {
+        const updatedTarget: CanvasNode = {
+          ...tgtNode,
+          data: {
+            ...tgtNode.data,
+            mode: autoMode,
+          },
+        };
+        nodesWorking = nodesWorking.map((n) => (n.id === updatedTarget.id ? updatedTarget : n));
+        nodesById = new Map(nodesWorking.map((n) => [n.id, n]));
+        edgesWorking = reconcileEdgesForNodeMode(updatedTarget, edgesWorking, nodesById).edges;
+        tgtNode = updatedTarget;
+        plan = resolveConnectionPlan(
+          edgesWorking,
+          srcNode,
+          tgtNode,
+          sourceHandle,
+          srcChannel === 'video' ? 'video' : 'audio',
+          nodesById,
+        );
+        switchedModeMessage =
+          autoMode === 'video-to-video'
+            ? isZh
+              ? '已自动切换为「视频重绘 (V2V)」模式并连线'
+              : 'Switched video node to Video-to-Video (V2V) and connected'
+            : isZh
+              ? '已自动切换为「唇形同步」模式并连线'
+              : 'Switched video node to Lip-Sync and connected';
+      }
+    }
+
     if (plan.status === 'invalid') {
       get().pushToast(
-        (locale === 'zh-CN' ? plan.check.reasonZh : plan.check.reasonEn) ??
-          (locale === 'zh-CN' ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
+        (isZh ? plan.check.reasonZh : plan.check.reasonEn) ??
+          (isZh ? '端口类型不兼容，无法连接' : 'Incompatible port types'),
         'warning',
       );
       return;
@@ -1990,16 +2228,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     const replaceSet = new Set(plan.replaceEdgeIds);
     const baseEdges =
       replaceSet.size > 0
-        ? current.edges.filter((e) => !replaceSet.has(e.id))
-        : current.edges;
+        ? edgesWorking.filter((e) => !replaceSet.has(e.id))
+        : edgesWorking;
     const nextEdges = [...baseEdges, newEdge];
 
-    const reason =
-      locale === 'zh-CN'
-        ? `已接入上游「${srcNode.data.label}」`
-        : `Connected upstream "${srcNode.data.label}"`;
+    const reason = isZh
+      ? `已接入上游「${srcNode.data.label}」`
+      : `Connected upstream "${srcNode.data.label}"`;
     const nowIso = new Date().toISOString();
-    let nextNodes = current.nodes.map((n) =>
+    let nextNodes = nodesWorking.map((n) =>
       n.id === target && n.data.status === 'completed'
         ? {
             ...n,
@@ -2028,6 +2265,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
       selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)),
     }));
+    if (switchedModeMessage) {
+      get().pushToast(switchedModeMessage, 'info');
+    }
     void get().saveActiveCanvas();
   },
 
@@ -2101,29 +2341,69 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
     if (!targetProjectId || !targetCanvasId) return;
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
+    const key = canvasKey(targetProjectId, targetCanvasId);
+    const existingTimer = saveCanvasTimers.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      saveCanvasTimers.delete(key);
     }
+    const editSeq = (pendingCanvasEdits[key] ?? 0) + 1;
+    pendingCanvasEdits[key] = editSeq;
     set({ syncState: 'syncing' });
+
     const persistNow = async () => {
-      const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
-      if (!doc) return;
-      try {
-        await api.saveCanvas(targetProjectId, doc);
-        set({ syncState: 'synced' });
-      } catch {
-        set({ syncState: 'error' });
-      }
+      const prevQueue = canvasSaveQueues.get(key) ?? Promise.resolve();
+      const nextRun = prevQueue.then(async () => {
+        const scheduledSeq = pendingCanvasEdits[key] ?? 0;
+        const doc = get().canvases[key];
+        if (!doc) return;
+        inFlightSaveCount[key] = (inFlightSaveCount[key] ?? 0) + 1;
+        try {
+          const saved = await api.saveCanvas(targetProjectId, doc);
+          if (saved.revision) {
+            lastSavedCanvasRevisions.set(key, saved.revision);
+          }
+          const noNewerLocalEdits =
+            (pendingCanvasEdits[key] ?? 0) === scheduledSeq && !saveCanvasTimers.has(key);
+          if (noNewerLocalEdits) {
+            set((state) => {
+              const latestLocal = state.canvases[key];
+              if (!latestLocal) return { syncState: 'synced' };
+              return {
+                canvases: {
+                  ...state.canvases,
+                  [key]: { ...latestLocal, revision: saved.revision ?? latestLocal.revision },
+                },
+                syncState: 'synced',
+              };
+            });
+          }
+        } catch {
+          if ((pendingCanvasEdits[key] ?? 0) === scheduledSeq && !saveCanvasTimers.has(key)) {
+            set({ syncState: 'error' });
+          }
+        } finally {
+          const remaining = Math.max(0, (inFlightSaveCount[key] ?? 1) - 1);
+          if (remaining === 0) {
+            delete inFlightSaveCount[key];
+          } else {
+            inFlightSaveCount[key] = remaining;
+          }
+        }
+      });
+      canvasSaveQueues.set(key, nextRun);
+      await nextRun;
     };
+
     if (immediate) {
       await persistNow();
       return;
     }
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
+    const timer = window.setTimeout(() => {
+      saveCanvasTimers.delete(key);
       void persistNow();
     }, 250);
+    saveCanvasTimers.set(key, timer);
   },
 
   runNode: async (nodeId, overrides) => {
@@ -2532,15 +2812,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshUsageAnalytics: async () => {
-    try {
-      const usageAnalytics = await api.getUsageAnalytics();
-      set({ usageAnalytics });
-    } catch {
-      // ignore if backend not updated yet
-    }
-  },
-
   refreshProjectAssets: async (projectId) => {
     try {
       const assets = await api.listAssets(projectId);
@@ -2758,8 +3029,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshAgents: async (refresh) => {
     try {
-      const localAgents = await api.listLocalAgents(refresh);
-      set({ localAgents: selectableAgents(localAgents), customAgents: localAgents.filter(a => a.isCustom) });
+      const discovered = await api.listLocalAgents(refresh);
+      set({
+        localAgents: selectableAgents(discovered),
+        allLocalAgents: discovered,
+        customAgents: discovered.filter(a => a.isCustom),
+      });
     } catch {
       // ignore
     }
@@ -2835,6 +3110,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setDefaultAgent: async (agentId, modelId, reasoning) => {
+    const saved = writeLastAgentSelection({
+      agentId: agentId || 'opentv-native',
+      modelId,
+      reasoning,
+    });
+    if (saved) set({ lastAgentSelection: saved });
     await get().updateUserSettings({
       defaultAgent: {
         agentId: agentId || 'opentv-native',
@@ -2844,11 +3125,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  rememberAgentSelection: async (next) => {
+    const trimmed = next.agentId?.trim();
+    const canonical =
+      !trimmed || trimmed === 'native' ? 'opentv-native' : normalizeAgentId(trimmed);
+    const saved = writeLastAgentSelection({
+      agentId: canonical,
+      modelId: next.modelId,
+      reasoning: next.reasoning,
+    });
+    if (!saved) return;
+    set({ lastAgentSelection: saved });
+    if (defaultAgentId(saved.agentId) === saved.agentId) {
+      await get().updateUserSettings({
+        defaultAgent: {
+          agentId: saved.agentId,
+          ...(saved.modelId ? { modelId: saved.modelId } : {}),
+          ...(saved.reasoning ? { reasoning: saved.reasoning } : {}),
+        },
+      });
+    }
+  },
+
   inspectLocalAgent: async (agentId) => {
     try {
       const inspected = await api.inspectAgent(agentId);
       set((state) => ({
         localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
+        allLocalAgents: state.allLocalAgents.some((a) => a.id === inspected.id)
+          ? state.allLocalAgents.map((a) => (a.id === inspected.id ? inspected : a))
+          : [...state.allLocalAgents, inspected],
       }));
       return inspected;
     } catch (err) {
@@ -2892,9 +3198,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         modal: null,
       });
     }
-    if (nextSection === 'usage') {
-      void get().refreshUsageAnalytics();
-    } else if (nextSection === 'mcp') {
+    if (nextSection === 'mcp') {
       void get().refreshMcpConfig();
     } else if (nextSection === 'local') {
       void get().refreshAgents();
@@ -2912,9 +3216,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       modal: null,
     });
     navigateApp(buildSettingsPath(nextSection));
-    if (nextSection === 'usage') {
-      void get().refreshUsageAnalytics();
-    } else if (nextSection === 'mcp') {
+    if (nextSection === 'mcp') {
       void get().refreshMcpConfig();
     } else if (nextSection === 'local') {
       void get().refreshAgents();
@@ -2926,9 +3228,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().route === 'settings') {
       navigateApp(buildSettingsPath(section), { replace: true });
     }
-    if (section === 'usage') {
-      void get().refreshUsageAnalytics();
-    } else if (section === 'mcp') {
+    if (section === 'mcp') {
       void get().refreshMcpConfig();
     } else if (section === 'local') {
       void get().refreshAgents();
@@ -3030,36 +3330,255 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   startAgentTurn: async (projectId, sessionId, payload) => {
+    const existingSession = sessionId
+      ? get().sessions[projectId]?.find((s) => s.id === sessionId)
+      : undefined;
     const targetCanvasId =
       (get().activeProjectId === projectId ? get().activeCanvasId : undefined) ??
-      get().sessions[projectId]?.find((s) => s.id === sessionId)?.canvasId ??
+      existingSession?.canvasId ??
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
       undefined;
+    const projectName = get().projects.find((p) => p.id === projectId)?.name;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const effectiveAgentId = payload.agentId || existingSession?.agentId || 'opentv-native';
+    const effectiveModelId =
+      payload.modelId || existingSession?.modelId || DEFAULT_MODEL_BY_MODALITY.text;
+    const optimisticTitle = payload.content.replace(/\s+/g, ' ').trim().slice(0, 42) || '新导演对话';
+    const optimisticUserMsg: AgentMessage = {
+      id: `optimistic-msg-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: payload.content,
+      createdAt: nowIso,
+      status: 'completed',
+      mentions: payload.mentions,
+      attachments: payload.attachments,
+      selectedNodeIds: payload.selectedNodeIds,
+      choiceCardResponse: payload.choiceCardResponse,
+    };
+    const optimisticActivity = {
+      startedAt: nowMs,
+      updatedAt: nowMs,
+      phase: 'connecting' as const,
+      label: effectiveAgentId === 'opentv-native' ? 'OpenTV 智能体思考中' : `${effectiveAgentId} 准备中`,
+      plan: [],
+    };
+
+    let activeTargetId = sessionId;
+    let tempId: string | null = null;
+    let rollbackSession: AgentSession | undefined;
+
+    if (!activeTargetId) {
+      // Case A: 0ms optimistic new session (e.g., clicking a starter prompt before any session exists)
+      tempId = `optimistic-sess-${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
+      const optimisticSession: AgentSession = {
+        id: tempId,
+        projectId,
+        canvasId: targetCanvasId,
+        title: optimisticTitle,
+        agentId: effectiveAgentId,
+        modelId: effectiveModelId,
+        ...(payload.reasoning ? { reasoning: payload.reasoning } : {}),
+        mode: payload.mode ?? 'auto',
+        permissionMode: payload.permissionMode ?? 'auto',
+        state: 'running',
+        turnActivity: optimisticActivity,
+        messages: [optimisticUserMsg],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const summary = summarizeAgentSession(optimisticSession, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: [optimisticSession, ...(state.sessions[projectId] ?? [])],
+        },
+        activeSessionId: { ...state.activeSessionId, [projectId]: tempId! },
+        agentTasks: mergeAgentTasks(state.agentTasks, summary),
+      }));
+
+      try {
+        const created = await api.createAgentSession(projectId, {
+          agentId: effectiveAgentId,
+          modelId: effectiveModelId,
+          reasoning: payload.reasoning,
+          mode: payload.mode,
+          permissionMode: payload.permissionMode,
+          canvasId: targetCanvasId,
+        });
+        activeTargetId = created.id;
+        const promotedSession: AgentSession = {
+          ...created,
+          title: optimisticTitle,
+          state: 'running',
+          turnActivity: optimisticActivity,
+          messages: [optimisticUserMsg],
+          updatedAt: nowIso,
+        };
+        const promotedSummary = summarizeAgentSession(promotedSession, projectName);
+        set((state) => {
+          const list = (state.sessions[projectId] ?? []).filter((s) => s.id !== created.id);
+          const replaced = list.some((s) => s.id === tempId)
+            ? list.map((s) => (s.id === tempId ? promotedSession : s))
+            : [promotedSession, ...list];
+          return {
+            sessions: { ...state.sessions, [projectId]: replaced },
+            activeSessionId:
+              state.activeSessionId[projectId] === tempId
+                ? { ...state.activeSessionId, [projectId]: created.id }
+                : state.activeSessionId,
+            agentTasks: mergeAgentTasks(
+              state.agentTasks.filter((t) => t.id !== tempId),
+              promotedSummary,
+            ),
+          };
+        });
+      } catch (err) {
+        set((state) => {
+          const remaining = (state.sessions[projectId] ?? []).filter((s) => s.id !== tempId);
+          return {
+            sessions: { ...state.sessions, [projectId]: remaining },
+            activeSessionId:
+              state.activeSessionId[projectId] === tempId
+                ? { ...state.activeSessionId, [projectId]: remaining[0]?.id ?? '' }
+                : state.activeSessionId,
+            agentTasks: state.agentTasks.filter((t) => t.id !== tempId),
+          };
+        });
+        const msg = err instanceof Error ? err.message : '创建会话失败';
+        get().pushToast(msg, 'error');
+        return;
+      }
+    } else if (existingSession && existingSession.state !== 'running' && existingSession.state !== 'waiting') {
+      // Case B: 0ms optimistic turn on an idle/existing session
+      rollbackSession = existingSession;
+      let nextMessages = existingSession.messages;
+      if (payload.choiceCardResponse) {
+        let patched = false;
+        nextMessages = existingSession.messages.map((m, idx) => {
+          if (patched) return m;
+          const isTarget =
+            m.choiceCard &&
+            (m.choiceCard.id === payload.choiceCardResponse!.cardId ||
+              idx === existingSession.messages.length - 1);
+          if (!isTarget || !m.choiceCard) return m;
+          patched = true;
+          return {
+            ...m,
+            choiceCardResponse: payload.choiceCardResponse,
+            choiceCard: {
+              ...m.choiceCard,
+              submitted: {
+                selections: payload.choiceCardResponse!.selections,
+                usedDefaults: Boolean(payload.choiceCardResponse!.usedDefaults),
+                submittedAt: nowMs,
+              },
+            },
+          };
+        });
+      }
+      const nextTitle =
+        !existingSession.titleCustomized &&
+        (existingSession.title === '新导演对话' || existingSession.title === 'New Session')
+          ? optimisticTitle
+          : existingSession.title;
+      const optimisticSession: AgentSession = {
+        ...existingSession,
+        title: nextTitle,
+        agentId: effectiveAgentId,
+        modelId: effectiveModelId,
+        ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning || undefined } : {}),
+        ...(payload.mode ? { mode: payload.mode } : {}),
+        ...(payload.permissionMode ? { permissionMode: payload.permissionMode } : {}),
+        state: 'running',
+        error: undefined,
+        errorCode: undefined,
+        turnActivity: optimisticActivity,
+        messages: [...nextMessages, optimisticUserMsg],
+        updatedAt: nowIso,
+      };
+      const summary = summarizeAgentSession(optimisticSession, projectName);
+      set((state) => ({
+        sessions: {
+          ...state.sessions,
+          [projectId]: (state.sessions[projectId] ?? []).map((s) =>
+            s.id === activeTargetId ? optimisticSession : s,
+          ),
+        },
+        agentTasks: mergeAgentTasks(state.agentTasks, summary),
+      }));
+    }
+
     try {
-      const res = await api.startAgentTurn(projectId, sessionId, {
+      const res = await api.startAgentTurn(projectId, activeTargetId, {
         ...payload,
         canvasId: targetCanvasId,
       });
       if (res.session) {
-        const projectName = get().projects.find((p) => p.id === projectId)?.name;
-        const summary = summarizeAgentSession(res.session, projectName);
+        const realSession = res.session;
+        set((state) => {
+          const prevList = state.sessions[projectId] ?? [];
+          const current = prevList.find((s) => s.id === activeTargetId);
+          // Avoid rolling back if SSE already delivered a newer snapshot with real messages.
+          const currentHasRealProgress =
+            Boolean(current) &&
+            !current!.messages.some((m) => m.id.startsWith('optimistic-')) &&
+            (current!.messages.length > realSession.messages.length ||
+              (Date.parse(current!.updatedAt) || 0) > (Date.parse(realSession.updatedAt) || 0));
+          const resolved = currentHasRealProgress
+            ? current!
+            : reconcileIncomingSession(current, realSession);
+          const nextSummary = summarizeAgentSession(resolved, projectName);
+          return {
+            sessions: {
+              ...state.sessions,
+              [projectId]: prevList.some((s) => s.id === activeTargetId)
+                ? prevList.map((s) => (s.id === activeTargetId ? resolved : s))
+                : [resolved, ...prevList],
+            },
+            agentTasks: mergeAgentTasks(state.agentTasks, nextSummary),
+          };
+        });
+      }
+    } catch (err) {
+      if (rollbackSession) {
+        const restored = rollbackSession;
+        const restoredSummary = summarizeAgentSession(restored, projectName);
         set((state) => ({
           sessions: {
             ...state.sessions,
-            [projectId]: (state.sessions[projectId] ?? []).some((s) => s.id === sessionId)
-              ? (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? res.session : s))
-              : [res.session, ...(state.sessions[projectId] ?? [])],
+            [projectId]: (state.sessions[projectId] ?? []).map((s) =>
+              s.id === activeTargetId ? restored : s,
+            ),
           },
-          agentTasks: [summary, ...state.agentTasks.filter((t) => t.id !== res.session.id)],
+          agentTasks: mergeAgentTasks(state.agentTasks, restoredSummary),
+        }));
+      } else if (tempId && activeTargetId) {
+        // Session was created on server, reset optimistic running state back to idle
+        set((state) => ({
+          sessions: {
+            ...state.sessions,
+            [projectId]: (state.sessions[projectId] ?? []).map((s) =>
+              s.id === activeTargetId
+                ? {
+                    ...s,
+                    state: 'idle',
+                    turnActivity: undefined,
+                    messages: s.messages.filter((m) => !m.id.startsWith('optimistic-')),
+                  }
+                : s,
+            ),
+          },
         }));
       }
-    } catch (err) {
       const msg = err instanceof Error ? err.message : '发送消息失败';
       get().pushToast(msg, 'error');
     }
   },
 
   stopAgentSession: async (projectId, sessionId) => {
+    if (sessionId.startsWith('optimistic-')) return;
     try {
       const session = await api.stopAgentSession(projectId, sessionId);
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
@@ -3076,13 +3595,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  approveAgentAction: async (projectId, sessionId, approvalId, decision) => {
+  approveAgentAction: async (projectId, sessionId, approvalId, decision, alwaysAllow) => {
     try {
-      const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision);
+      const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision, alwaysAllow);
       set((state) => ({
         sessions: {
           ...state.sessions,
-          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
+          [projectId]: (state.sessions[projectId] ?? []).map((s) => {
+            if (s.id !== sessionId) return s;
+            const existingTs = Date.parse(s.updatedAt) || 0;
+            const incomingTs = Date.parse(session.updatedAt) || 0;
+            if (s.messages.length > session.messages.length && existingTs >= incomingTs) {
+              return s;
+            }
+            return session;
+          }),
         },
       }));
     } catch (err) {
@@ -3188,6 +3715,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
+
+  queueAgentMention: (item) =>
+    set((state) => ({
+      pendingAgentMention: item,
+      ...(item && state.agentDock === 'closed' ? { agentDock: 'sidebar' as const } : {}),
+    })),
 
   openFilePreview: (projectId, filePath, line) => set({ filePreview: { projectId, path: filePath, line } }),
 
@@ -3317,9 +3850,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
+  setActiveDrawer: (activeDrawer) =>
+    set({
+      activeDrawer,
+      ...(activeDrawer === null ? { drawerExpanded: false } : {}),
+    }),
   toggleDrawer: (drawer) =>
-    set((state) => ({ activeDrawer: state.activeDrawer === drawer ? null : drawer })),
+    set((state) => {
+      const closing = state.activeDrawer === drawer;
+      return {
+        activeDrawer: closing ? null : drawer,
+        ...(closing ? { drawerExpanded: false } : {}),
+      };
+    }),
+  setDrawerPinned: (pinned) => {
+    try {
+      localStorage.setItem(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ drawerPinned: pinned });
+  },
+  toggleDrawerPinned: () => {
+    const next = !get().drawerPinned;
+    try {
+      localStorage.setItem(STORAGE_DRAWER_PINNED, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ drawerPinned: next });
+  },
+  setDrawerExpanded: (drawerExpanded) => set({ drawerExpanded }),
+  toggleDrawerExpanded: () => set((state) => ({ drawerExpanded: !state.drawerExpanded })),
   setViewMode: (viewMode) => {
     if (get().viewMode !== viewMode) {
       trackUiClick('workspace_chrome', 'switch_view_mode', { view_mode: viewMode });
@@ -3354,9 +3916,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().openSettings(section ?? 'providers');
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
+    } else if (kind === 'director-3d') {
+      set({ modal: { kind: 'director-3d', nodeId: section ?? '' } });
+    } else if (kind === 'video-editor') {
+      set({ modal: { kind: 'video-editor', nodeId: section ?? '' } });
     } else {
       set({ modal: { kind } as ModalState });
     }
+  },
+  openDirector3D: (nodeId) => {
+    trackUiClick('overlay', 'open_modal', { modal_kind: 'director-3d' });
+    set({ modal: { kind: 'director-3d', nodeId } });
+  },
+  openVideoEditor: (nodeId) => {
+    trackUiClick('overlay', 'open_modal', { modal_kind: 'video-editor' });
+    set({ modal: { kind: 'video-editor', nodeId } });
   },
   closeModal: () => set({ modal: null }),
 
@@ -3381,21 +3955,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'canvas:updated' && event.projectId && event.canvasId) {
+      const key = canvasKey(event.projectId, event.canvasId);
+      const hasPendingOrInFlightSave =
+        saveCanvasTimers.has(key) || (inFlightSaveCount[key] ?? 0) > 0;
+      if (hasPendingOrInFlightSave) {
+        return;
+      }
       const payloadCanvas = event.payload?.canvas as CanvasDocument | undefined;
       if (payloadCanvas) {
+        if (
+          payloadCanvas.revision &&
+          lastSavedCanvasRevisions.get(key) === payloadCanvas.revision
+        ) {
+          return;
+        }
         set((s) => ({
           canvases: {
             ...s.canvases,
-            [canvasKey(event.projectId!, event.canvasId!)]: payloadCanvas,
+            [key]: payloadCanvas,
           },
           syncState: 'synced',
         }));
       } else if (state.activeProjectId === event.projectId && state.activeCanvasId === event.canvasId) {
+        const seqBeforeFetch = pendingCanvasEdits[key] ?? 0;
         void api
           .getCanvas(event.projectId, event.canvasId)
           .then((c) => {
+            if (
+              saveCanvasTimers.has(key) ||
+              (inFlightSaveCount[key] ?? 0) > 0 ||
+              (pendingCanvasEdits[key] ?? 0) !== seqBeforeFetch
+            ) {
+              return;
+            }
             set((s) => ({
-              canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
+              canvases: { ...s.canvases, [key]: c },
               syncState: 'synced',
             }));
           })
@@ -3530,43 +4124,48 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const incoming = event.payload?.session as AgentSession | undefined;
       if (!incoming) return;
+      const prevSession = state.sessions[incoming.projectId]?.find((sess) => sess.id === incoming.id);
+      const reconciled = reconcileIncomingSession(prevSession, incoming);
+      if (reconciled === prevSession) return;
+
       const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
-      const summary = summarizeAgentSession(incoming, projectName);
+      const summary = summarizeAgentSession(reconciled, projectName);
 
       set((s) => {
         const prevList = s.sessions[incoming.projectId] ?? [];
         const exists = prevList.some((sess) => sess.id === incoming.id);
         const nextList = exists
-          ? prevList.map((sess) => (sess.id === incoming.id ? incoming : sess))
-          : [incoming, ...prevList];
+          ? prevList.map((sess) => (sess.id === incoming.id ? reconciled : sess))
+          : [reconciled, ...prevList];
+        const nextTasks = mergeAgentTasks(s.agentTasks, summary);
         return {
           sessions: { ...s.sessions, [incoming.projectId]: nextList },
-          agentTasks: [summary, ...s.agentTasks.filter((t) => t.id !== incoming.id)].sort((a, b) => {
-            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-          }),
+          ...(nextTasks !== s.agentTasks ? { agentTasks: nextTasks } : {}),
         };
       });
 
-      if (incoming.state === 'idle' || incoming.state === 'waiting') {
+      const justFinishedRun =
+        prevSession?.state === 'running' &&
+        (reconciled.state === 'idle' || reconciled.state === 'waiting');
+      if (justFinishedRun) {
         const sessCanvasId =
-          incoming.canvasId ??
-          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
-          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
+          reconciled.canvasId ??
+          (state.activeProjectId === reconciled.projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === reconciled.projectId)?.activeCanvasId;
         if (sessCanvasId) {
           void api
-            .getCanvas(incoming.projectId, sessCanvasId)
+            .getCanvas(reconciled.projectId, sessCanvasId)
             .then((c) => {
               set((s) => ({
                 canvases: {
                   ...s.canvases,
-                  [canvasKey(incoming.projectId, sessCanvasId)]: c,
+                  [canvasKey(reconciled.projectId, sessCanvasId)]: c,
                 },
               }));
             })
             .catch(() => {});
         }
-        void state.refreshProjectAssets(incoming.projectId);
+        void state.refreshProjectAssets(reconciled.projectId);
       }
     }
   },

@@ -76,10 +76,7 @@ export function useDocumentMeta(): void {
         assets: '生成历史与素材库 · OpenTV 无限画布视频工作站',
         mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenTV',
         plugins: '插件扩展与内置创作技能 · OpenTV',
-        usage: '积分、消耗与 1/10 成本对比统计 · OpenTV',
-        academy: '短剧与漫剧实战学院 · OpenTV',
         featured: '全部模板 · OpenTV',
-        challenge: '创作者挑战赛与榜单 · OpenTV',
       };
       const tabTitlesEn: Record<string, string> = {
         home: 'OpenTV — Open-Source Alternative to Higgsfield & LibTV · Code-to-Everything AI Video Studio',
@@ -87,10 +84,7 @@ export function useDocumentMeta(): void {
         assets: 'Assets & Generation History · OpenTV AI Video Studio',
         mcp: 'Headless MCP Tools & Local Agent Hub · OpenTV',
         plugins: 'Plugins, Importers & Built-In Director Skills · OpenTV',
-        usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenTV',
-        academy: 'Short Drama & Motion Comic Academy · OpenTV',
         featured: 'All templates · OpenTV',
-        challenge: 'Creator Arena & Challenges · OpenTV',
       };
       title = isZh ? tabTitlesZh[homeTab] ?? tabTitlesZh.home : tabTitlesEn[homeTab] ?? tabTitlesEn.home;
       description = isZh

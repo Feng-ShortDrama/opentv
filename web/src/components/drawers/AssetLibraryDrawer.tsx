@@ -1,13 +1,30 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Film, Image as ImageIcon, Music, Plus, Search, Upload, X } from 'lucide-react';
+import {
+  Box,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  LayoutGrid,
+  Loader2,
+  Music,
+  Plus,
+  Search,
+  Upload,
+} from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import {
+  ASSET_UPLOAD_ACCEPT,
+  buildTextNodeDataFromContent,
+  inferAspectRatioFromDimensions,
+} from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
 import type { AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { OPENTV_ASSET_MIME } from '@/utils/canvasDrop';
+import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 type AssetDrawerTab = 'local' | 'history' | 'team' | 'upload';
 
@@ -21,12 +38,12 @@ export const AssetLibraryDrawer: React.FC = () => {
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const addNode = useAppStore((s) => s.addNode);
   const openModal = useAppStore((s) => s.openModal);
-  const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
+  const openDirector3D = useAppStore((s) => s.openDirector3D);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<AssetDrawerTab>('local');
   const [scope, setScope] = useState<'project' | 'all'>('project');
-  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'model3d'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script' | 'model3d'>('all');
   const [query, setQuery] = useState('');
   const [uploading, setUploading] = useState(false);
 
@@ -92,16 +109,67 @@ export const AssetLibraryDrawer: React.FC = () => {
       if (current.activeProjectId !== activeProjectId || current.activeCanvasId !== canvasId) return;
     }
     if (asset.kind === 'model3d') {
-      openModal('sculta-3d', asset.relativePath);
+      const isLiveGlb = /\.(glb|gltf)$/i.test(asset.name) || /\.(glb|gltf)$/i.test(asset.relativePath);
+      if (isLiveGlb) {
+        const created = addNode('stage3d', {
+          data: {
+            label: asset.name,
+            status: 'completed',
+            outputAssets: [asset],
+            stage3d: {
+              cameras: [],
+              actors: [],
+              glbRelativePath: asset.relativePath,
+            },
+          },
+        });
+        if (created) {
+          openDirector3D(created.id);
+        }
+        pushToast(
+          isZh ? `已将「${asset.name}」添加到 3D 导演台` : `Opened "${asset.name}" in 3D Director Stage`,
+          'success',
+        );
+      } else {
+        openModal('sculta-3d', asset.relativePath);
+      }
+      return;
+    }
+    if (asset.kind === 'script') {
+      let rawText = asset.prompt ?? '';
+      try {
+        const url = api.getAssetFileUrl(activeProjectId, asset);
+        if (url) {
+          const resp = await fetch(url);
+          if (resp.ok) rawText = await resp.text();
+        }
+      } catch {
+        // Fall back to stored prompt metadata
+      }
+      const textData = buildTextNodeDataFromContent(rawText, asset.name);
+      addNode(textData.nodeType, {
+        data: {
+          label: textData.label,
+          status: 'completed',
+          prompt: textData.prompt,
+          outputText: textData.outputText,
+          outputAssets: [asset],
+          ...(textData.scriptShots ? { scriptShots: textData.scriptShots } : {}),
+        },
+      });
+      pushToast(isZh ? `已将「${asset.name}」添加到画布` : `Added "${asset.name}" to canvas`, 'success');
       return;
     }
     const nodeType =
-      asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : asset.kind === 'script' ? 'script' : 'image';
+      asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'image';
+    const inferredAr = inferAspectRatioFromDimensions(asset.width, asset.height);
     addNode(nodeType, {
       data: {
         label: asset.name,
         status: 'completed',
         outputAssets: [asset],
+        ...(inferredAr ? { aspectRatio: inferredAr } : {}),
+        ...(asset.durationSec ? { durationSec: asset.durationSec } : {}),
         prompt: asset.prompt,
         model: asset.model,
       },
@@ -110,185 +178,174 @@ export const AssetLibraryDrawer: React.FC = () => {
   };
 
   return (
-    <aside className="otv-drawer" aria-label={isZh ? '资产库' : 'Asset Library'}>
-      <div className="otv-drawer-header">
-        <h3 className="otv-drawer-title">{isZh ? '资产库' : 'Asset Library'}</h3>
-        <IconButton
+    <FloatingDrawerShell
+      ariaLabel={isZh ? '资产库' : 'Asset Library'}
+      title={isZh ? '资产库' : 'Asset Library'}
+      count={filtered.length}
+      expandable
+    >
+      <div className="otv-chip-rail">
+        {(
+          [
+            { id: 'local', label: isZh ? '本地资产' : 'Local' },
+            { id: 'history', label: isZh ? '生成历史' : 'Generated' },
+            { id: 'team', label: isZh ? '团队保存' : 'Saved' },
+            { id: 'upload', label: isZh ? '上传素材' : 'Uploads' },
+          ] as const
+        ).map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            variant="plain"
+            className={cn('otv-chip', tab === item.id && 'active')}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
+
+      <div className="otv-drawer-row-controls">
+        <Tabs
+          variant="pill"
+          size="sm"
+          value={scope}
+          onValueChange={(value) => setScope(value as 'project' | 'all')}
+          className="flex-1 min-w-0"
+        >
+          <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>
+            <TabsIndicator />
+            <TabsTrigger value="project" className="flex-1">
+              {isZh ? '本项目' : 'Project'}
+            </TabsTrigger>
+            <TabsTrigger value="all" className="flex-1">
+              {isZh ? '全部项目' : 'All Projects'}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={ASSET_UPLOAD_ACCEPT}
+          className="hidden"
+          onChange={(e) => void handleUploadFiles(e.target.files)}
+        />
+        <Button
           type="button"
-          variant="ghost"
-          size="xs"
-          aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
-          icon={<X size={15} aria-hidden="true" />}
-          onClick={() => setActiveDrawer(null)}
+          variant="primary"
+          size="sm"
+          loading={uploading}
+          disabled={!activeProjectId}
+          icon={<Upload size={13} aria-hidden="true" />}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <span>{uploading ? (isZh ? '上传中' : 'Uploading') : isZh ? '上传' : 'Upload'}</span>
+        </Button>
+      </div>
+
+      <div className="otv-search-wrap">
+        <Search size={14} className="otv-subtle" aria-hidden="true" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={isZh ? '搜索本地图片、视频或音频...' : 'Filter local assets...'}
         />
       </div>
 
-      <div className="otv-drawer-body">
-        <div className="otv-chip-rail">
-          {(
-            [
-              { id: 'local', label: isZh ? '本地资产' : 'Local' },
-              { id: 'history', label: isZh ? '生成历史' : 'Generated' },
-              { id: 'team', label: isZh ? '团队保存' : 'Saved' },
-              { id: 'upload', label: isZh ? '上传素材' : 'Uploads' },
-            ] as const
-          ).map((item) => (
-            <Button
-              key={item.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-chip', tab === item.id && 'active')}
-              onClick={() => setTab(item.id)}
-            >
-              {item.label}
-            </Button>
-          ))}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Tabs
-            variant="pill"
-            size="sm"
-            value={scope}
-            onValueChange={(value) => setScope(value as 'project' | 'all')}
-            style={{ flex: '1 1 auto' }}
-          >
-            <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>
-              <TabsIndicator />
-              <TabsTrigger value="project" className="flex-1">
-                {isZh ? '本项目' : 'Project'}
-              </TabsTrigger>
-              <TabsTrigger value="all" className="flex-1">
-                {isZh ? '全部项目' : 'All Projects'}
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="image/*,video/*,audio/*,.glb,.gltf,.obj,.stl"
-            style={{ display: 'none' }}
-            onChange={(e) => void handleUploadFiles(e.target.files)}
-          />
+      <div className="otv-chip-rail">
+        {(
+          [
+            { id: 'all', label: isZh ? '全部' : 'All', icon: <LayoutGrid size={12} aria-hidden="true" /> },
+            { id: 'image', label: isZh ? '图片' : 'Images', icon: <ImageIcon size={12} aria-hidden="true" /> },
+            { id: 'video', label: isZh ? '视频' : 'Videos', icon: <Film size={12} aria-hidden="true" /> },
+            { id: 'audio', label: isZh ? '音频' : 'Audio', icon: <Music size={12} aria-hidden="true" /> },
+            { id: 'script', label: isZh ? '文本/脚本' : 'Text', icon: <FileText size={12} aria-hidden="true" /> },
+            { id: 'model3d', label: isZh ? '3D 模型' : '3D', icon: <Box size={12} aria-hidden="true" /> },
+          ] as const
+        ).map((k) => (
           <Button
+            key={k.id}
             type="button"
-            variant="secondary"
-            size="sm"
-            disabled={!activeProjectId}
-            icon={<Box size={13} aria-hidden="true" />}
-            onClick={() => openModal('sculta-3d')}
-            title={isZh ? '用纯 Rust 引擎 Sculta 生成 3D 场景/道具并截机位图' : 'Open Sculta 3D Studio'}
+            variant="plain"
+            className={cn('otv-chip', kindFilter === k.id && 'active')}
+            onClick={() => setKindFilter(k.id)}
           >
-            <span>3D</span>
+            {k.icon}
+            <span>{k.label}</span>
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={uploading}
-            disabled={!activeProjectId}
-            icon={<Upload size={13} aria-hidden="true" />}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <span>{uploading ? (isZh ? '上传中' : 'Uploading') : isZh ? '上传' : 'Upload'}</span>
-          </Button>
-        </div>
-
-        <div className="otv-search-wrap">
-          <Search size={14} className="otv-subtle" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={isZh ? '搜索本地图片、视频或音频...' : 'Filter local assets...'}
-          />
-        </div>
-
-        <div className="otv-chip-rail">
-          {(
-            [
-              { id: 'all', label: isZh ? '全部' : 'All' },
-              { id: 'image', label: isZh ? '图片' : 'Images' },
-              { id: 'video', label: isZh ? '视频' : 'Videos' },
-              { id: 'audio', label: isZh ? '音频' : 'Audio' },
-              { id: 'model3d', label: isZh ? '3D 模型' : '3D' },
-            ] as const
-          ).map((k) => (
-            <Button
-              key={k.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-chip', kindFilter === k.id && 'active')}
-              onClick={() => setKindFilter(k.id)}
-            >
-              {k.label}
-            </Button>
-          ))}
-        </div>
-
-        {filtered.length === 0 ? (
-          <div className="otv-muted" style={{ fontSize: 12, padding: '20px 6px', textAlign: 'center' }}>
-            {isZh
-              ? '暂无匹配素材。可点击上方“上传”导入本地文件，或在画布运行节点生成。'
-              : 'No matching assets yet. Upload local media or run canvas nodes.'}
-          </div>
-        ) : (
-          <div className="otv-asset-grid-2">
-            {filtered.map((asset) => {
-              const src = api.getAssetFileUrl(asset.projectId, asset);
-              return (
-                <div
-                  key={`${asset.projectId}:${asset.relativePath}`}
-                  className="otv-asset-tile"
-                  onClick={() => void spawnAssetNode(asset)}
-                  title={isZh ? '点击添加到画布' : 'Click to add onto canvas'}
-                >
-                  <div className="otv-asset-thumb">
-                    {asset.kind === 'image' && <img src={src} alt={asset.name} loading="lazy" />}
-                    {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
-                    {asset.kind === 'audio' && <Music size={22} className="otv-subtle" />}
-                    {asset.kind === 'model3d' && <Box size={22} className="otv-accent-text" />}
-                    {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && asset.kind !== 'model3d' && (
-                      <ImageIcon size={20} className="otv-subtle" />
-                    )}
-                    <span
-                      className="otv-badge"
-                      style={{ position: 'absolute', left: 6, top: 6, height: 20, fontSize: 10 }}
-                    >
-                      {asset.kind === 'video' ? (
-                        <Film size={10} />
-                      ) : asset.kind === 'audio' ? (
-                        <Music size={10} />
-                      ) : asset.kind === 'model3d' ? (
-                        <Box size={10} />
-                      ) : (
-                        <ImageIcon size={10} />
-                      )}
-                      {asset.kind === 'model3d' ? '3D GLB' : (asset.category ?? asset.kind)}
-                    </span>
-                  </div>
-                  <div style={{ padding: '7px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        fontWeight: 500,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {asset.name}
-                    </span>
-                    <Plus size={12} className="otv-subtle" style={{ flexShrink: 0 }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        ))}
       </div>
-    </aside>
+
+      {filtered.length === 0 && !uploading ? (
+        <div className="otv-muted otv-drawer-empty">
+          {isZh
+            ? '暂无匹配素材。可点击上方“上传”导入本地文件，或在画布运行节点生成。'
+            : 'No matching assets yet. Upload local media or run canvas nodes.'}
+        </div>
+      ) : (
+        <div className="otv-asset-grid-2">
+          {uploading && (
+            <div className="otv-asset-skeleton" aria-label={isZh ? '正在上传素材' : 'Uploading asset'}>
+              <div className="otv-asset-skeleton-thumb">
+                <Loader2 size={20} className="otv-spin" aria-hidden="true" />
+              </div>
+              <div className="otv-asset-skeleton-label otv-subtle">
+                {isZh ? '正在导入本地素材…' : 'Uploading asset…'}
+              </div>
+            </div>
+          )}
+          {filtered.map((asset) => {
+            const src = api.getAssetFileUrl(asset.projectId, asset);
+            return (
+              <div
+                key={`${asset.projectId}:${asset.relativePath}`}
+                className="otv-asset-tile"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(OPENTV_ASSET_MIME, JSON.stringify(asset));
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
+                onClick={() => void spawnAssetNode(asset)}
+                title={isZh ? '点击或拖拽到画布' : 'Click or drag onto canvas'}
+              >
+                <div className="otv-asset-thumb">
+                  {asset.kind === 'image' && <img src={src} alt={asset.name} loading="lazy" draggable={false} />}
+                  {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
+                  {asset.kind === 'audio' && <Music size={22} className="otv-subtle" aria-hidden="true" />}
+                  {asset.kind === 'script' && <FileText size={22} className="otv-subtle" aria-hidden="true" />}
+                  {asset.kind === 'model3d' && <Box size={22} className="otv-accent-text" aria-hidden="true" />}
+                  {asset.kind !== 'image' &&
+                    asset.kind !== 'video' &&
+                    asset.kind !== 'audio' &&
+                    asset.kind !== 'script' &&
+                    asset.kind !== 'model3d' && <ImageIcon size={20} className="otv-subtle" aria-hidden="true" />}
+                  <span className="otv-badge otv-drawer-badge-abs">
+                    {asset.kind === 'video' ? (
+                      <Film size={10} aria-hidden="true" />
+                    ) : asset.kind === 'audio' ? (
+                      <Music size={10} aria-hidden="true" />
+                    ) : asset.kind === 'script' ? (
+                      <FileText size={10} aria-hidden="true" />
+                    ) : asset.kind === 'model3d' ? (
+                      <Box size={10} aria-hidden="true" />
+                    ) : (
+                      <ImageIcon size={10} aria-hidden="true" />
+                    )}
+                    {asset.kind === 'model3d' ? '3D GLB' : (asset.category ?? asset.kind)}
+                  </span>
+                </div>
+                <div className="otv-asset-footer">
+                  <span className="otv-asset-name">{asset.name}</span>
+                  <Plus size={12} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </FloatingDrawerShell>
   );
 };

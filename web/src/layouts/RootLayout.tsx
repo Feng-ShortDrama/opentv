@@ -20,10 +20,7 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
   'assets',
   'mcp',
   'plugins',
-  'academy',
   'featured',
-  'challenge',
-  'usage',
 ]);
 
 export function RootLayout() {
@@ -44,7 +41,6 @@ export function RootLayout() {
   const openProject = useAppStore((s) => s.openProject);
   const createProject = useAppStore((s) => s.createProject);
   const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
-  const openModal = useAppStore((s) => s.openModal);
   const setTheme = useAppStore((s) => s.setTheme);
   const handleAppEvent = useAppStore((s) => s.handleAppEvent);
   const dismissToast = useAppStore((s) => s.dismissToast);
@@ -118,9 +114,6 @@ export function RootLayout() {
       } else if (hostChrome) {
         if (initialView && HOST_HOME_VIEWS.has(initialView as HomeTab)) {
           void navigate(homeTabToPath(initialView as HomeTab), { replace: true });
-        } else if (initialView === 'pricing') {
-          await openOrCreateDefaultCanvas();
-          openModal('pricing');
         } else if (initialView === 'settings') {
           openSettings('providers');
         } else if (location.pathname === '/') {
@@ -176,8 +169,6 @@ export function RootLayout() {
               void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId));
             }
           }).catch(() => undefined);
-        } else if (nextView === 'pricing') {
-          openModal('pricing');
         } else if (nextView === 'settings') {
           openSettings('providers');
         } else if (nextView && HOST_HOME_VIEWS.has(nextView as HomeTab)) {
@@ -197,7 +188,6 @@ export function RootLayout() {
     handleAppEvent,
     hostChrome,
     navigate,
-    openModal,
     openProject,
     openSettings,
     setTheme,
@@ -333,7 +323,8 @@ export function RootLayout() {
         )}
 
         <LazyBoundary
-          variant="page"
+          variant={location.pathname.startsWith('/projects/') ? 'workspace' : 'page'}
+          stageMode={location.pathname.includes('/storyboard') ? 'storyboard' : 'canvas'}
           resetKey={location.pathname}
           onGoHome={() => void navigate('/')}
         >

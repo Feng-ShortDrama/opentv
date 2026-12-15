@@ -6,7 +6,6 @@ import {
   ChevronDown,
   DollarSign,
   Download,
-  Gem,
   LogIn,
   LogOut,
   Plus,
@@ -35,6 +34,8 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import '../../styles/loading.css';
+import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
@@ -131,26 +132,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           title="OpenTV Studio"
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="-16 -16 323 323"
-            width={24}
-            height={24}
-            role="img"
-            aria-label="OpenTV"
-            style={{ display: 'block' }}
-          >
-            <path
-              fillRule="evenodd"
-              clipRule="evenodd"
-              d="M145.5 0C225.857 0 291 65.1426 291 145.5C291 225.857 225.857 291 145.5 291H19.3581C8.64385 291 0.000681982 282.358 0.000616442 271.644C0.000417939 239.193 1.50624e-09 174.523 0 145.5C0 65.1426 65.1426 5.2069e-06 145.5 0ZM145.501 29.1004C81.2147 29.1004 29.1004 81.2147 29.1004 145.501C29.1005 209.786 81.2147 261.9 145.501 261.9C209.786 261.9 261.9 209.786 261.9 145.501C261.9 81.2147 209.786 29.1004 145.501 29.1004Z"
-              fill="currentColor"
-            />
-            <path
-              d="M116.4 92L199.6 139.5Q210 145.5 199.6 151.5L116.4 199Q106 205 106 193V98Q106 86 116.4 92Z"
-              fill="currentColor"
-            />
-          </svg>
+          <OpenTvMark size={24} decorative={false} title="OpenTV" style={{ display: 'block' }} />
         </div>
         )}
 
@@ -373,7 +355,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
+                className={cn(
+                  'otv-badge otv-subbar-jobs-pill',
+                  totalRunningCount > 0 && 'otv-badge-accent otv-subbar-jobs-running',
+                )}
                 style={{ cursor: 'pointer', height: 28 }}
                 title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
                 aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
@@ -525,20 +510,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
           </PopoverContent>
         </Popover>
-
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
-          icon={<Gem size={14} aria-hidden="true" />}
-          onClick={() => openModal('pricing', undefined, 'canvas_header_pricing')}
-          title={t.workspace.openMembership}
-          aria-label={t.workspace.openMembership}
-          data-testid="open-pricing-btn"
-        >
-          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
-        </Button>
 
         <Button
           type="button"

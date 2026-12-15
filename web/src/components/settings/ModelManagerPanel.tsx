@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   LogIn,
   LogOut,
   Plus,
@@ -20,6 +19,7 @@ import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
+import { ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function ModelManagerPanel() {
@@ -284,7 +284,7 @@ export function ModelManagerPanel() {
             <div key={p.id} className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 10 }}>
               <div className="otv-form-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <KeyRound size={15} className="otv-accent-text" />
+                  <ProviderAvatar provider={p} size="sm" />
                   <strong>{p.name}</strong>
                   <span className="otv-badge">{p.kind}</span>
                   {p.hasApiKey && !d.apiKey && (

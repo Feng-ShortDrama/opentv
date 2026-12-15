@@ -101,6 +101,7 @@ export type AgentToolEvent = {
   outputPreview?: string;
   nodeId?: string;
   artifactPath?: string;
+  waitingApproval?: boolean;
   startedAt: number;
   finishedAt?: number;
 };
@@ -143,11 +144,14 @@ export type AgentChoiceCardResponse = {
 
 export type AgentApproval = {
   id: string;
-  kind: 'generation' | 'command' | 'file' | 'tool';
+  kind: 'generation' | 'canvas' | 'command' | 'file' | 'tool';
   title: string;
   detail: string;
   summary?: string;
   target?: string;
+  tool?: string;
+  stepIndex?: number;
+  stepTotal?: number;
 };
 
 export type AgentTurnFeedback = {

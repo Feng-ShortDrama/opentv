@@ -6,14 +6,20 @@ import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   AtSign,
+  AudioLines,
+  Box,
   Check,
   ChevronDown,
+  Clapperboard,
   Link2,
   Lock,
   LogIn,
+  Mic,
   MoreHorizontal,
+  Music,
   Palette,
   Plus,
+  Scissors,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -23,9 +29,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import {
   computeEstimatedCostUsd,
@@ -68,7 +76,9 @@ import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
 import { SelectDropdown } from '../common/SelectDropdown';
+import './dock-semantics.css';
 import {
   computeDockPopoverLayout,
   type DockPopoverAlign,
@@ -262,6 +272,7 @@ interface NodeParamDockProps {
   anchorStyle?: React.CSSProperties;
   placement?: 'bottom' | 'top';
   popoverDirection?: 'up' | 'down';
+  embedded?: boolean;
 }
 
 function getModalityForNode(type: CanvasNode['type']): ModelModality {
@@ -276,6 +287,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   anchorStyle,
   placement = 'bottom',
   popoverDirection,
+  embedded = false,
 }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -295,6 +307,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const connectNodes = useAppStore((s) => s.connectNodes);
   const runNode = useAppStore((s) => s.runNode);
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
+  const openDirector3D = useAppStore((s) => s.openDirector3D);
+  const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -371,6 +385,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       const targetEl = target instanceof Element ? target : target.parentElement;
       if (targetEl?.closest('.otv-od-positioner')) return;
       if (openPopKind === 'at-ref' && targetEl?.closest('.otv-dock-prompt-rich')) return;
+      if (openPopKind === 'presets' && targetEl?.closest('[data-dock-presets-trigger]')) return;
       const activeTrigger = triggerRefs.current[openPopKind];
       if (activeTrigger?.contains(target)) return;
       atTriggerActiveRef.current = false;
@@ -1108,12 +1123,178 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   );
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
+  const selectedStylePreset = useMemo(
+    () => allPresets.find((p) => p.category === 'style' && p.id === node.data.presets?.styleId),
+    [allPresets, node.data.presets?.styleId],
+  );
+  const selectedPalettePreset = useMemo(
+    () => allPresets.find((p) => p.category === 'palette' && p.id === node.data.presets?.paletteId),
+    [allPresets, node.data.presets?.paletteId],
+  );
+  const thirdPresetCategory: MaterialCategory = node.type === 'video' ? 'camera' : 'composition';
+  const selectedThirdPreset = useMemo(
+    () =>
+      allPresets.find(
+        (p) =>
+          p.category === thirdPresetCategory &&
+          p.id === (node.type === 'video' ? node.data.presets?.cameraId : node.data.presets?.compositionId),
+      ),
+    [allPresets, thirdPresetCategory, node.type, node.data.presets?.cameraId, node.data.presets?.compositionId],
+  );
+
+  const togglePresetsTab = (tab: MaterialCategory) => {
+    setOpenPop((prev) =>
+      prev?.kind === 'presets' && prev.tab === tab ? null : { kind: 'presets', tab },
+    );
+  };
+
+  if (node.type === 'stage3d') {
+    const s3d = node.data.stage3d;
+    const actorCount = s3d?.actors?.length ?? 0;
+    const camCount = s3d?.cameras?.length ?? 0;
+    const propCount = s3d?.props?.length ?? 0;
+    const scenePromptValue = s3d?.scenePrompt ?? node.data.prompt ?? '';
+
+    return (
+      <div
+        ref={dockRef}
+        className="otv-param-dock-wrap nowheel"
+        data-placement={placement}
+        data-popover-direction={resolvedPopoverDirection}
+        data-embedded={embedded ? 'true' : undefined}
+        style={anchorStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="otv-param-dock otv-param-dock-slim">
+          <div className="otv-dock-workbench-header">
+            <div className="otv-dock-workbench-badges">
+              <span className="otv-badge otv-badge-cyan">
+                <Box size={11} aria-hidden="true" />
+                <span>{isZh ? '3D 虚拟片场' : '3D Stage'}</span>
+              </span>
+              <span className="otv-badge">
+                {isZh ? `${actorCount} 角色` : `${actorCount} actors`}
+              </span>
+              <span className="otv-badge">
+                {isZh ? `${camCount} 机位` : `${camCount} cams`}
+              </span>
+              <span className="otv-badge">
+                {isZh ? `${propCount} 道具` : `${propCount} props`}
+              </span>
+            </div>
+
+            <div className="otv-dock-workbench-actions">
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                data-testid="dock-open-director-3d-btn"
+                icon={<Box size={13} aria-hidden="true" />}
+                onClick={() => openDirector3D(node.id)}
+              >
+                <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <input
+            type="text"
+            className="otv-dock-stage3d-input"
+            value={scenePromptValue}
+            onChange={(e) => {
+              const val = e.target.value;
+              updateNode(node.id, {
+                prompt: val,
+                stage3d: {
+                  cameras: s3d?.cameras ?? [],
+                  actors: s3d?.actors ?? [],
+                  ...s3d,
+                  scenePrompt: val,
+                },
+              });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                openDirector3D(node.id);
+              }
+            }}
+            placeholder={isZh ? '描述想要搭建的 3D 场景…' : 'Describe the 3D scene to build…'}
+            aria-label={isZh ? '3D 场景描述' : '3D scene prompt'}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (node.type === 'editor') {
+    const tl = node.data.editorTimeline;
+    const ar = tl?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
+    const res = (tl?.resolution ?? node.data.resolution ?? '1080p').toUpperCase();
+    const subCount = tl?.subtitles?.length ?? 0;
+    const clipCount = tl?.clips?.length ?? 0;
+
+    return (
+      <div
+        ref={dockRef}
+        className="otv-param-dock-wrap nowheel"
+        data-placement={placement}
+        data-popover-direction={resolvedPopoverDirection}
+        data-embedded={embedded ? 'true' : undefined}
+        style={anchorStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="otv-param-dock otv-param-dock-slim">
+          <div className="otv-dock-workbench-header">
+            <div className="otv-dock-workbench-badges">
+              <span className="otv-badge otv-badge-accent">
+                <Clapperboard size={11} aria-hidden="true" />
+                <span>{ar} · {res}</span>
+              </span>
+              <span className="otv-badge">
+                {isZh ? `${clipCount} 片段` : `${clipCount} clips`}
+              </span>
+              <span className="otv-badge">
+                {isZh ? `${subCount} 条字幕` : `${subCount} subtitles`}
+              </span>
+            </div>
+
+            <div className="otv-dock-workbench-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid="dock-run-btn"
+                loading={isRunning}
+                icon={isRunning ? undefined : <Zap size={12} aria-hidden="true" />}
+                onClick={handleRun}
+              >
+                <span>{isZh ? '直接合成' : 'Quick Stitch'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                data-testid="dock-open-video-editor-btn"
+                icon={<Scissors size={13} aria-hidden="true" />}
+                onClick={() => openVideoEditor(node.id)}
+              >
+                <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={dockRef}
       className="otv-param-dock-wrap nowheel"
       data-placement={placement}
       data-popover-direction={resolvedPopoverDirection}
+      data-embedded={embedded ? 'true' : undefined}
       style={anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
@@ -1287,7 +1468,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                           data-testid={`dock-preset-tab-${tab.id}`}
                           onClick={() => setOpenPop({ kind: 'presets', tab: tab.id })}
                         >
-                          {isZh ? tab.label : tab.labelEn}
+                          {getMaterialCategoryIcon(tab.id, 11)}
+                          <span>{isZh ? tab.label : tab.labelEn}</span>
                         </Button>
                       ))}
                       <Button
@@ -1297,7 +1479,8 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                         data-testid="dock-preset-tab-quick"
                         onClick={() => setOpenPop({ kind: 'presets', tab: 'quick' })}
                       >
-                        {isZh ? '提示词' : 'Prompts'}
+                        <Sparkles size={11} aria-hidden="true" />
+                        <span>{isZh ? '提示词' : 'Prompts'}</span>
                       </Button>
                     </div>
 
@@ -1345,9 +1528,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                               className={cn('otv-mention-item', selected && 'active')}
                               onClick={() => applyMaterialPreset(preset)}
                             >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
-                                <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
-                                <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
+                              <div className="otv-dock-preset-item-body">
+                                <MaterialVisualPreview preset={preset} category={preset.category} size="sm" />
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)', minWidth: 0 }}>
+                                  <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
+                                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>{preset.description}</span>
+                                </div>
                               </div>
                               {selected && <Check size={13} aria-hidden="true" style={{ flexShrink: 0 }} />}
                             </Button>
@@ -1597,6 +1783,147 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Visual Quick-Picker Strip for Image & Video Nodes */}
+        {(node.type === 'image' || node.type === 'video') && (
+          <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === 'style') || Boolean(selectedStylePreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab('style')}
+            >
+              <MaterialVisualPreview preset={selectedStylePreset} category="style" size="xs" />
+              <span className="otv-dock-visual-card-text">
+                <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
+                <span className="otv-dock-visual-card-value">
+                  {selectedStylePreset
+                    ? isZh
+                      ? selectedStylePreset.name
+                      : selectedStylePreset.nameEn
+                    : isZh
+                      ? '选择风格'
+                      : 'Pick style'}
+                </span>
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === 'palette') || Boolean(selectedPalettePreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab('palette')}
+            >
+              <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="xs" />
+              <span className="otv-dock-visual-card-text">
+                <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
+                <span className="otv-dock-visual-card-value">
+                  {selectedPalettePreset
+                    ? isZh
+                      ? selectedPalettePreset.name
+                      : selectedPalettePreset.nameEn
+                    : isZh
+                      ? '选择配色'
+                      : 'Pick palette'}
+                </span>
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-visual-card"
+              data-dock-presets-trigger="true"
+              data-active={
+                (openPop?.kind === 'presets' && openPop.tab === thirdPresetCategory) ||
+                Boolean(selectedThirdPreset)
+                  ? 'true'
+                  : 'false'
+              }
+              onClick={() => togglePresetsTab(thirdPresetCategory)}
+            >
+              <MaterialVisualPreview
+                preset={selectedThirdPreset}
+                category={thirdPresetCategory}
+                size="xs"
+              />
+              <span className="otv-dock-visual-card-text">
+                <span className="otv-dock-visual-card-kicker">
+                  {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
+                </span>
+                <span className="otv-dock-visual-card-value">
+                  {selectedThirdPreset
+                    ? isZh
+                      ? selectedThirdPreset.name
+                      : selectedThirdPreset.nameEn
+                    : node.type === 'video'
+                      ? isZh
+                        ? '选择运镜'
+                        : 'Pick camera'
+                      : isZh
+                        ? '选择构图'
+                        : 'Pick framing'}
+                </span>
+              </span>
+            </Button>
+          </div>
+        )}
+
+        {/* Semantic Mode Tabs for Audio Nodes */}
+        {isAudioNode && (
+          <div className="otv-dock-audio-tabs" data-testid="dock-audio-mode-tabs">
+            <Tabs
+              variant="pill"
+              size="mini"
+              value={audioMode}
+              onValueChange={(val) => handleSelectMode(String(val))}
+              style={{ flex: '1 1 auto' }}
+            >
+              <TabsList className="w-full" aria-label={isZh ? '音频模式' : 'Audio Mode'}>
+                <TabsIndicator />
+                <TabsTrigger value="text-to-speech" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <Mic size={12} aria-hidden="true" />
+                    <span>{isZh ? '配音旁白' : 'Voiceover'}</span>
+                    <Badge size="sm" variant="info" className="otv-dock-audio-tag">
+                      TTS
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="text-to-music" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <Music size={12} aria-hidden="true" />
+                    <span>{isZh ? '音乐配乐' : 'Music'}</span>
+                    <Badge size="sm" variant="warning" className="otv-dock-audio-tag">
+                      BGM
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="text-to-sfx" className="flex-1">
+                  <span className="otv-dock-audio-tab-inner">
+                    <AudioLines size={12} aria-hidden="true" />
+                    <span>{isZh ? '音效' : 'SFX'}</span>
+                    <Badge size="sm" variant="neutral" className="otv-dock-audio-tag">
+                      SFX
+                    </Badge>
+                  </span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+        )}
 
         {/* Row 2: LibTV-style Inline Mention Prompt Area */}
         <div style={{ position: 'relative' }}>
@@ -2181,7 +2508,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                         </div>
 
                         <div className="otv-form-row">
-                          <span style={{ fontSize: 12 }}>{isZh ? '生成原生声音' : 'Generate Audio'}</span>
+                          <span style={{ fontSize: 'var(--od-text-sm)' }}>{isZh ? '生成原生声音' : 'Generate Audio'}</span>
                           <Button
                             type="button"
                             variant="plain"
@@ -2290,10 +2617,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               onClick={handleRun}
             >
               <span>
-                {node.type === 'editor'
+                {embedded && (node.data.outputAssets?.length ?? 0) > 0
                   ? isZh
-                    ? '合并导出'
-                    : 'Stitch'
+                    ? '更新生成'
+                    : 'Update'
                   : isZh
                     ? '生成'
                     : 'Generate'}

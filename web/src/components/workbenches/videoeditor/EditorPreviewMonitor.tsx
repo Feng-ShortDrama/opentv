@@ -1,0 +1,528 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import type { EditorTimelineClip, EditorTimelineState } from '@shared/types';
+import { api } from '@/api/client';
+import {
+  clampNum,
+  computeActualContentEndSec,
+  findActiveClipsAtTime,
+  formatTimecode,
+  getPreviewCssFilter,
+  type SubtitleStyleKind,
+} from './timelineUtils';
+
+export interface EditorPreviewMonitorProps {
+  timeline: EditorTimelineState;
+  projectId: string | null;
+  playheadSec: number;
+  playing: boolean;
+  muted: boolean;
+  isZh: boolean;
+  subtitleStyles?: Record<string, SubtitleStyleKind>;
+  defaultSubtitleStyle?: SubtitleStyleKind;
+  onPlayheadChange: (nextSec: number) => void;
+  onPlayingChange: (playing: boolean) => void;
+  onToggleMute: () => void;
+  onResolveClipSourceDuration?: (clipId: string, durationSec: number) => void;
+}
+
+function resolveMediaSrc(projectId: string | null, clip: EditorTimelineClip): string {
+  if (clip.assetPath) {
+    const built = api.getAssetFileUrl(projectId, clip.assetPath);
+    if (built) return built;
+  }
+  return clip.thumbnailUrl ?? '';
+}
+
+function getTransitionLayerStyle(
+  transitionType: string,
+  progress: number,
+  isIncoming: boolean,
+): React.CSSProperties {
+  const p = clampNum(progress, 0, 1);
+  if (transitionType === 'fade') {
+    if (isIncoming) {
+      return { opacity: p < 0.5 ? 0 : (p - 0.5) * 2 };
+    }
+    return { opacity: p < 0.5 ? 1 - p * 2 : 0 };
+  }
+  if (transitionType === 'dissolve') {
+    return { opacity: isIncoming ? p : 1 - p };
+  }
+  if (transitionType === 'wipeleft') {
+    if (!isIncoming) return { opacity: 1 };
+    return { clipPath: `inset(0 ${(1 - p) * 100}% 0 0)` };
+  }
+  if (transitionType === 'wiperight') {
+    if (!isIncoming) return { opacity: 1 };
+    return { clipPath: `inset(0 0 0 ${(1 - p) * 100}%)` };
+  }
+  if (transitionType === 'slideleft') {
+    if (isIncoming) {
+      return { transform: `translateX(${(1 - p) * 100}%)` };
+    }
+    return { transform: `translateX(${-p * 100}%)` };
+  }
+  return {};
+}
+
+export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
+  timeline,
+  projectId,
+  playheadSec,
+  playing,
+  muted,
+  isZh,
+  subtitleStyles,
+  defaultSubtitleStyle = 'classic',
+  onPlayheadChange,
+  onPlayingChange,
+  onToggleMute,
+  onResolveClipSourceDuration,
+}) => {
+  const stageShellRef = useRef<HTMLDivElement>(null);
+  const activeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const outgoingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRefsMap = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const playheadRef = useRef(playheadSec);
+  const onPlayheadRef = useRef(onPlayheadChange);
+  const onPlayingRef = useRef(onPlayingChange);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  playheadRef.current = playheadSec;
+  onPlayheadRef.current = onPlayheadChange;
+  onPlayingRef.current = onPlayingChange;
+
+  const actualEnd = useMemo(() => computeActualContentEndSec(timeline), [timeline]);
+  const totalDuration = actualEnd > 0 ? actualEnd : 0;
+  const snapshot = useMemo(
+    () => findActiveClipsAtTime(timeline, playheadSec),
+    [timeline, playheadSec],
+  );
+
+  const audioClips = useMemo(
+    () => timeline.clips.filter((c) => c.track !== 'video'),
+    [timeline.clips],
+  );
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Real-time RAF playback clock
+  useEffect(() => {
+    if (!playing) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      const next = playheadRef.current + dt;
+      if (next >= totalDuration) {
+        onPlayheadRef.current(totalDuration);
+        onPlayingRef.current(false);
+        return;
+      }
+      playheadRef.current = next;
+      onPlayheadRef.current(next);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [playing, totalDuration]);
+
+  // Sync active video element
+  const activeClip = snapshot.video.activeClip;
+  const outgoingClip = snapshot.video.outgoingClip;
+
+  useEffect(() => {
+    const el = activeVideoRef.current;
+    if (!el || !activeClip || activeClip.kind !== 'video') return;
+    const speed = clampNum(activeClip.speed ?? 1, 0.5, 2.0);
+    const targetTime = Math.max(
+      0,
+      (activeClip.trimStartSec ?? 0) + (playheadSec - activeClip.startSec) * speed,
+    );
+    el.playbackRate = speed;
+    el.muted = muted || Boolean(activeClip.muted) || timeline.keepClipAudio === false;
+    el.volume = clampNum(activeClip.volume ?? 1, 0, 1);
+
+    if (playing) {
+      if (Math.abs(el.currentTime - targetTime) > 0.28) {
+        try {
+          el.currentTime = targetTime;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
+      }
+      if (el.paused) {
+        void el.play().catch(() => {});
+      }
+    } else {
+      if (!el.paused) el.pause();
+      if (Math.abs(el.currentTime - targetTime) > 0.04) {
+        try {
+          el.currentTime = targetTime;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
+      }
+    }
+  }, [activeClip, playheadSec, playing, muted, timeline.keepClipAudio]);
+
+  // Sync outgoing transition video element
+  useEffect(() => {
+    const el = outgoingVideoRef.current;
+    if (!el || !outgoingClip || outgoingClip.kind !== 'video') return;
+    const speed = clampNum(outgoingClip.speed ?? 1, 0.5, 2.0);
+    const targetTime = Math.max(
+      0,
+      (outgoingClip.trimStartSec ?? 0) +
+        Math.max(0, outgoingClip.durationSec - 0.05) * speed,
+    );
+    el.muted = true;
+    if (!el.paused) el.pause();
+    if (Math.abs(el.currentTime - targetTime) > 0.1) {
+      try {
+        el.currentTime = targetTime;
+      } catch {
+        // Ignore seek errors
+      }
+    }
+  }, [outgoingClip]);
+
+  // Sync all audio tracks (VO, BGM, SFX)
+  useEffect(() => {
+    for (const clip of audioClips) {
+      const el = audioRefsMap.current.get(clip.id);
+      if (!el) continue;
+
+      const isActive =
+        !clip.muted &&
+        !muted &&
+        playheadSec >= clip.startSec &&
+        playheadSec < clip.startSec + clip.durationSec;
+
+      const speed = clampNum(clip.speed ?? 1, 0.5, 2.0);
+      const targetTime = Math.max(
+        0,
+        (clip.trimStartSec ?? 0) + (playheadSec - clip.startSec) * speed,
+      );
+
+      el.muted = muted || Boolean(clip.muted);
+      el.volume = clampNum(clip.volume ?? 1, 0, 1);
+      el.playbackRate = speed;
+
+      if (playing && isActive) {
+        if (Math.abs(el.currentTime - targetTime) > 0.28) {
+          try {
+            el.currentTime = targetTime;
+          } catch {
+            // Ignore seek errors
+          }
+        }
+        if (el.paused) {
+          void el.play().catch(() => {});
+        }
+      } else {
+        if (!el.paused) el.pause();
+        if (isActive && Math.abs(el.currentTime - targetTime) > 0.08) {
+          try {
+            el.currentTime = targetTime;
+          } catch {
+            // Ignore seek errors
+          }
+        }
+      }
+    }
+  }, [audioClips, playheadSec, playing, muted]);
+
+  const toggleFullscreen = async () => {
+    const target = stageShellRef.current;
+    if (!target) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await target.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial
+    }
+  };
+
+  const aspectCss = timeline.aspectRatio.replace(':', ' / ');
+  const activeUrl = activeClip ? resolveMediaSrc(projectId, activeClip) : '';
+  const outgoingUrl = outgoingClip ? resolveMediaSrc(projectId, outgoingClip) : '';
+
+  const incomingTransStyle =
+    outgoingClip && snapshot.video.transitionType !== 'none'
+      ? getTransitionLayerStyle(
+          snapshot.video.transitionType,
+          snapshot.video.transitionProgress,
+          true,
+        )
+      : {};
+
+  const outgoingTransStyle =
+    outgoingClip && snapshot.video.transitionType !== 'none'
+      ? getTransitionLayerStyle(
+          snapshot.video.transitionType,
+          snapshot.video.transitionProgress,
+          false,
+        )
+      : {};
+
+  return (
+    <div className="otv-ve-monitor" ref={stageShellRef}>
+      <div className="otv-ve-stage-viewport">
+        <div
+          className="otv-ve-stage-frame"
+          style={{ aspectRatio: aspectCss }}
+          data-aspect={timeline.aspectRatio}
+        >
+          {outgoingClip && outgoingUrl && (
+            <div className="otv-ve-stage-layer" style={outgoingTransStyle}>
+              {outgoingClip.kind === 'video' ? (
+                <video
+                  ref={outgoingVideoRef}
+                  src={outgoingUrl}
+                  playsInline
+                  muted
+                  preload="auto"
+                  style={{ filter: getPreviewCssFilter(outgoingClip) }}
+                />
+              ) : (
+                <img
+                  src={outgoingUrl}
+                  alt={outgoingClip.label}
+                  draggable={false}
+                  style={{ filter: getPreviewCssFilter(outgoingClip) }}
+                />
+              )}
+            </div>
+          )}
+
+          {activeClip && activeUrl ? (
+            <div className="otv-ve-stage-layer" style={incomingTransStyle}>
+              {activeClip.kind === 'video' ? (
+                <video
+                  key={activeClip.assetPath || activeClip.id}
+                  ref={activeVideoRef}
+                  src={activeUrl}
+                  playsInline
+                  preload="auto"
+                  style={{ filter: getPreviewCssFilter(activeClip) }}
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    const speed = clampNum(activeClip.speed ?? 1, 0.5, 2.0);
+                    const targetTime = Math.max(
+                      0,
+                      (activeClip.trimStartSec ?? 0) +
+                        (playheadRef.current - activeClip.startSec) * speed,
+                    );
+                    if (Math.abs(el.currentTime - targetTime) > 0.04) {
+                      try {
+                        el.currentTime = targetTime;
+                      } catch {
+                        // Ignore seek errors
+                      }
+                    }
+                    if (Number.isFinite(el.duration) && el.duration > 0) {
+                      onResolveClipSourceDuration?.(activeClip.id, el.duration);
+                    }
+                  }}
+                  onClick={() => onPlayingChange(!playing)}
+                />
+              ) : (
+                <img
+                  key={activeClip.id}
+                  src={activeUrl}
+                  alt={activeClip.label}
+                  draggable={false}
+                  style={{ filter: getPreviewCssFilter(activeClip) }}
+                  onClick={() => onPlayingChange(!playing)}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="otv-ve-stage-empty">
+              <Film size={28} strokeWidth={1.5} aria-hidden="true" />
+              <span>
+                {timeline.clips.some((c) => c.track === 'video')
+                  ? isZh
+                    ? '当前播放头位置无画面片段'
+                    : 'No visual clip at current playhead'
+                  : isZh
+                    ? '从左侧画布素材或资产库添加视频/图片到时间线'
+                    : 'Add video or image clips from the media bin'}
+              </span>
+            </div>
+          )}
+
+          {snapshot.subtitles.length > 0 && (
+            <div className="otv-ve-subtitle-overlay" aria-live="polite">
+              {snapshot.subtitles.map((sub) => {
+                const styleKind = subtitleStyles?.[sub.id] ?? defaultSubtitleStyle;
+                return (
+                  <div
+                    key={sub.id}
+                    className={`otv-ve-subtitle-cue style-${styleKind}`}
+                  >
+                    {sub.text}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="otv-ve-stage-badge">
+            <span>{timeline.aspectRatio}</span>
+            <span>·</span>
+            <span>{timeline.resolution}</span>
+            <span>·</span>
+            <span>{timeline.fps}fps</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Hidden synced audio track elements */}
+      <div className="otv-ve-hidden-audio" aria-hidden="true">
+        {audioClips.map((clip) => {
+          const src = resolveMediaSrc(projectId, clip);
+          if (!src) return null;
+          return (
+            <audio
+              key={clip.id}
+              src={src}
+              preload="auto"
+              ref={(node) => {
+                if (node) audioRefsMap.current.set(clip.id, node);
+                else audioRefsMap.current.delete(clip.id);
+              }}
+            />
+          );
+        })}
+      </div>
+
+      <div className="otv-ve-transport">
+        <div className="otv-ve-transport-group">
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label={isZh ? '跳到开头' : 'Jump to start'}
+            title={isZh ? '跳到开头' : 'Jump to start'}
+            icon={<SkipBack size={14} aria-hidden="true" />}
+            onClick={() => {
+              onPlayingChange(false);
+              onPlayheadChange(0);
+            }}
+          />
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label={isZh ? '后退 0.1 秒' : 'Step -0.1s'}
+            title={isZh ? '后退 0.1 秒 (←)' : 'Step -0.1s (←)'}
+            icon={<ChevronLeft size={14} aria-hidden="true" />}
+            onClick={() => {
+              onPlayingChange(false);
+              onPlayheadChange(Math.max(0, Number((playheadSec - 0.1).toFixed(2))));
+            }}
+          />
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            disabled={totalDuration <= 0}
+            aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
+            title={isZh ? '播放 / 暂停 (Space)' : 'Play / Pause (Space)'}
+            icon={playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+            onClick={() => {
+              if (totalDuration <= 0) return;
+              if (!playing && playheadSec >= totalDuration - 0.05) {
+                onPlayheadChange(0);
+              }
+              onPlayingChange(!playing);
+            }}
+          >
+            <span>{playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}</span>
+          </Button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label={isZh ? '前进 0.1 秒' : 'Step +0.1s'}
+            title={isZh ? '前进 0.1 秒 (→)' : 'Step +0.1s (→)'}
+            icon={<ChevronRight size={14} aria-hidden="true" />}
+            onClick={() => {
+              onPlayingChange(false);
+              onPlayheadChange(Math.min(totalDuration, Number((playheadSec + 0.1).toFixed(2))));
+            }}
+          />
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label={isZh ? '跳到结尾' : 'Jump to end'}
+            title={isZh ? '跳到结尾' : 'Jump to end'}
+            icon={<SkipForward size={14} aria-hidden="true" />}
+            onClick={() => {
+              onPlayingChange(false);
+              onPlayheadChange(totalDuration);
+            }}
+          />
+        </div>
+
+        <div className="otv-ve-timecode" title={isZh ? '当前时间 / 总时长' : 'Playhead / Duration'}>
+          <span className="otv-ve-timecode-now">{formatTimecode(playheadSec, timeline.fps)}</span>
+          <span className="otv-ve-timecode-sep">/</span>
+          <span className="otv-ve-timecode-total">{formatTimecode(totalDuration, timeline.fps)}</span>
+        </div>
+
+        <div className="otv-ve-transport-group">
+          <IconButton
+            type="button"
+            variant={muted ? 'secondary' : 'ghost'}
+            size="xs"
+            aria-label={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}
+            title={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}
+            icon={muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+            onClick={onToggleMute}
+          />
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label={isFullscreen ? (isZh ? '退出全屏' : 'Exit fullscreen') : (isZh ? '全屏预览' : 'Fullscreen preview')}
+            title={isFullscreen ? (isZh ? '退出全屏' : 'Exit fullscreen') : (isZh ? '全屏预览' : 'Fullscreen preview')}
+            icon={isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            onClick={() => void toggleFullscreen()}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};

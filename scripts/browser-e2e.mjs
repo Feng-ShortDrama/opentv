@@ -238,11 +238,9 @@ async function main() {
     assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
     assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
     const usageLink = '.otv-sidebar-account [data-testid="account-usage"]';
-    assert.equal((await page.$$('[data-testid="nav-usage"]')).length, 1);
     assert.equal(await page.$('.otv-sidebar-usage-summary'), null);
-    await page.hover(usageLink);
     assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
-    assert.match(await page.$eval(usageLink, el => el.innerText), /^(用量明细|Usage details|(余量|Balance) \$[\d,.]+)$/);
+    assert.match(await page.$eval(usageLink, el => el.innerText), /^(本地模式|Local mode|OpenDesign Cloud|(余量|Balance) \$[\d,.]+)$/);
     assert.doesNotMatch(await page.$eval('[data-testid="sidebar-user-btn"]', el => el.innerText), /OpenDesign Cloud|AtlasCloud \/ Local/);
     const checkPageTitle = async () => {
       await page.waitForSelector('main h1.otv-page-title', { visible: true });
@@ -256,8 +254,6 @@ async function main() {
       ['nav-assets', '[data-testid="assets-view"]'],
       ['nav-mcp', '[data-testid="mcp-hub-view"]'],
       ['nav-plugins', '[data-testid="plugins-view"]'],
-      ['nav-academy', 'main h1.otv-page-title'],
-      ['nav-challenge', 'main h1.otv-page-title'],
     ]) {
       await page.click(`[data-testid="${navId}"]`);
       await page.waitForSelector(expectedTestId, { timeout: 10_000 });
@@ -273,22 +269,6 @@ async function main() {
       assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
       await sleep(200);
     }
-
-    // Usage & Cost Analytics view
-    await page.click(usageLink);
-    await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
-    assert.ok(await page.$('[data-testid="nav-usage"][aria-current="page"]'));
-    assert.equal(await page.$eval(usageLink, el => getComputedStyle(el).textDecorationLine), 'none');
-    assert.equal(await page.$('.otv-user-popover'), null);
-    await checkPageTitle();
-    await sleep(450);
-    await assertNoHorizontalOverflow(page, 'Usage Analytics 1440px');
-    await capture(
-      page,
-      'e2e-11-usage-analytics.png',
-      'usage-analytics.png',
-      'Usage & Cost Analytics Dashboard comparing OpenTV spend vs Seedance 2.5 benchmark',
-    );
 
     // Featured Templates Remix -> opens real multi-node template project
     await page.click('[data-testid="nav-featured"]');
@@ -830,14 +810,14 @@ async function main() {
     await sleep(300);
     await assertNoHorizontalOverflow(page, 'Home Narrow 900px');
 
-    // 11. Test Mobile/Narrow 540px Viewport on Home + Usage Analytics
+    // 11. Test Mobile/Narrow 540px Viewport on Home + Featured Templates
     await page.setViewport({ width: 540, height: 780, deviceScaleFactor: 2 });
     await sleep(350);
     await assertNoHorizontalOverflow(page, 'Home Narrow 540px');
-    await page.click('[data-testid="nav-usage"]');
-    await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
+    await page.click('[data-testid="nav-featured"]');
+    await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
     await sleep(300);
-    await assertNoHorizontalOverflow(page, 'Usage Narrow 540px');
+    await assertNoHorizontalOverflow(page, 'Featured Narrow 540px');
 
     assert.equal(consoleErrors.length, 0, `Browser console errors:\n${consoleErrors.join('\n')}`);
     assert.equal(pageErrors.length, 0, `Uncaught page errors:\n${pageErrors.join('\n')}`);

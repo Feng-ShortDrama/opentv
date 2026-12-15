@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -1076,5 +1076,45 @@ describe('shared/prompt-mentions', () => {
       computeVisiblePromptLength(prompt, refs, true),
       '让 '.length + '图片 1'.length + ' 沿着 '.length + '剧本分镜'.length + ' 走进 '.length + '参考图'.length + ' 场景'.length,
     );
+  });
+});
+
+describe('canvas handle & semantic edge anchoring', () => {
+  it('positions handles outside node cards with hover bridge and routes SemanticEdge from card border through handle centers', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const [workspaceCss, enhancementsCss, edgeSource, frameSource] = await Promise.all([
+      readFile(path.join(repoRoot, 'web/src/components/canvas/workspace-panels.css'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/canvas-enhancements.css'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/edges/SemanticEdge.tsx'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/nodes/NodeFrame.tsx'), 'utf8'),
+    ]);
+
+    assert.match(
+      workspaceCss,
+      /\.otv-handle-left\.react-flow__handle\s*\{[^}]*left:\s*-13px;[^}]*transform:\s*translate\(-50%,\s*-50%\);/s,
+    );
+    assert.match(
+      workspaceCss,
+      /\.otv-handle-right\.react-flow__handle\s*\{[^}]*right:\s*-13px;[^}]*transform:\s*translate\(50%,\s*-50%\);/s,
+    );
+    assert.match(workspaceCss, /\.otv-handle-left\.react-flow__handle::before/);
+    assert.match(workspaceCss, /\.otv-handle-right\.react-flow__handle::before/);
+
+    assert.match(
+      enhancementsCss,
+      /\.otv-node\s+\.otv-handle-port\.react-flow__handle\s*\{[^}]*z-index:\s*\d+;/s,
+    );
+    assert.doesNotMatch(enhancementsCss, /\.otv-handle-connected/);
+
+    assert.doesNotMatch(frameSource, /otv-handle-connected/);
+    assert.match(frameSource, /updateNodeInternals\(id\)/);
+
+    assert.match(edgeSource, /export function anchorToHandleCenter/);
+    assert.match(edgeSource, /export function computeEdgeAnchors/);
+    assert.match(edgeSource, /export function buildStemmedBezierPath/);
+    assert.match(edgeSource, /cardSource/);
+    assert.match(edgeSource, /bezierSource/);
+    assert.match(edgeSource, /bezierTarget/);
+    assert.match(edgeSource, /cardTarget/);
   });
 });

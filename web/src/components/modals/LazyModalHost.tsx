@@ -6,9 +6,6 @@ import { LazyBoundary } from '../common/RouteBoundary';
 const SettingsModal = lazy(() =>
   import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
 );
-const PricingModal = lazy(() =>
-  import('./PricingModal').then((m) => ({ default: m.PricingModal })),
-);
 const ExportModal = lazy(() =>
   import('./ExportModal').then((m) => ({ default: m.ExportModal })),
 );
@@ -27,6 +24,16 @@ const ScultaStudioModal = lazy(() =>
 const ProviderSetupModal = lazy(() =>
   import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
 );
+const Director3DWorkbench = lazy(() =>
+  import('@/components/workbenches/director3d/Director3DWorkbench').then((m) => ({
+    default: m.Director3DWorkbench,
+  })),
+);
+const VideoEditorWorkbench = lazy(() =>
+  import('@/components/workbenches/videoeditor/VideoEditorWorkbench').then((m) => ({
+    default: m.VideoEditorWorkbench,
+  })),
+);
 
 export function LazyModalHost() {
   const navigate = useNavigate();
@@ -34,10 +41,12 @@ export function LazyModalHost() {
   const closeModal = useAppStore((s) => s.closeModal);
   if (!modal) return null;
 
+  const resetKey = 'nodeId' in modal ? `${modal.kind}:${modal.nodeId}` : modal.kind;
+
   return (
     <LazyBoundary
       variant="modal"
-      resetKey={modal.kind}
+      resetKey={resetKey}
       onClose={closeModal}
       onGoHome={() => {
         closeModal();
@@ -45,7 +54,6 @@ export function LazyModalHost() {
       }}
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
-      {modal.kind === 'pricing' && <PricingModal />}
       {modal.kind === 'export' && <ExportModal />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}
@@ -56,6 +64,8 @@ export function LazyModalHost() {
       {modal.kind === 'provider-setup' && (
         <ProviderSetupModal pendingAction={modal.pendingAction} />
       )}
+      {modal.kind === 'director-3d' && <Director3DWorkbench nodeId={modal.nodeId} />}
+      {modal.kind === 'video-editor' && <VideoEditorWorkbench nodeId={modal.nodeId} />}
     </LazyBoundary>
   );
 }

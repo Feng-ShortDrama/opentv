@@ -1,0 +1,270 @@
+/* Semantic Visual Signifiers for Node Empty States & NodeParamDock.
+ * Uses strictly --otv-* and --od-* semantic tokens (zero literal colors, zero backdrop-filter).
+ */
+
+/* ==================== Node Empty States (LibTV-Inspired) ==================== */
+.otv-media-empty.otv-media-empty-rich {
+  max-height: none;
+  min-height: 158px;
+  padding: var(--od-space-12);
+  justify-content: center;
+  gap: var(--od-space-8);
+}
+
+.otv-empty-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--od-space-6);
+  width: 100%;
+  min-width: 0;
+}
+
+.otv-empty-icon-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.otv-empty-icon-badge--image {
+  color: var(--otv-accent);
+  background: var(--otv-accent-soft);
+  border-color: color-mix(in srgb, var(--otv-accent) 20%, transparent);
+}
+
+.otv-empty-icon-badge--video {
+  color: var(--otv-cyan);
+  background: var(--otv-cyan-soft);
+  border-color: color-mix(in srgb, var(--otv-cyan) 20%, transparent);
+}
+
+.otv-empty-icon-badge--audio {
+  color: var(--otv-gold);
+  background: var(--otv-gold-soft);
+  border-color: color-mix(in srgb, var(--otv-gold) 20%, transparent);
+}
+
+.otv-empty-icon-badge--script {
+  color: var(--otv-text-1);
+  background: var(--otv-surface-2);
+}
+
+.otv-empty-title {
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-1);
+  line-height: 1.35;
+}
+
+.otv-empty-try-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+}
+
+.otv-empty-try-row.otv-empty-try-row {
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-xs);
+  background: var(--otv-surface-2);
+  border: 1px solid transparent;
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  justify-content: flex-start;
+  gap: var(--od-space-6);
+  text-align: left;
+  min-width: 0;
+}
+
+.otv-empty-try-row.otv-empty-try-row:hover {
+  background: var(--otv-hover);
+  color: var(--otv-text-1);
+}
+
+.otv-empty-try-row.otv-empty-try-row[data-active="true"] {
+  background: var(--otv-accent-soft);
+  border-color: color-mix(in srgb, var(--otv-accent) 20%, transparent);
+  color: var(--otv-text-1);
+}
+
+.otv-empty-try-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-empty-try-arrow {
+  flex-shrink: 0;
+  color: var(--otv-text-3);
+}
+
+.otv-audio-empty.otv-audio-empty-rich {
+  padding: var(--od-space-4) 0 0;
+  gap: var(--od-space-8);
+  width: 100%;
+}
+
+.otv-script-empty-header {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  padding-bottom: var(--od-space-4);
+  border-bottom: 1px solid var(--otv-border-subtle);
+}
+
+/* ==================== NodeParamDock Visual Quick-Picker Strip ==================== */
+.otv-dock-visual-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--od-space-6);
+}
+
+.otv-dock-visual-card.otv-dock-visual-card {
+  height: 36px;
+  padding: 0 var(--od-space-8) 0 var(--od-space-6);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--od-space-6);
+  min-width: 0;
+  text-align: left;
+}
+
+.otv-dock-visual-card.otv-dock-visual-card:hover {
+  background: var(--otv-hover);
+  border-color: var(--otv-border);
+}
+
+.otv-dock-visual-card.otv-dock-visual-card[data-active="true"] {
+  background: var(--otv-accent-soft);
+  border-color: color-mix(in srgb, var(--otv-accent) 20%, transparent);
+}
+
+.otv-dock-visual-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.otv-dock-visual-card-kicker {
+  font-size: var(--od-text-xs);
+  line-height: 1.15;
+  font-weight: 600;
+  color: var(--otv-text-3);
+}
+
+.otv-dock-visual-card-value {
+  font-size: var(--od-text-xs);
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Presets Popover Width & Rich Visual Items */
+.otv-popover.otv-dock-popover.otv-dock-popover-presets:not([data-odui-component]) {
+  width: min(348px, calc(100vw - var(--od-space-24)));
+}
+
+.otv-dock-popover-preset-chip.otv-dock-popover-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+}
+
+.otv-dock-preset-item-body {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Audio Mode Tabs */
+.otv-dock-audio-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+}
+
+.otv-dock-audio-tab-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+}
+
+.otv-dock-audio-tag {
+  font-size: var(--od-text-xs);
+  font-weight: 700;
+  padding: var(--od-space-2) var(--od-space-4);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-surface-3);
+  color: var(--otv-text-2);
+  line-height: 1.2;
+}
+
+/* Stage3D & Editor Workbench Dock Modes */
+.otv-dock-workbench-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  flex-wrap: wrap;
+}
+
+.otv-dock-workbench-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.otv-dock-workbench-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  flex-shrink: 0;
+}
+
+.otv-dock-stage3d-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 var(--od-space-10);
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-sm);
+  outline: none;
+}
+
+.otv-dock-stage3d-input:focus {
+  border-color: var(--otv-focus);
+  background: var(--otv-surface-1);
+}
+
+@media (max-width: 480px) {
+  .otv-dock-visual-strip {
+    grid-template-columns: 1fr;
+  }
+}
