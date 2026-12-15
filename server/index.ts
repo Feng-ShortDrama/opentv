@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { agentRoutes } from './agent-models/routes.ts';
+import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
@@ -238,6 +240,9 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const agentModels = createAgentService();
+  await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
+  app.route('/api/agent-models', agentRoutes(agentModels));
 
   // Global error handler
   app.onError((err, c) => {
