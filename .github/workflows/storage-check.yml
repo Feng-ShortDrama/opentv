@@ -1,0 +1,36 @@
+name: Repository Storage & Template Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  storage-and-templates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (no LFS download needed)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check repository storage guardrails
+        env:
+          STORAGE_CHECK_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: npm run storage:check
+
+      - name: Validate OpenTV templates index
+        run: npm run templates:check

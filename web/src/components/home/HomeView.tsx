@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
@@ -29,6 +29,7 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
+  const templates = useAppStore((s) => s.templates);
   const models = useAppStore((s) => s.models);
   const localAgents = useAppStore((s) => s.localAgents);
   const announcementDismissed = useAppStore((s) => s.announcementDismissed);
@@ -149,7 +150,61 @@ export function HomeView() {
     }
   };
 
-  const visibleFeaturedCases = FEATURED_CANVAS_CASES.filter(
+  const featuredItems = useMemo<FeaturedCanvasCase[]>(() => {
+    const serverById = new Map(templates.map((tpl) => [tpl.id, tpl]));
+    const mappedPrism: FeaturedCanvasCase[] = templates
+      .filter((tpl) => tpl.source === 'prism')
+      .map((tpl) => {
+        const category: Exclude<FeaturedCategory, 'all'> =
+          tpl.category === 'short-drama' || tpl.category === 'comic-drama'
+            ? tpl.category
+            : 'workflow';
+        const kind: FeaturedCanvasCase['kind'] =
+          tpl.kind ??
+          (tpl.category === 'comic-drama'
+            ? 'comic-drama'
+            : tpl.category === 'short-drama'
+              ? 'short-drama'
+              : 'video');
+        return {
+          id: tpl.id,
+          serverTemplateId: tpl.id,
+          category,
+          kind,
+          aspectRatio: tpl.aspectRatio,
+          titleZh: tpl.name,
+          titleEn: tpl.i18n?.['en-US']?.name ?? tpl.name,
+          subtitleZh: tpl.description,
+          subtitleEn: tpl.i18n?.['en-US']?.description ?? tpl.description,
+          badgeZh: tpl.badge ?? '官方模板',
+          badgeEn: tpl.i18n?.['en-US']?.badge ?? tpl.badge ?? 'Featured',
+          nodeCount: tpl.nodeCount ?? tpl.nodes.length,
+          estCost: tpl.estCost ?? '~$0.25',
+          posterGradient:
+            tpl.posterGradient ?? 'linear-gradient(135deg, #0b1322 0%, #172742 52%, #2c163a 100%)',
+          posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
+          posterTagZh: tpl.posterTag ?? tpl.tags[0] ?? '模板',
+          posterTagEn: tpl.i18n?.['en-US']?.posterTag ?? tpl.posterTag ?? 'TEMPLATE',
+          coverImageUrl: tpl.coverImageUrl,
+        };
+      });
+
+    const prismIds = new Set(mappedPrism.map((item) => item.serverTemplateId));
+    const fallbackItems = FEATURED_CANVAS_CASES.filter(
+      (item) => !item.serverTemplateId || !prismIds.has(item.serverTemplateId),
+    ).map((item) => {
+      const matched = item.serverTemplateId ? serverById.get(item.serverTemplateId) : undefined;
+      if (!matched?.coverImageUrl) return item;
+      return {
+        ...item,
+        coverImageUrl: matched.coverImageUrl,
+      };
+    });
+
+    return [...mappedPrism, ...fallbackItems];
+  }, [templates]);
+
+  const visibleFeaturedCases = featuredItems.filter(
     (c) => featuredCategory === 'all' || c.category === featuredCategory,
   );
 
@@ -500,7 +555,7 @@ export function HomeView() {
             <div className="otv-featured-tabs">
               {(
                 [
-                  { id: 'all', zh: '全部 (8)', en: 'All (8)' },
+                  { id: 'all', zh: `全部 (${featuredItems.length})`, en: `All (${featuredItems.length})` },
                   { id: 'short-drama', zh: '竖屏短剧', en: 'Short Drama' },
                   { id: 'comic-drama', zh: '国风漫剧', en: 'Motion Comic' },
                   { id: 'workflow', zh: '进阶工作流', en: 'Workflows' },
@@ -546,10 +601,22 @@ export function HomeView() {
                 data-testid={`featured-case-${item.id}`}
               >
                 <div className="otv-featured-poster" style={{ background: item.posterGradient }}>
-                  <div
-                    className="otv-featured-poster-glow"
-                    style={{ background: `radial-gradient(circle at 78% 28%, ${item.posterAccent}55 0%, transparent 62%)` }}
-                  />
+                  {item.coverImageUrl ? (
+                    <>
+                      <img
+                        className="otv-featured-poster-img"
+                        src={item.coverImageUrl}
+                        alt={title}
+                        loading="lazy"
+                      />
+                      <div className="otv-featured-poster-scrim" />
+                    </>
+                  ) : (
+                    <div
+                      className="otv-featured-poster-glow"
+                      style={{ background: `radial-gradient(circle at 78% 28%, ${item.posterAccent}55 0%, transparent 62%)` }}
+                    />
+                  )}
                   <div className="otv-featured-poster-top">
                     <span className="otv-featured-pill-dark">{item.aspectRatio}</span>
                     <span className="otv-featured-pill-dark">

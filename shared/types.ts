@@ -255,17 +255,53 @@ export interface CanvasDocument {
   updatedAt: string;
 }
 
+export type WorkflowTemplateCategory =
+  | 'short-drama'
+  | 'comic-drama'
+  | 'lipsync'
+  | 'commercial'
+  | '3d-stage'
+  | 'mv'
+  | 'custom';
+
+export interface WorkflowTemplateLocalization {
+  name?: string;
+  description?: string;
+  badge?: string;
+  posterTag?: string;
+  tags?: string[];
+}
+
 export interface WorkflowTemplate {
   id: string;
   name: string;
   description: string;
-  category: 'short-drama' | 'comic-drama' | 'lipsync' | 'commercial' | 'custom';
+  category: WorkflowTemplateCategory;
+  kind?: ProjectMetadata['kind'];
   aspectRatio: AspectRatio;
   tags: string[];
   builtin?: boolean;
+  source?: 'builtin' | 'repository' | 'prism' | 'custom';
+  author?: string;
+  badge?: string;
+  estCost?: string;
+  nodeCount?: number;
+  canvasCount?: number;
+  coverImageUrl?: string;
+  previewVideoUrl?: string;
+  posterGradient?: string;
+  posterAccent?: string;
+  posterTag?: string;
+  creationPrompt?: string;
+  bundleUrl?: string;
+  bundleSha256?: string;
+  bundleBytes?: number;
+  publicationId?: string;
+  i18n?: Record<string, WorkflowTemplateLocalization>;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface UsageAnalyticsSummary {
