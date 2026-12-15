@@ -18,6 +18,7 @@ import type {
   ModelDescriptor,
   ModelModality,
   ModelOutputProfile,
+  ModelParamSpec,
 } from '../../shared/types.ts';
 import {
   findResolutionMatch,
@@ -598,6 +599,116 @@ function parseOpenDesignCapabilities(
   };
 }
 
+// Video models whose output geometry follows the input first_frame/last_frame image;
+// AMR enforces omitting `ratio` or setting `ratio: "adaptive"` when frame inputs are attached.
+const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
+  'wan-2.7',
+  'doubao-seedance-2-5-260628',
+  'doubao-seedance-2-5-flash-261115',
+]);
+
+// Video models that always generate native audio and reject `generate_audio: false`.
+const ALWAYS_ON_AUDIO_VIDEO_MODELS = new Set(['magi-2']);
+
+// Video models whose AMR input schema does not accept a `generate_audio` field.
+const NO_AUDIO_PARAM_VIDEO_MODELS = new Set(['wan-2.7']);
+
+// Video models known to produce native audio output.
+const NATIVE_AUDIO_VIDEO_MODELS = new Set([
+  'doubao-seedance-2-5-260628',
+  'doubao-seedance-2-5-flash-261115',
+  'magi-2',
+  'wan-2.7',
+  'happywan',
+]);
+
+function buildOpenDesignParamSpecs(
+  modelId: string,
+  modality: ModelModality,
+  kind: string,
+  capabilities?: ModelCapabilities,
+  defaultParams?: Record<string, string | number | boolean>,
+): ModelParamSpec[] {
+  const specs: ModelParamSpec[] = [];
+
+  if (capabilities?.aspectRatios?.length) {
+    const mappedRatios = Array.from(
+      new Set(capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r))),
+    );
+    const followsFirstFrame = modality === 'video' && FIRST_FRAME_RATIO_VIDEO_MODELS.has(modelId);
+    specs.push({
+      key: 'aspectRatio',
+      label: 'Aspect Ratio',
+      type: 'select',
+      options: mappedRatios,
+      ...(typeof defaultParams?.aspectRatio === 'string' ? { defaultValue: defaultParams.aspectRatio } : {}),
+      ...(followsFirstFrame
+        ? {
+            description:
+              'Mapped to AMR "ratio" for text-to-video. When a first_frame/last_frame image is provided, output follows the input image ratio ("adaptive").',
+          }
+        : modality === 'video'
+          ? { description: 'Mapped to AMR "ratio" parameter.' }
+          : {}),
+    });
+  }
+
+  if (capabilities?.resolutions?.length) {
+    specs.push({
+      key: 'resolution',
+      label: 'Resolution',
+      type: 'select',
+      options: [...capabilities.resolutions],
+      ...(typeof defaultParams?.resolution === 'string' ? { defaultValue: defaultParams.resolution } : {}),
+    });
+  }
+
+  if (modality === 'video' && capabilities?.durations?.length) {
+    const sorted = [...capabilities.durations].sort((a, b) => a - b);
+    const contiguous = sorted.length > 4 && sorted.every((v, i) => v === sorted[0] + i);
+    specs.push({
+      key: 'durationSec',
+      label: 'Duration (seconds)',
+      type: contiguous ? 'number' : 'select',
+      ...(contiguous
+        ? { min: sorted[0], max: sorted[sorted.length - 1], step: 1 }
+        : { options: sorted }),
+      ...(typeof defaultParams?.durationSec === 'number' ? { defaultValue: defaultParams.durationSec } : {}),
+    });
+  }
+
+  if (modality === 'video' && !NO_AUDIO_PARAM_VIDEO_MODELS.has(modelId) && !ALWAYS_ON_AUDIO_VIDEO_MODELS.has(modelId)) {
+    if (NATIVE_AUDIO_VIDEO_MODELS.has(modelId)) {
+      specs.push({
+        key: 'generateAudio',
+        label: 'Generate Audio',
+        type: 'boolean',
+        defaultValue: true,
+      });
+    }
+  }
+
+  if (kind === 'audio' || kind === 'audio_speech') {
+    specs.push({
+      key: 'voice',
+      label: 'Voice ID',
+      type: 'string',
+      description: 'Provider voice identifier for text-to-speech synthesis.',
+    });
+  } else if (kind === 'audio_music') {
+    specs.push({
+      key: 'durationSec',
+      label: 'Duration (seconds)',
+      type: 'number',
+      min: 3,
+      max: 600,
+      step: 1,
+    });
+  }
+
+  return specs;
+}
+
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
   if (row.enabled === false) return null;
   const modelId = typeof row.model === 'string' ? row.model.trim() : '';
@@ -638,6 +749,31 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     (typeof row.description === 'string' && row.description.trim()) ||
     undefined;
 
+  const supportsReferenceImages =
+    caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0);
+  const supportsFirstLastFrame =
+    modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2;
+  const supportsAudioOutput =
+    modality === 'audio' || (modality === 'video' && NATIVE_AUDIO_VIDEO_MODELS.has(modelId));
+
+  const supportedModes: string[] = [];
+  if (modality === 'image') {
+    supportedModes.push('text-to-image');
+    if (supportsReferenceImages) supportedModes.push('image-to-image');
+  } else if (modality === 'video') {
+    supportedModes.push('text-to-video');
+    if (supportsReferenceImages) supportedModes.push('image-to-video');
+    if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
+  } else if (kind === 'audio_music') {
+    supportedModes.push('text-to-music');
+  } else if (kind === 'audio_sound_effects') {
+    supportedModes.push('text-to-sound-effects');
+  } else {
+    supportedModes.push('text-to-speech');
+  }
+
+  const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
+
   return {
     id: `opendesign:${modelId}`,
     name: label,
@@ -649,10 +785,13 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     ...(description ? { description: description.slice(0, 500) } : {}),
     costTier: 'standard',
     priceLabel: 'OpenDesign Cloud',
+    supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
-    supportsReferenceImages: caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0),
-    supportsFirstLastFrame: modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2,
+    ...(paramSpecs.length > 0 ? { paramSpecs } : {}),
+    ...(supportsAudioOutput ? { supportsAudioOutput: true } : {}),
+    supportsReferenceImages,
+    supportsFirstLastFrame,
   };
 }
 
@@ -752,14 +891,15 @@ async function uploadOpenDesignReference(
     mimeType = mimeTypeFromPath(input);
   }
 
-  const headers = {
+  const uploadKey = randomUUID();
+  const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
   };
 
   const createRes = await fetch(`${apiBase}/api/v1/media/uploads`, {
     method: 'POST',
-    headers,
+    headers: { ...baseHeaders, 'Idempotency-Key': `${uploadKey}-init` },
     body: JSON.stringify({ size_bytes: bytes.length, mime_type: mimeType }),
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -783,7 +923,7 @@ async function uploadOpenDesignReference(
 
   const commitRes = await fetch(`${apiBase}/api/v1/media/uploads/${encodeURIComponent(created.asset_id)}/commit`, {
     method: 'POST',
-    headers,
+    headers: { ...baseHeaders, 'Idempotency-Key': `${uploadKey}-commit` },
     body: '{}',
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -824,30 +964,22 @@ async function pollOpenDesignTask(
   throw new Error('OpenDesign media generation timed out');
 }
 
-export async function generateOpenDesignImage(opts: {
-  model: string;
-  prompt: string;
-  aspectRatio?: string;
-  resolution?: string;
-  referenceImages?: Array<string | Buffer>;
-  signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
-
-  const uploaded = opts.referenceImages?.length
-    ? await Promise.all(opts.referenceImages.map((r) => uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal)))
-    : [];
-
-  const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+export function buildOpenDesignImagePayload(
+  opts: {
+    modelId: string;
+    prompt: string;
+    aspectRatio?: string;
+    resolution?: string;
+    uploadedAssetIds?: string[];
+  },
+  modelDesc?: ModelDescriptor,
+): Record<string, unknown> {
+  const uploaded = opts.uploadedAssetIds ?? [];
   const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
   const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
 
   let output: { aspect_ratio: string; resolution: string } | undefined;
+  let size: string | undefined;
   const requestedAspect = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio.trim() : undefined;
   const requestedRes = normalizeImageResolution(opts.resolution);
 
@@ -885,14 +1017,54 @@ export async function generateOpenDesignImage(opts: {
         : undefined) ??
       (allowedRes[0] && !isVideoResolution(allowedRes[0]) ? allowedRes[0] : '1K');
     output = { aspect_ratio: requestedAspect, resolution: safeRes };
+  } else if (requestedRes) {
+    const allowedRes = getAllowedResolutions('image', modelDesc, undefined, modeHint);
+    size = findResolutionMatch(allowedRes, requestedRes) ?? requestedRes;
   }
 
-  const payload: Record<string, unknown> = {
-    model: modelId,
+  return {
+    model: opts.modelId,
     prompt: opts.prompt,
     ...(uploaded.length ? { images: uploaded } : {}),
-    ...(output ? { output } : {}),
+    ...(output ? { output } : size ? { size } : {}),
   };
+}
+
+export async function generateOpenDesignImage(opts: {
+  model: string;
+  prompt: string;
+  aspectRatio?: string;
+  resolution?: string;
+  referenceImages?: Array<string | Buffer>;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}): Promise<{ urls: string[]; taskId: string }> {
+  const auth = await getOpenDesignBearer();
+  if (!auth) throw new Error('OpenDesign account is not signed in');
+  const modelId = stripProviderPrefix(opts.model);
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+  };
+
+  const uploaded = opts.referenceImages?.length
+    ? await Promise.all(opts.referenceImages.map((r) => uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal)))
+    : [];
+
+  const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const payload = buildOpenDesignImagePayload(
+    {
+      modelId,
+      prompt: opts.prompt,
+      aspectRatio: opts.aspectRatio,
+      resolution: opts.resolution,
+      uploadedAssetIds: uploaded,
+    },
+    modelDesc,
+  );
 
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
@@ -920,35 +1092,21 @@ export async function generateOpenDesignImage(opts: {
   return { urls, taskId: submitted.task_id };
 }
 
-export async function generateOpenDesignVideo(opts: {
-  model: string;
-  prompt: string;
-  image?: string | Buffer;
-  lastImage?: string | Buffer;
-  duration?: number;
-  resolution?: string;
-  aspectRatio?: string;
-  generateAudio?: boolean;
-  signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
-
-  const images: Array<{ asset_id: string; role: string }> = [];
-  if (opts.image) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.image, opts.signal);
-    images.push({ asset_id: id, role: 'first_frame' });
-  }
-  if (opts.lastImage) {
-    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.lastImage, opts.signal);
-    images.push({ asset_id: id, role: 'last_frame' });
-  }
-
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+export function buildOpenDesignVideoPayload(
+  opts: {
+    modelId: string;
+    prompt: string;
+    images?: Array<{ asset_id: string; role: string }>;
+    duration?: number;
+    resolution?: string;
+    aspectRatio?: string;
+    generateAudio?: boolean;
+  },
+  modelDesc?: ModelDescriptor,
+): Record<string, unknown> {
   const caps = modelDesc?.capabilities;
+  const images = opts.images ?? [];
+  const hasFrameImage = images.some((img) => img.role === 'first_frame' || img.role === 'last_frame');
 
   let effectiveDuration = opts.duration;
   if (caps?.durations?.length) {
@@ -969,23 +1127,97 @@ export async function generateOpenDesignVideo(opts: {
     }
   }
 
-  let effectiveAspect = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio : undefined;
-  if (effectiveAspect && caps?.aspectRatios?.length && !caps.aspectRatios.includes(effectiveAspect)) {
-    effectiveAspect =
-      caps.defaultAspectRatio && caps.defaultAspectRatio !== 'adaptive'
-        ? caps.defaultAspectRatio
-        : undefined;
+  // AMR /api/v1/media/videos/tasks expects `ratio` (not `aspect_ratio`).
+  // For models whose first-frame geometry controls output dimensions, AMR enforces
+  // omitting `ratio` or sending `ratio: "adaptive"` when frame inputs are attached.
+  let effectiveRatio: string | undefined;
+  const trimmedAspect = opts.aspectRatio?.trim();
+  const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
+  if (hasFrameImage && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
+    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
+  } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
+  } else if (trimmedAspect) {
+    if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
+      effectiveRatio = trimmedAspect;
+    } else if (caps.defaultAspectRatio && caps.defaultAspectRatio !== 'adaptive') {
+      effectiveRatio = caps.defaultAspectRatio;
+    }
   }
 
-  const payload: Record<string, unknown> = {
-    model: modelId,
+  // Respect per-model `generate_audio` wire constraints so AMR never rejects valid requests.
+  let effectiveGenerateAudio: boolean | undefined = opts.generateAudio;
+  if (NO_AUDIO_PARAM_VIDEO_MODELS.has(opts.modelId)) {
+    effectiveGenerateAudio = undefined;
+  } else if (ALWAYS_ON_AUDIO_VIDEO_MODELS.has(opts.modelId) && effectiveGenerateAudio === false) {
+    effectiveGenerateAudio = undefined;
+  }
+
+  return {
+    model: opts.modelId,
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
-    ...(effectiveAspect ? { aspect_ratio: effectiveAspect } : {}),
-    ...(opts.generateAudio !== undefined ? { generate_audio: opts.generateAudio } : {}),
+    ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
+    ...(effectiveGenerateAudio !== undefined ? { generate_audio: effectiveGenerateAudio } : {}),
   };
+}
+
+export async function generateOpenDesignVideo(opts: {
+  model: string;
+  prompt: string;
+  image?: string | Buffer;
+  lastImage?: string | Buffer;
+  referenceImages?: Array<string | Buffer>;
+  duration?: number;
+  resolution?: string;
+  aspectRatio?: string;
+  generateAudio?: boolean;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}): Promise<{ buffers: Buffer[]; taskId: string }> {
+  const auth = await getOpenDesignBearer();
+  if (!auth) throw new Error('OpenDesign account is not signed in');
+  const modelId = stripProviderPrefix(opts.model);
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+  };
+
+  const images: Array<{ asset_id: string; role: string }> = [];
+  if (opts.image) {
+    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.image, opts.signal);
+    images.push({ asset_id: id, role: 'first_frame' });
+  }
+  if (opts.lastImage) {
+    const id = await uploadOpenDesignReference(auth.apiUrl, auth.token, opts.lastImage, opts.signal);
+    images.push({ asset_id: id, role: 'last_frame' });
+  }
+  if (opts.referenceImages?.length) {
+    const refIds = await Promise.all(
+      opts.referenceImages.map((ref) => uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal)),
+    );
+    for (const id of refIds) {
+      images.push({ asset_id: id, role: 'reference' });
+    }
+  }
+
+  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const payload = buildOpenDesignVideoPayload(
+    {
+      modelId,
+      prompt: opts.prompt,
+      images,
+      duration: opts.duration,
+      resolution: opts.resolution,
+      aspectRatio: opts.aspectRatio,
+      generateAudio: opts.generateAudio,
+    },
+    modelDesc,
+  );
 
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
@@ -1021,12 +1253,17 @@ export async function generateOpenDesignAudio(opts: {
   voice?: string;
   duration?: number;
   categories?: string[];
+  idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
   if (!auth) throw new Error('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
-  const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+  const headers = {
+    Authorization: `Bearer ${auth.token}`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': opts.idempotencyKey ?? randomUUID(),
+  };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
   const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
   const isMusic = cats.includes('music') || modelId.includes('music');

@@ -151,6 +151,7 @@ jobs:
           node --experimental-strip-types --test \
             tests/unit.test.ts \
             tests/templates-cms.test.ts \
+            tests/opendesign-media-contract.test.ts \
             tests/tracert-tracking.test.ts \
             tests/router-spa.test.ts \
             tests/mcp-agent.test.ts \

@@ -527,6 +527,7 @@ function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
     supportsAudioOutput: Boolean(model.supportsAudioOutput),
     defaultParams: model.defaultParams ?? {},
     paramSpecs: model.paramSpecs ?? [],
+    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
   };
 }
 

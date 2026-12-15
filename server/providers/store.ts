@@ -1284,6 +1284,7 @@ export class ProviderService {
         prompt: req.prompt,
         image: req.image,
         lastImage: req.lastImage,
+        referenceImages: req.referenceImages,
         duration: req.duration,
         resolution: req.resolution,
         aspectRatio: req.aspectRatio,
