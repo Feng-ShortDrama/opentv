@@ -915,14 +915,9 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
 ];
 
-export const DEFAULT_MODEL_BY_MODALITY: Record<ModelModality, string> = {
-  text: 'deepseek-ai/deepseek-v4.1-flash',
-  image: 'google/nano-banana-3/text-to-image',
-  video: 'minimax/h3-developer/image-to-video',
-  audio: 'google/gemini-2.5-flash-tts',
-};
+export { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 
-export const MODEL_ALIASES: Record<string, string> = (() => {
+export const MODEL_ALIASES: Record<string, string> = /* @__PURE__ */ (() => {
   const map: Record<string, string> = {
     happywan: 'alibaba/happywan/image-to-video',
     h3: 'minimax/h3/image-to-video',
