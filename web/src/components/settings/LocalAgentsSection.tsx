@@ -18,7 +18,7 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
-import type { AgentModelsStatus } from '../../../../server/agent-models/types';
+import type { AgentModelsStatus } from '@shared/agent-models';
 import { AgentModelsPanel } from './AgentModelsPanel';
 
 function getAgentBadge(agent: LocalAgentInfo): string {

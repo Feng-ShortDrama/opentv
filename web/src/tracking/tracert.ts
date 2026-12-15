@@ -1,3 +1,4 @@
+import { apiFetch, apiUrl } from '../api/transport';
 import type { AccountStatus } from '@shared/types';
 import {
   OPENTV_PRODUCT,
@@ -110,7 +111,7 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
       try {
-        const res = await fetch('/api/tracking/config', {
+        const res = await apiFetch('/tracking/config', {
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) return null;
@@ -234,7 +235,7 @@ async function ensureTracertInitialized(): Promise<TracertClient | null> {
           ? [
               sdk.httpPropagation({
                 targets: [origin],
-                exclude: ['/api/events', '/api/tracking/config'],
+                exclude: [apiUrl('/events'), apiUrl('/tracking/config')],
               }),
             ]
           : []),

@@ -154,6 +154,7 @@ jobs:
             tests/router-spa.test.ts \
             tests/mcp-agent.test.ts \
             tests/seo-brand.test.ts \
+            tests/api-prefix.test.ts \
             tests/asset-urls.test.ts \
             tests/project-schema.test.ts \
             tests/sculta.test.ts \

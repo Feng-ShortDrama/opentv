@@ -26,7 +26,7 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
-      '^/api/agent-models(?:/|$)': {
+      '^/api(?:/opentv)?/agent-models(?:/|$)': {
         target: apiOrigin,
         changeOrigin: false,
       },

@@ -1,15 +1,25 @@
+import { apiUrl, canOpenEvents, watchApiSession } from './transport';
 import type { AppEvent } from '@shared/types';
 
+// EventSource opens immediately and retries automatically. During reauthentication
+// keep the same subscription interface without starting a network connection.
+export function openApiEvents(): Pick<EventSource, 'readyState' | 'close' | 'addEventListener' | 'onmessage' | 'onerror'> {
+  if (canOpenEvents()) return new EventSource(apiUrl('/events'));
+  return { readyState: EventSource.CLOSED, close() {}, addEventListener() {}, onmessage: null, onerror: null };
+}
+
 export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void {
-  let source: EventSource | null = null;
+  let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
 
   const connect = () => {
     if (closed) return;
-    source = new EventSource('/api/events');
+    source = openApiEvents();
 
+    const current = source;
     const handleRaw = (raw: string) => {
+      if (current !== source) return;
       try {
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
@@ -44,6 +54,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     }
 
     source.onerror = () => {
+      if (current !== source) return;
       source?.close();
       source = null;
       if (!closed && reconnectTimer === null) {
@@ -55,8 +66,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     };
   };
 
-  const cleanup = () => {
-    closed = true;
+  const disconnect = () => {
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -65,6 +75,15 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
     source = null;
   };
 
+  const unwatch = watchApiSession(() => {
+    disconnect();
+    connect();
+  });
+  const cleanup = () => {
+    closed = true;
+    unwatch();
+    disconnect();
+  };
   window.addEventListener('beforeunload', cleanup);
   window.addEventListener('pagehide', cleanup);
 
