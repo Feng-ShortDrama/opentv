@@ -1,9 +1,14 @@
 name: Repository Storage & Template Gate
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
+
+concurrency:
+  group: storage-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ jobs:
         with:
           fetch-depth: 0
           lfs: false
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -24,13 +30,26 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
       - name: Check repository storage guardrails
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: npm run storage:check
 
+      # Storage must inspect even documentation blobs and deleted history.
+      # Only the template validator needs npm dependencies.
+      - name: Detect template validation scope
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$BASE" ]] && git diff --quiet "$BASE" HEAD -- . ':!docs/**' ':!*.md'; then
+            echo "templates=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.scope.outputs.templates != 'false'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Validate OpenTV templates index
+        if: steps.scope.outputs.templates != 'false'
         run: npm run templates:check

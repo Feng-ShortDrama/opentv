@@ -491,9 +491,20 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       mockBin,
       [
         '#!/usr/bin/env node',
-        'import { writeFileSync } from "node:fs";',
+        'import { writeFileSync, realpathSync } from "node:fs";',
+        'import path from "node:path";',
         'const args = process.argv.slice(2);',
         'if (args.includes("--help")) { console.log("mock h3.c usage"); process.exit(0); }',
+        'if (realpathSync(process.cwd()) !== realpathSync(path.dirname(process.argv[1]))) {',
+        '  console.error("wrong cwd:", process.cwd());',
+        '  process.exit(3);',
+        '}',
+        'const w = Number(args[args.indexOf("--width") + 1]);',
+        'const h = Number(args[args.indexOf("--height") + 1]);',
+        'if (!Number.isFinite(w) || !Number.isFinite(h) || w % 32 !== 0 || h % 32 !== 0 || w * h > 768 * 1344) {',
+        '  console.error("invalid h3.c dimensions:", w, h);',
+        '  process.exit(4);',
+        '}',
         'const outIdx = args.indexOf("-o");',
         'if (outIdx < 0 || !args[outIdx + 1]) process.exit(2);',
         `writeFileSync(args[outIdx + 1], Buffer.from(${JSON.stringify([...SYNTHETIC_MP4])}));`,
@@ -516,19 +527,21 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(connRes.ok, true);
     assert.ok(connRes.message.includes('h3.c'));
 
-    const genRes = await generateLocalVideo({
-      baseUrl: provider.baseUrl,
-      notes: provider.notes,
-      model: 'local/minimax-h3-fl2va',
-      prompt: 'A glowing paper lantern drifting over a quiet lake',
-      image: SYNTHETIC_PNG,
-      duration: 2,
-      aspectRatio: '16:9',
-      resolution: '480p',
-    });
+    for (const resolution of ['480p', '720p', '1080p']) {
+      const genRes = await generateLocalVideo({
+        baseUrl: provider.baseUrl,
+        notes: provider.notes,
+        model: 'local/minimax-h3-fl2va',
+        prompt: 'A glowing paper lantern drifting over a quiet lake',
+        image: SYNTHETIC_PNG,
+        duration: 2,
+        aspectRatio: '16:9',
+        resolution,
+      });
 
-    assert.equal(genRes.outputs.length, 1);
-    assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
-    assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
+      assert.equal(genRes.outputs.length, 1);
+      assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
+      assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
+    }
   });
 });

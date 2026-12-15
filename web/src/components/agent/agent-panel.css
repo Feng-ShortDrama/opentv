@@ -387,7 +387,8 @@
 
 .otv-picker-agent-name {
   font-weight: 600;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: calc(100% - var(--od-space-48));
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1805,7 +1806,13 @@
   color: var(--otv-accent-text);
 }
 
+.otv-agent-composer-right .otv-turn-action {
+  inline-size: 5rem;
+}
+
 .otv-composer-ctrl-select {
+  min-width: 0;
+  overflow: hidden;
   height: 28px;
   padding: 0 var(--od-space-6);
   border: 1px solid transparent;
@@ -1856,7 +1863,6 @@
   gap: var(--od-space-4);
   min-width: 0;
   flex: 1 1 210px;
-  overflow: hidden;
 }
 
 .otv-agent-composer-right {
