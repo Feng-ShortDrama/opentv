@@ -2294,7 +2294,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelModality } : undefined;
+      const detail = err instanceof ApiError ? err.body as { code?: string; modality?: ModelDescriptor['modality'] } : undefined;
       const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
       if (missing) void get().refreshModels({ refresh: true });
       const msg = missing
