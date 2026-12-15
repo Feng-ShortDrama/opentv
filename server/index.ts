@@ -104,7 +104,7 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { getAccountBalanceUsd, getCachedAccountUserId } from './providers/opendesign.ts';
+import { getAccountBalanceUsd, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -302,6 +302,18 @@ export async function createServer(
   app.onError((err, c) => {
     if (err instanceof LinkError && err.billing) {
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
+    if (err instanceof OpenDesignMediaError) {
+      if (err.status === 429) return c.json({ error: err.message }, 429);
+      if (err.billing) {
+        return c.json(
+          { error: err.message, billing: err.billing },
+          err.billing.code === 'tier_limit_exceeded' ? 403 : 402,
+        );
+      }
+      if (err.authExpired) {
+        return c.json({ error: err.message, authExpired: true }, 401);
+      }
     }
     if (err instanceof NodeValidationError) {
       return c.json(

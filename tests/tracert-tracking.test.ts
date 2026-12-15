@@ -415,6 +415,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     });
     assert.equal(new URL(enPricing.url).pathname, '/pricing/');
 
+    for (const hookId of ['node_402_topup', 'node_403_upgrade', 'model_picker_upgrade', 'export_first_upgrade'] as const) {
+      for (const telemetryEnabled of [true, false]) {
+        const link = buildOpenDesignOutboundUrl({
+          target: 'billing_plan', hookId, telemetryEnabled,
+          placementId: 'tpl_studio', recommendedPlan: 'plus',
+        });
+        const params = new URL(link.url).searchParams;
+        assert.equal(params.get('hook_id'), telemetryEnabled ? hookId : null);
+        assert.equal(params.get('od_placement_id'), telemetryEnabled ? 'tpl_studio' : null);
+        assert.equal(params.get('plan'), telemetryEnabled ? 'plus' : null);
+      }
+    }
+
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
