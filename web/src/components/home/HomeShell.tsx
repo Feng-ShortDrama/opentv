@@ -136,7 +136,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </span>
           </Button>
 
-          <Divider hairline="subtle" className="my-1.5" />
+          <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>
             <PopoverTrigger
@@ -154,7 +154,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     fallback={avatarInitial}
                     alt={userLabel}
                   />
-                  <div style={{ minWidth: 0, textAlign: 'left' }}>
+                  <div className="otv-sidebar-user-meta" style={{ minWidth: 0, textAlign: 'left' }}>
                     <div
                       style={{
                         fontSize: 'var(--od-text-sm)',

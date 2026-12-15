@@ -487,17 +487,19 @@ const ApprovalCard: React.FC<{
       </div>
       {approval.detail && <pre className="otv-approval-detail">{approval.detail}</pre>}
       <div className="otv-approval-actions">
-        <Button variant="plain"
+        <Button
+          variant="secondary"
+          size="sm"
           type="button"
-          className="otv-btn otv-btn-subtle"
           disabled={busy}
           onClick={() => act('deny')}
         >
           {isZh ? '拒绝' : 'Deny'}
         </Button>
-        <Button variant="plain"
+        <Button
+          variant="primary"
+          size="sm"
           type="button"
-          className="otv-btn otv-btn-primary"
           disabled={busy}
           onClick={() => act('approve')}
         >
@@ -752,9 +754,10 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
           </div>
           <div className="otv-recovery-msg">{session.error}</div>
           <div className="otv-recovery-actions">
-            <Button variant="plain"
+            <Button
+              variant="secondary"
+              size="sm"
               type="button"
-              className="otv-btn otv-btn-subtle"
               onClick={() => onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')}
             >
               {session.errorCode === 'AUTH_ERROR' ? (

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
-import { Award, BookOpen, Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Award, BookOpen, Play } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { CardCover } from './CardCover';
+import { TemplateGallery } from './TemplateGallery';
 import { useNavigate } from 'react-router';
-import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
+import type { AspectRatio, CanvasEdge, CanvasNode } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
@@ -11,13 +12,11 @@ interface ShowcaseTemplate {
   id: string;
   kind: 'short-drama' | 'comic-drama' | 'video';
   aspectRatio: AspectRatio;
+  cover: string;
   titleZh: string;
   titleEn: string;
   subtitleZh: string;
   subtitleEn: string;
-  estCost: string;
-  compareSavings: string;
-  tags: string[];
   buildGraph: (aspectRatio: AspectRatio) => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
@@ -26,13 +25,11 @@ const TEMPLATES: ShowcaseTemplate[] = [
     id: 'tpl-neon-rain',
     kind: 'short-drama',
     aspectRatio: '9:16',
-    titleZh: '霓虹雨夜 · 9:16 赛博悬疑短剧',
-    titleEn: 'Neon Rain · 9:16 Cyber Suspense Short Drama',
-    subtitleZh: '完整 3 镜短剧工作流：Nano Banana 3 关键帧 + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg 合成',
-    subtitleEn: 'Complete 3-shot drama DAG: Nano Banana 3 frames + MiniMax H3 ($0.015/s) + Gemini TTS + FFmpeg',
-    estCost: '$0.21 / 集',
-    compareSavings: '节省 88%',
-    tags: ['短剧', '9:16', 'H3 $0.015/s'],
+    cover: '/stills/neon-rain.webp',
+    titleZh: '霓虹雨夜',
+    titleEn: 'Neon Rain',
+    subtitleZh: '都市悬疑短剧',
+    subtitleEn: 'Mystery drama',
     buildGraph: (aspectRatio) => {
       const nodes: CanvasNode[] = [
         {
@@ -117,13 +114,11 @@ const TEMPLATES: ShowcaseTemplate[] = [
     id: 'tpl-cyber-changan',
     kind: 'comic-drama',
     aspectRatio: '9:16',
-    titleZh: '赛博长安 · 国风漫剧模板',
-    titleEn: 'Cyber ChangAn · Guofeng Motion Comic',
-    subtitleZh: '角色一致性定妆 + GPT Image 2.5 Flare ($0.003/张) + HappyWan ($0.045/s) + 旁白合成',
-    subtitleEn: 'Character consistency + GPT Image 2.5 Flare ($0.003/img) + HappyWan ($0.045/s) + voiceover',
-    estCost: '$0.28 / 话',
-    compareSavings: '节省 82%',
-    tags: ['漫剧', '国风赛博', 'HappyWan'],
+    cover: '/stills/cyber-changan.webp',
+    titleZh: '赛博长安',
+    titleEn: "Cyber Chang'an",
+    subtitleZh: '国风漫剧',
+    subtitleEn: 'Historical sci-fi comic',
     buildGraph: (aspectRatio) => {
       const nodes: CanvasNode[] = [
         {
@@ -195,22 +190,12 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
-  const templates = useAppStore((s) => s.templates);
-  const refreshTemplates = useAppStore((s) => s.refreshTemplates);
-  const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
-  const deleteTemplate = useAppStore((s) => s.deleteTemplate);
   const createProject = useAppStore((s) => s.createProject);
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [openingId, setOpeningId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (mode === 'featured') {
-      void refreshTemplates();
-    }
-  }, [mode, refreshTemplates]);
 
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
     setOpeningId(tpl.id);
@@ -228,27 +213,9 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
-        locale === 'zh-CN' ? '模板工作流已在画布中创建，可直接运行生成' : 'Template workflow ready in canvas',
+        locale === 'zh-CN' ? '已创建项目' : 'Project created',
         'success',
       );
-    } finally {
-      setOpeningId(null);
-    }
-  };
-
-  const handleRemixServerTemplate = async (tpl: WorkflowTemplate) => {
-    setOpeningId(tpl.id);
-    try {
-      const created = await createProjectFromTemplate(tpl.id, tpl.name);
-      const cid =
-        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-      pushToast(
-        locale === 'zh-CN' ? `已复用模板「${tpl.name}」并创建本地项目` : `Created project from template "${tpl.name}"`,
-        'success',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to instantiate template', 'error');
     } finally {
       setOpeningId(null);
     }
@@ -275,10 +242,8 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         <div className="otv-grid-2">
           {TEMPLATES.map((tpl) => (
             <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
-              <div className="otv-form-row">
-                <strong>{locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}</strong>
-                <span className="otv-badge otv-badge-gold">{tpl.estCost}</span>
-              </div>
+              <div className="otv-featured-poster"><CardCover src={tpl.cover} /></div>
+              <strong>{locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}</strong>
               <div className="otv-muted" style={{ fontSize: 12 }}>
                 {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
               </div>
@@ -339,127 +304,5 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     );
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="featured-view">
-      <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{t.community.featuredTitle}</h1>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 4 }}>{t.community.featuredSubtitle}</div>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="lg"
-          icon={<RefreshCw size={14} aria-hidden="true" />}
-          onClick={() => void refreshTemplates()}
-        >
-          <span>{t.app.refresh}</span>
-        </Button>
-      </div>
-
-      {templates.length > 0 ? (
-        <div className="otv-grid-2">
-          {templates.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
-              <div className="otv-form-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <Sparkles size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
-                  <strong style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {tpl.name}
-                  </strong>
-                </div>
-                <span className="otv-badge otv-badge-cyan">
-                  {tpl.nodes.length} {locale === 'zh-CN' ? '节点' : 'nodes'}
-                </span>
-              </div>
-
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>
-                {tpl.description}
-              </p>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span className="otv-badge">{tpl.aspectRatio}</span>
-                {tpl.tags
-                  .filter((tag) => tag !== tpl.aspectRatio)
-                  .map((tag) => (
-                    <span key={tag} className="otv-badge">{tag}</span>
-                  ))}
-                {!tpl.builtin && (
-                  <span className="otv-badge otv-badge-accent">
-                    {locale === 'zh-CN' ? '我的模板' : 'Custom'}
-                  </span>
-                )}
-              </div>
-
-              <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  loading={openingId === tpl.id}
-                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
-                  onClick={() => void handleRemixServerTemplate(tpl)}
-                  data-testid={`remix-template-${tpl.id}`}
-                >
-                  <span>{locale === 'zh-CN' ? '一键复用 / Remix' : 'Remix in Canvas'}</span>
-                </Button>
-                {!tpl.builtin && (
-                  <IconButton
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    onClick={() => void deleteTemplate(tpl.id)}
-                    title={t.app.delete}
-                    aria-label={t.app.delete}
-                    icon={<Trash2 size={14} aria-hidden="true" />}
-                  />
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="otv-grid-2">
-          {TEMPLATES.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
-              <div className="otv-form-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Sparkles size={16} style={{ color: 'var(--otv-accent-text)' }} />
-                  <strong style={{ fontSize: 14 }}>
-                    {locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}
-                  </strong>
-                </div>
-                <span className="otv-badge otv-badge-cyan">{tpl.compareSavings}</span>
-              </div>
-
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>
-                {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
-              </p>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {tpl.tags.map((tag) => (
-                  <span key={tag} className="otv-badge">{tag}</span>
-                ))}
-                <span className="otv-badge otv-badge-gold">{tpl.estCost}</span>
-              </div>
-
-              <div className="otv-form-row" style={{ marginTop: 4 }}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  loading={openingId === tpl.id}
-                  icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
-                  onClick={() => void handleOpenTemplate(tpl)}
-                  data-testid={`open-template-${tpl.id}`}
-                >
-                  <span>{t.community.oneClickUse}</span>
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <TemplateGallery library />;
 }

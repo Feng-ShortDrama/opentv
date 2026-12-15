@@ -50,9 +50,10 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
           </div>
           <div className="otv-file-modal-actions">
             {content && (
-              <Button variant="plain"
+              <Button
+                variant="secondary"
+                size="sm"
                 type="button"
-                className="otv-btn otv-btn-subtle"
                 onClick={() => {
                   void navigator.clipboard?.writeText(content);
                   setCopied(true);

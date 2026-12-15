@@ -78,7 +78,7 @@ export function useDocumentMeta(): void {
         plugins: '插件扩展与内置创作技能 · OpenTV',
         usage: '积分、消耗与 1/10 成本对比统计 · OpenTV',
         academy: '短剧与漫剧实战学院 · OpenTV',
-        featured: '创作精选 · 一键复用短剧与漫剧模板 · OpenTV',
+        featured: '全部模板 · OpenTV',
         challenge: '创作者挑战赛与榜单 · OpenTV',
       };
       const tabTitlesEn: Record<string, string> = {
@@ -89,7 +89,7 @@ export function useDocumentMeta(): void {
         plugins: 'Plugins, Importers & Built-In Director Skills · OpenTV',
         usage: 'Usage, Cost & 1/10-Cost Savings Analytics · OpenTV',
         academy: 'Short Drama & Motion Comic Academy · OpenTV',
-        featured: 'Featured Workflow Templates & One-Click Remix · OpenTV',
+        featured: 'All templates · OpenTV',
         challenge: 'Creator Arena & Challenges · OpenTV',
       };
       title = isZh ? tabTitlesZh[homeTab] ?? tabTitlesZh.home : tabTitlesEn[homeTab] ?? tabTitlesEn.home;

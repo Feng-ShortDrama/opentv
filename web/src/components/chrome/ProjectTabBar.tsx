@@ -226,10 +226,11 @@ export function ProjectTabBar() {
           size="md"
           onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
           title={t.app.language}
+          aria-label={t.app.language}
           icon={<Languages size={13} strokeWidth={1.7} aria-hidden="true" />}
           data-testid="locale-toggle-btn"
         >
-          <span>{locale === 'zh-CN' ? '中文' : 'EN'}</span>
+          <span className="otv-row1-btn-label">{locale === 'zh-CN' ? '中文' : 'EN'}</span>
         </Button>
 
         <IconButton
@@ -264,9 +265,11 @@ export function ProjectTabBar() {
           variant="ghost"
           size="md"
           onClick={() => openModal('settings', 'feedback')}
+          title={t.app.feedback}
+          aria-label={t.app.feedback}
           icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
         >
-          <span>{t.app.feedback}</span>
+          <span className="otv-row1-btn-label">{t.app.feedback}</span>
         </Button>
 
         <IconButton

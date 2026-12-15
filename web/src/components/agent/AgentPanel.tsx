@@ -359,9 +359,11 @@ export const AgentPanel: React.FC = () => {
 
   if (agentDock === 'closed') {
     return (
-      <Button variant="plain"
+      <Button
+        variant="primary"
+        size="md"
         type="button"
-        className="otv-btn otv-btn-primary otv-agent-reopen-pill"
+        className="otv-agent-reopen-pill"
         onClick={() => setAgentDock('sidebar')}
         title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
       >
@@ -386,7 +388,7 @@ export const AgentPanel: React.FC = () => {
         {
           icon: <User size={14} />,
           title: '抽离并锁定角色资产',
-          prompt: '分析当前项目中的人物与场景，提取核心视觉描述为 Story Entity 设定卡片，确保多镜头一致。',
+          prompt: '分析当前项目中的人物与场景，提取核心视觉描述为角色与场景设定卡，确保多镜头一致。',
         },
         {
           icon: <Wand2 size={14} />,
@@ -402,12 +404,12 @@ export const AgentPanel: React.FC = () => {
         },
         {
           icon: <User size={14} />,
-          title: 'Extract Character Entities',
-          prompt: 'Review the project and create reusable character and scene entities for consistent shot generation.',
+          title: 'Save Character & Scene Sheets',
+          prompt: 'Review the project and create reusable character and scene cards for consistent shot generation.',
         },
         {
           icon: <Wand2 size={14} />,
-          title: 'Wire & Run Canvas DAG',
+          title: 'Complete & Run Workflow',
           prompt: 'Inspect current nodes, connect missing media pipelines, and propose next steps.',
         },
       ];
@@ -762,8 +764,8 @@ export const AgentPanel: React.FC = () => {
             }
           />
 
-          <div className="otv-agent-header-row" style={{ gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)', minWidth: 0, flex: '1 1 auto' }}>
+          <div className="otv-agent-composer-toolbar">
+            <div className="otv-agent-composer-left">
               <Button variant="plain"
                 type="button"
                 className="otv-icon-action"
@@ -797,7 +799,7 @@ export const AgentPanel: React.FC = () => {
               />
             </div>
 
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
+            <div className="otv-agent-composer-right">
               <select
                 className="otv-composer-ctrl-select"
                 value={currentMode}
@@ -841,9 +843,10 @@ export const AgentPanel: React.FC = () => {
               </Button>
 
               {isRunning && !input.trim() ? (
-                <Button variant="plain"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   type="button"
-                  className="otv-btn otv-btn-subtle"
                   onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '停止当前执行' : 'Stop'}
                 >
@@ -851,9 +854,11 @@ export const AgentPanel: React.FC = () => {
                   <span>{isZh ? '停止' : 'Stop'}</span>
                 </Button>
               ) : (
-                <Button variant="plain"
+                <Button
+                  variant="primary"
+                  size="sm"
                   type="button"
-                  className="otv-btn otv-btn-primary"
+                  className="otv-btn-primary"
                   disabled={!input.trim()}
                   onClick={() => void handleSendText(input)}
                 >

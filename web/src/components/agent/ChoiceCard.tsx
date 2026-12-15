@@ -137,17 +137,19 @@ export const ChoiceCard: React.FC<ChoiceCardProps> = ({
       </div>
 
       <div className="otv-choice-actions">
-        <Button variant="plain"
+        <Button
+          variant="secondary"
+          size="sm"
           type="button"
-          className="otv-btn otv-btn-subtle"
           disabled={disabled}
           onClick={() => handleConfirm(true)}
         >
           {card.defaultActionLabel || (isZh ? '按推荐默认开始' : 'Start with defaults')}
         </Button>
-        <Button variant="plain"
+        <Button
+          variant="primary"
+          size="sm"
           type="button"
-          className="otv-btn otv-btn-primary"
           disabled={disabled}
           onClick={() => handleConfirm(false)}
         >

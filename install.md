@@ -1,12 +1,12 @@
 # Install OpenTV
 
-Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its 28-tool Headless MCP server and Director Skills to your local Coding Agent.
+Install **OpenTV** locally and connect your agent to the [MCP tools and production guides](README.md#technical-guide). To explore Studio without an agent or model key, [import the Last Ferry project](examples/last-ferry/).
 
 ## Prerequisites
 
 - **Node.js `>= 22.18.0`**, **npm**, and **Git**
 - **FFmpeg & FFprobe** (required for video stitching and media probing; e.g. `brew install ffmpeg`)
-- Model credentials via **OpenDesign Go** (`vela login`) or login-free **BYOK** (`.env.local` / **Settings → Model Manager**)
+- For cloud generation, sign in with **OpenDesign Go** (`vela login`) or add your provider key in `.env.local` or **Settings → Model Manager**.
 
 ## 1. Clone, install, and build
 
@@ -21,7 +21,7 @@ Keep project data outside the checkout (default `~/OpenTVProjects`, overridable 
 
 ## 2. Connect your local Agent (one command)
 
-Run `npm run setup` for the **current** Agent host. It creates a fixed managed launcher at `~/.opentv/run-mcp.mjs`, registers the `opentv` MCP server without overwriting unrelated entries, installs built-in Skills (`opentv-director`, `opentv-short-drama`, `opentv-comic-drama`), and runs a real MCP handshake check.
+Choose the command for your agent. Setup creates a launcher at `~/.opentv/run-mcp.mjs`. For supported hosts it registers `opentv` alongside existing servers, copies the [production guides](skills/) for directing, short dramas, motion comics and 3D staging, and verifies the connection. Other clients get a configuration to paste.
 
 | Current Agent | One-command setup | Notes |
 | --- | --- | --- |

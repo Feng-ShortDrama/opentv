@@ -212,7 +212,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               >
                 <span>{c.name}</span>
                 {typeof c.nodeCount === 'number' && (
-                  <span className="otv-subtle" style={{ fontSize: 11 }}>
+                  <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
                     {c.nodeCount}
                   </span>
                 )}
@@ -258,7 +258,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             positionerClassName="otv-od-positioner"
             className="otv-popover"
             style={{
-              width: 240,
+              width: 'min(240px, calc(100vw - 24px))',
               padding: 'var(--od-space-8)',
               display: 'flex',
               flexDirection: 'column',
@@ -346,7 +346,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         />
 
         <span
-          className={`otv-badge otv-hide-narrow ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+          className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
           title={project.rootDir}
         >
           <Badge
@@ -354,7 +354,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
           />
-          <span>{syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}</span>
+          <span className="otv-hide-label-md">
+            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
+          </span>
         </span>
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
@@ -363,11 +365,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-badge', totalRunningCount > 0 && 'otv-badge-accent')}
-                style={{ cursor: 'pointer', height: 28, padding: '0 var(--od-space-10)' }}
+                className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
+                style={{ cursor: 'pointer', height: 28 }}
+                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
               >
                 <Activity size={12} aria-hidden="true" />
-                <span>
+                <span className="otv-hide-label-md">
                   {totalRunningCount > 0
                     ? t.workspace.runningJobs
                     : locale === 'zh-CN'
@@ -388,7 +392,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             positionerClassName="otv-od-positioner"
             className="otv-popover"
             style={{
-              width: 320,
+              width: 'min(320px, calc(100vw - 24px))',
               maxHeight: 340,
               overflowY: 'auto',
               padding: 'var(--od-space-10)',
@@ -518,23 +522,27 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           type="button"
           variant="secondary"
           size="lg"
-          className="otv-btn-gold otv-hide-narrow"
+          className="otv-btn-gold otv-hide-compact otv-subbar-icon-pill"
           icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing')}
+          title={t.workspace.openMembership}
+          aria-label={t.workspace.openMembership}
           data-testid="open-pricing-btn"
         >
-          <span>{t.workspace.openMembership}</span>
+          <span className="otv-hide-label-md">{t.workspace.openMembership}</span>
         </Button>
 
         <Button
           type="button"
           variant="plain"
-          className="otv-badge otv-badge-cyan otv-hide-narrow"
-          style={{ height: 28, padding: '0 10px', cursor: 'pointer' }}
+          className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
+          style={{ height: 28, cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
+          title={t.workspace.budgetBadge}
+          aria-label={t.workspace.budgetBadge}
         >
           <Sparkles size={12} aria-hidden="true" />
-          <span>{t.workspace.budgetBadge}</span>
+          <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
         </Button>
 
         <span className="otv-badge otv-hide-narrow" title="Total project spend">
@@ -549,9 +557,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="lg"
             icon={<Bot size={14} aria-hidden="true" />}
             onClick={() => setAgentDock('sidebar')}
+            title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
+            aria-label={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
             data-testid="reopen-agent-btn"
           >
-            <span>Agent</span>
+            <span className="otv-hide-compact">Agent</span>
           </Button>
         )}
 
@@ -642,7 +652,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               positionerClassName="otv-od-positioner"
               className="otv-popover"
               style={{
-                width: 260,
+                width: 'min(260px, calc(100vw - 24px))',
                 padding: 'var(--od-space-10)',
                 display: 'flex',
                 flexDirection: 'column',
@@ -662,7 +672,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 onChange={(e) => setTemplateDesc(e.target.value)}
                 placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
               />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
                 <Button
                   type="button"
                   variant="secondary"
@@ -699,9 +709,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size={hostChrome ? 'md' : 'lg'}
           icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export')}
+          title={t.workspace.exportSettings}
+          aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span>{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
 
         {!hostChrome && (
@@ -711,8 +723,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="lg"
             icon={<Share2 size={14} aria-hidden="true" />}
             onClick={() => void handlePublishShare()}
+            title={t.workspace.publishShare}
+            aria-label={t.workspace.publishShare}
           >
-            <span>{t.workspace.publishShare}</span>
+            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
           </Button>
         )}
       </div>

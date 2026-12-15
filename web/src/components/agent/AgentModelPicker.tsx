@@ -427,9 +427,10 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                 <div className="otv-picker-empty">
                   {isZh ? '没有匹配的模型，可使用默认配置' : 'No matching models'}
                   {browsingAgent.installed && (
-                    <Button variant="plain"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       type="button"
-                      className="otv-btn otv-btn-subtle"
                       onClick={() => {
                         saveSelection(browsingAgent.id, 'default');
                         setOpen(false);

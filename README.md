@@ -1,9 +1,11 @@
-<p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenTV"></p>
+<p align="center"><a href="examples/last-ferry/"><img src="docs/assets/readme/stills/last-ferry.webp" width="100%" alt="OpenTV · Last Ferry"></a></p>
 
-<p align="center"><strong>Open-Source Alternative to Higgsfield &amp; LibTV — Cut AI Video Cost 10×, Ship 1M-View Viral Hits &amp; $100K Dramas</strong></p>
+<p align="center"><strong>OpenTV · An open-source studio for short films, vertical dramas and motion comics</strong></p>
+
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenTV — Open-Source Alternative to Higgsfield & LibTV. Direct 9:16 short dramas, motion comics, and AI films on an infinite canvas with 22 local AI agents and 1/10-cost multimodal models.">
+  <a href="#quick-start">Quick start</a> · <a href="#showcase">Films &amp; templates</a> · <a href="#resources">3D &amp; sound</a> · <a href="#model-wall">Models</a> · <a href="#technical-guide">MCP</a> · <a href="#stack">Source</a> · <a href="#roadmap">Roadmap</a> · <a href="#community">Contributors</a>
 </p>
 
 <p align="center">
@@ -12,385 +14,215 @@
   <a href="https://github.com/nexu-io/open-design"><img src="docs/assets/readme/badges/built-by-opendesign.svg" alt="Built by OpenDesign"></a>
 </p>
 
-<p align="center">
-  <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_en"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
-  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="Join the OpenTV Discord" /></a>
-  <a href="https://x.com/OpenDesignHQ"><img src="docs/assets/readme/badges/x-opendesignhq.svg" alt="OpenDesign on X (@OpenDesignHQ)" /></a>
-  <a href="https://x.com/OpenDesignDevs"><img src="docs/assets/readme/badges/x-opendesigndevs.svg" alt="OpenDesign Developers on X (@OpenDesignDevs)" /></a>
-  <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign on YouTube" /></a>
-</p>
+Break a script into shots, set camera angles and compare takes with your AI agent on one canvas. Check the cut in Storyboard. OpenTV keeps the project, media and subtitles together in a local folder.
 
-<p align="center"><a href="#quick-start">Quick Start</a> · <a href="#agent-wall">Agents</a> · <a href="#showcase">Templates &amp; Showcase</a> · <a href="#features">Why OpenTV</a> · <a href="#publish-monetize">Publish &amp; Roadmap</a> · <a href="#technical-guide">Setup &amp; MCP</a> · <a href="#community">Community</a></p>
+## Last Ferry · A scene in three shots
 
-<div align="center">
+A red cassette slides across the deck and stops at her boot. Behind her, someone presses play.
 
-**English** · [简体中文](README.zh-CN.md)
+[![Pencil storyboard of the crossing, the cassette and the turn](docs/assets/readme/stills/ferry-boards.webp)](examples/last-ferry/)
 
-</div>
+<p align="center"><a href="examples/last-ferry/crossing.webp"><img src="examples/last-ferry/crossing.webp" alt="Ferry off the headland" width="33%"></a><a href="examples/last-ferry/tape.webp"><img src="examples/last-ferry/tape.webp" alt="Cassette on the wet deck" width="33%"></a><a href="examples/last-ferry/turn.webp"><img src="examples/last-ferry/turn.webp" alt="The passenger turns" width="33%"></a></p>
 
-# Introducing OpenTV
+[**Download the project**](examples/last-ferry/last-ferry.opentv.zip?raw=1) · [Shot list and camera notes](examples/last-ferry/) · [3D prop](examples/last-ferry/cassette.glb?raw=1) · [Image prompts](docs/assets/readme/stills/)
 
-OpenTV (`opendesign.tv`) is the **open-source, local-first alternative to Higgsfield & LibTV** — turning **GPT 6.3 Astra**, **Codex**, **Claude Code**, **DeepSeek**, or any of your 22 local coding agents into a full-stack AI Film, short drama (短剧), and motion comic (漫剧) studio. Go from a raw novel or one-line brief to **1M-view viral shorts** and **$100K serialized dramas** at **1/10 the production cost**.
-
-- 🚀 **Direct Full Dramas, 3D Blocking & AI Films with Your Agent (BYOA).** Drive script breakdown, character casting, 8-node infinite-canvas DAGs (including pure-Rust **Sculta 3D** white-box `stage3d` blocking), local asset imports, video generation, lip-sync, and FFmpeg mastering straight from **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity**, **WorkBuddy**, or **GPT 6.3 Astra** over **32 Headless MCP tools** (zero OAuth QR, zero local concurrency caps, 1200s long-render timeout).
-- 🎬 **One-Click Remix & Re-Style Any Drama Workflow.** Start from built-in **Short Drama, Motion Comic, AI Presenter Lip-Sync & Video Arena templates** (expanding toward **100+ viral drama & ad templates**) — keep proven shot pacing while swapping cast, worlds, voices, and visual styles in minutes.
-- 💰 **`$0` Local H3 or 1/10-Cost Cloud → Ship 1M-View Hits & $100K Dramas.** Deploy **Local MiniMax H3** in one command ([`scripts/local-h3/`](scripts/local-h3/README.md)) for **`$0/s` unlimited GPU video**, or mix cloud **MiniMax H3** (`$0.015/s`), **HappyWan** (`$0.045/s`), **MAGI-2** (`$0.080/s`), and **Nano Banana 3** (`$0.017/img`) to cut 60-second episodes from `$15–$50+` down to **`~$1.50–$3.50`**.
-- 💻 **Local-First Desktop App, Built-In Agent Model Switching & Native DSH Plugin.** Projects live as plain local folders with `.opentv.zip` portability, parallel local DAG execution (no cloud single-concurrency `429` queues), a native **Electron desktop app**, and a native **DeepSeek Harness (`DSH`)** split-pane plugin ([`integrations/dsh/`](integrations/dsh/README.md)). Run **100% login-free with BYOK** (`631+` models), or sign in with **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** and atomically sync frontier LLM configs into **Codex, Claude Code, Antigravity, Hermes & OpenCode** via OpenTV's built-in `cc-switch`-style **Agent Model Switcher**.
+This preproduction study includes three generated stills and a separate 3D stage. The video shots are ready for you to direct. Try moving the close-up of the cassette ahead of the ferry. What does the audience know before they see the passenger?
 
 <a id="quick-start"></a> <a id="快速开始"></a>
 
-## ⚡ Quick Start
+## Run OpenTV locally
 
-Requires **Node.js `>= 22.18.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg` on macOS).
-
-### 1. Launch OpenTV Desktop App (macOS, Windows & Linux)
-
-OpenTV ships with a native **Electron desktop app** (`desktop/`) featuring a bundled local sidecar engine, native folder picker, and automatic local CLI agent discovery (prebuilt installers will be published under **[GitHub Releases](https://github.com/nexu-io/opentv/releases)**):
+Install **Node.js 22.18+**, Git and **FFmpeg** with **FFprobe**. On macOS, `brew install ffmpeg` supplies both media tools.
 
 ```sh
 git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
-cd desktop && npm install && npm run dev
+cd opentv
+npm ci
+npm run build
+npm start
 ```
 
-### 2. Connect Any of 22 Local Coding Agents (BYOA)
+Open [Studio](http://127.0.0.1:41730/projects), choose **Import archive** and select `examples/last-ferry/last-ferry.opentv.zip` without unzipping it. You can inspect both canvases without a model key. Before generating clips, [choose a model](#model-wall) and check its price.
 
-Follow [`install.md`](install.md) or run the one-command host installer to create a fixed managed launcher (`~/.opentv/run-mcp.mjs`), install built-in Skills, and run a real MCP handshake check:
+<details>
+<summary>Desktop, local video generation and DeepSeek Harness</summary>
 
-```sh
-npm run setup -- --host codex   # or: claude | agy | cursor | opencode | <agent>
-npm run mcp:check
-```
+- **[Desktop](desktop/README.md)** · After the root build, run `cd desktop && npm install && npm run dev`. Electron starts a local server and provides a native folder picker. Check [Releases](https://github.com/nexu-io/opentv/releases) for packaged builds.
+- **[Local MiniMax H3](scripts/local-h3/README.md)** · From the repository root, run `node scripts/local-h3/doctor-h3.mjs` to check hardware and installed runtimes. The guide covers FreeVideo, h3.c, existing ComfyUI or SGLang servers and offline weights.
+- **[DeepSeek Harness](integrations/dsh/README.md)** · Run `node --experimental-strip-types integrations/dsh/start.ts` from the root for the Cordis integration.
 
-While OpenTV Studio is running (`http://127.0.0.1:41730`), connect **Codex CLI**, **Claude Code**, **Antigravity**, **DeepSeek**, **Cursor**, **Gemini CLI**, or any MCP client to `http://127.0.0.1:41730/mcp` (or run `npm run mcp` over Stdio), then paste:
-
-```text
-Use OpenTV MCP tools and opentv://skills/short-drama to create a 9:16 cyber-suspense short drama episode with character consistency locked, MiniMax H3 + HappyWan video shots, Gemini TTS dialogue, and an FFmpeg final.mp4 with embedded SRT subtitles.
-```
-
-### 3. Built-In Production Skills (4 Playbooks + 5 MCP Resources)
-
-Every connected agent automatically accesses four production playbooks in [`skills/`](skills/) (also exposed as MCP Resources `opentv://skills/director`, `opentv://skills/short-drama`, `opentv://skills/comic-drama`, and `opentv://skills/sculta-3d`, alongside live canvas state `opentv://project/current/canvas`):
-
-- **`opentv-director`** — Infinite-canvas DAG orchestration, entity locking, and multi-take workflows.
-- **`opentv-short-drama`** — End-to-end `9:16` vertical short-drama pacing, voice casting, and 1/10-cost model routing.
-- **`opentv-comic-drama`** — Novel-to-panel adaptation, stylized character sheets, and motion-comic mastering.
-- **`opentv-3d-sculta`** — Zero-GPU pure-Rust **Sculta** 3D white-box set blocking (`front`/`left`/`right`/`iso`/`top`/`quad`) wired into stylized keyframes & `HappyWan` / `MAGI-2` / `H3 Ref2VA`.
-
-### 4. Run OpenTV Studio, Local MiniMax H3 (`$0/s`) or Native DSH Plugin
-
-```sh
-# Local OpenTV Studio (Browser)
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
-cp .env.example .env.local   # Add ATLASCLOUD_API_KEY (or sign in via OpenDesign Go in Settings)
-npm run build && npm start   # Open http://127.0.0.1:41730 (or `npm run dev` for HMR)
-
-# Optional: One-click Local MiniMax H3 ($0/s unlimited local GPU — FreeVideo / h3.c / ComfyUI)
-node scripts/local-h3/doctor-h3.mjs
-bash scripts/local-h3/setup-h3.sh   # Windows: scripts/local-h3/setup-h3.ps1
-
-# Optional: Native DeepSeek Harness (DSH) Split-Pane IDE Plugin
-node --experimental-strip-types integrations/dsh/start.ts
-```
-
-> **Experimental Agent Model Switching (`OPENTV_AGENT_MODELS=1`):** Switching local agents (`Codex`, `Claude Code`, `Antigravity`, `Hermes`, `OpenCode`) to OpenDesign Go is disabled by default; start the server with `OPENTV_AGENT_MODELS=1` to enable it. Existing switches stay active and can always be restored in **Settings → Local Agents**.
-
-<a id="agent-wall"></a>
-
-**Works with 22 local agents (BYOA)** · [Choose your agent](#choose-agent)
-
-<p align="center"><a href="#choose-agent"><picture><source media="(max-width: 600px)" srcset="docs/assets/readme/agents/local-agents.mobile.png"><img src="docs/assets/readme/agents/local-agents.png" width="100%" alt="WorkBuddy, Codex CLI, Claude Code, OpenCode, Hermes, Antigravity, Gemini CLI, Grok Build, Kimi CLI, Cursor Agent, Qwen Code, Qoder CLI, GitHub Copilot, Pi, Kiro CLI, Kilo, Mistral Vibe, DeepSeek TUI, Reasonix, Aider, Devin, Trae CLI"></picture></a></p>
+</details>
 
 <a id="showcase"></a>
 
-## 🎬 Drama Templates, Real Productions & Studio Showcase
+## Watch the finished films
 
-OpenTV ships with **complete end-to-end sample productions** (`examples/`) and **one-click remix workflow templates** (`server/projects/templates.ts`) — including editable canvas DAGs, locked character sheets, itemized cost ledgers, and playable FFmpeg `final.mp4` masters.
+Both images are crops from the linked MP4s. Each cost report records one production run. Your provider, settings and retakes will change the total.
 
-### Real End-to-End Productions & Built-In Remix Templates
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — Real 9:16 Short Drama animated preview produced for $0.3383"></picture><br>
-<strong>《霓虹雨夜 · Neon Rain》</strong> · <code>9:16 Short Drama · $0.338 Total · -76% Cost</code><br>
-Real dual-shot animated master: <code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg SRT.<br>
-<a href="examples/short-drama-neon-rain/final.mp4">Watch final.mp4</a> · <a href="docs/assets/readme/showcase/neon-rain-cover.png">Cost Card</a> · <a href="examples/short-drama-neon-rain/cost-report.json">Ledger →</a>
-</td>
-<td width="50%" valign="top">
-<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — Real 16:9 Guofeng Cyber Motion Comic animated preview authored by Codex CLI"></picture><br>
-<strong>《赛博长安 · Cyber Chang’an》</strong> · <code>16:9 Motion Comic · $0.614 Total · Codex CLI</code><br>
-Authored end-to-end by <strong>Codex CLI</strong>: <code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → <code>Gemini TTS</code> → FFmpeg.<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="docs/assets/readme/showcase/cyber-changan-cover.png">Cover</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Ledger →</a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/lipsync-ad-cover.png" width="100%" alt="AI Presenter & UGC Lip-Sync Ad Template"><br>
-<strong>AI Presenter &amp; UGC Lip-Sync Ad</strong> · <code>9:16 · VEED Lip-Sync ($0.013) · 1-Click Remix</code><br>
-Turn a single character portrait and hook script into talking-head UGC ads, product demos, or localized dubs with synchronized lips and subtitles.<br>
-<a href="server/projects/templates.ts">Inspect template graph →</a>
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/video-arena-cover.png" width="100%" alt="1/10-Cost Video Arena A/B Shootout Template"><br>
-<strong>1/10-Cost Video Arena A/B Shootout</strong> · <code>MiniMax H3 vs. HappyWan · Live Spend</code><br>
-Branch any keyframe across competing video models side by side, inspect motion quality per dollar, and track exact savings against flagship pricing.<br>
-<a href="server/projects/templates.ts">Inspect template graph →</a>
-</td>
-</tr>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="examples/short-drama-neon-rain/final.mp4"><img src="web/public/stills/neon-rain.webp" alt="Neon Rain · 9:16 · 10.23 s" width="100%"></a><br>
+      <strong>Neon Rain · 9:16 · 10.23 s</strong><br>
+      Who left a memory chip in the flooded alley?<br>Recorded cost $0.3383<br>
+      <a href="examples/short-drama-neon-rain/final.mp4">Watch</a> · <a href="docs/assets/readme/showcase/neon-rain-preview.gif">GIF</a> · <a href="examples/short-drama-neon-rain/final.srt">Subtitles</a> · <a href="examples/short-drama-neon-rain/canvases/canvas-1.canvas.json">Canvas</a> · <a href="examples/short-drama-neon-rain/cost-report.json">Costs</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="examples/comic-drama-cyber-changan/final.mp4"><img src="web/public/stills/cyber-changan.webp" alt="Cyber Chang’an · 16:9 · 10.39 s" width="100%"></a><br>
+      <strong>Cyber Chang’an · 16:9 · 10.39 s</strong><br>
+      A mechanical sparrow slips through a city under curfew.<br>Recorded cost $0.614<br>
+      <a href="examples/comic-drama-cyber-changan/final.mp4">Watch</a> · <a href="docs/assets/readme/showcase/cyber-changan-preview.gif">GIF</a> · <a href="examples/comic-drama-cyber-changan/final.srt">Subtitles</a> · <a href="examples/comic-drama-cyber-changan/canvases/canvas-1.canvas.json">Canvas</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Costs</a>
+    </td>
+  </tr>
 </table>
 
-### Studio Workspace & Production Views
+[Read the original Cyber Chang’an story](examples/comic-drama-cyber-changan/assets/scripts/cyber-changan-story.md) and compare it with the two subtitle cues. The first shot establishes curfew. The second reveals the way underground.
 
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenTV Infinite Canvas Workspace"><br>
-<strong>Infinite Canvas DAG</strong> · <code>8 Node Types (incl. Stage3D) · A/B Branching · v1/v2 Takes</code><br>
-Chain script, director, 3D stage, image, video, audio, and editor nodes visually with 50-step Undo/Redo and live per-node cost tracking.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenTV Storyboard Mode & Consistency Lock"><br>
-<strong>Storyboard &amp; Consistency Lock</strong> · <code>Multi-Track Timeline · SRT Export</code><br>
-Lock character and visual identity across every shot, edit dialogue and voices inline, and render 1080p MP4 masters locally via FFmpeg.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenTV BYOA Agent Sidebar with @ Mentions"><br>
-<strong>BYOA Agent Sidebar</strong> · <code>@model · @node · @asset Mentions</code><br>
-Direct your canvas in natural language with live tool streaming, or detach the agent into a draggable floating window.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenTV Floating Node Parameter Dock"><br>
-<strong>Floating Node Parameter Dock</strong> · <code>Lip-Sync · Ref2V · First/Last Frame · 1/10 Price</code><br>
-Fine-tune any individual shot with direct model switching, aspect ratio, duration, camera controls, and live price estimates.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/usage-analytics.png" width="100%" alt="OpenTV Usage and 10x Cost Savings Analytics"><br>
-<strong>10× Cost &amp; Usage Analytics</strong> · <code>Real Spend vs. Flagship Benchmark</code><br>
-Audit exact per-project and per-model spend across image, video, audio, and LLM calls with real-time savings percentages.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/home-dashboard.png" width="100%" alt="OpenTV Home Dashboard and Local Library"><br>
-<strong>Home Studio &amp; Local Library</strong> · <code>Local Folders · .opentv.zip · Templates</code><br>
-Launch from a single prompt, open any local project folder, or remix featured short-drama and motion-comic templates in one click.
-</td>
-</tr>
+### Six scenes to try
+
+Open a template on the [Studio home page](http://127.0.0.1:41730/). These concept covers link to the workflow definitions. The aspect ratios describe the output.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="web/src/data/featuredCases.ts#L42"><img src="web/public/stills/xianxia-sword.webp" alt="Cloudbreaker · 9:16" width="100%"></a><br>
+      <strong>Cloudbreaker · 9:16</strong><br>
+      Hold on the lone figure until lightning splits the cloud. Cut on the same flash.<br>
+      <a href="web/src/data/featuredCases.ts#L42">View workflow →</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="web/src/data/featuredCases.ts#L168"><img src="web/public/stills/twist-revenge.webp" alt="Black Card Reveal · 9:16" width="100%"></a><br>
+      <strong>Black Card Reveal · 9:16</strong><br>
+      Delay the reverse shot. Let the room go quiet before the card changes hands.<br>
+      <a href="web/src/data/featuredCases.ts#L168">View workflow →</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="web/src/data/featuredCases.ts#L316"><img src="web/public/stills/mecha-wasteland.webp" alt="Iron Dome · 16:9" width="100%"></a><br>
+      <strong>Iron Dome · 16:9</strong><br>
+      Put the first footstep off screen. Let the dust move before the machine appears.<br>
+      <a href="web/src/data/featuredCases.ts#L316">View workflow →</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="web/src/data/featuredCases.ts#L406"><img src="web/public/stills/midnight-call.webp" alt="Midnight Call · 9:16" width="100%"></a><br>
+      <strong>Midnight Call · 9:16</strong><br>
+      “Stay on the train.” Hold her reflection for a beat after the call ends.<br>
+      <a href="web/src/data/featuredCases.ts#L406">View workflow →</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="server/projects/templates.ts#L255"><img src="web/public/stills/digital-lipsync.webp" alt="Virtual Presenter · 9:16" width="100%"></a><br>
+      <strong>Virtual Presenter · 9:16</strong><br>
+      Replace one line of narration. Check the lips at the first consonant and the last breath.<br>
+      <a href="server/projects/templates.ts#L255">View workflow →</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="server/projects/templates.ts#L345"><img src="web/public/stills/ab-compare.webp" alt="Rainy Alley · 9:16" width="100%"></a><br>
+      <strong>Rainy Alley · 9:16</strong><br>
+      Send one frame to H3 and HappyWan. Watch the puddle reflection as the camera moves in.<br>
+      <a href="server/projects/templates.ts#L345">View workflow →</a>
+    </td>
+  </tr>
 </table>
-
-<details>
-<summary><strong>Browse 4 more Studio views &amp; all built-in workflow templates (Light Theme, Model Manager, Local Agents, Floating Agent)</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="Dual-Mode Model Manager"><br><strong>Dual-Mode Model Manager</strong> · OpenDesign Go sign-in + AtlasCloud (631+), Fal, WaveSpeed &amp; custom BYOK endpoints.</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="Local CLI Agent Discovery"><br><strong>Local CLI Agent Discovery</strong> · Auto-discovers Codex, Antigravity, Claude Code, OpenCode, Gemini CLI &amp; Cursor.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="Floating Agent Window"><br><strong>Floating Agent Window</strong> · Switch between docked sidebar, draggable floating window, and collapsed canvas mode.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Theme Studio"><br><strong>Light Theme Studio</strong> · Full dark/light semantic token parity across Canvas, Storyboard, and Settings Center.</td>
-</tr>
-</table>
-
-| Template ID | Genre / Use Case | Format | Production DAG |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | Urban Suspense Short Drama | `9:16` | Premise → AI Director → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | Guofeng Cyber Motion Comic | `16:9` | Script → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` + `Gemini TTS` → FFmpeg |
-| `tpl-digital-human-lipsync` | AI Presenter & UGC Lip-Sync Ad | `9:16` | Portrait → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | 1/10-Cost Video Arena A/B Test | `9:16` | Single keyframe branched to `MiniMax H3 Dev ($0.015/s)` &amp; `HappyWan ($0.045/s)` |
-| *Save Any Canvas* | Custom Reusable Drama Templates | Any | Click **Save as Template (`存为模板`)** to turn any working canvas into a 1-click template |
-
-</details>
 
 <a id="features"></a>
 
-## ✨ Why OpenTV
+## Inside Studio
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/canvas-light.png">
+  <img src="docs/assets/canvas-workspace.png" width="100%" alt="Shot branches in the OpenTV canvas">
+</picture>
+
+1. **Plan the cut.** Break the script into shots in [Storyboard](docs/assets/storyboard-mode.png). Reuse character references and voices when the scene changes.
+2. **Compare takes.** Branch from a single frame and adjust the [shot settings](docs/assets/node-param-dock.png). Keep the wider take, or switch back without losing the close-up.
+3. **Finish locally.** Use FFmpeg to assemble clips, mix voices and music, and export an MP4 with subtitles. Check the [usage report](docs/assets/usage-analytics.png) before ordering another take.
+
+[Project library](docs/assets/home-dashboard.png) · [Ask an agent](docs/assets/agent-floating.png) · [Reference a node](docs/assets/agent-mentions.png) · [Agent settings](docs/assets/settings-agents.png) · [Model settings](docs/assets/settings-models.png)
+
+<a id="resources"></a>
+
+## Sets, props and sound
 
 <p align="center">
-  <img src="docs/assets/readme/architecture-flow.webp" width="100%" alt="OpenTV Code-to-Everything Architecture — One Plan to 22 Local Coding Agents, 32 Headless MCP Tools, Infinite Canvas DAG with Rust Sculta 3D, Local H3 ($0/s), 631+ 1/10-Cost Multimodal Models, and Local FFmpeg Masters.">
+  <a href="examples/sets/interior-stage-room.glb?raw=1"><img src="examples/sets/interior-stage-room.png" alt="Room · GLB" width="19%"></a> <a href="examples/sets/cyber-street-lamp.glb?raw=1"><img src="examples/sets/cyber-street-lamp.png" alt="Street lamp · GLB" width="19%"></a> <a href="examples/sets/tang-pavilion-base.glb?raw=1"><img src="examples/sets/tang-pavilion-base.png" alt="Pavilion · GLB" width="19%"></a> <a href="examples/sets/scifi-airlock-door.glb?raw=1"><img src="examples/sets/scifi-airlock-door.png" alt="Airlock · GLB" width="19%"></a> <a href="examples/sets/hero-prop-pedestal.glb?raw=1"><img src="examples/sets/hero-prop-pedestal.png" alt="Pedestal · GLB" width="19%"></a>
 </p>
 
-### 1. One Plan, All Local Agents + Infinite Canvas Control (Video-as-Code)
+Five **Sculta** renders, show a room, street lamp, pavilion base, airlock and display stand. Click any one to download its GLB. [Set library and camera exercises](examples/sets/) · [Parametric source](server/media/sculta.ts)
 
-OpenTV separates **repeatable production graphs and locked entity sheets** from **story, cast, and visual style** — giving you both hands-on single-node control and full headless local-agent automation:
+### Two concept studies
 
-- **Every drama is a clean, inspectable local folder**: `project.json` (metadata + `StoryEntity[]`), `canvases/*.canvas.json` (8 node types incl. `stage3d`, edges, `takeHistory`, `consistencyLock`, SHA-256 `canvasRevision`), `assets/{3d,characters,images,videos,audio,scripts}/`, and `sessions/*.json`.
-- **Single-node precision + headless 32-tool MCP automation**: Let your coding agent build 3D white-box sets, scaffold 12-shot episodes, and run parallel DAG branches with zero cloud single-concurrency queues (`429`), then tweak any single shot directly in the floating Parameter Dock.
-- **Built-in `cc-switch`-style Agent Model Switching (`server/agent-models/`)**: Sign in with **OpenDesign Go** once to unlock 1/10-cost multimodal models on the canvas and atomically sync frontier LLM configs into **Codex CLI, Claude Code, Antigravity, Hermes & OpenCode** right from **Settings** — or run **100% login-free BYOK**.
+<p><a href="examples/sets/#sound"><img src="docs/assets/readme/stills/night-shift.webp" alt="Night Shift · 夜班" width="49%"></a> <a href="examples/sets/#trailer"><img src="docs/assets/readme/stills/signal.webp" alt="Signal · 信号" width="49%"></a></p>
 
-| Dimension | Closed Video SaaS (LibTV / Higgsfield / OpenArt) | OpenTV (`opendesign.tv`) |
-| --- | --- | --- |
-| **Agent Architecture** | Closed built-in chat only | **BYOA + 32 Headless MCP** — GPT 6.3 Astra, Codex, Claude Code, native **DSH** plugin &amp; WorkBuddy |
-| **Concurrency &amp; Batching** | Strict cloud single-job queues (`HTTP 429`) | **Uncapped local scheduling** + BYOK multi-provider routing &amp; `canvasRevision` locks |
-| **Models &amp; Pricing** | Proprietary credit markups (`~$15–$50+/ep`) | **Local MiniMax H3 (`$0/s`)** + **BYOK** (631+ models) + **OpenDesign Go** (**`~$1.50–$3.50/ep`**) |
-| **Agent + Video Plan Sync** | Separate bills for coding agent &amp; video credits | **Built-in Agent Model Switcher**: atomic sync to Codex, Claude Code, Antigravity, Hermes &amp; OpenCode |
-| **3D Spatial Previs** | Cloud-only or none | **Pure-Rust Sculta 3D** + `Stage3DNode` + interactive 3D Studio (`front`/`iso`/`quad` → video) |
-| **Canvas &amp; Ownership** | Cloud-hosted timelines | **8-node DAG** (`@xyflow/react`) + plain local folders + `.opentv.zip` + local **FFmpeg** `.srt` |
-| **License &amp; Runtime** | Closed-source SaaS | **Apache-2.0 open source** + native Electron desktop app |
+**Night Shift** · Cut from boiling water to the cook’s hands before the strainer hits the pot. [Try a sound bridge](examples/sets/#sound).
 
-**Try these prompts in your connected Agent:**
-
-```text
-# 1. Produce a 9:16 Viral Short Drama Episode (Entity Lock + SRT Subtitles)
-Use opentv_create_project and opentv_extract_entities to build a 9:16 cyberpunk rain detective short drama. Lock character consistency, generate keyframes with google/nano-banana-3/text-to-image, render 5s clips with minimax/h3-developer/image-to-video and alibaba/happywan/image-to-video, synthesize dialogue with google/gemini-2.5-flash-tts, and stitch final.mp4 with embedded SRT subtitles.
-```
-
-```text
-# 2. Convert a Novel Chapter into a 16:9 Motion Comic (漫剧)
-Read the story chapter in assets/scripts/, extract characters and scenes with distinct speaker voices (Fenrir, Kore, Puck), generate guofeng cyber panels via openai/gpt-image-2.5-flare/text-to-image and google/nano-banana-3/text-to-image, animate with sand-ai/magi-2/image-to-video, and export a 16:9 MP4.
-```
-
-```text
-# 3. Run a 1/10-Cost Video Arena A/B Shootout (H3 vs. HappyWan)
-Instantiate tpl-ab-compare-h3-happywan on a wet neon alley keyframe, run minimax/h3-developer/image-to-video ($0.015/s) and alibaba/happywan/image-to-video ($0.045/s) side by side, and compare motion fidelity vs. cost in Usage Analytics.
-```
+**Signal** · Start on a distant truck. Reveal the antenna only when the truck rounds the bend. [Block a game trailer](examples/sets/#trailer) with Blender and Kenney assets.
 
 <a id="model-wall"></a> <a id="cost-models"></a>
 
-### 2. Full-Stack 1/10-Cost Multimodal Model Wall (BYOK + OpenDesign Go)
-
-A hit drama or commercial needs more than one video model — it needs sharp scriptwriters, consistent character keyframes, fast draft motion, expressive hero acting, crisp lip-sync, and multi-speaker voices. OpenTV wires **631+ live multimodal models** directly into your canvas at raw provider pricing:
-
-<p>
-  <img src="docs/assets/readme/models/minimax-h3.svg" width="148" alt="MiniMax H3">
-  <img src="docs/assets/readme/models/happywan.svg" width="148" alt="HappyWan">
-  <img src="docs/assets/readme/models/magi-2.svg" width="148" alt="MAGI-2">
-  <img src="docs/assets/readme/models/seedance.svg" width="148" alt="Seedance 2.5">
-  <img src="docs/assets/readme/models/kling.svg" width="148" alt="Kling 4.5">
-  <img src="docs/assets/readme/models/veed-lipsync.svg" width="148" alt="VEED Lip-Sync"><br>
-  <img src="docs/assets/readme/models/nano-banana.svg" width="148" alt="Nano Banana 3">
-  <img src="docs/assets/readme/models/gpt-image.svg" width="148" alt="GPT Image 2.5 / 2.6">
-  <img src="docs/assets/readme/models/seedream.svg" width="148" alt="Seedream 5.5">
-  <img src="docs/assets/readme/models/flux.svg" width="148" alt="FLUX">
-  <img src="docs/assets/readme/models/elevenlabs.svg" width="148" alt="ElevenLabs">
-  <img src="docs/assets/readme/models/gemini-tts.svg" width="148" alt="Gemini TTS">
-</p>
-
-| Production Layer | 1/10-Cost Recommended Stack | Flagship &amp; Specialty Options |
-| --- | --- | --- |
-| **📝 Script, Director &amp; Casting LLM** | `DeepSeek V4.1 Flash` (`$0.14/1M tok`), `MiMo V2.6 Pro` | `GPT 6.3 Astra Codex`, `Claude`, `Gemini` |
-| **🖼️ Keyframes, Panels &amp; Character Sheets** | `GPT Image 2.5 Flare` (`$0.003/img`), `Nano Banana 3` (`$0.017/img`) | `GPT Image 2.6`, `Seedream 5.5`, `FLUX`, `Image Upscaler` |
-| **🎬 Shot Video &amp; Character Motion** | **Local MiniMax H3** (`$0/s` GPU), `MiniMax H3 Dev` (`$0.015/s`), `HappyWan` (`$0.045/s`) | `MAGI-2` (`$0.08/s`), `Kling 3.0 / 4.5`, `Seedance 2.5`, `Veo` |
-| **👄 Lip-Sync, Ref2V, Extend &amp; Upscale** | `VEED Lip-Sync` (`$0.013`), `Video Upscaler` (`$0.018`) | `Sync Lip-Sync v3`, `H3 Ref2V`, `HappyWan Extend`, `FLUX First/Last` |
-| **🎙️ Multi-Speaker Voice, SFX &amp; BGM** | `Gemini 2.5 Flash TTS` (`$0.004`), `ElevenLabs SFX v3` | `ElevenLabs v3 / Music v2`, `BytePlus Seed Speech`, `Suno` |
-| **🧊 3D Blocking &amp; Mastering** | **Sculta** pure-Rust 3D (`stage3d` + `.glb`) &amp; local **FFmpeg** (`1080p` SRT, `$0`) | Interactive 3D Studio camera framing + **Roadmap:** Blender Computer-Use bridge |
-
-#### 10× Episode Economics & Uncapped Local Concurrency
+## Choose models by shot
 
 <p align="center">
-  <img src="docs/assets/readme/cost-arena-chart.webp" width="100%" alt="OpenTV AI Video Cost Per Second & 60-Second Short Drama Budget Comparison vs. Artlist, Runway, OpenArt, Higgsfield, and Seedance 2.5, plus Uncapped Local Concurrency.">
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/gpt-image.svg" alt="GPT Image" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/seedream.svg" alt="Seedream" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/minimax-h3.svg" alt="MiniMax H3" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/happywan.svg" alt="HappyWan" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/magi-2.svg" alt="MAGI-2" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/gemini-tts.svg" alt="Gemini TTS" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/elevenlabs.svg" alt="ElevenLabs" width="23%"></a>
+  <a href="shared/model-presets.ts"><img src="docs/assets/readme/models/veed-lipsync.svg" alt="VEED Lip Sync" width="23%"></a>
 </p>
 
-<details>
-<summary><strong>Inspect full per-second comparison table &amp; 52 curated models / aliases (631+ live via AtlasCloud)</strong></summary>
+| Step | What to try |
+| --- | --- |
+| Keyframes | Compare GPT Image 2.5 Flare, 2.6 Flare and 2.6 Sunburst with [one prompt](docs/assets/readme/stills/#comparison). Check the red stripe and reel spacing on the cassette. |
+| Motion | Try the same starting frame in H3 and HappyWan. Compare the wake, the horizon and the cost per usable take. |
+| Voice and music | Cast a voice with Gemini TTS or ElevenLabs. Check the read against the cut before adding music or lip sync. |
 
-| Stack / Platform | Representative Models | Indicative Rate | 60s Episode Cost |
-| --- | --- | --- | --- |
-| **Cloud SaaS Flagship** *(public ref)* | Artlist / Runway flagship video | `~$0.37 – $0.50/s` | `$25 – $50+` |
-| **Closed Canvas Platforms** *(public ref)* | Higgsfield / OpenArt credit tiers | `~$0.12 – $0.265/s` | `$15 – $25+` |
-| **Direct Flagship Baseline** | `bytedance/seedance-2.5` (I2V) | `$0.125/s` | `~$8.50` |
-| **OpenTV Standard Mix** | `alibaba/happywan` · `sand-ai/magi-2` | **`$0.045 – $0.080/s`** | **`~$3.00 – $5.10`** |
-| **OpenTV 1/10-Cost Mix** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/img`** | **`~$1.50 – $3.50`** |
-| **OpenTV Local H3** *(Live)* | One-click Local MiniMax H3 (`FreeVideo` / `h3.c` / `ComfyUI`) | **`$0 / s` (local GPU)** | **`$0` inference** |
+Use [OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en) or enter your provider key in [Model settings](docs/assets/settings-models.png). Cloud requests send the selected inputs to the provider and can incur charges. Check [presets](shared/model-presets.ts) and `opentv_list_models` for available inputs and limits.
 
-Defined in [`shared/model-presets.ts`](shared/model-presets.ts) with quick aliases (`h3`, `h3-dev`, `happywan`, `magi2`, `kling4.5`, `seedance`, `nano-banana-3`, `lipsync`, `upscale-image`, `upscale-video`, `extend`, `ref2v`, `first-last`):
+<a id="technical-guide"></a> <a id="agent-wall"></a> <a id="agent-setup"></a>
 
-| Modality | Model ID | Unit Rate | Tier | Best Used For |
-| --- | --- | --- | --- | --- |
-| **Video** | `minimax/h3-developer/image-to-video` | **`$0.015/s`** | `1/10-cost` | High-volume I2V / T2V shots (8.3× cheaper than Seedance 2.5) |
-| **Video** | `minimax/h3-max-turbo/image-to-video` | **`$0.024/s`** | `1/5-cost` | Crisp high-speed I2V |
-| **Video** | `minimax/h3/image-to-video` · `h3-fast/reference-to-video` | **`$0.038–$0.044/s`** | `budget` | Stable drama shots &amp; character-consistent `Ref2V` |
-| **Video** | `alibaba/happywan/image-to-video` · `video-extend` | **`$0.045/s`** | `budget` | Expressive acting, `Ref2V`, first/last frame &amp; shot extend |
-| **Video** | `sand-ai/magi-2/image-to-video` | **`$0.080/s`** | `standard` | Long-motion camera physics &amp; action coherence |
-| **Video** | `kwaivgi/kling-v3.0-pro/image-to-video` | **`$0.095/s`** | `standard` | Pro-grade motion &amp; first/last frame interpolation |
-| **Video** | `veed/lipsync` · `sync/lipsync-v3` | **`$0.013` / `$0.22`** | `budget` / `flagship` | Audio-driven dialogue lip-sync |
-| **Video** | `atlascloud/video-upscaler` | **`$0.018/req`** | `budget` | Temporal HD/4K video upscaling |
-| **Image** | `openai/gpt-image-2.5-flare/text-to-image` | **`$0.003/img`** | `1/10-cost` | Ultra-low-cost storyboard &amp; motion-comic panels |
-| **Image** | `google/nano-banana-3/text-to-image` · `edit` | **`$0.017/img`** | `budget` | Consistent characters &amp; multi-reference editing |
-| **Text / Agent** | `deepseek-ai/deepseek-v4.1-flash` | **`$0.14 / 1M tok`** | `1/10-cost` | Bilingual script breakdown, entity extraction &amp; director LLM |
-| **Audio** | `google/gemini-2.5-flash-tts` · `elevenlabs/sfx-v3` | **`$0.004–$0.010`** | `budget` | Multi-speaker TTS (`Zephyr`/`Puck`/`Kore`/`Fenrir`), SFX &amp; BGM |
+## Connect an agent with MCP
 
-</details>
-
-> OpenTV charges zero software subscription for the local open-source stack. Bring your own keys in **Settings → Model Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible, ComfyUI) or connect **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** for unified multimodal access.
-
-### 3. Automated Production Pipeline — Entity Lock, Multi-Take & FFmpeg Mastering
-
-OpenTV turns raw AI generation into a repeatable, debuggable production loop before rendering your final cut:
-
-1. **Auto Entity Extraction &amp; Voice Casting (`opentv_extract_entities`)** — Parses any script or novel chapter into persistent `StoryEntity[]` characters, scenes, and props with distinct speaker voices.
-2. **Character &amp; Style Consistency Lock** — Injects locked visual identity, palette, and reference frames into every downstream `image` and `video` node (`Nano Banana 3 Edit` + `Ref2V`).
-3. **A/B Model Branching, `v1/v2` Take History &amp; Live Job Control** — Fork any shot across competing models, switch takes without losing prior renders, and cancel active jobs cleanly via `AbortController`.
-4. **Storyboard Mode &amp; Multi-Track Timeline** — Review cuts sequentially, edit dialogue and voices inline, and align Video, Dialogue TTS, SFX, and BGM stems.
-5. **Deterministic Local FFmpeg Mastering (`opentv_stitch_video`)** — Normalizes aspect ratios (`9:16` / `16:9`), mixes audio stems, and exports broadcast-ready `1080p` MP4 with embedded `mov_text` SRT subtitles and an itemized `cost-report.json`.
-
-<a id="publish-monetize"></a> <a id="roadmap"></a>
-
-## 🚀 End-to-End Distribution, Monetization & Roadmap
-
-Turn ideas into **1M-view viral shorts** and **$100K serialized dramas** — whether publishing vertical short dramas, motion comics, AI films, or high-converting UGC video ads across global social and drama platforms:
-
-| Stage | Available Today | Roadmap (In Progress) |
-| --- | --- | --- |
-| **Viral Drama &amp; Ad Templates (100+ Library)** | 4 built-in one-click remix templates (`Short Drama`, `Motion Comic`, `AI Presenter Lip-Sync`, `Video Arena A/B`) + **Save Any Canvas as Template** + portable `.opentv.zip` archives | **Top 100 Viral Short Drama, Motion Comic &amp; UGC Ad Templates** curated by genre &amp; retention hooks (suspense, romance, rebirth/爽剧, wuxia, product ads) ready to remix in 1 click |
-| **Global Short-Video &amp; Drama Distribution** | Local FFmpeg `9:16` / `16:9` `1080p` mastering with embedded `mov_text` SRT &amp; external `.srt` subtitles + itemized episode cost ledger | **One-Click Multi-Platform Publishing &amp; Localization** for **TikTok, YouTube Shorts, Instagram Reels, Douyin (抖音), Xiaohongshu (小红书), Bilibili, ReelShort &amp; DramaBox** — with auto aspect-ratio reframing, multi-language dubbing/subtitles &amp; viral cover/title generation |
-| **One-Plan Agent Sync &amp; Native DSH** | **Built-in `cc-switch`-style Agent Model Switcher** (`Codex`, `Claude Code`, `Antigravity`, `Hermes`, `OpenCode`) + **Native DeepSeek Harness (`DSH`) Cordis Plugin** ([`integrations/dsh/`](integrations/dsh/README.md)) + 32-tool headless MCP with SHA-256 `canvasRevision` locking | Expanded agent presets, **WorkBuddy** &amp; **ChatGPT** cloud connectors, and team workspace credential profiles |
-| **3D White-Box Previs (Pure-Rust Sculta)** | **Live `Stage3DNode` + Sculta 3D MCP Tools** (`opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`) + interactive **3D Studio** (`front`/`iso`/`quad` → Nano Banana 3 → HappyWan/MAGI-2/H3) + [`opentv-3d-sculta`](skills/opentv-3d-sculta/SKILL.md) Skill | **Blender Computer-Use Bridge**, animated 3D camera path keyframes, and pre-built drama 3D set libraries |
-| **Local GPU Video Runtime (`$0/s` Inference)** | **Live One-Click Local MiniMax H3** ([`scripts/local-h3/`](scripts/local-h3/README.md)): hardware doctor, macOS/Win/Linux setup (`FreeVideo`, pure-C `h3.c`, China mirror `--mirror cn`, offline weights) + auto-register existing **ComfyUI / SGLang** (`local/minimax-h3-fl2va`, `local/minimax-h3-ref2va`) | Bundled desktop GUI downloader, multi-GPU worker pools &amp; additional local open-weights video models |
-| **Performance Ads &amp; OpenGame Synergy** | `tpl-digital-human-lipsync` talking-head workflow (`VEED Lip-Sync $0.013`) + multi-branch A/B shot generation on one canvas | **OpenTV × [OpenGame](https://github.com/nexu-io/opengame) Growth Loop** — pair viral 9:16 acquisition dramas &amp; batch UGC creative matrices with playable games from one idea, ready for **TikTok Ads, Meta Reels, YouTube Ads &amp; AppLovin** |
-| **Advanced Multimodal LLM / VLM Nodes** | Dedicated `text`, `script`, and `director` LLM nodes for scriptwriting, shot breakdown, entity extraction &amp; voice casting | **GPT 6.3 Astra &amp; VLM Video-Reading Nodes** — frame-by-frame visual continuity QA, automatic beat/subtitle alignment, smart cut detection &amp; auto-reshoot loops |
-| **Skill Marketplace &amp; Cinema Handbooks** | 32 headless MCP tools + 4 built-in production Skills (`opentv-director`, `opentv-short-drama`, `opentv-comic-drama`, `opentv-3d-sculta`) exposed via 5 MCP Resources | **OpenTV Skill Marketplace &amp; 20+ Cinema Craft Handbooks** — Casting Director, Micro-Expression Acting, Camera Language, Color Grading, Action Choreography &amp; Viral 3-Second Hook Pacing |
-| **Live Video Arena &amp; Team Doc Plugins** | Side-by-side canvas A/B branching, Usage &amp; Cost Analytics, local folder mounting &amp; live `fs.watch` sync | **Multi-Model Live Video Arena** (blind quality-per-dollar leaderboards) + **Feishu / Lark Docs, Notion &amp; Novel-Platform Plugins** to pull scripts and story bibles straight onto the canvas |
-
-<a id="technical-guide"></a>
-
-## 🛠️ Headless Setup & 32 Video/3D MCP Tools
-
-<a id="agent-setup"></a> <a id="choose-agent"></a>
-
-### Connect Your Local Agent (Zero OAuth · Dedicated `/mcp-hub` UI)
-
-OpenTV works as a **100% Headless Programmable Video & 3D Studio** over local Stdio (`~/.opentv/run-mcp.mjs`) or Streamable HTTP (`http://127.0.0.1:41730/mcp`), with **zero QR login**, **no cloud upload review queue**, **no artificial local concurrency limits**, **64-char SHA-256 canvas optimistic locking**, and a **1200s (20 min) long-render timeout**.
-
-Run one-command setup (`npm run setup -- --host codex|claude|agy|cursor|opencode|workbuddy|deepseek`, see [`install.md`](install.md)), or open the dedicated **MCP** page (`/mcp-hub`) inside Studio for one-click install, live handshake checks (`npm run mcp:check`), and the interactive 32-tool catalog:
-
-<p>
-  <a href="#codex-setup"><img src="docs/assets/readme/agents/codex-badge.svg" width="144" height="34" alt="Codex CLI" /></a>
-  <a href="#claude-setup"><img src="docs/assets/readme/agents/claude-code-badge.svg" width="144" height="34" alt="Claude Code" /></a>
-  <a href="#antigravity-setup"><img src="docs/assets/readme/agents/antigravity-badge.svg" width="144" height="34" alt="Antigravity" /></a>
-  <a href="#deepseek-setup"><img src="docs/assets/readme/agents/deepseek-badge.svg" width="144" height="34" alt="DeepSeek TUI / Harness" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/workbuddy-badge.svg" width="144" height="34" alt="WorkBuddy" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/opencode-badge.svg" width="144" height="34" alt="OpenCode" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/hermes-badge.svg" width="144" height="34" alt="Hermes" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/gemini-badge.svg" width="144" height="34" alt="Gemini CLI" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/grok-build-badge.svg" width="144" height="34" alt="Grok Build" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/kimi-badge.svg" width="144" height="34" alt="Kimi CLI" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/cursor-badge.svg" width="144" height="34" alt="Cursor Agent" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/qwen-badge.svg" width="144" height="34" alt="Qwen Code" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/qoder-badge.svg" width="144" height="34" alt="Qoder CLI" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/copilot-badge.svg" width="144" height="34" alt="GitHub Copilot" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/pi-badge.svg" width="144" height="34" alt="Pi" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/kiro-badge.svg" width="144" height="34" alt="Kiro CLI" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/kilo-badge.svg" width="144" height="34" alt="Kilo" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/vibe-badge.svg" width="144" height="34" alt="Mistral Vibe" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/reasonix-badge.svg" width="144" height="34" alt="Reasonix" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/aider-badge.svg" width="144" height="34" alt="Aider" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/devin-badge.svg" width="144" height="34" alt="Devin" /></a>
-  <a href="#manual-mcp"><img src="docs/assets/readme/agents/trae-badge.svg" width="144" height="34" alt="Trae CLI" /></a>
+<p align="center">
+  <a href="#codex-setup"><img src="docs/assets/readme/agents/codex-badge.svg" alt="Codex" width="23%"></a>
+  <a href="#claude-setup"><img src="docs/assets/readme/agents/claude-code-badge.svg" alt="Claude Code" width="23%"></a>
+  <a href="#antigravity-setup"><img src="docs/assets/readme/agents/antigravity-badge.svg" alt="Antigravity" width="23%"></a>
+  <a href="#choose-agent"><img src="docs/assets/readme/agents/cursor-badge.svg" alt="Cursor" width="23%"></a>
+  <a href="#choose-agent"><img src="docs/assets/readme/agents/opencode-badge.svg" alt="OpenCode" width="23%"></a>
+  <a href="#deepseek-setup"><img src="docs/assets/readme/agents/deepseek-badge.svg" alt="DeepSeek" width="23%"></a>
+  <a href="#deepseek-setup"><img src="docs/assets/readme/agents/workbuddy-badge.svg" alt="WorkBuddy" width="23%"></a>
+  <a href="#manual-mcp"><img src="docs/assets/readme/agents/gemini-badge.svg" alt="Gemini CLI" width="23%"></a>
 </p>
 
-- <a id="codex-setup"></a>**Codex CLI (`~/.codex/config.toml`)** · Run `npm run setup -- --host codex` or add `[mcp_servers.opentv]` with `url = "http://127.0.0.1:41730/mcp"` and `tool_timeout_sec = 1200`.
-- <a id="claude-setup"></a>**Claude Code (`.mcp.json`)** · Run `npm run setup -- --host claude` or add `{"mcpServers":{"opentv":{"type":"http","url":"http://127.0.0.1:41730/mcp"}}}` and run `/mcp` to confirm all 32 tools are active.
-- <a id="antigravity-setup"></a>**Antigravity (`~/.gemini/config/mcp_config.json`)** · Run `npm run setup -- --host agy` or add `{"mcpServers":{"opentv":{"url":"http://127.0.0.1:41730/mcp","timeoutSeconds":1200}}}`.
-- <a id="deepseek-setup"></a>**WorkBuddy, DeepSeek (DSH), ChatGPT &amp; Other MCP Clients** · Run `npm run setup -- --host workbuddy` (or `deepseek` / `chatgpt`) to generate `~/.opentv/run-mcp.mjs`, or copy ready-made configs directly from Studio's dedicated **MCP** page (`/mcp-hub` / `GET /api/mcp/config`).
+In a second terminal at the repository root, preview the setup, apply it and verify the connection.
+
+```sh
+npm run setup -- --host codex --dry-run
+npm run setup -- --host codex
+npm run mcp:check
+```
+
+<a id="choose-agent"></a> <a id="codex-setup"></a> <a id="claude-setup"></a> <a id="antigravity-setup"></a> <a id="deepseek-setup"></a>
+
+- **Codex, Claude Code, Antigravity, Cursor, OpenCode** · Choose `codex`, `claude`, `agy`, `cursor` or `opencode`. The installer registers a local launcher and copies the skills. Codex and Antigravity allow 1,200 seconds per tool call by default.
+- **WorkBuddy, DeepSeek and other clients** · Use `--host workbuddy` or `--host deepseek` for a configuration to paste into your client. [Host instructions](install.md) · [Studio connection settings](http://127.0.0.1:41730/mcp-hub) · [DeepSeek plugin](integrations/dsh/README.md)
+
+After importing *Last Ferry*, try a read-only request.
+
+> Use OpenTV to find the Last Ferry project. Read its first canvas and list the three shots in order, with the camera angle, duration and source image for each. Flag missing media. Do not edit the project or start generation.
 
 <a id="manual-mcp"></a>
 
-#### Manual Stdio MCP Configuration (Works in Any MCP Client)
+<details>
+<summary>Manual setup and stable interfaces</summary>
+
+**Streamable HTTP** · With Studio running, connect to `http://127.0.0.1:41730/mcp`. The default port is `41730`. `OPENTV_PORT` overrides `PORT`. Desktop tries a free port if the preferred one is busy. See `~/.opentv/runtime.json` for the active address.
+
+**stdio** · Setup uses `~/.opentv/run-mcp.mjs` by default. To point a client directly at this checkout, replace the absolute path below.
 
 ```json
 {
@@ -403,113 +235,111 @@ Run one-command setup (`npm run setup -- --host codex|claude|agy|cursor|opencode
 }
 ```
 
-### Stable interfaces
+**Stable interfaces** · Published tool names and required parameters stay stable. Add optional parameters or new tools when extending the API. `opentv_run_node` and `opentv_run_workflow` return results in the same call. For concurrent edits, pass the last `canvasRevision` as `expectedRevision` and reread on conflict. [Contract tests](tests/mcp-agent.test.ts)
 
-- Studio's published default port is `41730`. Set `PORT` to override it. `OPENTV_PORT` takes precedence. Desktop tries the preferred port and selects a free port if it is busy.
-- Published MCP tool names and required parameters are stable. Extend the interface only with optional parameters or new tools. The [contract snapshot](tests/mcp-agent.test.ts) checks all 32 tools over both stdio and HTTP.
-- Local MCP calls remain synchronous from the client's perspective. For example, `opentv_run_node` and `opentv_run_workflow` return the execution result in the same call.
-
-### 32 Headless Video, Drama & 3D MCP Tools
-
-OpenTV exposes a complete headless surface across projects, 8-node canvas graphs, pure-Rust Sculta 3D blocking, Local MiniMax H3 status, local asset management, job control, FFprobe verification, and FFmpeg mastering over both Streamable HTTP (`/mcp`) and Stdio (`~/.opentv/run-mcp.mjs`):
-
-| Category | MCP Tools | Purpose |
-| --- | --- | --- |
-| **Projects &amp; Doctor (6)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_list_canvases`, `opentv_create_canvas` | Check workspace/FFmpeg/provider readiness, manage local or linked project folders and multi-canvas tabs |
-| **Canvas Graph Authoring (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | Read full graphs or single nodes (with `takeHistory`), switch takes, and atomically wire 8-node DAGs (`incl. stage3d`) with SHA-256 optimistic locking |
-| **Assets, Entities &amp; Media QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | Import local files into `assets/` and attach to canvas nodes in 1 step, extract characters/voices, and validate media playability with FFprobe |
-| **Execution, Jobs &amp; Models (6)** | `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | Execute single shots or full DAGs, inspect/cancel jobs, and query 631+ models with real-time `inputContract` parameter constraints |
-| **3D Spatial Blocking &amp; Local H3 (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Build watertight `.glb` sets &amp; zero-GPU multi-angle views via external Rust **Sculta**, update `stage3d` cameras, and check local MiniMax H3 GPU readiness |
-| **Export &amp; Templates (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | Master MP4 + multi-track audio + SRT subtitles locally via FFmpeg, export `.opentv.zip` bundles, and instantiate workflow templates |
-
-### Production Skills & 5 MCP Resources
-
-Every connected agent can read the 4 built-in playbooks directly from [`skills/`](skills/) or via MCP Resources:
-
-| Skill | MCP Resource | Scope |
-| --- | --- | --- |
-| [`opentv-director`](skills/opentv-director/SKILL.md) | `opentv://skills/director` | Infinite-canvas DAG authoring, local folder inspection, and multi-take orchestration |
-| [`opentv-short-drama`](skills/opentv-short-drama/SKILL.md) | `opentv://skills/short-drama` | `9:16` vertical short-drama pacing, character/voice lock, and 1/10-cost rendering |
-| [`opentv-comic-drama`](skills/opentv-comic-drama/SKILL.md) | `opentv://skills/comic-drama` | Novel-to-panel adaptation, stylized character consistency, and motion-comic mastering |
-| [`opentv-3d-sculta`](skills/opentv-3d-sculta/SKILL.md) | `opentv://skills/sculta-3d` | Pure-Rust **Sculta** 3D white-box blocking, 6 semantic material slots &amp; multi-angle video anchoring |
-| **Live Canvas State** | `opentv://project/current/canvas` | Real-time JSON snapshot of the active project's canvas graph, entities, and assets |
-
-### Tech Stack & Source Map
-
-| Layer | Technology | Entry Points |
-| --- | --- | --- |
-| **OpenTV Studio UI** | React 19, TypeScript 5.9, Vite 6, `@xyflow/react` v12, `@base-ui/react`, Zustand | [`web/src/App.tsx`](web/src/App.tsx) · [`CanvasWorkspace.tsx`](web/src/components/canvas/CanvasWorkspace.tsx) · [`StoryboardView.tsx`](web/src/components/storyboard/StoryboardView.tsx) |
-| **Backend &amp; FFmpeg Engine** | Node.js 22.18+, Hono 5, SSE EventBus, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/workflows/executor.ts`](server/workflows/executor.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
-| **Multimodal &amp; Local H3 Gateway** | OpenDesign Go (`vela`) + AtlasCloud (`631+`) + Fal + WaveSpeed + Local H3 (`FreeVideo`/`h3.c`/`ComfyUI`) | [`server/providers/`](server/providers/) · [`scripts/local-h3/`](scripts/local-h3/README.md) · [`shared/model-presets.ts`](shared/model-presets.ts) |
-| **Agent Model Switcher &amp; DSH** | Atomic transactional config adapters (`codex`/`claude`/`agy`/`hermes`/`opencode`) + DSH Cordis Plugin | [`server/agent-models/`](server/agent-models/) · [`integrations/dsh/`](integrations/dsh/README.md) |
-| **32-Tool MCP &amp; Local Agents** | `@modelcontextprotocol/sdk` (Stdio + `/mcp`) + Rust Sculta subprocess bridge + CLI Discovery | [`mcp/index.ts`](mcp/index.ts) · [`server/mcp/tools.ts`](server/mcp/tools.ts) · [`server/agents/discovery.ts`](server/agents/discovery.ts) |
-| **Desktop Shell** | Electron + Loopback Sidecar + Native Folder Picker + Auto-Updates | [`desktop/src/main.ts`](desktop/src/main.ts) · [`desktop/electron-builder.yml`](desktop/electron-builder.yml) |
+</details>
 
 <details>
-<summary><strong>Development, Specs &amp; Release Verification Commands</strong></summary>
+<summary>32 tools by task · 5 resources</summary>
 
-- **Specs &amp; Guides**: [`docs/PRODUCT_SPEC.md`](docs/PRODUCT_SPEC.md) · [`docs/REFERENCES.md`](docs/REFERENCES.md) · [`docs/TEST_CASES.md`](docs/TEST_CASES.md) · [`desktop/README.md`](desktop/README.md) · [`scripts/local-h3/README.md`](scripts/local-h3/README.md) · [`integrations/dsh/README.md`](integrations/dsh/README.md)
-- **Dev Proxy Note**: During `npm run dev`, use the local Vite URL when changing agent model configs so the proxy preserves browser `Host` and `Origin` headers for same-origin checks.
+| Task | [Tools](server/mcp/tools.ts) |
+| --- | --- |
+| Open a project | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_list_canvases`, `opentv_create_canvas` |
+| Read and edit a shot | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node` |
+| Connect shots | `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` |
+| Check media | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` |
+| Stage a scene | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update` |
+| Choose and run models | `opentv_list_models`, `opentv_local_h3_status`, `opentv_run_node`, `opentv_run_workflow` |
+| Monitor jobs | `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job` |
+| Export and reuse | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` |
+
+| Resource | URI |
+| --- | --- |
+| [Direct a sequence](skills/opentv-director/SKILL.md) | `opentv://skills/director` |
+| [Vertical drama](skills/opentv-short-drama/SKILL.md) | `opentv://skills/short-drama` |
+| [Motion comic](skills/opentv-comic-drama/SKILL.md) | `opentv://skills/comic-drama` |
+| [3D blocking](skills/opentv-3d-sculta/SKILL.md) | `opentv://skills/sculta-3d` |
+| Current canvas | `opentv://project/current/canvas` |
+
+</details>
+
+<a id="stack"></a>
+
+## Tech stack and source map
+
+| Layer | What OpenTV implements | Built with |
+| --- | --- | --- |
+| Studio | [Canvas editing](web/src/components/canvas/CanvasWorkspace.tsx) and [storyboard ordering](web/src/components/storyboard/StoryboardView.tsx) share one project. | React 19, React Flow, Zustand, Vite |
+| Projects | [Project storage](server/projects/store.ts), [portable archives](server/projects/archive.ts) and [file watching](server/projects/watcher.ts). | Node.js, TypeScript, JSZip |
+| Generation | [Run connected nodes](server/workflows/executor.ts), track takes and [route requests](server/providers/) to the selected provider. | Hono, Node.js, provider APIs |
+| Media | [Build sets and render views](server/media/sculta.ts), then [normalize clips, mix audio and mux subtitles](server/media/ffmpeg.ts). | Sculta, Three.js, FFmpeg, FFprobe |
+| Agents | [Discover local tools](server/agents/discovery.ts) and share [one catalog](server/mcp/tools.ts) across [stdio](mcp/index.ts) and [HTTP](server/index.ts). | Model Context Protocol SDK |
+| Desktop | [Launch the local server and select folders](desktop/src/main.ts). | Electron |
+
+**Experimental** · [Agent model switching](server/agent-models/adapters/) supports Codex, Claude Code, Antigravity, Hermes and OpenCode. It is off by default. Start with `OPENTV_AGENT_MODELS=1` to enable it. Restore existing switches in **Settings → Local Agents**.
+
+<a id="publish-monetize"></a> <a id="roadmap"></a>
+
+## Product roadmap
+
+| Area | Available today | Proposed next steps |
+| --- | --- | --- |
+| Stories | Reusable workflows, project archives, shot history | More genre templates, continuity checks and shot-by-shot directing guides |
+| 3D | Sculta sets, actor placement and saved camera angles | Animated camera paths and a Blender bridge |
+| Local video | H3 hardware checks and setup scripts | In-app weight downloads and scheduling across GPUs |
+| Publishing | Vertical and widescreen MP4, subtitle files and cost reports | Reframing, multilingual dubbing and publishing to video platforms |
+| Collaboration | Local folder sync, paired takes and the DSH plugin | Script imports from shared documents, blind comparisons and [OpenGame](https://github.com/nexu-io/opengame) trailers |
+
+<a id="community"></a>
+
+## Contributors
+
+<p align="center">
+  <a href="https://github.com/heggria"><img src="https://avatars.githubusercontent.com/u/34475327?s=112" alt="heggria" width="56"></a>
+  <a href="https://github.com/lefarcen"><img src="https://avatars.githubusercontent.com/u/20859779?s=112" alt="lefarcen" width="56"></a>
+  <a href="https://github.com/luogao"><img src="https://avatars.githubusercontent.com/u/22949684?s=112" alt="luogao" width="56"></a>
+  <a href="https://github.com/pftom"><img src="https://avatars.githubusercontent.com/u/26423749?s=112" alt="pftom" width="56"></a>
+  <a href="https://github.com/zoeforfun"><img src="https://avatars.githubusercontent.com/u/254622774?s=112" alt="zoeforfun" width="56"></a>
+</p>
+
+Thanks to [heggria](https://github.com/heggria), [lefarcen](https://github.com/lefarcen), [luogao](https://github.com/luogao), [pftom](https://github.com/pftom), [zoeforfun](https://github.com/zoeforfun), [joey](https://github.com/nexu-io/opentv/commit/20e16ffcebcdde970b1126eb69f0b239b5afba96) and everyone who has tested a build or shared a shot.
+
+[All contributors](https://github.com/nexu-io/opentv/graphs/contributors) · [Stargazers](https://github.com/nexu-io/opentv/stargazers) · [Open an issue](https://github.com/nexu-io/opentv/issues/new)
+
+<p align="center">
+  <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_en"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
+  <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="Join the OpenTV Discord" /></a>
+  <a href="https://x.com/OpenDesignHQ"><img src="docs/assets/readme/badges/x-opendesignhq.svg" alt="OpenDesign on X (@OpenDesignHQ)" /></a>
+  <a href="https://x.com/OpenDesignDevs"><img src="docs/assets/readme/badges/x-opendesigndevs.svg" alt="OpenDesign Developers on X (@OpenDesignDevs)" /></a>
+  <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign on YouTube" /></a>
+</p>
+
+### Make a first contribution
+
+- **Share a scene** in [examples/](examples/). Include a preview, the editable project, credits and a short note on what to change. Remove credentials, personal paths and media you cannot redistribute.
+- **Add a set** to [Sculta presets](server/media/sculta.ts). Include the source, units and a render that shows the intended angle.
+- **Improve a workflow** in [templates](server/projects/templates.ts) or [skills](skills/). Describe the expected result and how you verified it in the [pull request](.github/pull_request_template.md).
+
+<details>
+<summary>Development and verification</summary>
+
+[Repository guide](AGENTS.md) · [Product spec](docs/PRODUCT_SPEC.md) · [Test cases](docs/TEST_CASES.md) · [Release checklist](docs/TODO.md)
+
+Run `npm run dev` for live updates. Use the Vite URL when changing local agent settings so the proxy preserves same-origin headers.
 
 ```sh
-npm run typecheck && npx tsc -p desktop/tsconfig.json --noEmit
+npm run typecheck
+npm run lint:ui
 npm run build
-npm test && npm run test:scenarios
-npm run test:e2e
-npm run verify:release   # Full gate: typecheck + build + tests + Chrome E2E + secret/path hygiene
+node --experimental-strip-types --test tests/tracert-tracking.test.ts tests/router-spa.test.ts tests/unit.test.ts tests/mcp-agent.test.ts
 ```
 
 </details>
 
-<a id="community"></a>
-
-## 🤝 Build OpenTV Together
-
-Share a viral short-drama or UGC ad template, a director or cinema-craft Skill, a local model adapter (MiniMax H3, ComfyUI, Blender / Rust Sculta), a platform publishing connector, or a Studio UI improvement:
-
-| Contribution | What to Include |
-| --- | --- |
-| **Drama &amp; Ad Templates** | Reusable multi-node canvas JSON + entity definitions in [`server/projects/templates.ts`](server/projects/templates.ts) |
-| **Director &amp; Cinema Skills** | Focused `SKILL.md` playbooks under [`skills/`](skills/) (casting, micro-expressions, camera language, UGC hooks) |
-| **Model &amp; Local Runtimes** | New BYOK providers or local GPU video adapters under [`server/providers/`](server/providers/) |
-| **Publishing &amp; 3D Bridges** | TikTok / Douyin / DramaBox exporters, Feishu / Notion doc plugins, or Blender / Sculta 3D workflow connectors |
-
-[Open an Issue](https://github.com/nexu-io/opentv/issues) · [Join Discord](https://discord.com/invite/M7NnHS9gNa) · [Follow @OpenDesignHQ](https://x.com/OpenDesignHQ) · [Follow @OpenDesignDevs](https://x.com/OpenDesignDevs)
-
-**OpenDesign Open-Source Family:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
-
 <a id="acknowledgements"></a>
 
-## 🙏 Acknowledgements & Open-Source Attribution
+## Credits and license
 
-OpenTV is built on and inspired by the open-source AI creative tooling, video production, and coding agent community (full parity notes in [`docs/REFERENCES.md`](docs/REFERENCES.md)):
-
-| Project | License | How OpenTV Builds On / References It |
-| --- | --- | --- |
-| **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | Shared OpenDesign family architecture: dual-mode `vela` + BYOK Model Gateway, Electron sidecar shell, BYOA local agent discovery, and MCP design patterns |
-| **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** | MIT | Core infinite-canvas node graph editor powering multi-branch DAG authoring |
-| **[Model Context Protocol (MCP) SDK](https://github.com/modelcontextprotocol/typescript-sdk)** | MIT | Standard protocol connecting 22 local coding &amp; reasoning agents over Stdio and Streamable HTTP |
-| **[FFmpeg](https://ffmpeg.org/)** | LGPL / GPL | Local deterministic video normalization, multi-track audio mixing, and `mov_text` SRT subtitle mastering |
-| **LibTV, BeefTV, Nomi, Toonflow-app, WaooWaoo &amp; Infinite-Canvas Ecosystem** | Community Reference | Inspiration for dark-cinema infinite-canvas UX, Material Square presets, floating Parameter Dock, Storyboard ergonomics, and serialized AI drama workflows |
-
-## Contributors
-
-Thanks to everyone who contributes code, drama templates, director skills, feedback, and issues.
-
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV contributors" />
-</a>
-
-## Star History
-
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenTV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-  </picture>
-</a>
-
-## License
+[OpenDesign](https://github.com/nexu-io/open-design) and [OpenGame](https://github.com/nexu-io/opengame) shaped the desktop and agent integrations. [React Flow](https://github.com/xyflow/xyflow) powers the canvas, the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk) connects clients, and [FFmpeg](https://ffmpeg.org/) handles the final cut. See the [design references](docs/REFERENCES.md) and [artwork notes](docs/assets/readme/stills/).
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE)

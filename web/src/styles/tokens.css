@@ -146,10 +146,14 @@
   --otv-control-h: var(--od-control);
   --otv-row-1-h: 40px;
   --otv-row-2-h: 46px;
-  --otv-rail-w: 58px;
+  --otv-rail-w: 66px;
+  --otv-rail-btn-w: 58px;
   --otv-drawer-w: 316px;
   --otv-agent-w: 368px;
   --otv-sidebar-w: 212px;
+  --otv-storyboard-sidebar-w: 280px;
+  --otv-sc-nav-w: 232px;
+  --otv-sc-list-w: 256px;
   --otv-radius-xs: var(--od-radius-sm);
   --otv-radius-sm: var(--od-radius-md);
   --otv-radius-md: var(--od-radius-lg);
@@ -169,4 +173,38 @@
   --otv-preview-dark-surface: color-mix(in srgb, var(--od-neutral-n11) 88%, var(--od-neutral-n0));
   --otv-preview-dark-bar: color-mix(in srgb, var(--od-neutral-n11) 82%, var(--od-neutral-n0));
   --otv-preview-dark-ink: color-mix(in srgb, var(--od-neutral-n0) 95%, var(--od-neutral-n11));
+}
+
+/* ==================== Responsive Breakpoint Ladder ==================== */
+@media (max-width: 1279px) {
+  :root {
+    --otv-agent-w: 316px;
+    --otv-drawer-w: 300px;
+    --otv-sc-nav-w: 204px;
+    --otv-sc-list-w: 224px;
+    --otv-storyboard-sidebar-w: 244px;
+  }
+}
+
+@media (max-width: 1024px) {
+  :root {
+    --otv-sidebar-w: 184px;
+    --otv-agent-w: 300px;
+    --otv-storyboard-sidebar-w: 220px;
+  }
+}
+
+@media (max-width: 960px) {
+  :root {
+    --otv-row-2-h: 44px;
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --otv-rail-w: 48px;
+    --otv-rail-btn-w: 36px;
+    --otv-row-1-h: 38px;
+    --otv-row-2-h: 42px;
+  }
 }
