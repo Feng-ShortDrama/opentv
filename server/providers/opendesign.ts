@@ -867,12 +867,24 @@ async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDe
   }
 }
 
+export function deriveOpenDesignUploadKeys(
+  taskKey: string,
+  slot: string,
+): { initKey: string; commitKey: string } {
+  const prefix = `${taskKey.trim()}-${slot}`;
+  return {
+    initKey: `${prefix}-init`,
+    commitKey: `${prefix}-commit`,
+  };
+}
+
 async function uploadOpenDesignReference(
   apiBase: string,
   token: string,
   input: string | Buffer,
   signal?: AbortSignal,
-  idempotencyPrefix?: string,
+  taskKey?: string,
+  slot = 'upload',
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -892,7 +904,7 @@ async function uploadOpenDesignReference(
     mimeType = mimeTypeFromPath(input);
   }
 
-  const uploadKey = idempotencyPrefix?.trim() || randomUUID();
+  const { initKey, commitKey } = deriveOpenDesignUploadKeys(taskKey?.trim() || randomUUID(), slot);
   const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
@@ -900,7 +912,7 @@ async function uploadOpenDesignReference(
 
   const createRes = await fetch(`${apiBase}/api/v1/media/uploads`, {
     method: 'POST',
-    headers: { ...baseHeaders, 'Idempotency-Key': `${uploadKey}-init` },
+    headers: { ...baseHeaders, 'Idempotency-Key': initKey },
     body: JSON.stringify({ size_bytes: bytes.length, mime_type: mimeType }),
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -924,7 +936,7 @@ async function uploadOpenDesignReference(
 
   const commitRes = await fetch(`${apiBase}/api/v1/media/uploads/${encodeURIComponent(created.asset_id)}/commit`, {
     method: 'POST',
-    headers: { ...baseHeaders, 'Idempotency-Key': `${uploadKey}-commit` },
+    headers: { ...baseHeaders, 'Idempotency-Key': commitKey },
     body: '{}',
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -1060,7 +1072,7 @@ export async function generateOpenDesignImage(opts: {
   const uploaded = opts.referenceImages?.length
     ? await Promise.all(
         opts.referenceImages.map((r, idx) =>
-          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, `${taskKey}-ref-${idx}`),
+          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, taskKey, `ref-${idx}`),
         ),
       )
     : [];
@@ -1207,7 +1219,8 @@ export async function generateOpenDesignVideo(opts: {
       auth.token,
       opts.image,
       opts.signal,
-      `${taskKey}-first-frame`,
+      taskKey,
+      'first-frame',
     );
     images.push({ asset_id: id, role: 'first_frame' });
   }
@@ -1217,14 +1230,15 @@ export async function generateOpenDesignVideo(opts: {
       auth.token,
       opts.lastImage,
       opts.signal,
-      `${taskKey}-last-frame`,
+      taskKey,
+      'last-frame',
     );
     images.push({ asset_id: id, role: 'last_frame' });
   }
   if (opts.referenceImages?.length) {
     const refIds = await Promise.all(
       opts.referenceImages.map((ref, idx) =>
-        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, `${taskKey}-ref-${idx}`),
+        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, taskKey, `ref-${idx}`),
       ),
     );
     for (const id of refIds) {

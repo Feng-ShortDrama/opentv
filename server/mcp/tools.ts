@@ -1736,6 +1736,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runNode(
@@ -1744,6 +1745,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.nodeId),
         {
           autoCreateWorkflow: args.autoCreateWorkflow,
+          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
         },
       );
@@ -1770,12 +1772,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       nodeIds: z.array(z.string()).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runWorkflow(
         String(args.projectId),
         args.canvasId,
         {
+          idempotencyKey: args.idempotencyKey,
           nodeIds: args.nodeIds,
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,

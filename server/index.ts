@@ -1001,15 +1001,21 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const overrides = (await c.req.json().catch(() => ({}))) as Record<
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<
       string,
       unknown
     >;
+    const bodyIdempotencyKey =
+      typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
+    const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
+    const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
+    const { idempotencyKey: _ignoredKey, ...overrides } = rawBody;
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
 
     try {
       const result = await executor.runNode(projectId, canvasId, nodeId, {
+        idempotencyKey,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
       });
       const outcome =
@@ -1067,14 +1073,18 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
+      idempotencyKey?: string;
       nodeIds?: string[];
       concurrency?: number;
       stopOnError?: boolean;
     };
+    const idempotencyKey =
+      c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
     try {
       const result = await executor.runWorkflow(projectId, canvasId, {
+        idempotencyKey,
         nodeIds: body.nodeIds,
         concurrency: body.concurrency,
         stopOnError: body.stopOnError,

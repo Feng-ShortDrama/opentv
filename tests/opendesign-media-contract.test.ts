@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { ProjectStore } from '../server/projects/store.ts';
 import {
   buildOpenDesignImagePayload,
   buildOpenDesignVideoPayload,
+  deriveOpenDesignUploadKeys,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
+import {
+  WorkflowExecutor,
+  type ProviderGatewayLike,
+} from '../server/workflows/executor.ts';
 
 const SEEDANCE_FLASH_ROW = {
   model: 'doubao-seedance-2-5-flash-261115',
@@ -253,5 +262,129 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
       noSizesModel,
     );
     assert.equal('size' in noSizePayload, false);
+  });
+
+  it('derives deterministic upload init/commit keys and preserves caller idempotencyKey across retries', async () => {
+    const firstAttemptUpload = deriveOpenDesignUploadKeys('req-retry-001', 'first-frame');
+    const secondAttemptUpload = deriveOpenDesignUploadKeys('req-retry-001', 'first-frame');
+    const lastFrameUpload = deriveOpenDesignUploadKeys('req-retry-001', 'last-frame');
+    assert.deepEqual(firstAttemptUpload, secondAttemptUpload);
+    assert.deepEqual(firstAttemptUpload, {
+      initKey: 'req-retry-001-first-frame-init',
+      commitKey: 'req-retry-001-first-frame-commit',
+    });
+    assert.notEqual(firstAttemptUpload.initKey, lastFrameUpload.initKey);
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-idempotency-test-'));
+    try {
+      const store = new ProjectStore(root);
+      const { project, canvas } = await store.createProject({
+        name: 'Idempotency Retry Test',
+        kind: 'short-drama',
+        aspectRatio: '16:9',
+      });
+      const { node: imgNode } = await store.addNode(project.id, canvas.id, {
+        type: 'image',
+        position: { x: 100, y: 100 },
+        data: {
+          label: 'Keyframe',
+          prompt: 'Neon rain rooftop',
+          model: 'opendesign:nano-banana-3',
+          aspectRatio: '16:9',
+        },
+      });
+      const { node: vidNode } = await store.addNode(project.id, canvas.id, {
+        type: 'video',
+        position: { x: 420, y: 100 },
+        data: {
+          label: 'Shot 1',
+          prompt: 'Slow pan across neon harbor',
+          model: 'opendesign:doubao-seedance-2-5-flash-261115',
+          aspectRatio: '16:9',
+          resolution: '480p',
+          durationSec: 4,
+        },
+      });
+
+      const seenImageKeys: Array<string | undefined> = [];
+      const seenVideoKeys: Array<string | undefined> = [];
+      let failFirstVideoAttempt = true;
+
+      const stubGateway: ProviderGatewayLike = {
+        async generateText() {
+          return { text: 'ok', model: 'stub-text' };
+        },
+        async generateImage(input) {
+          seenImageKeys.push(input.idempotencyKey);
+          return {
+            outputs: [{ buffer: Buffer.from('fake-png'), mimeType: 'image/png' }],
+            model: input.model || 'opendesign:nano-banana-3',
+          };
+        },
+        async generateVideo(input) {
+          seenVideoKeys.push(input.idempotencyKey);
+          if (failFirstVideoAttempt) {
+            failFirstVideoAttempt = false;
+            throw new Error('Simulated upstream timeout');
+          }
+          return {
+            outputs: [{ buffer: Buffer.from('fake-mp4'), mimeType: 'video/mp4' }],
+            model: input.model || 'opendesign:doubao-seedance-2-5-flash-261115',
+          };
+        },
+        async generateAudio() {
+          return {
+            outputs: [{ buffer: Buffer.from('fake-mp3'), mimeType: 'audio/mpeg' }],
+            model: 'stub-audio',
+          };
+        },
+      };
+
+      const executor = new WorkflowExecutor(store, stubGateway);
+
+      // Retrying the same logical runNode call with the same caller-supplied key
+      // must send the identical Idempotency-Key to the provider on both attempts.
+      await assert.rejects(
+        () =>
+          executor.runNode(project.id, canvas.id, vidNode.id, {
+            idempotencyKey: 'req-retry-001',
+          }),
+        /Simulated upstream timeout/,
+      );
+
+      const secondRun = await executor.runNode(project.id, canvas.id, vidNode.id, {
+        idempotencyKey: 'req-retry-001',
+      });
+      assert.equal(secondRun.node.data.status, 'completed');
+      assert.deepEqual(seenVideoKeys, ['req-retry-001', 'req-retry-001']);
+
+      // Retrying runWorkflow with the same caller-supplied workflow key must derive
+      // identical per-node keys across both workflow attempts.
+      seenImageKeys.length = 0;
+      seenVideoKeys.length = 0;
+
+      const wf1 = await executor.runWorkflow(project.id, canvas.id, {
+        idempotencyKey: 'wf-retry-001',
+        nodeIds: [imgNode.id, vidNode.id],
+      });
+      assert.equal(wf1.job.status, 'completed');
+
+      const wf2 = await executor.runWorkflow(project.id, canvas.id, {
+        idempotencyKey: 'wf-retry-001',
+        nodeIds: [imgNode.id, vidNode.id],
+      });
+      assert.equal(wf2.job.status, 'completed');
+
+      assert.deepEqual(seenImageKeys, [
+        `wf-retry-001:${imgNode.id}`,
+        `wf-retry-001:${imgNode.id}`,
+      ]);
+      assert.deepEqual(seenVideoKeys, [
+        `wf-retry-001:${vidNode.id}`,
+        `wf-retry-001:${vidNode.id}`,
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
