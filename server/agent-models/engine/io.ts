@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { setTimeout as delay } from 'node:timers/promises';
-import { SwitchError } from '../error.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import fs, { lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
+import { SwitchError } from '../error.ts';
 
 export const stateDir = (home: string) => path.join(home, '.opentv', 'agent-models');
 export const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -101,7 +101,7 @@ export async function atomicWrite(file: string, data: Buffer | string, beforeRen
       await beforeRename?.();
       assertLocked();
       try {
-        await rename(temp, file);
+        await fs.rename(temp, file);
         break;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;

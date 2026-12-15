@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import lockfile from 'proper-lockfile';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -10,6 +10,7 @@ import { drifted, enable, preview, restore } from '../../server/agent-models/eng
 import { atomicWrite, hash, readBytes, restrictWindows } from '../../server/agent-models/engine/io.ts';
 import { parseConfig, patch } from '../../server/agent-models/engine/patch.ts';
 import { locked, snapshotName, Transaction } from '../../server/agent-models/engine/transaction.ts';
+import { setupMcpHost } from '../../server/mcp/hosts.ts';
 import type { FileEdit } from '../../server/agent-models/types.ts';
 
 async function sandbox(t: TestContext) {
@@ -170,12 +171,15 @@ test('MCP host setup waits for the agent transaction in another process', async 
 test('Windows permissions use the current SID and pass paths as literal arguments', async () => {
   const file = 'C:\\User Data\\config & settings.json';
   const calls: string[][] = [];
-  await restrictWindows(file, async (cmd, args) => {
+  const run = async (cmd: string, args: string[]) => {
     calls.push([path.win32.basename(cmd), ...args]);
     return { stdout: '"sample","S-1-5-21-123"' };
-  });
+  };
+  await restrictWindows(file, run);
+  await restrictWindows(file, run);
   assert.deepEqual(calls, [
     ['whoami.exe', '/user', '/fo', 'csv', '/nh'],
+    ['icacls.exe', file, '/inheritance:r', '/grant:r', '*S-1-5-21-123:F'],
     ['icacls.exe', file, '/inheritance:r', '/grant:r', '*S-1-5-21-123:F'],
   ]);
 });
@@ -360,4 +364,32 @@ test('compromised lock cannot publish or roll back under a lost lease', async t 
   assert.equal((await tx.readState()).pending?.length, 1);
   await tx.load();
   assert.equal(await readBytes(file), null);
+});
+
+test('transient rename failures recheck the config and clean up temporary files', async t => {
+  const home = await sandbox(t);
+  const file = path.join(home, 'config');
+  await writeFile(file, 'old');
+  const rename = t.mock.method(fs, 'rename', async () => {
+    await writeFile(file, 'external');
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  let checks = 0;
+  await assert.rejects(atomicWrite(file, 'new', async () => {
+    checks++;
+    if (await readFile(file, 'utf8') !== 'old') throw new Error('changed');
+  }), /changed/);
+  assert.equal(checks, 2);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.deepEqual(await readdir(home), ['config']);
+  assert.equal(await readFile(file, 'utf8'), 'external');
+});
+
+test('MCP dry run does not acquire a lock or create state', async t => {
+  const home = await sandbox(t);
+  const lock = t.mock.method(lockfile, 'lock');
+  await setupMcpHost({ host: 'codex', transport: 'http', installSkills: false, dryRun: true,
+    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
+  assert.equal(lock.mock.callCount(), 0);
+  assert.deepEqual(await readdir(home), []);
 });

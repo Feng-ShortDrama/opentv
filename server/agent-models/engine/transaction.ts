@@ -31,7 +31,11 @@ const savedFile = z.object({
   // Missing baseline disables whole-file restore after an intervening user edit.
   baseline: snapshotId.nullable().optional(),
   written: checksum,
-}).strict();
+}).strict().refine(saved => {
+  const prefix = hash(saved.file) + '-';
+  return (!saved.baseline || saved.baseline.startsWith(prefix)) &&
+    saved.fields.every(field => !field.backup || field.backup.startsWith(prefix));
+});
 const agentState = z.object({ model: z.string().trim().min(1), files: z.array(savedFile).min(1) }).strict();
 const intent = z.object({
   file: filePath,
@@ -51,7 +55,8 @@ export type Entry = z.infer<typeof entry>;
 export type SavedFile = z.infer<typeof savedFile>;
 export type Agents = Partial<Record<AgentId, z.infer<typeof agentState>>>;
 type Intent = z.infer<typeof intent>;
-type State = { agents: Agents; pending?: Intent[] };
+type State = { version: 1; agents: Agents; pending?: Intent[] };
+type Records = Omit<State, 'version'>;
 
 export interface Change {
   file: string;
@@ -79,7 +84,7 @@ export class Transaction {
 
   async readState(isolate?: AgentId | 'status'): Promise<State> {
     const bytes = await readBytes(this.state);
-    if (bytes === null) return { agents: {} };
+    if (bytes === null) return { version: 1, agents: {} };
     try {
       const state = envelope.parse(JSON.parse(decode(bytes)));
       const agents: Agents = {};
@@ -89,7 +94,7 @@ export class Transaction {
         else if (isolate && isolate !== id) this.invalid[id] = state.agents[id];
         else throw new SwitchError('invalid_state');
       }
-      return { agents, pending: state.pending };
+      return { version: 1, agents, pending: state.pending };
     } catch {
       throw new SwitchError('invalid_state');
     }
@@ -101,7 +106,7 @@ export class Transaction {
     return state.agents;
   }
 
-  async save({ agents, pending }: State) {
+  async save({ agents, pending }: Records) {
     const data = { version: 1, agents: { ...this.invalid, ...agents }, pending };
     const before = digest(await readBytes(this.state));
     await atomicWrite(this.state, JSON.stringify(data, null, 2) + '\n', async () => {
@@ -120,8 +125,8 @@ export class Transaction {
   }
 
   // Only sweep engine snapshots after the referencing state is durable.
-  async collect({ agents, pending }: State) {
-    if (Object.keys(this.invalid).length) return;
+  async collect({ agents, pending }: Records) {
+    const invalidRecords = JSON.stringify(this.invalid);
     const keep = new Set(pending?.map(i => i.snapshot));
     for (const agent of Object.values(agents)) {
       for (const file of agent.files) {
@@ -130,14 +135,14 @@ export class Transaction {
       }
     }
     for (const name of await readdir(this.backup('')).catch(() => [])) {
-      if (!keep.has(name) && snapshotId.safeParse(name).success) {
+      if (!keep.has(name) && snapshotId.safeParse(name).success && !invalidRecords.includes(name)) {
         assertLocked();
         await rm(this.backup(name), { force: true }).catch(() => undefined);
       }
     }
   }
 
-  async rollback({ agents, pending = [] }: State) {
+  async rollback({ agents, pending = [] }: Records) {
     const failed: Intent[] = [];
     for (const record of pending.slice().reverse()) {
       assertLocked();
