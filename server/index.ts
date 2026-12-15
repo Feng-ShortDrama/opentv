@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
 import type {
@@ -37,7 +38,14 @@ import {
 } from './agents/discovery.ts';
 import { AgentRuntime } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
+import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/hosts.ts';
 import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
+import {
+  clearRuntimeStateIfOwned,
+  resolveRuntimeStatePath,
+  writeRuntimeState,
+} from './mcp/runtime-state.ts';
 import {
   buildSrtFromCues,
   buildSrtFromShots,
@@ -50,6 +58,7 @@ import { exportProjectZip, importProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   buildAssetUrl,
+  CanvasRevisionConflictError,
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
   ProjectStore,
@@ -62,11 +71,16 @@ import {
   loadLocalEnvOnce,
   ProviderService,
 } from './providers/store.ts';
+import { getCachedAccountUserId } from './providers/opendesign.ts';
+import {
+  extractRequestTrackingContext,
+  OpenTvTracker,
+  type OpenTvTrackerOptions,
+} from './tracking.ts';
+import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -74,6 +88,7 @@ const STATIC_MIME_TYPES: Record<string, string> = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -96,6 +111,9 @@ export interface ServerOptions {
   configPath?: string;
   webDistDir?: string;
   enableWatcher?: boolean;
+  writeRuntimeState?: boolean;
+  runtimeStatePath?: string;
+  tracking?: OpenTvTrackerOptions;
 }
 
 export interface OpenTvServerHandle {
@@ -110,6 +128,7 @@ export interface OpenTvServerHandle {
   executor: WorkflowExecutor;
   agentRuntime: AgentRuntime;
   watcher: ProjectWatcher;
+  tracker: OpenTvTracker;
   listen: (port?: number, host?: string) => Promise<{ port: number; url: string }>;
   close: () => Promise<void>;
 }
@@ -121,6 +140,35 @@ function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
     return `${proto}://${host}`;
   }
   return fallbackUrl;
+}
+
+function validateLoopbackMcpEndpoint(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new McpSetupError('MCP_ENDPOINT_INVALID', `Invalid MCP endpoint URL: ${rawUrl}`, 400);
+  }
+  const allowedHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  if (
+    parsed.protocol !== 'http:' ||
+    !allowedHosts.has(parsed.hostname.toLowerCase()) ||
+    parsed.pathname !== '/mcp' ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new McpSetupError(
+      'MCP_ENDPOINT_INVALID',
+      'Only loopback http://127.0.0.1:<port>/mcp or http://localhost:<port>/mcp endpoints are allowed.',
+      400,
+    );
+  }
+  return parsed.toString();
+}
+
+function isJsonRequest(req: Request): boolean {
+  const ct = req.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
 }
 
 function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
@@ -150,9 +198,10 @@ export async function createServer(
 
   const host = options.host ?? '127.0.0.1';
   const configuredPort =
-    options.port ?? Number(process.env.PORT || 41730);
-  const webDistDir =
-    options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist');
+    options.port ?? Number(process.env.OPENTV_PORT || process.env.PORT || 41730);
+  const webDistDir = path.resolve(
+    options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
+  );
 
   const store = new ProjectStore(options.projectsDir);
   await store.ensureRoot();
@@ -170,16 +219,27 @@ export async function createServer(
     ? new ProviderService(options.configPath)
     : getProviderService();
 
+  const tracker = new OpenTvTracker({
+    configFilePath: providers.configPath,
+    configDir: path.dirname(providers.configPath),
+    getUserId: getCachedAccountUserId,
+    ...options.tracking,
+  });
+
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
   );
 
   let currentBaseUrl = `http://${host}:${configuredPort || 41730}`;
+  const shouldWriteRuntimeState =
+    options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
+  const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   const agentRuntime = new AgentRuntime({
     projectStore: store,
     providers,
     executor,
+    templateStore,
     mcpUrl: `${currentBaseUrl}/mcp`,
     repoRoot: REPO_ROOT,
   });
@@ -188,6 +248,26 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
+    if (err instanceof CanvasRevisionConflictError) {
+      return c.json(
+        {
+          error: err.message,
+          code: err.code,
+          expectedRevision: err.expectedRevision,
+          currentRevision: err.currentRevision,
+        },
+        409,
+      );
+    }
+    if (err instanceof McpSetupError) {
+      return c.json(
+        {
+          error: err.message,
+          code: err.code,
+        },
+        err.statusCode as 400 | 409,
+      );
+    }
     const message = err instanceof Error ? err.message : String(err);
     const status = message.includes('not found') || message.includes('Not found')
       ? 404
@@ -209,14 +289,35 @@ export async function createServer(
     });
   });
 
-  app.get('/api/events', () => {
+  app.get('/api/tracking/config', (c) => {
+    return c.json(tracker.getBrowserRuntimeConfig(), 200, {
+      'Cache-Control': 'no-store',
+    });
+  });
+
+  app.get('/api/events', (c) => {
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const sendEvent = (evt: { type: string; [key: string]: unknown }) => {
+          if (closed) return;
           const chunk = `event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
           controller.enqueue(encoder.encode(chunk));
         };
@@ -231,7 +332,7 @@ export async function createServer(
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
-            // Stream closed
+            cleanup();
           }
         });
 
@@ -239,13 +340,25 @@ export async function createServer(
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
           } catch {
-            if (heartbeat) clearInterval(heartbeat);
+            cleanup();
           }
         }, 15_000);
+
+        c.req.raw.signal?.addEventListener(
+          'abort',
+          () => {
+            cleanup();
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed
+            }
+          },
+          { once: true },
+        );
       },
       cancel() {
-        if (heartbeat) clearInterval(heartbeat);
-        if (unsubscribe) unsubscribe();
+        cleanup();
       },
     });
 
@@ -315,6 +428,13 @@ export async function createServer(
       payload: { project: result.project },
     });
 
+    tracker.trackWorkCreated({
+      source: body.rootDir?.trim() ? 'link_folder' : 'blank',
+      kind: result.project.kind,
+      aspectRatio: result.project.aspectRatio,
+      ctx: extractRequestTrackingContext(c.req.raw),
+    });
+
     return c.json(result, 201);
   });
 
@@ -340,6 +460,12 @@ export async function createServer(
       type: 'project:updated',
       projectId: result.project.id,
       payload: { project: result.project },
+    });
+    tracker.trackWorkCreated({
+      source: 'link_folder',
+      kind: result.project.kind,
+      aspectRatio: result.project.aspectRatio,
+      ctx: extractRequestTrackingContext(c.req.raw),
     });
     return c.json(result, 201);
   });
@@ -373,6 +499,12 @@ export async function createServer(
       type: 'project:updated',
       projectId: result.project.id,
       payload: { project: result.project },
+    });
+    tracker.trackWorkCreated({
+      source: 'import_zip',
+      kind: result.project.kind,
+      aspectRatio: result.project.aspectRatio,
+      ctx: extractRequestTrackingContext(c.req.raw),
     });
     return c.json(result, 201);
   });
@@ -450,15 +582,34 @@ export async function createServer(
 
   app.get('/api/projects/:id/export', async (c) => {
     const projectId = c.req.param('id');
-    const { buffer, filename } = await exportProjectZip(store, projectId);
-    return new Response(new Uint8Array(buffer), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-        'Content-Length': String(buffer.length),
-      },
-    });
+    const startedAt = Date.now();
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    try {
+      const { buffer, filename } = await exportProjectZip(store, projectId);
+      tracker.trackExportFinished({
+        exportKind: 'project_zip',
+        durationMs: Date.now() - startedAt,
+        outcome: 'success',
+        ctx,
+      });
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+          'Content-Length': String(buffer.length),
+        },
+      });
+    } catch (error) {
+      tracker.trackExportFinished({
+        exportKind: 'project_zip',
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error,
+        ctx,
+      });
+      throw error;
+    }
   });
 
   // ==================== CANVASES ====================
@@ -517,16 +668,28 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    >;
-    const canvas = await store.updateCanvas(projectId, canvasId, {
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.nodes !== undefined ? { nodes: body.nodes } : {}),
-      ...(body.edges !== undefined ? { edges: body.edges } : {}),
-      ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
-      ...(body.consistencyLock !== undefined
-        ? { consistencyLock: body.consistencyLock }
-        : {}),
-    });
+    > & { expectedRevision?: string };
+    const headerRevision = c.req
+      .header('if-match')
+      ?.trim()
+      .replace(/^W\//i, '')
+      .replace(/^"|"$/g, '')
+      .trim();
+    const expectedRevision = body.expectedRevision?.trim() || headerRevision || undefined;
+    const canvas = await store.updateCanvas(
+      projectId,
+      canvasId,
+      {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.nodes !== undefined ? { nodes: body.nodes } : {}),
+        ...(body.edges !== undefined ? { edges: body.edges } : {}),
+        ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
+        ...(body.consistencyLock !== undefined
+          ? { consistencyLock: body.consistencyLock }
+          : {}),
+      },
+      expectedRevision ? { expectedRevision } : undefined,
+    );
     emitEvent({
       type: 'canvas:updated',
       projectId,
@@ -780,15 +943,42 @@ export async function createServer(
       string,
       unknown
     >;
+    const startedAt = Date.now();
+    const ctx = extractRequestTrackingContext(c.req.raw);
 
-    const result = await executor.runNode(projectId, canvasId, nodeId, {
-      overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-    });
-    return c.json({
-      job: result.job,
-      node: result.node,
-      canvas: result.canvas,
-    });
+    try {
+      const result = await executor.runNode(projectId, canvasId, nodeId, {
+        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+      });
+      const outcome =
+        result.job.status === 'cancelled'
+          ? 'cancelled'
+          : result.job.status === 'error'
+            ? 'failure'
+            : 'success';
+      tracker.trackGenerationFinished({
+        nodeType: result.node.type,
+        model: result.node.data.model,
+        durationMs: Date.now() - startedAt,
+        estimatedCostUsd: result.node.data.lastCostUsd ?? result.job.totalCostUsd,
+        outcome,
+        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+        ctx,
+      });
+      return c.json({
+        job: result.job,
+        node: result.node,
+        canvas: result.canvas,
+      });
+    } catch (error) {
+      tracker.trackGenerationFinished({
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error,
+        ctx,
+      });
+      throw error;
+    }
   });
 
   app.post('/api/projects/:id/canvases/:cid/nodes/:nid/takes/:index', async (c) => {
@@ -816,12 +1006,38 @@ export async function createServer(
       concurrency?: number;
       stopOnError?: boolean;
     };
-    const result = await executor.runWorkflow(projectId, canvasId, {
-      nodeIds: body.nodeIds,
-      concurrency: body.concurrency,
-      stopOnError: body.stopOnError,
-    });
-    return c.json({ job: result.job, canvas: result.canvas });
+    const startedAt = Date.now();
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    try {
+      const result = await executor.runWorkflow(projectId, canvasId, {
+        nodeIds: body.nodeIds,
+        concurrency: body.concurrency,
+        stopOnError: body.stopOnError,
+      });
+      const outcome =
+        result.job.status === 'cancelled'
+          ? 'cancelled'
+          : result.job.status === 'error'
+            ? 'failure'
+            : 'success';
+      tracker.trackWorkflowRunFinished({
+        totalNodes: body.nodeIds?.length ?? result.canvas.nodes.length,
+        durationMs: Date.now() - startedAt,
+        outcome,
+        ...(outcome !== 'success' && result.job.error ? { error: result.job.error } : {}),
+        ctx,
+      });
+      return c.json({ job: result.job, canvas: result.canvas });
+    } catch (error) {
+      tracker.trackWorkflowRunFinished({
+        totalNodes: body.nodeIds?.length ?? 0,
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error,
+        ctx,
+      });
+      throw error;
+    }
   });
 
   app.post('/api/projects/:id/canvases/:cid/stitch', async (c) => {
@@ -964,16 +1180,33 @@ export async function createServer(
       },
     });
 
-    const stitched = await ffmpegMedia.stitchClips({
-      clips: absClips,
-      audioTracks: absAudios,
-      outputPath: absOutputPath,
-      width: dims.width,
-      height: dims.height,
-      fps: 24,
-      subtitlesSrt: resolvedSrt,
-      subtitles: body.subtitles,
-    });
+    const stitchStartedMs = Date.now();
+    const stitchCtx = extractRequestTrackingContext(c.req.raw);
+
+    let stitched;
+    try {
+      stitched = await ffmpegMedia.stitchClips({
+        clips: absClips,
+        audioTracks: absAudios,
+        outputPath: absOutputPath,
+        width: dims.width,
+        height: dims.height,
+        fps: 24,
+        subtitlesSrt: resolvedSrt,
+        subtitles: body.subtitles,
+      });
+    } catch (error) {
+      tracker.trackExportFinished({
+        exportKind: 'video_stitch',
+        durationMs: Date.now() - stitchStartedMs,
+        outcome: 'failure',
+        clipCount: absClips.length,
+        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+        error,
+        ctx: stitchCtx,
+      });
+      throw error;
+    }
 
     if (stitched.srtPath) {
       const srtRel = path
@@ -1072,6 +1305,15 @@ export async function createServer(
       payload: { job: completedJob },
     });
 
+    tracker.trackExportFinished({
+      exportKind: 'video_stitch',
+      durationMs: Date.now() - stitchStartedMs,
+      outcome: 'success',
+      clipCount: absClips.length,
+      hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
+      ctx: stitchCtx,
+    });
+
     return c.json({ job: completedJob, asset, canvas });
   });
 
@@ -1141,6 +1383,13 @@ export async function createServer(
       type: 'project:updated',
       projectId: result.project.id,
       payload: { project: result.project },
+    });
+    tracker.trackWorkCreated({
+      source: 'template',
+      kind: result.project.kind,
+      templateId: body.templateId,
+      aspectRatio: result.project.aspectRatio,
+      ctx: extractRequestTrackingContext(c.req.raw),
     });
     return c.json(result, 201);
   });
@@ -1264,6 +1513,9 @@ export async function createServer(
   app.patch('/api/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
     const settings = await providers.updateUserSettings(body);
+    if (body.telemetryEnabled !== undefined) {
+      tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
+    }
     if (body.customAgentModels) {
       clearAgentDiscoveryCache();
     }
@@ -1672,22 +1924,43 @@ export async function createServer(
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const session = await agentRuntime.sendMessage(projectId, sessionId, {
-      content: body.content,
-      agentId: body.agentId,
-      modelId: body.modelId,
-      reasoning: body.reasoning,
-      mode: body.mode,
-      permissionMode: body.permissionMode,
-      followUpMode: body.followUpMode,
-      mentions: body.mentions,
-      attachments: body.attachments,
-      selectedNodeIds: body.selectedNodeIds,
-      choiceCardResponse: body.choiceCardResponse,
-      canvasId: body.canvasId,
-      mcpUrl: `${origin}/mcp`,
-    });
-    return c.json({ session });
+    const startedAt = Date.now();
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    try {
+      const session = await agentRuntime.sendMessage(projectId, sessionId, {
+        content: body.content,
+        agentId: body.agentId,
+        modelId: body.modelId,
+        reasoning: body.reasoning,
+        mode: body.mode,
+        permissionMode: body.permissionMode,
+        followUpMode: body.followUpMode,
+        mentions: body.mentions,
+        attachments: body.attachments,
+        selectedNodeIds: body.selectedNodeIds,
+        choiceCardResponse: body.choiceCardResponse,
+        canvasId: body.canvasId,
+        mcpUrl: `${origin}/mcp`,
+      });
+      tracker.trackTurnFinished({
+        agentId: body.agentId,
+        mode: body.mode,
+        durationMs: Date.now() - startedAt,
+        outcome: 'success',
+        ctx,
+      });
+      return c.json({ session });
+    } catch (error) {
+      tracker.trackTurnFinished({
+        agentId: body.agentId,
+        mode: body.mode,
+        durationMs: Date.now() - startedAt,
+        outcome: 'failure',
+        error,
+        ctx,
+      });
+      throw error;
+    }
   });
 
   app.get('/api/mcp/config', (c) => {
@@ -1695,12 +1968,97 @@ export async function createServer(
     return c.json(getClientConfigs(origin, REPO_ROOT));
   });
 
+  app.post('/api/mcp/check', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mode?: 'both' | 'http' | 'stdio';
+      endpoint?: string;
+    };
+    const mode = body.mode ?? 'both';
+    if (mode !== 'both' && mode !== 'http' && mode !== 'stdio') {
+      return c.json({ error: 'Invalid mode; expected both, http, or stdio' }, 400);
+    }
+    const defaultEndpoint = `${origin.replace(/\/+$/, '')}/mcp`;
+    const endpoint = body.endpoint?.trim()
+      ? validateLoopbackMcpEndpoint(body.endpoint.trim())
+      : defaultEndpoint;
+    const nodeRuntime = resolveExternalNodeRuntime();
+    const [httpCheck, stdioCheck] = await Promise.all([
+      mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
+      mode === 'http'
+        ? Promise.resolve(null)
+        : checkStdioMcpTransport({
+            type: 'stdio',
+            command: nodeRuntime.command,
+            args: mcpArgs(),
+            cwd: REPO_ROOT,
+            env: {
+              ...(nodeRuntime.env ?? {}),
+              OPENTV_PROJECTS_DIR: store.projectsRoot,
+              ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
+            },
+          }),
+    ]);
+    const ok = (httpCheck ? httpCheck.ok : true) && (stdioCheck ? stdioCheck.ok : true);
+    return c.json({
+      ok,
+      endpoint,
+      http: httpCheck,
+      stdio: stdioCheck,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/mcp/setup', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      host?: string;
+      transport?: 'stdio' | 'http';
+      installSkills?: boolean;
+      dryRun?: boolean;
+      force?: boolean;
+      verify?: boolean;
+    };
+    if (!body.host || typeof body.host !== 'string') {
+      return c.json({ error: 'host is required (e.g. codex, claude, agy, cursor, opencode)' }, 400);
+    }
+    if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
+      return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
+    }
+    const result = await setupMcpHost({
+      host: body.host,
+      transport: body.transport ?? 'stdio',
+      endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
+      repoRoot: REPO_ROOT,
+      projectsDir: store.projectsRoot,
+      installSkills: body.installSkills ?? true,
+      dryRun: body.dryRun ?? false,
+      force: body.force ?? false,
+    });
+    let verification = null;
+    if (body.verify !== false && !result.dryRun) {
+      verification =
+        result.transport === 'http'
+          ? await checkHttpMcpEndpoint(result.endpoint)
+          : await checkStdioMcpTransport(result.transportConfig as any);
+    }
+    return c.json({ setup: result, verification });
+  });
+
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
       store,
       executor,
       providers,
+      templateStore,
       agentRuntime,
+      tracker,
     });
   });
 
@@ -1708,60 +2066,85 @@ export async function createServer(
 
   app.get('*', async (c) => {
     const reqPath = c.req.path;
-    if (reqPath.startsWith('/api/') || reqPath === '/mcp') {
+    if (
+      reqPath === '/api' ||
+      reqPath.startsWith('/api/') ||
+      reqPath === '/mcp' ||
+      reqPath.startsWith('/mcp/')
+    ) {
       return c.json({ error: 'Not found' }, 404);
     }
 
+    const isStaticAssetRequest =
+      reqPath.startsWith('/assets/') && reqPath.length > '/assets/'.length;
+
     const indexPath = path.join(webDistDir, 'index.html');
-    if (!existsSync(webDistDir) || !existsSync(indexPath)) {
-      return c.html(
-        `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>Web UI build not found at <code>${webDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.</p></body></html>`,
-      );
-    }
+    const hasDist = existsSync(webDistDir);
 
     const publicOrigin = process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
     const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
 
-    const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-    if (safeRel !== 'index.html' && !safeRel.includes('..') && !safeRel.includes('\\')) {
-      const candidate = path.resolve(webDistDir, safeRel);
-      if (candidate.startsWith(webDistDir + path.sep) && existsSync(candidate)) {
-        const info = await stat(candidate);
-        if (info.isFile()) {
-          const ext = path.extname(candidate).toLowerCase();
-          const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
-          if (hasPublicOrigin && (safeRel === 'robots.txt' || safeRel === 'sitemap.xml')) {
-            const text = (await readFile(candidate, 'utf8')).replaceAll(
-              'https://opendesign.tv',
-              publicOrigin!,
-            );
-            return new Response(text, {
+    if (hasDist) {
+      const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+      if (safeRel !== 'index.html' && !safeRel.includes('..') && !safeRel.includes('\\')) {
+        const candidate = path.resolve(webDistDir, safeRel);
+        if (candidate.startsWith(webDistDir + path.sep) && existsSync(candidate)) {
+          const info = await stat(candidate);
+          if (info.isFile()) {
+            const ext = path.extname(candidate).toLowerCase();
+            const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+            if (hasPublicOrigin && (safeRel === 'robots.txt' || safeRel === 'sitemap.xml')) {
+              const text = (await readFile(candidate, 'utf8')).replaceAll(
+                'https://opendesign.tv',
+                publicOrigin!,
+              );
+              return new Response(text, {
+                status: 200,
+                headers: {
+                  'Content-Type': mime,
+                  'Cache-Control': 'no-cache',
+                },
+              });
+            }
+            const bytes = await readFile(candidate);
+            return new Response(new Uint8Array(bytes), {
               status: 200,
               headers: {
                 'Content-Type': mime,
-                'Cache-Control': 'no-cache',
+                'Cache-Control': safeRel.startsWith('assets/')
+                  ? 'public, max-age=31536000, immutable'
+                  : 'no-cache',
               },
             });
           }
-          const bytes = await readFile(candidate);
-          return new Response(new Uint8Array(bytes), {
-            status: 200,
-            headers: {
-              'Content-Type': mime,
-              'Cache-Control': safeRel.startsWith('assets/')
-                ? 'public, max-age=31536000, immutable'
-                : 'no-cache',
-            },
-          });
         }
       }
+    }
+
+    if (isStaticAssetRequest) {
+      return c.text('Asset not found', 404, {
+        'Cache-Control': 'no-store',
+      });
+    }
+
+    if (!hasDist || !existsSync(indexPath)) {
+      return c.html(
+        `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>Web UI build not found at <code>${webDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.</p></body></html>`,
+      );
     }
 
     let html = await readFile(indexPath, 'utf8');
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
-    return c.html(html);
+    html = injectTrackingRuntimeConfigIntoHtml(html, tracker.getBrowserRuntimeConfig());
+    return new Response(html, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+    });
   });
 
   const server = createAdaptorServer({ fetch: app.fetch });
@@ -1786,17 +2169,38 @@ export async function createServer(
           actualPort = addr.port;
         }
         currentBaseUrl = `http://${targetHost}:${actualPort}`;
+        agentRuntime.setMcpUrl(`${currentBaseUrl}/mcp`);
         resolve();
       };
       server.once('error', onError);
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    if (shouldWriteRuntimeState) {
+      await writeRuntimeState(
+        {
+          pid: process.pid,
+          port: actualPort,
+          host: targetHost,
+          origin: currentBaseUrl,
+          mcpUrl: `${currentBaseUrl}/mcp`,
+          projectsDir: store.projectsRoot,
+          version: '0.1.0',
+          startedAt: new Date().toISOString(),
+          managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
+        },
+        runtimeStatePath,
+      ).catch(() => undefined);
+    }
     return { port: actualPort, url: currentBaseUrl };
   };
 
   const close = async (): Promise<void> => {
     watcher.closeAll();
+    if (shouldWriteRuntimeState) {
+      await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
+    }
+    await tracker.shutdown(3000);
     if (server.listening) {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -1820,6 +2224,7 @@ export async function createServer(
     executor,
     agentRuntime,
     watcher,
+    tracker,
     listen,
     close,
   };
@@ -1828,7 +2233,10 @@ export async function createServer(
 export async function startServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
-  const handle = await createServer(options);
+  const handle = await createServer({
+    ...options,
+    writeRuntimeState: options.writeRuntimeState ?? true,
+  });
   await handle.listen(options.port, options.host);
   return handle;
 }
@@ -1838,10 +2246,19 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
   startServer()
     .then((handle) => {
       console.log(`OpenTV server listening on ${handle.url}`);
+      let closing = false;
       const shutdown = async () => {
+        if (closing) return;
+        closing = true;
         await handle.close();
         process.exit(0);
       };
+      if (process.env.OPENTV_DESKTOP_APP === '1' && process.connected) {
+        process.on('message', message => {
+          if (message === 'opentv:shutdown') void shutdown();
+        });
+        process.once('disconnect', shutdown);
+      }
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })

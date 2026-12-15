@@ -3,6 +3,11 @@ productName: OpenTV
 copyright: Copyright © OpenTV Contributors
 artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 
+publish:
+  provider: github
+  owner: nexu-io
+  repo: opentv
+
 directories:
   output: release
   buildResources: build
@@ -11,19 +16,17 @@ files:
   - dist/**/*
   - package.json
 
+beforePack: scripts/check-media.cjs
+
 extraResources:
-  - from: ../server
-    to: app-server/server
-  - from: ../shared
-    to: app-server/shared
-  - from: ../mcp
-    to: app-server/mcp
+  - from: .media
+    to: app-server/media
+  - from: .stage
+    to: app-server
   - from: ../skills
     to: app-server/skills
   - from: ../web/dist
     to: app-server/web/dist
-  - from: ../package.json
-    to: app-server/package.json
   - from: ../LICENSE
     to: app-server/LICENSE
   - from: ../NOTICE
@@ -35,16 +38,16 @@ mac:
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  binaries:
+    - Contents/Resources/app-server/media/ffmpeg
+    - Contents/Resources/app-server/media/ffprobe
+    - Contents/Resources/app-server/connector/vela
   gatekeeperAssess: false
   target:
     - target: dmg
-      arch:
-        - arm64
-        - x64
     - target: zip
-      arch:
-        - arm64
-        - x64
 
 dmg:
   contents:
@@ -61,12 +64,16 @@ win:
     - target: nsis
       arch:
         - x64
-        - arm64
     - target: portable
       arch:
         - x64
 
+portable:
+  artifactName: OpenTV-${version}-${os}-${arch}-portable.${ext}
+
 nsis:
+  artifactName: OpenTV-${version}-${os}-${arch}-setup.${ext}
+  perMachine: false
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
@@ -74,6 +81,8 @@ nsis:
   shortcutName: OpenTV
 
 linux:
+  executableName: opentv
+  syncDesktopName: true
   icon: build/icon.png
   category: Video
   maintainer: OpenTV <maintainers@opentv.dev>
@@ -81,8 +90,6 @@ linux:
     - target: AppImage
       arch:
         - x64
-        - arm64
     - target: deb
       arch:
         - x64
-        - arm64

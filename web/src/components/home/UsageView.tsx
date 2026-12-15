@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react';
 import { ArrowRight, ChevronRight, Crown, Gem, RefreshCw } from 'lucide-react';
+import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 const MODALITY_VIZ_COLORS = [
@@ -48,6 +50,7 @@ function formatModelCategoryHint(modelId: string, isZh: boolean): string {
 
 export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
@@ -55,7 +58,6 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const projects = useAppStore((s) => s.projects);
   const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
-  const openProject = useAppStore((s) => s.openProject);
   const openModal = useAppStore((s) => s.openModal);
 
   useEffect(() => {
@@ -290,7 +292,16 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     key={row.projectId}
                     type="button"
                     className="otv-ledger-row otv-ledger-row--interactive"
-                    onClick={() => void openProject(row.projectId)}
+                    onClick={() => {
+                      const proj = projects.find((p) => p.id === row.projectId);
+                      void navigate(
+                        buildWorkspacePath(
+                          row.projectId,
+                          'canvas',
+                          proj?.activeCanvasId ?? proj?.canvases?.[0]?.id,
+                        ),
+                      );
+                    }}
                   >
                     <div className="otv-ledger-main">
                       <span className="otv-ledger-title">{row.projectName}</span>

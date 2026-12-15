@@ -5,7 +5,7 @@ description: Use when a coding agent operates an OpenTV project folder or OpenTV
 
 # OpenTV Director Skill
 
-Operate an OpenTV local-first video studio project from natural language using the 22 OpenTV MCP tools (Stdio `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
+Operate an OpenTV local-first video studio project from natural language using the 28 OpenTV Headless MCP tools (Stdio `~/.opentv/run-mcp.mjs` / `npm run mcp` or Streamable HTTP `/mcp`) and/or direct local project folder inspection.
 
 ## 1. Local Project Structure
 
@@ -29,9 +29,10 @@ Every OpenTV project lives in a self-contained directory (default `~/OpenTVProje
 
 OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updated` / `assets:updated` events, so external edits or MCP calls sync live to the UI.
 
-## 2. The 22 Atomic MCP Tools
+## 2. The 28 Headless MCP Tools
 
-### Project, Template & Canvas Management
+### Environment Doctor, Project & Canvas Management
+- `opentv_doctor` — Inspect workspace readiness, live Studio runtime, FFmpeg/FFprobe availability, and configured providers (redacted).
 - `opentv_list_projects` — List all local/linked projects.
 - `opentv_create_project` — Create a new project (`name`, `kind`: `'short-drama' | 'comic-drama' | 'video' | 'custom'`, `aspectRatio`: `'9:16' | '16:9' | '1:1' | '4:3' | '3:4'`, optional `rootDir`).
 - `opentv_open_project` — Open a project by `projectId` or bind an existing folder by `rootDir`.
@@ -40,23 +41,28 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 - `opentv_instantiate_template` — Create a new project or a new canvas tab inside an existing project from a `templateId`.
 - `opentv_list_canvases` — List canvases in a project.
 - `opentv_create_canvas` — Create a new canvas tab (`projectId`, `name`).
-- `opentv_get_canvas` — Inspect full `CanvasDocument` (`nodes`, `edges`, `consistencyLock`, `viewport`).
+- `opentv_get_canvas` — Inspect full `CanvasDocument` (`nodes`, `edges`, `consistencyLock`, `viewport`, `canvasRevision`).
+- `opentv_get_node` — Inspect one node in full detail (prompt, params, input/output assets, `takeHistory`, `activeTakeIndex`, connected edges) without pulling the whole canvas.
 
-### Entity Extraction & Graph Authoring
+### Entity Extraction, Local Assets & Graph Authoring
+- `opentv_import_asset` — Import a local image/video/audio/script file into `assets/` in one step (or reference an existing `assetRelativePath`) and optionally attach to a node or spawn a pre-populated media node.
 - `opentv_extract_entities` — Extract `StoryEntity[]` (`character` with assigned `voiceId`, `scene`, `prop`) from a script/text prompt or node, persist into `project.entities`, and optionally spawn Character Turnaround Sheet (`角色三视图`) nodes.
 - `opentv_add_node` — Add one node (`text`, `script`, `director`, `image`, `video`, `audio`, `editor`) with position and `data` (`label`, `prompt`, `model`, `mode`, `aspectRatio`, `durationSec`, `voiceId`, `speakerVoice`, `audioTrackKind`, `presets`, etc.).
-- `opentv_update_node` — Update node `data` or `position`.
+- `opentv_update_node` — Update node `data`, `position`, or `activeTakeIndex` (with optional `expectedRevision`).
 - `opentv_delete_node` — Remove a node and its attached edges.
 - `opentv_connect_nodes` — Wire `source` -> `target` (`sourceHandle`, `targetHandle`, `label`).
 - `opentv_disconnect_nodes` — Remove an edge by `edgeId` or `(source, target)`.
 - `opentv_batch_build_workflow` — Atomically create multiple nodes and edges in one call (preferred when laying out a full multi-shot DAG or A/B model comparison branch!).
 
-### Execution, Job Control, Catalog, Assets & Stitching
+### Execution, Job Tracking, Model Contracts & Media Verification
 - `opentv_run_node` — Execute a single node (`nodeId`). Each successful run appends a `NodeTake` to `data.takeHistory` and updates `activeTakeIndex`.
 - `opentv_run_workflow` — Execute the topological DAG for a canvas (all nodes or a selected subset).
+- `opentv_get_job` — Read live status, progress, cost, and error details of a `WorkflowJob` by `jobId`.
+- `opentv_list_jobs` — List active and recent `WorkflowJob`s across the workspace or for one `projectId`.
 - `opentv_cancel_job` — Abort an in-flight `WorkflowJob` (`jobId`) via `AbortController`.
-- `opentv_list_models` — Query available models across AtlasCloud & OpenDesign (`modality`: `'text' | 'image' | 'video' | 'audio'`, `costTier`: `'budget-10x' | 'standard' | 'flagship'`).
+- `opentv_list_models` — Query available models across AtlasCloud & OpenDesign with pricing, `costTier`, capability filters, and `inputContract` parameter specs.
 - `opentv_list_assets` — List assets in a project (`kind`, `category`).
+- `opentv_inspect_media` — Validate local video/audio/image outputs (by `relativePath`, `nodeId`, or `filePath`) via FFprobe for playability, duration, resolution, FPS, and codecs.
 - `opentv_stitch_video` — Deterministic FFmpeg stitch of video clips + multi-track audio (`voiceover`, `bgm`, `sfx`) + optional SRT subtitles (`subtitlesSrt`) into `final.mp4`.
 
 ## 3. MCP Resources

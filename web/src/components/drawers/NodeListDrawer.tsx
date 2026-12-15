@@ -13,6 +13,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNode, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -105,14 +108,14 @@ export const NodeListDrawer: React.FC = () => {
         <h3 className="otv-drawer-title">
           {isZh ? '节点列表' : 'Node List'} ({nodes.length})
         </h3>
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="md"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
+          icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
-        >
-          <X size={15} />
-        </button>
+        />
       </div>
 
       <div className="otv-drawer-body">
@@ -127,22 +130,24 @@ export const NodeListDrawer: React.FC = () => {
         </div>
 
         <div className="otv-chip-rail">
-          <button
+          <Button
             type="button"
-            className={`otv-chip ${typeFilter === 'all' ? 'active' : ''}`}
+            variant="plain"
+            className={cn('otv-chip', typeFilter === 'all' && 'active')}
             onClick={() => setTypeFilter('all')}
           >
             {isZh ? '全部' : 'All'}
-          </button>
+          </Button>
           {(Object.keys(typeLabels) as NodeType[]).map((t) => (
-            <button
+            <Button
               key={t}
               type="button"
-              className={`otv-chip ${typeFilter === t ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-chip', typeFilter === t && 'active')}
               onClick={() => setTypeFilter(t)}
             >
               {typeLabels[t]}
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -202,30 +207,33 @@ export const NodeListDrawer: React.FC = () => {
                   </div>
 
                   <div className="otv-list-row-actions" onClick={(e) => e.stopPropagation()}>
-                    <button
+                    <IconButton
                       type="button"
-                      className="otv-node-icon-btn"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={isZh ? '运行节点' : 'Run node'}
                       title={isZh ? '运行节点' : 'Run node'}
+                      icon={<Play size={12} aria-hidden="true" />}
                       onClick={() => void runNode(node.id)}
-                    >
-                      <Play size={12} />
-                    </button>
-                    <button
+                    />
+                    <IconButton
                       type="button"
-                      className="otv-node-icon-btn"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={isZh ? '复制节点' : 'Duplicate node'}
                       title={isZh ? '复制节点' : 'Duplicate node'}
+                      icon={<Copy size={12} aria-hidden="true" />}
                       onClick={() => duplicateNode(node.id)}
-                    >
-                      <Copy size={12} />
-                    </button>
-                    <button
+                    />
+                    <IconButton
                       type="button"
-                      className="otv-node-icon-btn"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={isZh ? '删除节点' : 'Delete node'}
                       title={isZh ? '删除节点' : 'Delete node'}
+                      icon={<Trash2 size={12} aria-hidden="true" />}
                       onClick={() => deleteNode(node.id)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    />
                   </div>
                 </div>
               );

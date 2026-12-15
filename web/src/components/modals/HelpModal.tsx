@@ -1,4 +1,5 @@
 import { HelpCircle, X } from 'lucide-react';
+import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 export function HelpModal() {
@@ -14,9 +15,14 @@ export function HelpModal() {
             <HelpCircle size={16} />
             <h2 className="otv-modal-title">{t.modals.helpTitle}</h2>
           </div>
-          <button type="button" className="otv-icon-btn" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={t.app.close}
+            icon={<X size={16} aria-hidden="true" />}
+            onClick={closeModal}
+          />
         </div>
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Bot, Plus, RefreshCw, Terminal } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 export function AgentManagerPanel() {
@@ -50,18 +51,24 @@ export function AgentManagerPanel() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
-          <button type="button" className="otv-btn" onClick={() => void refreshAgents()}>
-            <RefreshCw size={13} />
-            <span>{t.app.refresh}</span>
-          </button>
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
+            variant="secondary"
+            size="lg"
+            icon={<RefreshCw size={13} aria-hidden="true" />}
+            onClick={() => void refreshAgents()}
+          >
+            <span>{t.app.refresh}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            icon={<Plus size={13} aria-hidden="true" />}
             onClick={() => setShowCustomForm((v) => !v)}
           >
-            <Plus size={13} />
             <span>{locale === 'zh-CN' ? '添加自定义 Agent' : 'Add Custom Agent'}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -104,12 +111,12 @@ export function AgentManagerPanel() {
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="otv-btn" onClick={() => setShowCustomForm(false)}>
+            <Button type="button" variant="secondary" size="lg" onClick={() => setShowCustomForm(false)}>
               {t.app.cancel}
-            </button>
-            <button type="button" className="otv-btn otv-btn-primary" onClick={() => void handleAdd()}>
+            </Button>
+            <Button type="button" variant="primary" size="lg" onClick={() => void handleAdd()}>
               {t.app.save}
-            </button>
+            </Button>
           </div>
         </div>
       )}

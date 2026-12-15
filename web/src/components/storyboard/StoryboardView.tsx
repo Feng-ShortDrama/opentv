@@ -8,7 +8,6 @@ import {
   Download,
   Film,
   Image as ImageIcon,
-  Loader2,
   Lock,
   Music,
   Play,
@@ -17,9 +16,14 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
 import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
 import type { AssetItem, AssetRef, CanvasNode, ScriptShot } from '@shared/types';
 import { api } from '@/api/client';
+import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 import '../canvas/workspace-panels.css';
 
@@ -47,13 +51,22 @@ type VideoSubFilter = 'all' | 'clip' | 'final';
 const SPEAKER_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'] as const;
 
 export const StoryboardView: React.FC = () => {
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const project = useAppStore((s) => s.getActiveProject());
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const projectAssets = useAppStore((s) => s.projectAssets);
   const userPresets = useAppStore((s) => s.userPresets);
   const setViewMode = useAppStore((s) => s.setViewMode);
+
+  const returnToCanvas = () => {
+    setViewMode('canvas');
+    if (activeProjectId) {
+      void navigate(buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId));
+    }
+  };
   const updateNode = useAppStore((s) => s.updateNode);
   const runNode = useAppStore((s) => s.runNode);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
@@ -346,14 +359,15 @@ export const StoryboardView: React.FC = () => {
                 { id: 'audio', label: isZh ? '音频' : 'Audio' },
               ] as const
             ).map((t) => (
-              <button
+              <Button
                 key={t.id}
                 type="button"
-                className={`otv-seg-tab ${assetTab === t.id ? 'active' : ''}`}
+                variant="plain"
+                className={cn('otv-seg-tab', assetTab === t.id && 'active')}
                 onClick={() => setAssetTab(t.id)}
               >
                 {t.label}
-              </button>
+              </Button>
             ))}
           </div>
 
@@ -367,14 +381,15 @@ export const StoryboardView: React.FC = () => {
                   { id: 'item', label: isZh ? '物品' : 'Item' },
                 ] as const
               ).map((s) => (
-                <button
+                <Button
                   key={s.id}
                   type="button"
-                  className={`otv-chip ${imgSub === s.id ? 'active' : ''}`}
+                  variant="plain"
+                  className={cn('otv-chip', imgSub === s.id && 'active')}
                   onClick={() => setImgSub(s.id)}
                 >
                   {s.label}
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -388,14 +403,15 @@ export const StoryboardView: React.FC = () => {
                   { id: 'final', label: isZh ? '成片' : 'Final' },
                 ] as const
               ).map((s) => (
-                <button
+                <Button
                   key={s.id}
                   type="button"
-                  className={`otv-chip ${vidSub === s.id ? 'active' : ''}`}
+                  variant="plain"
+                  className={cn('otv-chip', vidSub === s.id && 'active')}
                   onClick={() => setVidSub(s.id)}
                 >
                   {s.label}
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -426,15 +442,16 @@ export const StoryboardView: React.FC = () => {
         </div>
 
         <div style={{ padding: '12px', borderTop: '1px solid var(--otv-border-subtle)' }}>
-          <button
+          <Button
             type="button"
-            className="otv-btn"
-            style={{ width: '100%' }}
-            onClick={() => setViewMode('canvas')}
+            variant="secondary"
+            size="lg"
+            className="w-full"
+            icon={<ArrowLeft size={14} aria-hidden="true" />}
+            onClick={returnToCanvas}
           >
-            <ArrowLeft size={14} />
             <span>{isZh ? '返回节点画布' : 'Back to Node Canvas'}</span>
-          </button>
+          </Button>
         </div>
       </aside>
 
@@ -454,26 +471,28 @@ export const StoryboardView: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
+            <Button
               type="button"
-              className={`otv-chip ${generateSrt ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-chip', generateSrt && 'active')}
               onClick={() => setGenerateSrt((v) => !v)}
               title={isZh ? '合成时自动生成并封装 SRT 字幕轨' : 'Generate & mux SRT subtitles'}
             >
-              <Captions size={13} />
+              <Captions size={13} aria-hidden="true" />
               <span>{isZh ? '生成并内嵌 SRT 字幕' : 'Embed SRT Subtitles'}</span>
-              {generateSrt && <Check size={12} />}
-            </button>
+              {generateSrt && <Check size={12} aria-hidden="true" />}
+            </Button>
 
-            <button
+            <Button
               type="button"
-              className="otv-btn otv-btn-primary"
-              disabled={stitching}
+              variant="primary"
+              size="lg"
+              loading={stitching}
+              icon={stitching ? undefined : <Scissors size={14} aria-hidden="true" />}
               onClick={() => void handleStitchAll()}
             >
-              {stitching ? <Loader2 size={14} className="otv-spin" /> : <Scissors size={14} />}
               <span>{isZh ? '一键合成成片 (FFmpeg)' : 'Stitch Final MP4 (FFmpeg)'}</span>
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -533,25 +552,33 @@ export const StoryboardView: React.FC = () => {
               </select>
 
               {entities.length === 0 && (
-                <button
+                <Button
                   type="button"
-                  className="otv-btn"
-                  disabled={extracting}
+                  variant="secondary"
+                  size="lg"
+                  loading={extracting}
+                  icon={extracting ? undefined : <Users size={13} aria-hidden="true" />}
                   onClick={() => void handleExtractFromCanvas()}
                 >
-                  {extracting ? <Loader2 size={13} className="otv-spin" /> : <Users size={13} />}
                   <span>{isZh ? '提取角色与场景' : 'Extract Entities'}</span>
-                </button>
+                </Button>
               )}
 
-              <button
+              <Button
                 type="button"
-                className={`otv-btn ${consistencyLock?.locked ? 'otv-btn-primary' : ''}`}
+                variant={consistencyLock?.locked ? 'primary' : 'secondary'}
+                size="lg"
+                icon={
+                  consistencyLock?.locked ? (
+                    <Lock size={13} aria-hidden="true" />
+                  ) : (
+                    <Unlock size={13} aria-hidden="true" />
+                  )
+                }
                 onClick={handleToggleLock}
               >
-                {consistencyLock?.locked ? <Lock size={13} /> : <Unlock size={13} />}
                 <span>{isZh ? '锁定一致性' : 'Lock Consistency'}</span>
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -560,10 +587,11 @@ export const StoryboardView: React.FC = () => {
               {entities.map((ent) => {
                 const active = consistencyLock?.characterIds?.includes(ent.id) ?? false;
                 return (
-                  <button
+                  <Button
                     key={ent.id}
                     type="button"
-                    className={`otv-chip ${active ? 'active' : ''}`}
+                    variant="plain"
+                    className={cn('otv-chip', active && 'active')}
                     onClick={() => handleToggleEntityLock(ent.id)}
                     title={ent.visualPrompt || ent.description}
                   >
@@ -571,8 +599,8 @@ export const StoryboardView: React.FC = () => {
                     <span className="otv-subtle" style={{ fontSize: 10 }}>
                       {ent.kind === 'character' ? (ent.voiceId ?? '角色') : ent.kind === 'scene' ? '场景' : '道具'}
                     </span>
-                    {active && <Check size={11} />}
-                  </button>
+                    {active && <Check size={11} aria-hidden="true" />}
+                  </Button>
                 );
               })}
             </div>
@@ -653,8 +681,13 @@ export const StoryboardView: React.FC = () => {
                 <span className="otv-badge otv-badge-success">{isZh ? '成片已导出' : 'Final Ready'}</span>
                 <span style={{ fontWeight: 600 }}>{editorOutput?.name ?? 'final.mp4'}</span>
               </div>
-              <a href={finalUrl} download={editorOutput?.name ?? 'final.mp4'} className="otv-btn">
-                <Download size={13} />
+              <a
+                href={finalUrl}
+                download={editorOutput?.name ?? 'final.mp4'}
+                data-odui-component="button"
+                className={buttonClasses('secondary', buttonSizes.lg)}
+              >
+                <Download size={13} aria-hidden="true" />
                 <span>{isZh ? '下载 MP4' : 'Download MP4'}</span>
               </a>
             </div>
@@ -679,10 +712,15 @@ export const StoryboardView: React.FC = () => {
                 ? '返回节点画布，使用「导演台」或「短剧/漫剧一键成片」创建镜头节点后，此处将自动呈现分镜卡片与成片剪辑线。'
                 : 'Return to Node Canvas and add Director, Image, or Video nodes to populate this storyboard.'}
             </div>
-            <button type="button" className="otv-btn otv-btn-primary" onClick={() => setViewMode('canvas')}>
-              <ArrowLeft size={14} />
+            <Button
+              type="button"
+              variant="primary"
+              size="lg"
+              icon={<ArrowLeft size={14} aria-hidden="true" />}
+              onClick={returnToCanvas}
+            >
               <span>{isZh ? '返回节点画布' : 'Return to Node Canvas'}</span>
-            </button>
+            </Button>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -709,15 +747,19 @@ export const StoryboardView: React.FC = () => {
                     {shot.imageNode && imgTakes.length > 1 && (
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                         {imgTakes.map((tk, tIdx) => (
-                          <button
+                          <Button
                             key={tk.id}
                             type="button"
-                            className={`otv-badge ${(shot.imageNode!.data.activeTakeIndex ?? imgTakes.length - 1) === tIdx ? 'otv-badge-accent' : ''}`}
+                            variant="plain"
+                            className={cn(
+                              'otv-badge',
+                              (shot.imageNode!.data.activeTakeIndex ?? imgTakes.length - 1) === tIdx && 'otv-badge-accent',
+                            )}
                             style={{ cursor: 'pointer', height: 20, fontSize: 10 }}
                             onClick={() => void selectNodeTake(shot.imageNode!.id, tIdx)}
                           >
                             Img v{tIdx + 1}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     )}
@@ -738,15 +780,19 @@ export const StoryboardView: React.FC = () => {
                     {shot.videoNode && vidTakes.length > 1 && (
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                         {vidTakes.map((tk, tIdx) => (
-                          <button
+                          <Button
                             key={tk.id}
                             type="button"
-                            className={`otv-badge ${(shot.videoNode!.data.activeTakeIndex ?? vidTakes.length - 1) === tIdx ? 'otv-badge-accent' : ''}`}
+                            variant="plain"
+                            className={cn(
+                              'otv-badge',
+                              (shot.videoNode!.data.activeTakeIndex ?? vidTakes.length - 1) === tIdx && 'otv-badge-accent',
+                            )}
                             style={{ cursor: 'pointer', height: 20, fontSize: 10 }}
                             onClick={() => void selectNodeTake(shot.videoNode!.id, tIdx)}
                           >
                             Vid v{tIdx + 1}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     )}
@@ -765,26 +811,26 @@ export const StoryboardView: React.FC = () => {
                         <span className="otv-badge">{shot.durationSec}s</span>
                         {shot.sourceScriptNodeId && (
                           <>
-                            <button
+                            <IconButton
                               type="button"
-                              className="otv-icon-btn"
-                              style={{ width: 26, height: 26 }}
+                              variant="ghost"
+                              size="sm"
                               disabled={idx === 0}
                               title={isZh ? '上移镜头' : 'Move Up'}
+                              aria-label={isZh ? '上移镜头' : 'Move Up'}
+                              icon={<ArrowUp size={13} aria-hidden="true" />}
                               onClick={() => moveShot(shot, -1)}
-                            >
-                              <ArrowUp size={13} />
-                            </button>
-                            <button
+                            />
+                            <IconButton
                               type="button"
-                              className="otv-icon-btn"
-                              style={{ width: 26, height: 26 }}
+                              variant="ghost"
+                              size="sm"
                               disabled={idx === shots.length - 1}
                               title={isZh ? '下移镜头' : 'Move Down'}
+                              aria-label={isZh ? '下移镜头' : 'Move Down'}
+                              icon={<ArrowDown size={13} aria-hidden="true" />}
                               onClick={() => moveShot(shot, 1)}
-                            >
-                              <ArrowDown size={13} />
-                            </button>
+                            />
                           </>
                         )}
                       </div>
@@ -837,46 +883,50 @@ export const StoryboardView: React.FC = () => {
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {shot.imageNode && (
-                        <button
+                        <Button
                           type="button"
-                          className="otv-btn"
+                          variant="secondary"
+                          size="lg"
+                          icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.imageNode!.id)}
                         >
-                          <Play size={12} />
                           <span>{isZh ? '重新生成分镜图' : 'Regen Frame'}</span>
-                        </button>
+                        </Button>
                       )}
                       {shot.videoNode && (
-                        <button
+                        <Button
                           type="button"
-                          className="otv-btn"
+                          variant="secondary"
+                          size="lg"
+                          icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.videoNode!.id)}
                         >
-                          <Play size={12} />
                           <span>{isZh ? '重新生成视频' : 'Regen Video'}</span>
-                        </button>
+                        </Button>
                       )}
                       {shot.audioNode && (
-                        <button
+                        <Button
                           type="button"
-                          className="otv-btn"
+                          variant="secondary"
+                          size="lg"
+                          icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.audioNode!.id)}
                         >
-                          <Play size={12} />
                           <span>{isZh ? '重新生成配音' : 'Regen Audio'}</span>
-                        </button>
+                        </Button>
                       )}
                       {(shot.videoNode || shot.imageNode) && (
-                        <button
+                        <Button
                           type="button"
-                          className="otv-btn otv-btn-ghost"
+                          variant="ghost"
+                          size="lg"
                           onClick={() => {
                             selectNode((shot.videoNode ?? shot.imageNode)!.id);
-                            setViewMode('canvas');
+                            returnToCanvas();
                           }}
                         >
                           <span>{isZh ? '定位节点' : 'Locate'}</span>
-                        </button>
+                        </Button>
                       )}
                     </div>
                   </div>

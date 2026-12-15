@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -13,24 +13,26 @@ import {
   LogOut,
   Moon,
   Plug,
+  Puzzle,
   Settings,
   Sparkles,
   Sun,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { useDismissable } from '../../utils/useDismissable';
-import { AssetsView } from './AssetsView';
-import { CommunityView } from './CommunityView';
-import { HomeView } from './HomeView';
-import { PluginsView } from './PluginsView';
-import { ProjectsView } from './ProjectsView';
-import { UsageView } from './UsageView';
+import { LazyBoundary } from '../common/RouteBoundary';
 
 export function HomeShell() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
-  const homeTab = useAppStore((s) => s.homeTab);
-  const setHomeTab = useAppStore((s) => s.setHomeTab);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -43,11 +45,18 @@ export function HomeShell() {
   const closeUserMenu = useCallback(() => setShowUserMenu(false), []);
   useDismissable(showUserMenu, closeUserMenu, userMenuRef);
 
+  const matchedTab = pathToHomeTab(location.pathname);
+
+  useEffect(() => {
+    syncHomeRoute(matchedTab ?? 'home');
+  }, [matchedTab, syncHomeRoute]);
+
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof Home }> = [
     { id: 'home', label: t.app.home, icon: Home },
     { id: 'projects', label: t.app.projects, icon: FolderKanban },
     { id: 'assets', label: t.app.assets, icon: Images },
-    { id: 'plugins', label: t.app.plugins, icon: Plug },
+    { id: 'mcp', label: t.app.mcp, icon: Plug },
+    { id: 'plugins', label: t.app.plugins, icon: Puzzle },
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof BookOpen }> = [
@@ -67,17 +76,16 @@ export function HomeShell() {
           {mainNav.map((item) => {
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                type="button"
-                className={`otv-nav-item ${homeTab === item.id ? 'active' : ''}`}
-                aria-current={homeTab === item.id ? 'page' : undefined}
-                onClick={() => setHomeTab(item.id)}
+                to={homeTabToPath(item.id)}
+                end={item.id === 'home'}
+                className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
-              </button>
+              </NavLink>
             );
           })}
 
@@ -85,35 +93,32 @@ export function HomeShell() {
           {communityNav.map((item) => {
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.id}
-                type="button"
-                className={`otv-nav-item ${homeTab === item.id ? 'active' : ''}`}
-                aria-current={homeTab === item.id ? 'page' : undefined}
-                onClick={() => setHomeTab(item.id)}
+                to={homeTabToPath(item.id)}
+                className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
-              </button>
+              </NavLink>
             );
           })}
         </div>
 
         <div className="otv-sidebar-footer">
-          <button
-            type="button"
-            className={`otv-nav-item ${homeTab === 'usage' ? 'active' : ''}`}
-            aria-current={homeTab === 'usage' ? 'page' : undefined}
-            onClick={() => setHomeTab('usage')}
+          <NavLink
+            to={homeTabToPath('usage')}
+            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
             data-testid="nav-usage"
           >
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
-          </button>
+          </NavLink>
 
-          <button
+          <Button
             type="button"
+            variant="plain"
             className="otv-nav-item otv-nav-item--member"
             onClick={() => openModal('pricing')}
           >
@@ -124,13 +129,14 @@ export function HomeShell() {
             <span className="otv-member-micro-pill">
               {accountStatus?.signedIn ? 'PRO' : '1/10'}
             </span>
-          </button>
+          </Button>
 
           <div className="otv-divider" style={{ margin: '6px 0' }} />
 
           <div ref={userMenuRef} className="otv-user-menu-anchor">
-            <button
+            <Button
               type="button"
+              variant="plain"
               className="otv-nav-item otv-user-trigger"
               onClick={() => setShowUserMenu((v) => !v)}
               aria-expanded={showUserMenu}
@@ -152,7 +158,7 @@ export function HomeShell() {
                 </div>
               </div>
               <ChevronsUpDown size={13} className="otv-subtle" style={{ flexShrink: 0 }} />
-            </button>
+            </Button>
 
             {showUserMenu && (
               <div className="otv-popover otv-user-menu-popover" data-testid="sidebar-user-menu">
@@ -174,63 +180,68 @@ export function HomeShell() {
                   </span>
                 </div>
                 <div className="otv-divider" style={{ margin: '2px 0 4px' }} />
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     toggleTheme();
                   }}
                 >
-                  {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+                  {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
                   <span>{theme === 'dark' ? t.app.lightMode : t.app.darkMode}</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
                     openModal('pricing');
                   }}
                 >
-                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} />
+                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
                   <span>{t.app.memberCenter}</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);
                     openModal('settings', 'models');
                   }}
                 >
-                  <Settings size={14} />
+                  <Settings size={14} aria-hidden="true" />
                   <span>{t.app.settings}</span>
-                </button>
+                </Button>
                 <div className="otv-divider" style={{ margin: '4px 0' }} />
                 {accountStatus?.signedIn ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="plain"
                     className="otv-nav-item"
                     onClick={() => {
                       setShowUserMenu(false);
                       void logoutOpenDesign();
                     }}
                   >
-                    <LogOut size={14} />
+                    <LogOut size={14} aria-hidden="true" />
                     <span>{t.app.signOut}</span>
-                  </button>
+                  </Button>
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    variant="plain"
                     className="otv-nav-item"
                     onClick={() => {
                       setShowUserMenu(false);
                       void loginOpenDesign();
                     }}
                   >
-                    <LogIn size={14} />
+                    <LogIn size={14} aria-hidden="true" />
                     <span>{t.app.signIn}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -240,26 +251,25 @@ export function HomeShell() {
 
       <main className="otv-home-main">
         <div className="otv-home-container">
-          {homeTab === 'home' && <HomeView />}
-          {homeTab === 'projects' && <ProjectsView />}
-          {homeTab === 'assets' && <AssetsView />}
-          {homeTab === 'plugins' && <PluginsView />}
-          {homeTab === 'usage' && <UsageView />}
-          {(homeTab === 'academy' || homeTab === 'featured' || homeTab === 'challenge') && (
-            <CommunityView mode={homeTab} />
-          )}
+          <LazyBoundary
+            variant="page"
+            resetKey={location.pathname}
+            onGoHome={() => void navigate('/')}
+          >
+            <Outlet />
+          </LazyBoundary>
         </div>
       </main>
 
-      <button
+      <IconButton
         type="button"
+        variant="plain"
         className="otv-home-help-fab"
         title={t.app.help}
         aria-label={t.app.help}
+        icon={<HelpCircle size={16} strokeWidth={1.7} aria-hidden="true" />}
         onClick={() => openModal('help')}
-      >
-        <HelpCircle size={16} strokeWidth={1.7} />
-      </button>
+      />
     </div>
   );
 }

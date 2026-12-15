@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Film, Image as ImageIcon, Music, Plus, Search, Upload, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -89,14 +92,14 @@ export const AssetLibraryDrawer: React.FC = () => {
     <aside className="otv-drawer" aria-label={isZh ? '资产库' : 'Asset Library'}>
       <div className="otv-drawer-header">
         <h3 className="otv-drawer-title">{isZh ? '资产库' : 'Asset Library'}</h3>
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="md"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
+          icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
-        >
-          <X size={15} />
-        </button>
+        />
       </div>
 
       <div className="otv-drawer-body">
@@ -109,33 +112,36 @@ export const AssetLibraryDrawer: React.FC = () => {
               { id: 'upload', label: isZh ? '上传素材' : 'Uploads' },
             ] as const
           ).map((item) => (
-            <button
+            <Button
               key={item.id}
               type="button"
-              className={`otv-chip ${tab === item.id ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-chip', tab === item.id && 'active')}
               onClick={() => setTab(item.id)}
             >
               {item.label}
-            </button>
+            </Button>
           ))}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <div className="otv-seg-tabs" style={{ flex: '1 1 auto' }}>
-            <button
+            <Button
               type="button"
-              className={`otv-seg-tab ${scope === 'project' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-seg-tab', scope === 'project' && 'active')}
               onClick={() => setScope('project')}
             >
               {isZh ? '本项目' : 'Project'}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className={`otv-seg-tab ${scope === 'all' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-seg-tab', scope === 'all' && 'active')}
               onClick={() => setScope('all')}
             >
               {isZh ? '全部项目' : 'All Projects'}
-            </button>
+            </Button>
           </div>
 
           <input
@@ -146,15 +152,17 @@ export const AssetLibraryDrawer: React.FC = () => {
             style={{ display: 'none' }}
             onChange={(e) => void handleUploadFiles(e.target.files)}
           />
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
-            disabled={!activeProjectId || uploading}
+            variant="primary"
+            size="lg"
+            loading={uploading}
+            disabled={!activeProjectId}
+            icon={<Upload size={13} aria-hidden="true" />}
             onClick={() => fileInputRef.current?.click()}
           >
-            <Upload size={13} />
             <span>{uploading ? (isZh ? '上传中' : 'Uploading') : isZh ? '上传' : 'Upload'}</span>
-          </button>
+          </Button>
         </div>
 
         <div className="otv-search-wrap">
@@ -176,14 +184,15 @@ export const AssetLibraryDrawer: React.FC = () => {
               { id: 'audio', label: isZh ? '音频' : 'Audio' },
             ] as const
           ).map((k) => (
-            <button
+            <Button
               key={k.id}
               type="button"
-              className={`otv-chip ${kindFilter === k.id ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-chip', kindFilter === k.id && 'active')}
               onClick={() => setKindFilter(k.id)}
             >
               {k.label}
-            </button>
+            </Button>
           ))}
         </div>
 

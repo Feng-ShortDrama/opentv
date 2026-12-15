@@ -1,6 +1,9 @@
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { Copy, GitBranch, Loader2, Play, Trash2 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
@@ -76,54 +79,54 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         </div>
 
         <div className="otv-node-actions nodrag">
-          <button
+          <IconButton
             type="button"
-            className="otv-node-icon-btn"
+            variant="ghost"
+            size="sm"
             title={isZh ? '运行此节点' : 'Run node'}
             aria-label={isZh ? '运行此节点' : 'Run node'}
+            icon={<Play size={12} aria-hidden="true" />}
             onClick={(e) => {
               e.stopPropagation();
               void runNode(id);
             }}
-          >
-            <Play size={12} />
-          </button>
-          <button
+          />
+          <IconButton
             type="button"
-            className="otv-node-icon-btn"
+            variant="ghost"
+            size="sm"
             title={isZh ? 'A/B 分支对比（保留上游连线）' : 'Branch A/B Compare'}
             aria-label={isZh ? 'A/B 分支对比' : 'Branch A/B Compare'}
+            icon={<GitBranch size={12} aria-hidden="true" />}
             onClick={(e) => {
               e.stopPropagation();
               branchNode(id);
             }}
-          >
-            <GitBranch size={12} />
-          </button>
-          <button
+          />
+          <IconButton
             type="button"
-            className="otv-node-icon-btn"
+            variant="ghost"
+            size="sm"
             title={isZh ? '复制节点' : 'Duplicate'}
             aria-label={isZh ? '复制节点' : 'Duplicate'}
+            icon={<Copy size={12} aria-hidden="true" />}
             onClick={(e) => {
               e.stopPropagation();
               duplicateNode(id);
             }}
-          >
-            <Copy size={12} />
-          </button>
-          <button
+          />
+          <IconButton
             type="button"
-            className="otv-node-icon-btn"
+            variant="ghost"
+            size="sm"
             title={isZh ? '删除节点' : 'Delete'}
             aria-label={isZh ? '删除节点' : 'Delete'}
+            icon={<Trash2 size={12} aria-hidden="true" />}
             onClick={(e) => {
               e.stopPropagation();
               deleteNode(id);
             }}
-          >
-            <Trash2 size={12} />
-          </button>
+          />
         </div>
       </div>
 
@@ -141,11 +144,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         {takes.length > 1 && (
           <div className="nodrag" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
             {takes.map((tk, idx) => (
-              <button
+              <Button
                 key={tk.id}
                 type="button"
-                className={`otv-badge ${idx === activeTakeIndex ? 'otv-badge-accent' : ''}`}
-                style={{ cursor: 'pointer', padding: '0 7px', height: 20, fontSize: 10.5 }}
+                variant="plain"
+                className={cn('otv-badge otv-badge-btn', idx === activeTakeIndex && 'otv-badge-accent')}
+                style={{ padding: '0 7px', height: 20, fontSize: 10.5 }}
                 title={isZh ? `切换到版本 v${idx + 1}` : `Switch to take v${idx + 1}`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -153,7 +157,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 }}
               >
                 v{idx + 1}
-              </button>
+              </Button>
             ))}
           </div>
         )}

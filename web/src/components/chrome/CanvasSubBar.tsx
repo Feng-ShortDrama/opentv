@@ -18,14 +18,21 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { useDismissable } from '../../utils/useDismissable';
 
 export function CanvasSubBar() {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const project = useAppStore((s) => s.getActiveProject());
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
   const jobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
@@ -37,7 +44,6 @@ export function CanvasSubBar() {
   const canRedo = useAppStore((s) => s.canRedo);
 
   const updateProject = useAppStore((s) => s.updateProject);
-  const openCanvas = useAppStore((s) => s.openCanvas);
   const createCanvas = useAppStore((s) => s.createCanvas);
   const deleteCanvas = useAppStore((s) => s.deleteCanvas);
   const undo = useAppStore((s) => s.undo);
@@ -151,11 +157,12 @@ export function CanvasSubBar() {
           {canvases.map((c) => {
             const isActive = c.id === activeCanvasId;
             return (
-              <button
+              <Button
                 key={c.id}
                 type="button"
-                className={`otv-canvas-tab ${isActive ? 'active' : ''}`}
-                onClick={() => void openCanvas(project.id, c.id)}
+                variant="plain"
+                className={cn('otv-canvas-tab', isActive && 'active')}
+                onClick={() => void navigate(buildWorkspacePath(project.id, viewMode, c.id))}
               >
                 <span>{c.name}</span>
                 {typeof c.nodeCount === 'number' && (
@@ -163,30 +170,37 @@ export function CanvasSubBar() {
                     {c.nodeCount}
                   </span>
                 )}
-              </button>
+              </Button>
             );
           })}
         </div>
 
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
-          onClick={() => void createCanvas(project.id)}
+          variant="ghost"
+          size="lg"
+          onClick={async () => {
+            const created = await createCanvas(project.id);
+            if (created) {
+              void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+            }
+          }}
           title={t.workspace.addCanvas}
+          aria-label={t.workspace.addCanvas}
+          icon={<Plus size={15} aria-hidden="true" />}
           data-testid="add-canvas-btn"
-        >
-          <Plus size={15} />
-        </button>
+        />
 
         <div ref={canvasMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
-          <button
+          <IconButton
             type="button"
-            className="otv-icon-btn"
+            variant="ghost"
+            size="lg"
             onClick={() => setOpenMenu((m) => (m === 'canvas' ? null : 'canvas'))}
-            title="Switch canvas"
-          >
-            <ChevronDown size={14} />
-          </button>
+            title={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
+            aria-label={locale === 'zh-CN' ? '切换画布' : 'Switch canvas'}
+            icon={<ChevronDown size={14} aria-hidden="true" />}
+          />
 
           {openMenu === 'canvas' && (
             <div
@@ -203,71 +217,84 @@ export function CanvasSubBar() {
             >
               {canvases.map((c) => (
                 <div key={c.id} className="otv-form-row" style={{ gap: 4 }}>
-                  <button
+                  <Button
                     type="button"
-                    className={`otv-nav-item ${c.id === activeCanvasId ? 'active' : ''}`}
+                    variant="plain"
+                    className={cn('otv-nav-item', c.id === activeCanvasId && 'active')}
                     style={{ flex: 1 }}
                     onClick={() => {
                       setOpenMenu(null);
-                      void openCanvas(project.id, c.id);
+                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
                     }}
                   >
                     <span className="otv-tab-label">{c.name}</span>
-                  </button>
+                  </Button>
                   {canvases.length > 1 && (
-                    <button
+                    <IconButton
                       type="button"
-                      className="otv-icon-btn"
-                      onClick={() => {
+                      variant="ghost"
+                      size="md"
+                      onClick={async () => {
                         setOpenMenu(null);
-                        void deleteCanvas(project.id, c.id);
+                        const nextCid = await deleteCanvas(project.id, c.id);
+                        if (c.id === activeCanvasId && nextCid) {
+                          void navigate(buildWorkspacePath(project.id, viewMode, nextCid), {
+                            replace: true,
+                          });
+                        }
                       }}
                       title={t.app.delete}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                      aria-label={t.app.delete}
+                      icon={<Trash2 size={13} aria-hidden="true" />}
+                    />
                   )}
                 </div>
               ))}
               <div className="otv-divider" style={{ margin: '4px 0' }} />
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-nav-item"
-                onClick={() => {
+                onClick={async () => {
                   setOpenMenu(null);
-                  void createCanvas(project.id);
+                  const created = await createCanvas(project.id);
+                  if (created) {
+                    void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+                  }
                 }}
               >
-                <Plus size={14} />
+                <Plus size={14} aria-hidden="true" />
                 <span>{t.workspace.addCanvas}</span>
-              </button>
+              </Button>
             </div>
           )}
         </div>
       </div>
 
       <div className="otv-row2-right">
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="lg"
           disabled={!canUndo}
           onClick={undo}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
+          aria-label={t.workspace.undo}
+          icon={<Undo2 size={14} aria-hidden="true" />}
           data-testid="undo-btn"
-        >
-          <Undo2 size={14} />
-        </button>
+        />
 
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="lg"
           disabled={!canRedo}
           onClick={redo}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
+          aria-label={t.workspace.redo}
+          icon={<Redo2 size={14} aria-hidden="true" />}
           data-testid="redo-btn"
-        >
-          <Redo2 size={14} />
-        </button>
+        />
 
         <span
           className={`otv-badge otv-hide-narrow ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
@@ -277,13 +304,14 @@ export function CanvasSubBar() {
         </span>
 
         <div ref={jobsMenuRef} style={{ position: 'relative' }}>
-          <button
+          <Button
             type="button"
-            className={`otv-badge ${totalRunningCount > 0 ? 'otv-badge-accent' : ''}`}
+            variant="plain"
+            className={cn('otv-badge', totalRunningCount > 0 && 'otv-badge-accent')}
             style={{ cursor: 'pointer', height: 28, padding: '0 10px' }}
             onClick={() => setOpenMenu((m) => (m === 'jobs' ? null : 'jobs'))}
           >
-            <Activity size={12} />
+            <Activity size={12} aria-hidden="true" />
             <span>
               {totalRunningCount > 0
                 ? `${totalRunningCount} ${t.workspace.runningJobs}`
@@ -291,7 +319,7 @@ export function CanvasSubBar() {
                   ? '任务队列'
                   : 'Jobs'}
             </span>
-          </button>
+          </Button>
 
           {openMenu === 'jobs' && (
             <div
@@ -403,16 +431,16 @@ export function CanvasSubBar() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         <span className="otv-badge">{j.status} · {j.progress}%</span>
                         {(j.status === 'running' || j.status === 'queued') && (
-                          <button
+                          <IconButton
                             type="button"
-                            className="otv-icon-btn"
-                            style={{ width: 22, height: 22 }}
+                            variant="ghost"
+                            size="sm"
                             onClick={() => void cancelJob(j.id)}
                             title={t.workspace.cancelJob}
+                            aria-label={t.workspace.cancelJob}
+                            icon={<X size={12} aria-hidden="true" />}
                             data-testid={`cancel-job-${j.id}`}
-                          >
-                            <X size={12} />
-                          </button>
+                          />
                         )}
                       </div>
                     </div>
@@ -424,52 +452,58 @@ export function CanvasSubBar() {
           )}
         </div>
 
-        <button
+        <Button
           type="button"
-          className="otv-btn otv-btn-gold otv-hide-narrow"
+          variant="secondary"
+          size="lg"
+          className="otv-btn-gold otv-hide-narrow"
+          icon={<Gem size={14} aria-hidden="true" />}
           onClick={() => openModal('pricing')}
           data-testid="open-pricing-btn"
         >
-          <Gem size={14} />
           <span>{t.workspace.openMembership}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="plain"
           className="otv-badge otv-badge-cyan otv-hide-narrow"
           style={{ height: 28, padding: '0 10px', cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
         >
-          <Sparkles size={12} />
+          <Sparkles size={12} aria-hidden="true" />
           <span>{t.workspace.budgetBadge}</span>
-        </button>
+        </Button>
 
         <span className="otv-badge otv-hide-narrow" title="Total project spend">
-          <DollarSign size={12} />
+          <DollarSign size={12} aria-hidden="true" />
           <span>{(project.totalCostUsd ?? 0).toFixed(4)}</span>
         </span>
 
         {agentDock === 'closed' && (
-          <button
+          <Button
             type="button"
-            className="otv-btn"
+            variant="secondary"
+            size="lg"
+            icon={<Bot size={14} aria-hidden="true" />}
             onClick={() => setAgentDock('sidebar')}
             data-testid="reopen-agent-btn"
           >
-            <Bot size={14} />
             <span>Agent</span>
-          </button>
+          </Button>
         )}
 
         <div ref={avatarMenuRef} style={{ position: 'relative' }}>
-          <button
+          <Button
             type="button"
+            variant="plain"
             className="otv-avatar"
             onClick={() => setOpenMenu((m) => (m === 'avatar' ? null : 'avatar'))}
             title={accountStatus?.email ?? t.app.byokMode}
+            aria-label={accountStatus?.email ?? t.app.byokMode}
           >
             {avatarInitial}
-          </button>
+          </Button>
 
           {openMenu === 'avatar' && (
             <div
@@ -495,50 +529,55 @@ export function CanvasSubBar() {
                 </div>
               </div>
               <div className="otv-divider" />
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-nav-item"
                 onClick={() => {
                   setOpenMenu(null);
                   openModal('settings', 'models');
                 }}
               >
-                <Settings size={14} />
+                <Settings size={14} aria-hidden="true" />
                 <span>{t.app.settings}</span>
-              </button>
+              </Button>
               {accountStatus?.signedIn ? (
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setOpenMenu(null);
                     void logoutOpenDesign();
                   }}
                 >
-                  <LogOut size={14} />
+                  <LogOut size={14} aria-hidden="true" />
                   <span>{t.app.signOut}</span>
-                </button>
+                </Button>
               ) : (
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-nav-item"
                   onClick={() => {
                     setOpenMenu(null);
                     void loginOpenDesign();
                   }}
                 >
-                  <LogIn size={14} />
+                  <LogIn size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
-                </button>
+                </Button>
               )}
             </div>
           )}
         </div>
 
         <div ref={saveTemplateRef} style={{ position: 'relative' }} className="otv-hide-narrow">
-          <button
+          <Button
             type="button"
-            className="otv-btn"
+            variant="secondary"
+            size="lg"
+            icon={<BookmarkPlus size={14} aria-hidden="true" />}
             onClick={() => {
               setTemplateName(`${project.name} 模板`);
               setTemplateDesc(project.description ?? '');
@@ -546,9 +585,8 @@ export function CanvasSubBar() {
             }}
             data-testid="save-template-btn"
           >
-            <BookmarkPlus size={14} />
             <span>{t.workspace.saveTemplate}</span>
-          </button>
+          </Button>
 
           {openMenu === 'save-template' && (
             <div
@@ -577,16 +615,19 @@ export function CanvasSubBar() {
                 placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <button
+                <Button
                   type="button"
-                  className="otv-btn"
+                  variant="secondary"
+                  size="lg"
                   onClick={() => setOpenMenu(null)}
                 >
                   {t.app.cancel}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="otv-btn otv-btn-primary"
+                  variant="primary"
+                  size="lg"
+                  className="otv-btn-primary"
                   onClick={async () => {
                     if (!templateName.trim()) return;
                     await saveTemplate({
@@ -598,30 +639,32 @@ export function CanvasSubBar() {
                   }}
                 >
                   {t.app.save}
-                </button>
+                </Button>
               </div>
             </div>
           )}
         </div>
 
-        <button
+        <Button
           type="button"
-          className="otv-btn"
+          variant="secondary"
+          size="lg"
+          icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export')}
           data-testid="export-settings-btn"
         >
-          <Download size={14} />
           <span>{t.workspace.exportSettings}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
-          className="otv-btn otv-btn-primary"
+          variant="primary"
+          size="lg"
+          icon={<Share2 size={14} aria-hidden="true" />}
           onClick={() => void handlePublishShare()}
         >
-          <Share2 size={14} />
           <span>{t.workspace.publishShare}</span>
-        </button>
+        </Button>
       </div>
     </div>
   );

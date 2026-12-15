@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Archive, Download, Film, Scissors, X } from 'lucide-react';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { api } from '../../api/client';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
@@ -32,9 +34,14 @@ export function ExportModal() {
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <h2 className="otv-modal-title">{t.modals.exportTitle}</h2>
-          <button type="button" className="otv-icon-btn" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={t.app.close}
+            icon={<X size={16} aria-hidden="true" />}
+            onClick={closeModal}
+          />
         </div>
 
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -48,15 +55,16 @@ export function ExportModal() {
                     : `Merge all canvas video clips and audio tracks into ${project.aspectRatio} MP4`}
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
-                className="otv-btn otv-btn-primary"
-                disabled={stitching}
+                variant="primary"
+                size="lg"
+                loading={stitching}
+                icon={<Scissors size={14} aria-hidden="true" />}
                 onClick={() => void handleStitch()}
               >
-                <Scissors size={14} />
                 <span>{stitching ? (locale === 'zh-CN' ? '合成中...' : 'Stitching...') : (locale === 'zh-CN' ? '合成成片' : 'Stitch MP4')}</span>
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -71,11 +79,12 @@ export function ExportModal() {
                 </div>
               </div>
               <a
-                className="otv-btn"
+                data-odui-component="link-button"
+                className={buttonClasses('secondary', buttonSizes.lg)}
                 href={api.getExportProjectUrl(project.id)}
                 download={`${project.name}.opentv.zip`}
               >
-                <Archive size={14} />
+                <Archive size={14} aria-hidden="true" />
                 <span>{locale === 'zh-CN' ? '下载 ZIP' : 'Download ZIP'}</span>
               </a>
             </div>
@@ -105,8 +114,13 @@ export function ExportModal() {
                       <span className="otv-tab-label" style={{ fontSize: 12 }}>{a.name}</span>
                       {a.category === 'final' && <span className="otv-badge otv-badge-success">FINAL</span>}
                     </div>
-                    <a className="otv-btn" href={url} download={a.name}>
-                      <Download size={13} />
+                    <a
+                      data-odui-component="link-button"
+                      className={buttonClasses('secondary', buttonSizes.md)}
+                      href={url}
+                      download={a.name}
+                    >
+                      <Download size={13} aria-hidden="true" />
                       <span>MP4</span>
                     </a>
                   </div>

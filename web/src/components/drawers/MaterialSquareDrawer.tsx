@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Trash2, UserPlus, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
 import type { MaterialCategory, MaterialPreset, NodeStylePresets } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
@@ -126,56 +129,60 @@ export const MaterialSquareDrawer: React.FC = () => {
     <aside className="otv-drawer" aria-label={isZh ? '素材广场' : 'Material Square'}>
       <div className="otv-drawer-header">
         <h3 className="otv-drawer-title">{isZh ? '素材广场' : 'Material Square'}</h3>
-        <button
+        <IconButton
           type="button"
-          className="otv-icon-btn"
+          variant="ghost"
+          size="md"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
+          icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
-        >
-          <X size={15} />
-        </button>
+        />
       </div>
 
       <div className="otv-drawer-body">
         <div className="otv-chip-rail">
           {MATERIAL_CATEGORY_TABS.map((tab) => (
-            <button
+            <Button
               key={tab.id}
               type="button"
-              className={`otv-chip ${category === tab.id ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-chip', category === tab.id && 'active')}
               onClick={() => setCategory(tab.id)}
             >
               {isZh ? tab.label : tab.labelEn}
-            </button>
+            </Button>
           ))}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div className="otv-seg-tabs" style={{ flex: '1 1 auto' }}>
-            <button
+            <Button
               type="button"
-              className={`otv-seg-tab ${sourceFilter === 'user' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-seg-tab', sourceFilter === 'user' && 'active')}
               onClick={() => setSourceFilter('user')}
             >
               {isZh ? '我的' : 'Mine'} ({userPresets.filter((p) => p.category === category).length})
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className={`otv-seg-tab ${sourceFilter === 'official' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-seg-tab', sourceFilter === 'official' && 'active')}
               onClick={() => setSourceFilter('official')}
             >
               {isZh ? '官方预设' : 'Official'}
-            </button>
+            </Button>
           </div>
 
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
+            variant="primary"
+            size="lg"
+            icon={category === 'character' ? <UserPlus size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
             onClick={() => setCreatingChar((v) => !v)}
           >
-            {category === 'character' ? <UserPlus size={13} /> : <Plus size={13} />}
             <span>{category === 'character' ? (isZh ? '创建角色' : 'New Role') : isZh ? '新建' : 'New'}</span>
-          </button>
+          </Button>
         </div>
 
         {creatingChar && (
@@ -230,12 +237,12 @@ export const MaterialSquareDrawer: React.FC = () => {
               onChange={(e) => setNewDesc(e.target.value)}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <button type="button" className="otv-btn otv-btn-ghost" onClick={() => setCreatingChar(false)}>
+              <Button type="button" variant="ghost" size="md" onClick={() => setCreatingChar(false)}>
                 {isZh ? '取消' : 'Cancel'}
-              </button>
-              <button type="submit" className="otv-btn otv-btn-primary">
+              </Button>
+              <Button type="submit" variant="primary" size="md">
                 {isZh ? '保存' : 'Save'}
-              </button>
+              </Button>
             </div>
           </form>
         )}
@@ -263,17 +270,17 @@ export const MaterialSquareDrawer: React.FC = () => {
                     {isZh ? preset.name : preset.nameEn}
                   </span>
                   {preset.source === 'user' && (
-                    <button
+                    <IconButton
                       type="button"
-                      className="otv-node-icon-btn"
+                      variant="ghost"
+                      size="sm"
                       aria-label={isZh ? '删除预设' : 'Delete preset'}
+                      icon={<Trash2 size={12} aria-hidden="true" />}
                       onClick={(e) => {
                         e.stopPropagation();
                         deleteUserPreset(preset.id);
                       }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    />
                   )}
                 </div>
 

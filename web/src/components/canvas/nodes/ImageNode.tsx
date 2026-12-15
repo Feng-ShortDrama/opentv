@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { Image as ImageIcon, Sparkles, Wand2 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -36,22 +37,25 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 : 'Select node and enter prompt below'}
           </div>
           <div className="otv-node-quick-btns nodrag">
-            <button
+            <Button
               type="button"
-              className="otv-pill"
-              style={{ height: 26, fontSize: 11 }}
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              icon={<Sparkles size={11} aria-hidden="true" />}
               onClick={() => {
                 updateNode(id, { mode: 'image-to-image' });
                 selectNode(id);
               }}
             >
-              <Sparkles size={11} />
               <span>{isZh ? '图生图' : 'Img2Img'}</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="otv-pill"
-              style={{ height: 26, fontSize: 11 }}
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              icon={<Wand2 size={11} aria-hidden="true" />}
               onClick={() => {
                 updateNode(id, {
                   mode: 'image-to-image',
@@ -61,9 +65,8 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 selectNode(id);
               }}
             >
-              <Wand2 size={11} />
               <span>{isZh ? '图片高清' : 'HD Upscale'}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}

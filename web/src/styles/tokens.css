@@ -1,248 +1,164 @@
-:root,
-:root[data-theme='dark'] {
-  color-scheme: dark;
-
-  /* Core surfaces — pure neutral graphite matching LibTV */
-  --otv-shell-bg: #080808;
-  --otv-bg: #0c0c0c;
-  --otv-canvas-bg: #121212;
-  --otv-surface-1: #161616;
-  --otv-surface-2: #1f1f1f;
-  --otv-surface-3: #2a2a2a;
-  --otv-inset: #111111;
-  --otv-elevated: #1c1c1c;
-  --otv-hover: #262626;
-  --otv-active: #303030;
-  --otv-dot-color: #2b2b2b;
-  --otv-overlay: rgba(0, 0, 0, 0.72);
+/* OpenTV semantic token bridge to open-design-ui's public theme layer.
+ * Never override open-design-ui tokens locally; dark/light values switch
+ * automatically via <html data-odui data-theme="dark"|"light">.
+ */
+:root {
+  /* Core surfaces */
+  --otv-shell-bg: color-mix(in srgb, var(--color-bg-0) 65%, var(--color-bg-2));
+  --otv-bg: color-mix(in srgb, var(--color-bg-0) 88%, var(--color-card));
+  --otv-canvas-bg: color-mix(in srgb, var(--color-bg-0) 55%, var(--color-bg-2));
+  --otv-surface-1: color-mix(in srgb, var(--color-bg-0) 35%, var(--color-card));
+  --otv-surface-2: color-mix(in srgb, var(--color-card) 55%, var(--color-hover));
+  --otv-surface-3: var(--color-hover);
+  --otv-inset: color-mix(in srgb, var(--color-bg-0) 25%, var(--color-bg-2));
+  --otv-elevated: color-mix(in srgb, var(--color-card) 75%, var(--color-raised));
+  --otv-hover: var(--color-hover);
+  --otv-active: var(--color-on);
+  --otv-dot-color: color-mix(in srgb, var(--color-border) 65%, transparent);
+  --otv-overlay: color-mix(in srgb, var(--color-black) 56%, transparent);
 
   /* Text hierarchy */
-  --otv-text-1: #f5f5f5;
-  --otv-text-2: #a3a3a3;
-  --otv-text-3: #8a8a93;
-  --otv-text-inverse: #0a0a0a;
-  --otv-text-on-accent: #ffffff;
+  --otv-text-1: var(--color-text-0);
+  --otv-text-2: var(--color-text-2);
+  --otv-text-3: var(--color-text-muted);
+  --otv-text-inverse: var(--color-bg-0);
+  --otv-text-on-accent: var(--color-on-accent);
+  --otv-on-brand: var(--color-black);
 
-  /* Primary inverted CTA (white button on dark) */
-  --otv-cta-bg: #ffffff;
-  --otv-cta-hover: #e5e5e5;
-  --otv-cta-text: #0a0a0a;
-  --otv-hero-tile-bg: #ffffff;
-  --otv-hero-tile-text: #0a0a0a;
-  --otv-hero-tile-border: transparent;
+  /* Primary inverted CTA (mirrors open-design-ui primary button action tokens) */
+  --otv-cta-bg: var(--color-text-0);
+  --otv-cta-hover: color-mix(in srgb, var(--color-text-0) 86%, var(--color-bg-0));
+  --otv-cta-text: var(--color-bg-0);
+  --otv-hero-tile-bg: var(--color-white);
+  --otv-hero-tile-text: var(--color-black);
+  --otv-hero-tile-border: color-mix(in srgb, var(--color-text-0) 20%, transparent);
 
-  /* Restrained semantic & active-flow accents */
-  --otv-accent: #4f7cff;
-  --otv-accent-hover: #648dff;
-  --otv-accent-soft: #1a2234;
-  --otv-accent-soft-hover: #222e47;
-  --otv-accent-text: #93b4ff;
-  --otv-cyan: #38bdf8;
-  --otv-cyan-soft: #102430;
-  --otv-gold: #e5c388;
-  --otv-gold-soft: #252016;
-  --otv-gold-soft-hover: #322a1c;
+  /* Brand & semantic accents (unified with open-design-ui) */
+  --otv-accent: var(--color-accent);
+  --otv-accent-hover: var(--color-accent-hover);
+  --otv-accent-soft: color-mix(in srgb, var(--color-accent) 14%, var(--otv-surface-1));
+  --otv-accent-soft-hover: color-mix(in srgb, var(--color-accent) 22%, var(--otv-surface-1));
+  --otv-accent-text: var(--color-success);
+  --otv-cyan: var(--color-info);
+  --otv-cyan-soft: color-mix(in srgb, var(--color-info) 14%, var(--otv-surface-1));
+  --otv-gold: var(--color-warning-ink);
+  --otv-gold-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
+  --otv-gold-soft-hover: color-mix(in srgb, var(--color-warning-ink) 24%, var(--otv-surface-1));
 
-  /* Luxury Membership (Obsidian & Champagne Gold) */
-  --otv-member-ink: #e8cda0;
-  --otv-member-ink-muted: #b59d76;
-  --otv-member-surface: linear-gradient(135deg, #1b1814 0%, #151412 58%, #1e1a13 100%);
-  --otv-member-surface-flat: #191713;
-  --otv-member-pill-bg: #272118;
-  --otv-member-pill-border: #3d3323;
-  --otv-member-border: #3a3021;
-  --otv-member-border-strong: #5c4b31;
-  --otv-member-cta-bg: linear-gradient(180deg, #f1d9af 0%, #d8b57d 100%);
-  --otv-member-cta-hover: linear-gradient(180deg, #f7e3c0 0%, #e2c18c 100%);
-  --otv-member-cta-text: #14110b;
-  --otv-pass-bg: linear-gradient(135deg, #1c1914 0%, #121110 56%, #231d14 100%);
-  --otv-pass-border: #3d3323;
-  --otv-pass-text: #f7f0e4;
-  --otv-pass-muted: #b5aa98;
-  --otv-pass-gold: #e8cda0;
-  --otv-pass-divider: #2f281f;
-  --otv-viz-1: #e5c388;
-  --otv-viz-2: #a1a1aa;
-  --otv-viz-3: #68707d;
-  --otv-viz-4: #3f3f46;
+  /* Membership & Analytics Viz (derived from open-design-ui semantic tokens) */
+  --otv-member-ink: var(--color-warning-ink);
+  --otv-member-ink-muted: color-mix(in srgb, var(--color-warning-ink) 74%, var(--color-text-2));
+  --otv-member-surface: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-warning-ink) 10%, var(--otv-surface-1)) 0%,
+    var(--otv-surface-1) 58%,
+    color-mix(in srgb, var(--color-warning-ink) 14%, var(--otv-surface-1)) 100%
+  );
+  --otv-member-surface-flat: color-mix(in srgb, var(--color-warning-ink) 8%, var(--otv-surface-1));
+  --otv-member-pill-bg: color-mix(in srgb, var(--color-warning-ink) 15%, var(--otv-surface-1));
+  --otv-member-pill-border: color-mix(in srgb, var(--color-warning-ink) 32%, var(--color-border));
+  --otv-member-border: color-mix(in srgb, var(--color-warning-ink) 26%, var(--color-border));
+  --otv-member-border-strong: color-mix(in srgb, var(--color-warning-ink) 48%, var(--color-border));
+  --otv-member-cta-bg: var(--otv-cta-bg);
+  --otv-member-cta-hover: var(--otv-cta-hover);
+  --otv-member-cta-text: var(--otv-cta-text);
+  --otv-pass-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-black) 88%, var(--color-warning-ink)) 0%,
+    color-mix(in srgb, var(--color-black) 95%, var(--color-white)) 56%,
+    color-mix(in srgb, var(--color-black) 84%, var(--color-warning-ink)) 100%
+  );
+  --otv-pass-border: color-mix(in srgb, var(--color-warning-ink) 36%, var(--color-black));
+  --otv-pass-text: var(--color-white);
+  --otv-pass-muted: color-mix(in srgb, var(--color-white) 72%, var(--color-black));
+  --otv-pass-gold: color-mix(in srgb, var(--color-warning-ink) 78%, var(--color-white));
+  --otv-pass-divider: color-mix(in srgb, var(--color-white) 14%, var(--color-black));
+  --otv-viz-1: var(--color-warning-ink);
+  --otv-viz-2: var(--color-text-2);
+  --otv-viz-3: var(--color-text-muted);
+  --otv-viz-4: var(--color-border-strong);
 
-  /* Semantic Status */
-  --otv-success: #22c55e;
-  --otv-success-soft: #102418;
-  --otv-success-soft-hover: #163322;
-  --otv-warning: #f59e0b;
-  --otv-warning-soft: #2a200f;
-  --otv-danger: #ef4444;
-  --otv-danger-soft: #2a1416;
-  --otv-danger-soft-hover: #3b1a1d;
+  /* Semantic status */
+  --otv-success: var(--color-success);
+  --otv-success-soft: color-mix(in srgb, var(--color-success) 15%, var(--otv-surface-1));
+  --otv-success-soft-hover: color-mix(in srgb, var(--color-success) 24%, var(--otv-surface-1));
+  --otv-warning: var(--color-warning-ink);
+  --otv-warning-soft: color-mix(in srgb, var(--color-warning-ink) 16%, var(--otv-surface-1));
+  --otv-danger: var(--color-danger-ink);
+  --otv-danger-soft: color-mix(in srgb, var(--color-danger) 15%, var(--otv-surface-1));
+  --otv-danger-soft-hover: color-mix(in srgb, var(--color-danger) 24%, var(--otv-surface-1));
 
-  /* Borders, Edges, Focus & Scrollbars */
-  --otv-border: #2a2a2a;
-  --otv-border-subtle: #1f1f1f;
-  --otv-node-selected: #e5e5e5;
-  --otv-edge-stroke: #404040;
-  --otv-focus: #737373;
-  --otv-scrollbar-thumb: #3f3f46;
-  --otv-scrollbar-thumb-hover: #63636e;
-  --otv-scrollbar-thumb-active: #858594;
+  /* Borders, edges, focus & scrollbars */
+  --otv-border: var(--color-border);
+  --otv-border-subtle: color-mix(in srgb, var(--color-border) 55%, transparent);
+  --otv-node-selected: color-mix(in srgb, var(--color-text-0) 88%, var(--color-bg-0));
+  --otv-edge-stroke: var(--color-border-strong);
+  --otv-focus: var(--color-ring);
+  --otv-scrollbar-thumb: color-mix(in srgb, var(--color-border-strong) 55%, transparent);
+  --otv-scrollbar-thumb-hover: color-mix(in srgb, var(--color-border-strong) 80%, transparent);
+  --otv-scrollbar-thumb-active: var(--color-text-muted);
 
-  /* Gradients */
-  --otv-grad-agent: linear-gradient(135deg, #38bdf8 0%, #4f7cff 100%);
-  --otv-grad-banner: linear-gradient(100deg, #1a1712 0%, #151412 58%, #1e1a13 100%);
-  --otv-banner-border: #382f21;
-  --otv-banner-text: #f5efe4;
-  --otv-banner-text-muted: #b8ad9a;
-  --otv-banner-accent: #e8cda0;
-  --otv-banner-cta-bg: #f3e4c8;
-  --otv-banner-cta-hover: #faefd9;
-  --otv-banner-cta-text: #14110b;
+  /* Brand gradients derived from open-design-ui brand gradient tokens */
+  --otv-grad-agent: linear-gradient(
+    135deg,
+    var(--color-brand-gradient-from) 0%,
+    var(--color-brand-gradient-to) 100%
+  );
+  --otv-grad-banner: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-brand-gradient-to) 14%, var(--otv-surface-1)) 0%,
+    color-mix(in srgb, var(--color-brand-gradient-from) 14%, var(--otv-surface-1)) 100%
+  );
+  --otv-banner-border: var(--otv-member-border);
+  --otv-banner-text: var(--otv-text-1);
+  --otv-banner-text-muted: var(--otv-text-2);
+  --otv-banner-accent: var(--otv-member-ink);
+  --otv-banner-cta-bg: var(--otv-cta-bg);
+  --otv-banner-cta-hover: var(--otv-cta-hover);
+  --otv-banner-cta-text: var(--otv-cta-text);
   --otv-banner-close-bg: transparent;
-  --otv-banner-close-hover: #2a241b;
-  --otv-banner-badge-bg: #292318;
-  --otv-banner-badge-border: #463a27;
-  --otv-banner-badge-text: #e8cda0;
-  --otv-grad-promo: linear-gradient(135deg, #1b1b22 0%, #161616 100%);
+  --otv-banner-close-hover: var(--otv-hover);
+  --otv-banner-badge-bg: var(--otv-member-pill-bg);
+  --otv-banner-badge-border: var(--otv-member-pill-border);
+  --otv-banner-badge-text: var(--otv-member-ink);
+  --otv-grad-promo: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-brand-gradient-to) 18%, var(--otv-surface-1)) 0%,
+    var(--otv-surface-1) 100%
+  );
 
   /* Shadows */
-  --otv-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
-  --otv-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.46);
-  --otv-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.6);
+  --otv-shadow-sm: var(--shadow-menu);
+  --otv-shadow-md: var(--shadow-menu);
+  --otv-shadow-lg: var(--shadow-popover);
 
-  /* Dimensions & Controls */
-  --otv-control-h: 32px;
+  /* Dimensions & controls */
+  --otv-control-h-sm: var(--spacing-ctl-sm);
+  --otv-control-h-md: var(--spacing-ctl);
+  --otv-control-h: var(--spacing-ctl-lg);
   --otv-row-1-h: 40px;
   --otv-row-2-h: 46px;
   --otv-rail-w: 58px;
   --otv-drawer-w: 316px;
   --otv-agent-w: 368px;
   --otv-sidebar-w: 212px;
-  --otv-radius-xs: 6px;
-  --otv-radius-sm: 10px;
-  --otv-radius-md: 14px;
-  --otv-radius-lg: 18px;
-  --otv-radius-pill: 999px;
+  --otv-radius-xs: var(--radius-sm);
+  --otv-radius-sm: var(--radius-md);
+  --otv-radius-md: var(--radius-lg);
+  --otv-radius-lg: var(--radius-xl);
+  --otv-radius-pill: 9999px;
 
   /* Typography */
-  --otv-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', Roboto, sans-serif;
-  --otv-font-mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  --otv-font-sans: var(--font-sans);
+  --otv-font-mono: var(--font-mono);
 
-  /* Appearance theme mini-window preview swatches */
-  --otv-preview-light-bg: #ffffff;
-  --otv-preview-light-surface: #f4f4f5;
-  --otv-preview-light-bar: #e4e4e7;
-  --otv-preview-light-ink: #18181b;
-  --otv-preview-dark-bg: #121212;
-  --otv-preview-dark-surface: #1e1e1e;
-  --otv-preview-dark-bar: #2c2c2c;
-  --otv-preview-dark-ink: #f4f4f5;
-}
-
-:root[data-theme='light'] {
-  color-scheme: light;
-
-  /* Core surfaces — crisp alabaster/white matching LibTV Light */
-  --otv-shell-bg: #f7f7f8;
-  --otv-bg: #ffffff;
-  --otv-canvas-bg: #f4f4f5;
-  --otv-surface-1: #ffffff;
-  --otv-surface-2: #f2f2f3;
-  --otv-surface-3: #e7e7ea;
-  --otv-inset: #f5f5f6;
-  --otv-elevated: #ffffff;
-  --otv-hover: #ebebee;
-  --otv-active: #e2e2e6;
-  --otv-dot-color: #d4d4d8;
-  --otv-overlay: rgba(15, 18, 28, 0.42);
-
-  /* Text hierarchy */
-  --otv-text-1: #111111;
-  --otv-text-2: #52525b;
-  --otv-text-3: #6e6e78;
-  --otv-text-inverse: #ffffff;
-  --otv-text-on-accent: #ffffff;
-
-  /* Primary inverted CTA (black button on light; white bordered + tile) */
-  --otv-cta-bg: #111111;
-  --otv-cta-hover: #27272a;
-  --otv-cta-text: #ffffff;
-  --otv-hero-tile-bg: #ffffff;
-  --otv-hero-tile-text: #111111;
-  --otv-hero-tile-border: #27272a;
-
-  /* Restrained semantic & active-flow accents */
-  --otv-accent: #2563eb;
-  --otv-accent-hover: #1d4ed8;
-  --otv-accent-soft: #e8f0fe;
-  --otv-accent-soft-hover: #d8e5fd;
-  --otv-accent-text: #1d4ed8;
-  --otv-cyan: #0284c7;
-  --otv-cyan-soft: #e0f2fe;
-  --otv-gold: #8a6427;
-  --otv-gold-soft: #f5eedf;
-  --otv-gold-soft-hover: #ece1ca;
-
-  /* Luxury Membership (Obsidian & Champagne Gold) */
-  --otv-member-ink: #8a6427;
-  --otv-member-ink-muted: #9a7945;
-  --otv-member-surface: linear-gradient(135deg, #fcfaf5 0%, #ffffff 58%, #f6efe0 100%);
-  --otv-member-surface-flat: #faf6ee;
-  --otv-member-pill-bg: #f4ecdc;
-  --otv-member-pill-border: #e3d4b7;
-  --otv-member-border: #e4d7be;
-  --otv-member-border-strong: #c8b083;
-  --otv-member-cta-bg: #151412;
-  --otv-member-cta-hover: #282520;
-  --otv-member-cta-text: #f5e6c8;
-  --otv-pass-bg: linear-gradient(135deg, #1e1b16 0%, #131210 56%, #272117 100%);
-  --otv-pass-border: #3a3122;
-  --otv-pass-text: #f7f0e4;
-  --otv-pass-muted: #b8ad9b;
-  --otv-pass-gold: #e8cda0;
-  --otv-pass-divider: #302920;
-  --otv-viz-1: #18181b;
-  --otv-viz-2: #a87f3d;
-  --otv-viz-3: #8c96a6;
-  --otv-viz-4: #d4d4d8;
-
-  /* Semantic Status */
-  --otv-success: #16a34a;
-  --otv-success-soft: #e6f7ec;
-  --otv-success-soft-hover: #d1f0dc;
-  --otv-warning: #d97706;
-  --otv-warning-soft: #fef3e2;
-  --otv-danger: #dc2626;
-  --otv-danger-soft: #fde8e8;
-  --otv-danger-soft-hover: #fbd5d5;
-
-  /* Borders, Edges, Focus & Scrollbars */
-  --otv-border: #e4e4e7;
-  --otv-border-subtle: #ededf0;
-  --otv-node-selected: #18181b;
-  --otv-edge-stroke: #a1a1aa;
-  --otv-focus: #52525b;
-  --otv-scrollbar-thumb: #c8c8d0;
-  --otv-scrollbar-thumb-hover: #9f9fab;
-  --otv-scrollbar-thumb-active: #767684;
-
-  /* Gradients */
-  --otv-grad-agent: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
-  --otv-grad-banner: linear-gradient(100deg, #faf6ee 0%, #ffffff 58%, #f6efe0 100%);
-  --otv-banner-border: #e5d8bf;
-  --otv-banner-text: #151412;
-  --otv-banner-text-muted: #665c4d;
-  --otv-banner-accent: #8a6427;
-  --otv-banner-cta-bg: #151412;
-  --otv-banner-cta-hover: #292620;
-  --otv-banner-cta-text: #f5e6c8;
-  --otv-banner-close-bg: transparent;
-  --otv-banner-close-hover: #ede4d3;
-  --otv-banner-badge-bg: #f2e8d4;
-  --otv-banner-badge-border: #dfd0b2;
-  --otv-banner-badge-text: #845e22;
-  --otv-grad-promo: linear-gradient(135deg, #f5f5f7 0%, #ffffff 100%);
-
-  /* Shadows */
-  --otv-shadow-sm: 0 2px 8px rgba(17, 19, 24, 0.08);
-  --otv-shadow-md: 0 8px 24px rgba(17, 19, 24, 0.12);
-  --otv-shadow-lg: 0 18px 48px rgba(17, 19, 24, 0.16);
+  /* Theme-invariant mini-window preview swatches (derived from public black/white tokens) */
+  --otv-preview-light-bg: var(--color-white);
+  --otv-preview-light-surface: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
+  --otv-preview-light-bar: color-mix(in srgb, var(--color-white) 88%, var(--color-black));
+  --otv-preview-light-ink: color-mix(in srgb, var(--color-black) 90%, var(--color-white));
+  --otv-preview-dark-bg: color-mix(in srgb, var(--color-black) 93%, var(--color-white));
+  --otv-preview-dark-surface: color-mix(in srgb, var(--color-black) 88%, var(--color-white));
+  --otv-preview-dark-bar: color-mix(in srgb, var(--color-black) 82%, var(--color-white));
+  --otv-preview-dark-ink: color-mix(in srgb, var(--color-white) 95%, var(--color-black));
 }

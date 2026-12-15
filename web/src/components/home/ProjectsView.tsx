@@ -9,7 +9,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { Button, buttonClasses } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
 function formatCompactPath(rootDir: string): string {
@@ -20,11 +25,11 @@ function formatCompactPath(rootDir: string): string {
 
 export function ProjectsView() {
   const t = useI18n();
+  const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const createProject = useAppStore((s) => s.createProject);
-  const openProject = useAppStore((s) => s.openProject);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -61,14 +66,24 @@ export function ProjectsView() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="otv-btn" onClick={() => openModal('link-folder')}>
-            <FolderOpen size={14} />
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            icon={<FolderOpen size={14} aria-hidden="true" />}
+            onClick={() => openModal('link-folder')}
+          >
             <span>{t.home.linkFolder}</span>
-          </button>
-          <button type="button" className="otv-btn" onClick={() => fileRef.current?.click()}>
-            <Upload size={14} />
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            icon={<Upload size={14} aria-hidden="true" />}
+            onClick={() => fileRef.current?.click()}
+          >
             <span>{t.home.importZip}</span>
-          </button>
+          </Button>
           <input
             ref={fileRef}
             type="file"
@@ -79,26 +94,37 @@ export function ProjectsView() {
               e.currentTarget.value = '';
               if (!f) return;
               try {
-                await importProjectZip(f);
+                const imported = await importProjectZip(f);
+                const cid =
+                  useAppStore.getState().activeCanvasId ??
+                  imported.activeCanvasId ??
+                  imported.canvases?.[0]?.id;
+                void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
               } catch (err) {
                 pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
               }
             }}
           />
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
-            onClick={() =>
-              void createProject({
+            variant="primary"
+            size="lg"
+            icon={<Plus size={14} aria-hidden="true" />}
+            onClick={async () => {
+              const created = await createProject({
                 name: locale === 'zh-CN' ? `新建项目 ${projects.length + 1}` : `Project ${projects.length + 1}`,
                 kind: 'short-drama',
                 aspectRatio: '9:16',
-              })
-            }
+              });
+              const cid =
+                useAppStore.getState().activeCanvasId ??
+                created.activeCanvasId ??
+                created.canvases?.[0]?.id;
+              void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+            }}
           >
-            <Plus size={14} />
             <span>{t.app.newProject}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -112,15 +138,16 @@ export function ProjectsView() {
               { id: 'video', label: locale === 'zh-CN' ? '视频' : 'Video', count: counts.video },
             ] as const
           ).map((tab) => (
-            <button
+            <Button
               key={tab.id}
               type="button"
-              className={`otv-pill ${kindFilter === tab.id ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-pill', kindFilter === tab.id && 'active')}
               onClick={() => setKindFilter(tab.id)}
             >
               <span>{tab.label}</span>
               <span className="otv-pill-count">{tab.count}</span>
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -160,11 +187,17 @@ export function ProjectsView() {
                 className="otv-card otv-card-interactive"
                 role="button"
                 tabIndex={0}
-                onClick={() => void openProject(p.id)}
+                onClick={() =>
+                  void navigate(
+                    buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
+                  )
+                }
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    void openProject(p.id);
+                    void navigate(
+                      buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
+                    );
                   }
                 }}
               >
@@ -225,23 +258,24 @@ export function ProjectsView() {
                       onClick={(e) => e.stopPropagation()}
                     >
                       <a
-                        className="otv-icon-btn"
-                        style={{ width: 28, height: 28 }}
+                        data-odui-component="icon-button"
+                        className={buttonClasses('ghost', 'size-ctl')}
                         href={api.getExportProjectUrl(p.id)}
                         download
                         title="Export .opentv.zip"
+                        aria-label="Export .opentv.zip"
                       >
-                        <Download size={13} />
+                        <Download size={13} aria-hidden="true" />
                       </a>
-                      <button
+                      <IconButton
                         type="button"
-                        className="otv-icon-btn"
-                        style={{ width: 28, height: 28 }}
+                        variant="ghost"
+                        size="md"
                         onClick={() => void deleteProject(p.id)}
                         title={t.app.delete}
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                        aria-label={t.app.delete}
+                        icon={<Trash2 size={13} aria-hidden="true" />}
+                      />
                     </div>
                   </div>
                 </div>

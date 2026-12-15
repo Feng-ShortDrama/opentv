@@ -13,6 +13,9 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
+import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -145,24 +148,35 @@ export function ModelManagerPanel() {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button type="button" className="otv-btn" onClick={() => void refreshAccount()}>
-              <RefreshCw size={13} />
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              icon={<RefreshCw size={13} aria-hidden="true" />}
+              onClick={() => void refreshAccount()}
+            >
               <span>{t.app.refresh}</span>
-            </button>
+            </Button>
             {accountStatus?.signedIn ? (
-              <button type="button" className="otv-btn" onClick={() => void logoutOpenDesign()}>
-                <LogOut size={13} />
-                <span>{t.app.signOut}</span>
-              </button>
-            ) : (
-              <button
+              <Button
                 type="button"
-                className="otv-btn otv-btn-primary"
+                variant="secondary"
+                size="lg"
+                icon={<LogOut size={13} aria-hidden="true" />}
+                onClick={() => void logoutOpenDesign()}
+              >
+                <span>{t.app.signOut}</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                icon={<LogIn size={13} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign()}
               >
-                <LogIn size={13} />
                 <span>{t.app.signIn}</span>
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -182,15 +196,16 @@ export function ModelManagerPanel() {
           <div style={{ fontWeight: 600, fontSize: 14 }}>
             {locale === 'zh-CN' ? '模型供应商 (AtlasCloud & BYOK)' : 'Model Providers (AtlasCloud & BYOK)'}
           </div>
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
+            variant="primary"
+            size="lg"
+            icon={<Plus size={14} aria-hidden="true" />}
             onClick={() => setShowAddProvider((v) => !v)}
             data-testid="add-provider-btn"
           >
-            <Plus size={14} />
             <span>{t.settings.addProvider}</span>
-          </button>
+          </Button>
         </div>
 
         {showAddProvider && (
@@ -242,12 +257,12 @@ export function ModelManagerPanel() {
               </div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="otv-btn" onClick={() => setShowAddProvider(false)}>
+              <Button type="button" variant="secondary" size="lg" onClick={() => setShowAddProvider(false)}>
                 {t.app.cancel}
-              </button>
-              <button type="button" className="otv-btn otv-btn-primary" onClick={() => void handleAddProvider()}>
+              </Button>
+              <Button type="button" variant="primary" size="lg" onClick={() => void handleAddProvider()}>
                 {t.app.create}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -280,33 +295,36 @@ export function ModelManagerPanel() {
                     <span>{d.enabled ? 'Enabled' : 'Disabled'}</span>
                   </label>
 
-                  <button
+                  <Button
                     type="button"
-                    className="otv-btn"
-                    disabled={testingId === p.id}
+                    variant="secondary"
+                    size="lg"
+                    loading={testingId === p.id}
+                    icon={<Zap size={13} aria-hidden="true" />}
                     onClick={() => void handleTest(p.id)}
                   >
-                    <Zap size={13} />
                     <span>{testingId === p.id ? t.settings.testing : t.settings.testConnection}</span>
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     type="button"
-                    className="otv-btn otv-btn-primary"
+                    variant="primary"
+                    size="lg"
                     onClick={() => void handleSaveProvider(p)}
                   >
                     {t.settings.saveProvider}
-                  </button>
+                  </Button>
 
                   {p.id !== 'atlascloud' && p.id !== 'opendesign-account' && (
-                    <button
+                    <IconButton
                       type="button"
-                      className="otv-icon-btn"
+                      variant="ghost"
+                      size="lg"
                       onClick={() => void deleteProvider(p.id)}
+                      aria-label={t.app.delete}
                       title={t.app.delete}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                      icon={<Trash2 size={14} aria-hidden="true" />}
+                    />
                   )}
                 </div>
               </div>
@@ -328,15 +346,14 @@ export function ModelManagerPanel() {
                         onChange={(e) => setDraft(p, { apiKey: e.target.value })}
                         placeholder={p.hasApiKey ? p.apiKeyPreview ?? '••••••••' : 'Enter API key...'}
                       />
-                      <button
+                      <IconButton
                         type="button"
-                        className="otv-icon-btn"
-                        style={{ width: 24, height: 24 }}
+                        variant="ghost"
+                        size="sm"
                         onClick={() => setRevealedKeys((prev) => ({ ...prev, [p.id]: !revealed }))}
                         aria-label="Toggle API key visibility"
-                      >
-                        {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
-                      </button>
+                        icon={revealed ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                      />
                     </div>
                   </div>
 
@@ -367,32 +384,35 @@ export function ModelManagerPanel() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
           <div className="otv-composer-pills">
-            <button
+            <Button
               type="button"
-              className={`otv-pill ${tab === 'agent' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-pill', tab === 'agent' && 'active')}
               onClick={() => setTab('agent')}
             >
               {t.settings.agentModelsTab}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className={`otv-pill ${tab === 'generation' ? 'active' : ''}`}
+              variant="plain"
+              className={cn('otv-pill', tab === 'generation' && 'active')}
               onClick={() => setTab('generation')}
             >
               {t.settings.genModelsTab}
-            </button>
+            </Button>
 
             {tab === 'generation' && (
               <>
                 {(['all', 'image', 'video', 'audio'] as const).map((mod) => (
-                  <button
+                  <Button
                     key={mod}
                     type="button"
-                    className={`otv-pill ${modalityFilter === mod ? 'active' : ''}`}
+                    variant="plain"
+                    className={cn('otv-pill', modalityFilter === mod && 'active')}
                     onClick={() => setModalityFilter(mod)}
                   >
                     {mod.toUpperCase()}
-                  </button>
+                  </Button>
                 ))}
               </>
             )}

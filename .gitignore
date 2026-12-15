@@ -2,6 +2,8 @@ node_modules/
 dist/
 web/dist/
 desktop/dist/
+desktop/.stage/
+desktop/release/
 .env
 .env.local
 .env.*.local
@@ -9,3 +11,5 @@ desktop/dist/
 *.log
 .opentv-test-tmp*
 .e2e-artifacts/
+desktop/.media/
+desktop/.media-src/

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const HEALTH_POLL_INTERVALS_MS = [40, 80, 120, 180, 250] as const;
+export const DEFAULT_SIDECAR_PORT = 41730;
 
 export function resolveSidecarRuntimeBinary(options: {
   platform?: NodeJS.Platform;
@@ -94,6 +95,37 @@ export function augmentDesktopPath(
   return merged.join(delimiter);
 }
 
+async function tryBindPort(port: number, host: string): Promise<boolean> {
+  return await new Promise<boolean>((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE' || err.code === 'EACCES') {
+        resolve(false);
+        return;
+      }
+      reject(err);
+    });
+    server.listen(port, host, () => {
+      server.close(err => (err ? reject(err) : resolve(true)));
+    });
+  });
+}
+
+export async function resolvePreferredPort(
+  host = '127.0.0.1',
+  preferredPort = DEFAULT_SIDECAR_PORT,
+): Promise<{ port: number; usedPreferred: boolean }> {
+  if (Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort <= 65535) {
+    const available = await tryBindPort(preferredPort, host);
+    if (available) {
+      return { port: preferredPort, usedPreferred: true };
+    }
+  }
+  const fallback = await findFreePort(host);
+  return { port: fallback, usedPreferred: false };
+}
+
 export async function findFreePort(host = '127.0.0.1'): Promise<number> {
   return await new Promise<number>((resolve, reject) => {
     const server = net.createServer();
@@ -142,15 +174,22 @@ export async function waitForServerHealth(
 export class DesktopSidecarManager {
   readonly appRoot: string;
   readonly projectsDir: string;
+  readonly preferredPort: number;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
   private _origin = '';
   private _appUrl = '';
 
-  constructor(options: { appRoot: string; projectsDir: string }) {
+  constructor(options: { appRoot: string; projectsDir: string; preferredPort?: number }) {
     this.appRoot = options.appRoot;
     this.projectsDir = options.projectsDir;
+    const envPort = Number.parseInt(process.env.OPENTV_PORT || process.env.PORT || '', 10);
+    this.preferredPort =
+      options.preferredPort ??
+      (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535
+        ? envPort
+        : DEFAULT_SIDECAR_PORT);
   }
 
   get origin(): string {
@@ -179,12 +218,13 @@ export class DesktopSidecarManager {
       await this.stop();
     }
 
-    const serverEntry = path.join(this.appRoot, 'server', 'index.ts');
+    const compiled = path.join(this.appRoot, 'server', 'index.mjs');
+    const serverEntry = existsSync(compiled) ? compiled : path.join(this.appRoot, 'server', 'index.ts');
     if (!existsSync(serverEntry)) {
       throw new Error(`OpenTV server entry not found at ${serverEntry}`);
     }
 
-    const port = await findFreePort('127.0.0.1');
+    const { port } = await resolvePreferredPort('127.0.0.1', this.preferredPort);
     const origin = `http://127.0.0.1:${port}`;
     this._origin = origin;
     this._appUrl = origin;
@@ -193,20 +233,22 @@ export class DesktopSidecarManager {
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: augmentDesktopPath(process.env.PATH || ''),
+      PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),
       HOST: '127.0.0.1',
       OPENTV_PROJECTS_DIR: this.projectsDir,
       OPENTV_DESKTOP_APP: '1',
+      OPENTV_WRITE_RUNTIME_STATE: '1',
       OPENTV_PARENT_PID: String(process.pid),
     };
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });
-    const child = spawn(nodeBin, ['--experimental-strip-types', serverEntry], {
+    const args = serverEntry === compiled ? [compiled] : ['--experimental-strip-types', serverEntry];
+    const child = spawn(nodeBin, args, {
       cwd: this.appRoot,
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     });
     this.child = child;
@@ -218,6 +260,11 @@ export class DesktopSidecarManager {
       process.stderr.write(`[opentv-sidecar:err] ${chunk.toString('utf8')}`);
     });
 
+    let spawnError: Error | undefined;
+    child.on('error', error => {
+      spawnError = error;
+      if (this.child === child && !child.pid) this.child = null;
+    });
     child.on('exit', () => {
       if (!this.stopping) {
         this.exitedUnexpectedly = true;
@@ -230,11 +277,11 @@ export class DesktopSidecarManager {
     try {
       await waitForServerHealth(origin, {
         timeoutMs: 45_000,
-        isAlive: () => child.exitCode === null,
+        isAlive: () => !spawnError && child.exitCode === null && child.signalCode === null,
       });
     } catch (error) {
       await this.stop();
-      throw error;
+      throw spawnError ?? error;
     }
 
     return { appUrl: origin, apiOrigin: origin, managed: true };
@@ -249,6 +296,7 @@ export class DesktopSidecarManager {
     this.stopping = true;
     await new Promise<void>(resolve => {
       let settled = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
         if (settled) return;
         settled = true;
@@ -257,13 +305,26 @@ export class DesktopSidecarManager {
         resolve();
       };
       child.once('exit', done);
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        done();
-        return;
+      // Windows SIGTERM terminates immediately. Ask the server to flush
+      // its state first, keeping the existing deadline for a stuck child.
+      const terminate = () => {
+        if (settled) return;
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // The process may already be exiting.
+        }
+      };
+      if (child.connected) {
+        try {
+          child.send('opentv:shutdown', error => { if (error) terminate(); });
+        } catch {
+          terminate();
+        }
+      } else {
+        terminate();
       }
-      const killTimer = setTimeout(() => {
+      killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
         } catch {

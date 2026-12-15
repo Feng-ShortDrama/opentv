@@ -36,9 +36,19 @@ import type {
 } from '@shared/types';
 import { api, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
+import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
+import { navigateApp } from '../router/navigation';
+import {
+  initWebTracking,
+  syncTrackingConsent,
+  syncTrackingIdentity,
+  syncTrackingLocale,
+  trackUiClick,
+} from '../tracking/tracert';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
+export type { HomeTab, ViewMode };
 export type SettingsSection =
   | 'account'
   | 'usage'
@@ -89,22 +99,12 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
       return 'general';
   }
 }
-export type HomeTab =
-  | 'home'
-  | 'projects'
-  | 'assets'
-  | 'plugins'
-  | 'usage'
-  | 'academy'
-  | 'featured'
-  | 'challenge';
 
 export interface CanvasHistorySnapshot {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
 }
 export type DrawerKind = 'nodes' | 'materials' | 'assets' | 'add' | 'tools' | null;
-export type ViewMode = 'canvas' | 'storyboard';
 export type AgentDockMode = 'sidebar' | 'floating' | 'closed';
 export type CanvasToolMode = 'select' | 'pan';
 export type ModalState =
@@ -245,6 +245,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
 
 let saveCanvasTimer: number | null = null;
 let bootstrapPromise: Promise<void> | null = null;
+let workspaceNavSeq = 0;
 
 export interface AppState {
   theme: ThemeMode;
@@ -314,10 +315,26 @@ export interface AppState {
 
   setHomeTab: (tab: HomeTab) => void;
   goHome: () => void;
+  syncHomeRoute: (tab: HomeTab) => void;
+  syncWorkspaceView: (mode: ViewMode) => void;
+  syncSettingsRoute: (section?: string) => void;
 
   refreshProjects: () => Promise<void>;
-  openProject: (projectId: string, canvasId?: string) => Promise<void>;
-  closeProjectTab: (projectId: string) => void;
+  openProject: (
+    projectId: string,
+    canvasId?: string,
+  ) => Promise<{
+    ok: boolean;
+    stale?: boolean;
+    project?: ProjectMetadata;
+    canvasId?: string;
+    error?: string;
+  }>;
+  closeProjectTab: (projectId: string) => {
+    wasActive: boolean;
+    nextProjectId: string | null;
+    nextCanvasId: string | null;
+  };
   createProject: (input: {
     name: string;
     kind?: ProjectMetadata['kind'];
@@ -333,13 +350,16 @@ export interface AppState {
     projectId: string,
     patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'aspectRatio' | 'activeCanvasId' | 'tags'>>,
   ) => Promise<void>;
-  deleteProject: (projectId: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<boolean>;
   linkLocalFolder: (rootDir: string, name?: string) => Promise<ProjectMetadata>;
   importProjectZip: (file: File) => Promise<ProjectMetadata>;
 
-  openCanvas: (projectId: string, canvasId: string) => Promise<void>;
+  openCanvas: (
+    projectId: string,
+    canvasId: string,
+  ) => Promise<{ ok: boolean; stale?: boolean; canvas?: CanvasDocument; error?: string }>;
   createCanvas: (projectId: string, name?: string) => Promise<CanvasDocument | undefined>;
-  deleteCanvas: (projectId: string, canvasId: string) => Promise<void>;
+  deleteCanvas: (projectId: string, canvasId: string) => Promise<string | null>;
   getActiveCanvas: () => CanvasDocument | undefined;
   getActiveProject: () => ProjectMetadata | undefined;
 
@@ -571,7 +591,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     },
     followUpBehavior: 'steer',
     autoGenerateMultimodal: true,
-    telemetryEnabled: false,
+    telemetryEnabled: true,
     defaultAspectRatio: '9:16',
     defaultResolution: '720p',
     customAgentModels: {},
@@ -646,6 +666,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             defaultResolution: nextSettings.defaultResolution ?? state.defaultResolution,
           };
         });
+        const currentState = get();
+        void initWebTracking({
+          telemetryEnabled:
+            settingsR.status === 'fulfilled'
+              ? Boolean(settingsR.value.telemetryEnabled)
+              : false,
+          locale: currentState.locale,
+          account: currentState.accountStatus,
+        });
       });
 
       const slowPromises = [
@@ -706,6 +735,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     document.documentElement.lang = locale;
     set({ locale });
+    syncTrackingLocale(locale);
   },
 
   setDefaultAspectRatio: (defaultAspectRatio) => set({ defaultAspectRatio }),
@@ -713,10 +743,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   dismissAnnouncement: () => set({ announcementDismissed: true }),
 
   setHomeTab: (homeTab) => {
+    workspaceNavSeq += 1;
     set({ route: 'home', homeTab });
     if (homeTab === 'assets') {
       void get().refreshAllAssets();
-    } else if (homeTab === 'plugins') {
+    } else if (homeTab === 'mcp' || homeTab === 'plugins') {
       void get().refreshAgents();
       void get().refreshMcpConfig();
     } else if (homeTab === 'usage') {
@@ -726,7 +757,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  goHome: () => set({ route: 'home', homeTab: 'home', activeProjectId: null, viewMode: 'canvas' }),
+  goHome: () => {
+    workspaceNavSeq += 1;
+    set({ route: 'home', homeTab: 'home', activeProjectId: null, viewMode: 'canvas' });
+  },
+
+  syncHomeRoute: (homeTab) => {
+    workspaceNavSeq += 1;
+    const state = get();
+    if (state.route === 'home' && state.homeTab === homeTab && state.activeProjectId === null) {
+      return;
+    }
+    set({ route: 'home', homeTab, activeProjectId: null });
+  },
+
+  syncWorkspaceView: (viewMode) => {
+    workspaceNavSeq += 1;
+    const state = get();
+    if (state.route === 'workspace' && state.viewMode === viewMode) {
+      return;
+    }
+    set({ route: 'workspace', viewMode });
+  },
 
   refreshProjects: async () => {
     try {
@@ -739,10 +791,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openProject: async (projectId, canvasId) => {
+    const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
       const { project, canvases, activeCanvas } = await api.getProject(projectId);
-      const targetCanvasId = canvasId ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
+      if (navSeq !== workspaceNavSeq) {
+        return { ok: false, stale: true };
+      }
+
+      const fallbackCanvasId =
+        project.activeCanvasId ?? canvases?.[0]?.id ?? project.canvases?.[0]?.id ?? 'canvas-1';
+      let targetCanvasId = canvasId ?? fallbackCanvasId;
 
       const canvasMap = { ...get().canvases };
       if (canvases) {
@@ -759,8 +818,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           const loaded = await api.getCanvas(projectId, targetCanvasId);
           canvasMap[canvasKey(projectId, targetCanvasId)] = loaded;
         } catch {
-          // fallback if canvas needs creation
+          if (canvasId && targetCanvasId !== fallbackCanvasId) {
+            targetCanvasId = fallbackCanvasId;
+            if (!canvasMap[canvasKey(projectId, targetCanvasId)]) {
+              try {
+                const fallbackLoaded = await api.getCanvas(projectId, targetCanvasId);
+                canvasMap[canvasKey(projectId, targetCanvasId)] = fallbackLoaded;
+              } catch {
+                // fallback if canvas needs creation
+              }
+            }
+          }
         }
+      }
+
+      if (navSeq !== workspaceNavSeq) {
+        return { ok: false, stale: true };
       }
 
       set((state) => {
@@ -787,39 +860,65 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       void get().refreshProjectAssets(projectId);
       void get().loadSessions(projectId);
+      return { ok: true, project, canvasId: targetCanvasId };
     } catch (err) {
+      if (navSeq !== workspaceNavSeq) {
+        return { ok: false, stale: true };
+      }
+      const message = err instanceof Error ? err.message : 'Failed to open project';
       set({ syncState: 'error' });
-      get().pushToast(err instanceof Error ? err.message : 'Failed to open project', 'error');
+      get().pushToast(message, 'error');
+      return { ok: false, error: message };
     }
   },
 
   closeProjectTab: (projectId) => {
-    set((state) => {
-      const nextOpen = state.openProjectIds.filter((id) => id !== projectId);
-      if (state.activeProjectId !== projectId) {
-        return { openProjectIds: nextOpen };
-      }
-      const nextActive = nextOpen[nextOpen.length - 1] ?? null;
-      if (!nextActive) {
-        return {
-          openProjectIds: nextOpen,
-          activeProjectId: null,
-          activeCanvasId: null,
-          viewMode: 'canvas',
-          route: 'home',
-        };
-      }
-      const nextProj = state.projects.find((p) => p.id === nextActive);
-      return {
+    const state = get();
+    const nextOpen = state.openProjectIds.filter((id) => id !== projectId);
+    const wasActive = state.route === 'workspace' && state.activeProjectId === projectId;
+    if (state.activeProjectId !== projectId) {
+      set({ openProjectIds: nextOpen });
+      return { wasActive: false, nextProjectId: state.activeProjectId, nextCanvasId: state.activeCanvasId };
+    }
+    workspaceNavSeq += 1;
+    const nextActive = nextOpen[nextOpen.length - 1] ?? null;
+    if (!nextActive) {
+      set({
         openProjectIds: nextOpen,
-        activeProjectId: nextActive,
-        activeCanvasId: nextProj?.activeCanvasId ?? nextProj?.canvases?.[0]?.id ?? null,
+        activeProjectId: null,
+        activeCanvasId: null,
+        selectedNodeId: null,
+        selectedNodeIds: [],
+        canUndo: false,
+        canRedo: false,
         viewMode: 'canvas',
-      };
+        route: 'home',
+      });
+      return { wasActive, nextProjectId: null, nextCanvasId: null };
+    }
+    const nextProj = state.projects.find((p) => p.id === nextActive);
+    const nextCanvasId = nextProj?.activeCanvasId ?? nextProj?.canvases?.[0]?.id ?? null;
+    const nextKey = nextCanvasId ? canvasKey(nextActive, nextCanvasId) : null;
+    set({
+      openProjectIds: nextOpen,
+      activeProjectId: nextActive,
+      activeCanvasId: nextCanvasId,
+      selectedNodeId: null,
+      selectedNodeIds: [],
+      canUndo: nextKey ? (state.historyPast[nextKey]?.length ?? 0) > 0 : false,
+      canRedo: nextKey ? (state.historyFuture[nextKey]?.length ?? 0) > 0 : false,
+      viewMode: 'canvas',
     });
+    return { wasActive, nextProjectId: nextActive, nextCanvasId };
   },
 
   createProject: async (input) => {
+    workspaceNavSeq += 1;
+    trackUiClick('project_create', 'create_blank', {
+      project_kind: input.kind ?? 'short-drama',
+      aspect_ratio: input.aspectRatio ?? get().defaultAspectRatio,
+      has_initial_prompt: Boolean(input.initialPrompt?.trim()),
+    });
     const { project, canvas } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
@@ -900,12 +999,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         route: state.activeProjectId === projectId ? 'home' : state.route,
         viewMode: state.activeProjectId === projectId ? 'canvas' : state.viewMode,
       }));
+      return true;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to delete project', 'error');
+      return false;
     }
   },
 
   linkLocalFolder: async (rootDir, name) => {
+    workspaceNavSeq += 1;
     const { project, canvas } = await api.linkLocalFolder(rootDir, name);
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
@@ -934,12 +1036,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openCanvas: async (projectId, canvasId) => {
+    const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
       const canvas = await api.getCanvas(projectId, canvasId);
+      if (navSeq !== workspaceNavSeq) {
+        return { ok: false, stale: true };
+      }
       set((state) => {
         const key = canvasKey(projectId, canvasId);
         return {
+          route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
           viewMode: 'canvas',
@@ -952,13 +1059,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
       void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
+      return { ok: true, canvas };
     } catch (err) {
+      if (navSeq !== workspaceNavSeq) {
+        return { ok: false, stale: true };
+      }
+      const message = err instanceof Error ? err.message : 'Failed to open canvas';
       set({ syncState: 'error' });
-      get().pushToast(err instanceof Error ? err.message : 'Failed to open canvas', 'error');
+      get().pushToast(message, 'error');
+      return { ok: false, error: message };
     }
   },
 
   createCanvas: async (projectId, name) => {
+    workspaceNavSeq += 1;
     try {
       const canvas = await api.createCanvas(projectId, name);
       const { project } = await api.getProject(projectId);
@@ -994,8 +1108,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (nextCid && get().activeCanvasId === nextCid) {
         await get().openCanvas(projectId, nextCid);
       }
+      return nextCid;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to delete canvas', 'error');
+      return null;
     }
   },
 
@@ -1382,18 +1498,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveActiveCanvas: async () => {
+    const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
+    if (!targetProjectId || !targetCanvasId) return;
     if (saveCanvasTimer !== null) {
       window.clearTimeout(saveCanvasTimer);
     }
     set({ syncState: 'syncing' });
     saveCanvasTimer = window.setTimeout(async () => {
       saveCanvasTimer = null;
-      const { activeProjectId, activeCanvasId, canvases } = get();
-      if (!activeProjectId || !activeCanvasId) return;
-      const doc = canvases[canvasKey(activeProjectId, activeCanvasId)];
+      const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
       if (!doc) return;
       try {
-        await api.saveCanvas(activeProjectId, doc);
+        await api.saveCanvas(targetProjectId, doc);
         set({ syncState: 'synced' });
       } catch {
         set({ syncState: 'error' });
@@ -1625,6 +1741,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createProjectFromTemplate: async (templateId, name) => {
+    workspaceNavSeq += 1;
+    trackUiClick('project_create', 'create_from_template', {
+      template_id: templateId,
+    });
     const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
@@ -1656,6 +1776,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   createCanvasFromTemplate: async (templateId, name) => {
     const projectId = get().activeProjectId;
     if (!projectId) return undefined;
+    workspaceNavSeq += 1;
     try {
       const canvas = await api.createCanvasFromTemplate(projectId, { templateId, name });
       const { project } = await api.getProject(projectId);
@@ -1758,6 +1879,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveProvider: async (provider) => {
     const saved = await api.upsertProvider(provider);
+    trackUiClick('settings_providers', 'save_provider', {
+      provider_kind: saved.kind,
+      enabled: saved.enabled,
+    });
     set((state) => ({
       providers: state.providers.some((p) => p.id === saved.id)
         ? state.providers.map((p) => (p.id === saved.id ? saved : p))
@@ -1775,6 +1900,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   testProvider: async (providerId) => {
+    trackUiClick('settings_providers', 'test_provider', { provider_id: providerId });
     return api.testProvider(providerId);
   },
 
@@ -1793,6 +1919,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const accountStatus = await api.getAccountStatus(refresh);
       set({ accountStatus });
+      syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch {
       // ignore
@@ -1800,17 +1927,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loginOpenDesign: async () => {
+    trackUiClick('account', 'signin_click');
     const accountStatus = await api.startAccountLogin();
     set({ accountStatus });
+    syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels();
     }
   },
 
   logoutOpenDesign: async () => {
+    trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
       set({ accountStatus });
+      syncTrackingIdentity(accountStatus);
       await get().refreshModels();
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Logout failed', 'error');
@@ -1857,6 +1988,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
+      syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
     } catch {
       // ignore
     }
@@ -1870,6 +2002,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
+      if (patch.telemetryEnabled !== undefined) {
+        syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
+      }
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to save settings', 'error');
     }
@@ -1926,7 +2061,31 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshAgents(true);
   },
 
+  syncSettingsRoute: (section) => {
+    const state = get();
+    const nextSection = normalizeSettingsSection(section ?? state.settingsSection);
+    if (state.route !== 'settings') {
+      workspaceNavSeq += 1;
+    }
+    if (state.route !== 'settings' || state.settingsSection !== nextSection || state.modal !== null) {
+      set({
+        route: 'settings',
+        returnRoute: state.route === 'settings' ? state.returnRoute : state.route,
+        settingsSection: nextSection,
+        modal: null,
+      });
+    }
+    if (nextSection === 'usage') {
+      void get().refreshUsageAnalytics();
+    } else if (nextSection === 'mcp') {
+      void get().refreshMcpConfig();
+    } else if (nextSection === 'local') {
+      void get().refreshAgents();
+    }
+  },
+
   openSettings: (section) => {
+    workspaceNavSeq += 1;
     const currentRoute = get().route;
     const nextSection = normalizeSettingsSection(section ?? get().settingsSection);
     set({
@@ -1935,6 +2094,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       settingsSection: nextSection,
       modal: null,
     });
+    navigateApp(buildSettingsPath(nextSection));
     if (nextSection === 'usage') {
       void get().refreshUsageAnalytics();
     } else if (nextSection === 'mcp') {
@@ -1946,6 +2106,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSettingsSection: (section) => {
     set({ settingsSection: section });
+    if (get().route === 'settings') {
+      navigateApp(buildSettingsPath(section), { replace: true });
+    }
     if (section === 'usage') {
       void get().refreshUsageAnalytics();
     } else if (section === 'mcp') {
@@ -1956,9 +2119,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   closeSettings: () => {
-    const target = get().returnRoute;
-    const hasProject = Boolean(get().activeProjectId);
-    set({ route: target === 'workspace' && hasProject ? 'workspace' : 'home' });
+    const state = get();
+    const target = state.returnRoute;
+    const hasProject = Boolean(state.activeProjectId);
+    if (target === 'workspace' && hasProject && state.activeProjectId) {
+      set({ route: 'workspace' });
+      navigateApp(buildWorkspacePath(state.activeProjectId, state.viewMode, state.activeCanvasId));
+    } else {
+      set({ route: 'home' });
+      navigateApp(homeTabToPath(state.homeTab));
+    }
   },
 
   loadSessions: async (projectId) => {
@@ -2303,7 +2473,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
   toggleDrawer: (drawer) =>
     set((state) => ({ activeDrawer: state.activeDrawer === drawer ? null : drawer })),
-  setViewMode: (viewMode) => set({ viewMode }),
+  setViewMode: (viewMode) => {
+    if (get().viewMode !== viewMode) {
+      trackUiClick('workspace_chrome', 'switch_view_mode', { view_mode: viewMode });
+    }
+    set({ viewMode });
+  },
   setAgentDock: (agentDock) => set({ agentDock }),
   setCanvasToolMode: (canvasToolMode) => set({ canvasToolMode }),
   setCanvasInputMode: (canvasInputMode) => {
@@ -2324,6 +2499,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openModal: (kind, section) => {
+    trackUiClick('overlay', 'open_modal', { modal_kind: kind });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
     } else {

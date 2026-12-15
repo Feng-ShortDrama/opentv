@@ -5,6 +5,7 @@ export const zh = {
     home: '首页',
     projects: '项目',
     assets: '资产',
+    mcp: 'MCP',
     plugins: '插件扩展',
     community: '社区',
     academy: '学院',
@@ -130,8 +131,8 @@ export const zh = {
     openProject: '打开所属项目',
   },
   plugins: {
-    title: 'MCP 与本地创作 Agent 集成',
-    subtitle: '将 OpenTV 无限画布暴露给 Codex、Antigravity、Claude Code、Cursor 与 OpenCode，让外部编码 Agent 直接在本地项目目录读写画布与媒体资产。',
+    title: '插件扩展与内置导演技能',
+    subtitle: '管理本地目录同步、文档导入插件与短漫剧内置创作技能；外部编码 Agent 与 28 工具无头操控请前往独立 MCP 页面。',
     mcpEndpoint: 'HTTP Streamable MCP 地址',
     stdioCommand: 'Stdio MCP 启动命令',
     builtInSkills: '内置短剧 / 漫剧导演技能',

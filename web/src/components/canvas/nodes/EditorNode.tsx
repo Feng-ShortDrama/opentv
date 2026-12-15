@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Loader2, Scissors } from 'lucide-react';
+import { Scissors } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -49,10 +50,13 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
       )}
 
-      <button
+      <Button
         type="button"
-        className="otv-btn otv-btn-primary nodrag"
-        disabled={isRunning}
+        variant="primary"
+        size="md"
+        className="nodrag w-full"
+        loading={isRunning}
+        icon={<Scissors size={14} aria-hidden="true" />}
         onClick={() =>
           void stitchCanvas({
             nodeId: id,
@@ -61,11 +65,9 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             aspectRatio: nodeData.aspectRatio ?? '9:16',
           })
         }
-        style={{ width: '100%' }}
       >
-        {isRunning ? <Loader2 size={14} /> : <Scissors size={14} />}
         <span>{isZh ? 'FFmpeg 合并导出成片' : 'FFmpeg Stitch & Export MP4'}</span>
-      </button>
+      </Button>
     </NodeFrame>
   );
 };

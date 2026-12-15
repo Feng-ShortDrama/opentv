@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -34,17 +34,29 @@ import type {
   AgentTaskSummary,
   AgentToolCall,
   AspectRatio,
+  AssetCategory,
   AssetRef,
+  CanvasDocument,
+  CanvasEdge,
   CanvasNode,
+  LocalAgentInfo,
   MentionItem,
   NodeType,
   StoryEntity,
 } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
+import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
-import { getProviderService, ProviderService } from '../providers/store.ts';
+import {
+  createWorkflowProviderAdapter,
+  getProviderService,
+  ProviderService,
+} from '../providers/store.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import {
   AcpBootstrapError,
@@ -73,6 +85,7 @@ export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
   providers?: ProviderService;
   executor?: WorkflowExecutor;
+  templateStore?: TemplateStore;
   mcpUrl?: string;
   repoRoot?: string;
 }
@@ -132,7 +145,7 @@ interface ActiveRunEntry {
   stopped: boolean;
 }
 
-const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
+export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
   {
     type: 'function',
     function: {
@@ -220,6 +233,20 @@ const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'delete_node',
+      description: 'Delete a node and all edges connected to it from the active canvas.',
+      parameters: {
+        type: 'object',
+        required: ['nodeId'],
+        properties: {
+          nodeId: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'connect_nodes',
       description: 'Connect an upstream source node to a downstream target node (prompt / image / video / audio flow).',
       parameters: {
@@ -249,6 +276,72 @@ const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           voiceId: { type: 'string' },
         },
         required: ['kind', 'name', 'description'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'disconnect_nodes',
+      description: 'Disconnect an edge by edgeId or by (source, target) node IDs on the active canvas.',
+      parameters: {
+        type: 'object',
+        properties: {
+          edgeId: { type: 'string' },
+          source: { type: 'string' },
+          target: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'batch_build_workflow',
+      description: 'Create or replace multiple connected workflow nodes and edges in one atomic operation (great for multi-shot short dramas or motion comics).',
+      parameters: {
+        type: 'object',
+        required: ['nodes'],
+        properties: {
+          replaceExisting: { type: 'boolean' },
+          nodes: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['type'],
+              properties: {
+                id: { type: 'string' },
+                key: { type: 'string' },
+                refId: { type: 'string' },
+                type: { type: 'string', enum: ['text', 'script', 'director', 'image', 'video', 'audio', 'editor'] },
+                label: { type: 'string' },
+                prompt: { type: 'string' },
+                dialogueText: { type: 'string' },
+                model: { type: 'string' },
+                aspectRatio: { type: 'string' },
+                resolution: { type: 'string' },
+                durationSec: { type: 'number' },
+                voiceId: { type: 'string' },
+                position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
+              },
+            },
+          },
+          edges: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                source: { type: 'string' },
+                target: { type: 'string' },
+                sourceKey: { type: 'string' },
+                targetKey: { type: 'string' },
+                sourceHandle: { type: 'string' },
+                targetHandle: { type: 'string' },
+                label: { type: 'string' },
+              },
+            },
+          },
+        },
       },
     },
   },
@@ -329,9 +422,143 @@ const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'extract_entities',
+      description: 'Extract recurring characters (with distinct voiceIds), scenes, and props from text or a script/director node and persist them to project.entities.',
+      parameters: {
+        type: 'object',
+        properties: {
+          nodeId: { type: 'string' },
+          text: { type: 'string' },
+          createCharacterNodes: { type: 'boolean' },
+          createMaterialPresets: { type: 'boolean' },
+          model: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'list_project_files',
       description: 'List files inside the OpenTV project folder.',
       parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_templates',
+      description: 'List built-in and saved WorkflowTemplates (short-drama, comic-drama, lipsync, commercial, custom).',
+      parameters: {
+        type: 'object',
+        properties: {
+          category: { type: 'string', enum: ['short-drama', 'comic-drama', 'lipsync', 'commercial', 'custom'] },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'instantiate_template',
+      description: 'Create a new canvas tab inside the current project from a WorkflowTemplate.',
+      parameters: {
+        type: 'object',
+        required: ['templateId'],
+        properties: {
+          templateId: { type: 'string' },
+          name: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_node',
+      description: 'Read one node in detail (prompt, params, input/output assets, takeHistory, errorMessage, and connected edges).',
+      parameters: {
+        type: 'object',
+        required: ['nodeId'],
+        properties: {
+          nodeId: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_job',
+      description: 'Read live status, progress, and outputs of a WorkflowJob by jobId.',
+      parameters: {
+        type: 'object',
+        required: ['jobId'],
+        properties: {
+          jobId: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_jobs',
+      description: 'List recent and active WorkflowJobs for the current project, optionally filtered by status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['queued', 'running', 'completed', 'error', 'cancelled'] },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'inspect_media',
+      description: 'Probe a project asset or canvas node outputs with FFprobe to verify playability, duration, resolution, and codecs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          nodeId: { type: 'string' },
+          relativePath: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'import_asset',
+      description: 'Import a local file into the project assets/ folder (or reference an existing assetRelativePath) and optionally attach it to a node or create a media node.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sourcePath: { type: 'string' },
+          assetRelativePath: { type: 'string' },
+          category: { type: 'string' },
+          role: { type: 'string' },
+          attachToNodeId: { type: 'string' },
+          createNode: { type: 'boolean' },
+          nodeLabel: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_job',
+      description: 'Abort an in-flight WorkflowJob via AbortController and mark it cancelled.',
+      parameters: {
+        type: 'object',
+        required: ['jobId'],
+        properties: {
+          jobId: { type: 'string' },
+        },
+      },
     },
   },
 ];
@@ -365,11 +592,237 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   }
 }
 
+function summarizeNode(node: CanvasNode): Record<string, unknown> {
+  return {
+    id: node.id,
+    type: node.type,
+    label: node.data.label,
+    status: node.data.status,
+    model: node.data.model,
+    prompt: node.data.prompt?.slice(0, 240),
+    outputCount: node.data.outputAssets?.length ?? 0,
+    outputs: node.data.outputAssets?.map((a) => ({ id: a.id, relativePath: a.relativePath, kind: a.kind })),
+  };
+}
+
+function dimensionsForAspectRatio(aspectRatio?: AspectRatio): { width: number; height: number } {
+  switch (aspectRatio) {
+    case '16:9':
+      return { width: 1280, height: 720 };
+    case '1:1':
+      return { width: 1024, height: 1024 };
+    case '4:3':
+      return { width: 1024, height: 768 };
+    case '3:4':
+      return { width: 768, height: 1024 };
+    case '9:16':
+    default:
+      return { width: 720, height: 1280 };
+  }
+}
+
+const VALID_NODE_TYPES = new Set<NodeType>([
+  'text',
+  'script',
+  'director',
+  'image',
+  'video',
+  'audio',
+  'editor',
+]);
+
+export interface LocalCliInvocation {
+  args: string[];
+  stdinPayload?: string;
+  env: NodeJS.ProcessEnv;
+  requiresAgyMcpPlugin: boolean;
+}
+
+export function buildLocalCliInvocation(options: {
+  agentId: string;
+  mode: AgentExecutionMode;
+  modelId?: string;
+  agentInfo?: Pick<LocalAgentInfo, 'models' | 'argsTemplate'>;
+  projectRootDir: string;
+  instructions: string;
+  latestUserMsg: string;
+  mcpUrl?: string;
+  baseEnv?: NodeJS.ProcessEnv;
+}): LocalCliInvocation {
+  const {
+    agentId,
+    mode,
+    modelId,
+    agentInfo,
+    projectRootDir,
+    instructions,
+    latestUserMsg,
+    mcpUrl,
+  } = options;
+  const fullPrompt = `${instructions}\n\nUser request:\n${latestUserMsg}`;
+  const requestedModel =
+    modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+  const env: NodeJS.ProcessEnv = {
+    ...(options.baseEnv ?? process.env),
+    ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
+  };
+
+  const mountSessionMcp = Boolean(mcpUrl && mode !== 'plan');
+
+  if (agentId === 'codex') {
+    const codexModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : agentInfo?.models[0] || 'gpt-6.2-astra';
+    return {
+      args: [
+        'exec',
+        '--json',
+        '--ephemeral',
+        '--skip-git-repo-check',
+        ...(mode === 'auto'
+          ? ['--dangerously-bypass-approvals-and-sandbox']
+          : ['-s', mode === 'plan' ? 'read-only' : 'workspace-write', '-c', 'approval_policy="never"']),
+        // Use a dedicated session server key so it never merges url onto a persistent stdio [mcp_servers.opentv] table.
+        ...(mountSessionMcp
+          ? [
+              '-c',
+              `mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`,
+              '-c',
+              `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
+            ]
+          : []),
+        '-C',
+        projectRootDir,
+        '-m',
+        codexModel,
+        '-',
+      ],
+      stdinPayload: fullPrompt,
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  if (agentId === 'agy' || agentId === 'antigravity') {
+    const agyModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : undefined;
+    return {
+      args: [
+        '--output-format',
+        'stream-json',
+        '--input-format',
+        'stream-json',
+        '--mode',
+        mode === 'plan' ? 'plan' : 'auto',
+        ...(mode === 'auto' ? ['--dangerously-skip-permissions'] : []),
+        ...(agyModel ? ['--model', agyModel] : []),
+      ],
+      stdinPayload: JSON.stringify({ event: 'user', message: { content: fullPrompt } }) + '\n',
+      env,
+      requiresAgyMcpPlugin: mountSessionMcp,
+    };
+  }
+
+  if (agentId === 'claude') {
+    const claudeModel =
+      requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+        ? requestedModel
+        : undefined;
+    const mcpConfigJson = mountSessionMcp
+      ? JSON.stringify({
+          mcpServers: {
+            opentv: {
+              type: 'http',
+              url: mcpUrl,
+            },
+          },
+        })
+      : undefined;
+    return {
+      args: [
+        '-p',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        ...(mode === 'auto' ? ['--permission-mode', 'bypassPermissions'] : []),
+        ...(claudeModel ? ['--model', claudeModel] : []),
+        ...(mcpConfigJson ? ['--mcp-config', mcpConfigJson] : []),
+        '--append-system-prompt',
+        instructions,
+        latestUserMsg,
+      ],
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  if (agentInfo?.argsTemplate?.length) {
+    return {
+      args: agentInfo.argsTemplate.map((t) =>
+        t.replaceAll('{prompt}', fullPrompt).replaceAll('{cwd}', projectRootDir),
+      ),
+      env,
+      requiresAgyMcpPlugin: false,
+    };
+  }
+
+  return {
+    args: [fullPrompt],
+    env,
+    requiresAgyMcpPlugin: false,
+  };
+}
+
+export async function stageAgySessionMcpPlugin(
+  projectRootDir: string,
+  mcpUrl: string,
+): Promise<{ pluginDir: string; cleanup: () => Promise<void> }> {
+  const agentsDir = path.join(projectRootDir, '.agents');
+  const pluginsDir = path.join(agentsDir, 'plugins');
+  const pluginName = `opentv-session-${randomUUID().slice(0, 8)}`;
+  const pluginDir = path.join(pluginsDir, pluginName);
+  await mkdir(pluginDir, { recursive: true });
+  await writeFile(
+    path.join(pluginDir, 'plugin.json'),
+    JSON.stringify({ name: pluginName }, null, 2) + '\n',
+    'utf8',
+  );
+  await writeFile(
+    path.join(pluginDir, 'mcp_config.json'),
+    JSON.stringify(
+      {
+        mcpServers: {
+          opentv: {
+            url: mcpUrl,
+            timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
+          },
+        },
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf8',
+  );
+
+  const cleanup = async () => {
+    await rm(pluginDir, { recursive: true, force: true }).catch(() => undefined);
+    // Prune parent directories only if empty so user customizations are never touched.
+    await rmdir(pluginsDir).catch(() => undefined);
+    await rmdir(agentsDir).catch(() => undefined);
+  };
+
+  return { pluginDir, cleanup };
+}
+
 export class AgentRuntime {
-  private readonly projectStore: ProjectStore;
-  private readonly providers: ProviderService;
+  readonly projectStore: ProjectStore;
+  readonly providers: ProviderService;
+  readonly templateStore: TemplateStore;
   private readonly executor?: WorkflowExecutor;
-  private readonly defaultMcpUrl?: string;
+  private defaultMcpUrl?: string;
   private readonly repoRoot: string;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
@@ -378,6 +831,7 @@ export class AgentRuntime {
   constructor(deps: AgentRuntimeDeps) {
     this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
+    this.templateStore = deps.templateStore ?? new TemplateStore();
     this.executor = deps.executor;
     this.defaultMcpUrl = deps.mcpUrl;
     this.repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
@@ -385,6 +839,10 @@ export class AgentRuntime {
 
   private async resolveProjectDir(projectId: string): Promise<string> {
     return this.projectStore.resolveProjectRoot(projectId);
+  }
+
+  setMcpUrl(mcpUrl: string): void {
+    this.defaultMcpUrl = mcpUrl;
   }
 
   private async sessionsDir(projectId: string): Promise<string> {
@@ -891,7 +1349,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     return session;
   }
 
-  private async executeNativeTool(
+  async executeNativeTool(
+    session: AgentSession,
+    name: string,
+    rawArgs: Record<string, unknown>,
+  ): Promise<unknown> {
+    const projectDir = await this.resolveProjectDir(session.projectId);
+    const out = await this.executeNativeToolInternal(session, name, rawArgs, projectDir);
+    return out.result;
+  }
+
+  private async executeNativeToolInternal(
     session: AgentSession,
     name: string,
     args: Record<string, unknown>,
@@ -905,6 +1373,32 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
     const defaultCanvasId = String(args.canvasId || session.canvasId || project.activeCanvasId || 'canvas-1');
+
+    if (
+      session.mode === 'plan' &&
+      ![
+        'get_project_snapshot',
+        'update_plan',
+        'read_canvas_file',
+        'list_project_files',
+        'list_models',
+        'get_canvas',
+        'get_node',
+        'list_assets',
+        'list_templates',
+        'get_job',
+        'list_jobs',
+        'inspect_media',
+      ].includes(name)
+    ) {
+      return { result: { error: `Mode is "plan" (read-only). Tool "${name}" is disabled.` } };
+    }
+    if (
+      session.mode === 'canvas-only' &&
+      ['run_node', 'run_workflow', 'stitch_video', 'stitch_video_clips', 'cancel_job'].includes(name)
+    ) {
+      return { result: { error: `Mode is "canvas-only". Execution tool "${name}" is skipped.` } };
+    }
 
     switch (name) {
       case 'get_project_snapshot': {
@@ -1157,6 +1651,455 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         await walk(projectDir);
         return { result: { files } };
       }
+      case 'list_models': {
+        const models = await this.providers.listModels({
+          modality: args.modality as any,
+          query: typeof args.query === 'string' ? args.query : undefined,
+        });
+        return {
+          result: models.slice(0, 30).map((m) => ({
+            id: m.id,
+            displayName: m.displayName,
+            modality: m.modality,
+            providerId: m.providerId,
+            costTier: m.costTier,
+            priceLabel: m.priceLabel,
+            categories: m.categories,
+          })),
+        };
+      }
+      case 'get_canvas': {
+        const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        return {
+          result: {
+            id: canvas.id,
+            name: canvas.name,
+            revision: canvas.revision,
+            nodes: canvas.nodes.map(summarizeNode),
+            edges: canvas.edges,
+          },
+        };
+      }
+      case 'add_node': {
+        const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
+          type: args.type as NodeType,
+          position: args.position as { x: number; y: number } | undefined,
+          data: {
+            ...(typeof args.label === 'string' ? { label: args.label } : {}),
+            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
+            ...(typeof args.model === 'string' ? { model: args.model } : {}),
+            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
+            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
+            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+          },
+        });
+        emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
+        return { result: { addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
+      }
+      case 'update_node': {
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) {
+          return { result: { error: 'update_node requires a non-empty nodeId' } };
+        }
+        const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
+          data: {
+            ...(typeof args.label === 'string' ? { label: args.label } : {}),
+            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
+            ...(typeof args.model === 'string' ? { model: args.model } : {}),
+            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
+            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
+            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+          },
+        });
+        emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
+        return { result: { updatedNode: summarizeNode(res.node) }, nodeId: res.node.id };
+      }
+      case 'delete_node': {
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) {
+          return { result: { error: 'delete_node requires a non-empty nodeId' } };
+        }
+        const canvas = await this.projectStore.deleteNode(projectId, defaultCanvasId, nodeId);
+        emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
+        return {
+          result: {
+            ok: true,
+            deletedNodeId: nodeId,
+            canvasId: canvas.id,
+            canvasRevision: canvas.revision,
+            nodeCount: canvas.nodes.length,
+            edgeCount: canvas.edges.length,
+          },
+        };
+      }
+      case 'disconnect_nodes': {
+        if (!args.edgeId && !(args.source && args.target)) {
+          return { result: { error: 'Provide edgeId or both source and target' } };
+        }
+        const canvas = await this.projectStore.disconnectNodes(projectId, defaultCanvasId, {
+          edgeId: typeof args.edgeId === 'string' ? args.edgeId : undefined,
+          source: typeof args.source === 'string' ? args.source : undefined,
+          target: typeof args.target === 'string' ? args.target : undefined,
+        });
+        emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
+        return {
+          result: {
+            ok: true,
+            canvasId: canvas.id,
+            canvasRevision: canvas.revision,
+            edgeCount: canvas.edges.length,
+          },
+        };
+      }
+      case 'batch_build_workflow': {
+        const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
+        const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
+        const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
+          projectId,
+          defaultCanvasId,
+          (canvas) => {
+            const baseNodes: CanvasNode[] = args.replaceExisting === true ? [] : [...canvas.nodes];
+            const baseEdges: CanvasEdge[] = args.replaceExisting === true ? [] : [...canvas.edges];
+            const existingIds = new Set(baseNodes.map((n) => n.id));
+            const refMap = new Map<string, string>();
+            const createdIds: string[] = [];
+
+            for (const item of nodesInput) {
+              if (!item || typeof item !== 'object' || !VALID_NODE_TYPES.has(item.type as NodeType)) {
+                throw new Error(
+                  `Invalid node type "${String(item?.type)}". Expected one of: ${[...VALID_NODE_TYPES].join(', ')}`,
+                );
+              }
+              const nodeType = item.type as NodeType;
+              const rawAlias = item.id ?? item.key ?? item.refId;
+              const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
+              const nodeId = existingIds.has(requestedId)
+                ? `${requestedId}-${randomUUID().slice(0, 4)}`
+                : requestedId;
+              existingIds.add(nodeId);
+              for (const alias of [item.id, item.key, item.refId]) {
+                if (typeof alias === 'string' && alias.trim()) {
+                  refMap.set(alias, nodeId);
+                }
+              }
+              const idx = baseNodes.length;
+              const node: CanvasNode = {
+                id: nodeId,
+                type: nodeType,
+                position: item.position ?? { x: 100 + (idx % 4) * 320, y: 100 + Math.floor(idx / 4) * 260 },
+                data: {
+                  label: item.label || item.type,
+                  nodeType,
+                  status: 'idle',
+                  ...(item.prompt ? { prompt: item.prompt } : {}),
+                  ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
+                  ...(item.model ? { model: item.model } : {}),
+                  ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
+                  ...(item.resolution ? { resolution: item.resolution } : {}),
+                  ...(item.durationSec ? { durationSec: item.durationSec } : {}),
+                  ...(item.voiceId ? { voiceId: item.voiceId } : {}),
+                },
+              };
+              baseNodes.push(node);
+              createdIds.push(nodeId);
+            }
+
+            const createdEdges: string[] = [];
+            for (const edge of edgesInput) {
+              const rawSrc = edge.source ?? edge.sourceKey;
+              const rawTgt = edge.target ?? edge.targetKey;
+              if (typeof rawSrc !== 'string' || !rawSrc.trim() || typeof rawTgt !== 'string' || !rawTgt.trim()) {
+                throw new Error('Each edge requires source/sourceKey and target/targetKey');
+              }
+              const src = refMap.get(rawSrc) ?? rawSrc;
+              const tgt = refMap.get(rawTgt) ?? rawTgt;
+              if (!existingIds.has(src)) throw new Error(`Source node not found: ${src}`);
+              if (!existingIds.has(tgt)) throw new Error(`Target node not found: ${tgt}`);
+              if (src === tgt) throw new Error(`Cannot connect node ${src} to itself`);
+              const duplicate = baseEdges.some(
+                (e) =>
+                  e.source === src &&
+                  e.target === tgt &&
+                  (e.sourceHandle ?? null) === (edge.sourceHandle ?? null) &&
+                  (e.targetHandle ?? null) === (edge.targetHandle ?? null),
+              );
+              if (duplicate) continue;
+              const newEdge: CanvasEdge = {
+                id: typeof edge.id === 'string' ? edge.id : `edge-${src}-${tgt}-${randomUUID().slice(0, 4)}`,
+                source: src,
+                target: tgt,
+                ...(typeof edge.sourceHandle === 'string' ? { sourceHandle: edge.sourceHandle } : {}),
+                ...(typeof edge.targetHandle === 'string' ? { targetHandle: edge.targetHandle } : {}),
+                ...(typeof edge.label === 'string' ? { label: edge.label } : {}),
+              };
+              baseEdges.push(newEdge);
+              createdEdges.push(newEdge.id);
+            }
+
+            return {
+              patch: { nodes: baseNodes, edges: baseEdges },
+              meta: { createdIds, refMap, createdEdges },
+            };
+          },
+        );
+        emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
+        return {
+          result: {
+            createdNodeIds: meta.createdIds,
+            refIdMap: Object.fromEntries(meta.refMap.entries()),
+            createdEdges: meta.createdEdges,
+            canvasRevision: updatedCanvas.revision,
+          },
+        };
+      }
+      case 'stitch_video': {
+        const allAssets = await this.projectStore.listProjectAssets(projectId);
+        const clipPaths = Array.isArray(args.clipPaths) && args.clipPaths.length
+          ? args.clipPaths.map(String)
+          : allAssets.filter((a) => a.kind === 'video' && a.category !== 'final').map((a) => a.relativePath);
+        if (!clipPaths.length) {
+          return { result: { error: 'No video clips found in project to stitch.' } };
+        }
+        const audioPaths = Array.isArray(args.audioPaths)
+          ? args.audioPaths.map(String)
+          : allAssets.filter((a) => a.kind === 'audio').map((a) => a.relativePath);
+        const resolvedClips = await Promise.all(
+          clipPaths.map(async (p) => ({
+            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+          })),
+        );
+        const resolvedAudio = await Promise.all(
+          audioPaths.map(async (p) => ({
+            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+            role: 'voiceover' as const,
+          })),
+        );
+        const aspect = (typeof args.aspectRatio === 'string' ? args.aspectRatio : project.aspectRatio) as AspectRatio;
+        const dims = dimensionsForAspectRatio(aspect);
+        const outName = typeof args.outputFilename === 'string' && args.outputFilename.trim()
+          ? args.outputFilename.trim()
+          : `final-${Date.now()}.mp4`;
+        const outAbs = path.join(project.rootDir, 'assets', 'videos', outName);
+        const stitched = await ffmpegMedia.stitchClips({
+          clips: resolvedClips,
+          audioTracks: resolvedAudio,
+          outputPath: outAbs,
+          width: dims.width,
+          height: dims.height,
+        });
+        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(project.rootDir, stitched.outputPath), {
+          kind: 'video',
+          category: 'final',
+          role: 'final',
+          width: stitched.width,
+          height: stitched.height,
+          durationSec: stitched.durationSec,
+          source: 'generated',
+        });
+        emitEvent({ type: 'assets:updated', projectId, payload: { asset: saved } });
+        return {
+          result: { asset: saved, durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
+          fileOps: [{ action: 'create', path: saved.relativePath }],
+        };
+      }
+      case 'list_assets': {
+        const assets = await this.projectStore.listProjectAssets(
+          projectId,
+          typeof args.category === 'string' ? { category: args.category as AssetCategory } : undefined,
+        );
+        return {
+          result: assets.map((a) => ({
+            id: a.id,
+            name: a.name,
+            kind: a.kind,
+            category: a.category,
+            role: a.role,
+            relativePath: a.relativePath,
+            durationSec: a.durationSec,
+          })),
+        };
+      }
+      case 'extract_entities': {
+        let sourceText = typeof args.text === 'string' ? args.text.trim() : '';
+        if (!sourceText && typeof args.nodeId === 'string') {
+          const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+          const node = canvas.nodes.find((n) => n.id === String(args.nodeId));
+          if (!node) {
+            throw new Error(`Node not found: ${args.nodeId}`);
+          }
+          const shotsText = node.data.scriptShots?.length
+            ? node.data.scriptShots.map((s) => `${s.title}: ${s.scene} (${s.dialogue ?? ''})`).join('\n')
+            : '';
+          sourceText = [node.data.outputText, node.data.prompt, shotsText].filter(Boolean).join('\n\n').trim();
+        }
+        const result = await extractProjectEntities(
+          this.projectStore,
+          createWorkflowProviderAdapter(this.providers),
+          projectId,
+          {
+            text: sourceText || undefined,
+            canvasId: defaultCanvasId,
+            createCharacterNodes: args.createCharacterNodes === true,
+            createMaterialPresets: args.createMaterialPresets === true,
+            model: typeof args.model === 'string' ? args.model : undefined,
+          },
+        );
+        return {
+          result: {
+            entities: result.entities,
+            canvasId: result.canvas?.id,
+            createdNodes: result.createdNodes,
+          },
+        };
+      }
+      case 'list_templates': {
+        const category = typeof args.category === 'string' ? (args.category as any) : undefined;
+        const templates = await this.templateStore.listTemplates(category);
+        return {
+          result: {
+            templates: templates.map((t) => ({
+              id: t.id,
+              name: t.name,
+              category: t.category,
+              aspectRatio: t.aspectRatio,
+              description: t.description,
+              nodeCount: t.nodes.length,
+              builtin: t.builtin,
+            })),
+            totalCount: templates.length,
+          },
+        };
+      }
+      case 'instantiate_template': {
+        const templateId = String(args.templateId);
+        const res = await this.templateStore.instantiateCanvas(
+          this.projectStore,
+          projectId,
+          templateId,
+          { name: typeof args.name === 'string' ? args.name : undefined },
+        );
+        emitEvent({
+          type: 'canvas:updated',
+          projectId: res.canvas.projectId,
+          canvasId: res.canvas.id,
+          payload: { canvas: res.canvas },
+        });
+        return {
+          result: {
+            canvasId: res.canvas.id,
+            name: res.canvas.name,
+            nodeCount: res.canvas.nodes.length,
+            edgeCount: res.canvas.edges.length,
+            canvasRevision: res.canvas.revision,
+          },
+        };
+      }
+      case 'get_node': {
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { result: { error: 'get_node requires a non-empty nodeId' } };
+        const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        const node = canvas.nodes.find((n) => n.id === nodeId);
+        if (!node) return { result: { error: `Node not found: ${nodeId}` } };
+        return {
+          result: {
+            node,
+            incomingEdges: canvas.edges.filter((e) => e.target === nodeId),
+            outgoingEdges: canvas.edges.filter((e) => e.source === nodeId),
+            takeCount: node.data.takeHistory?.length ?? 0,
+            activeTakeIndex: node.data.activeTakeIndex,
+            canvasRevision: canvas.revision,
+          },
+          nodeId,
+        };
+      }
+      case 'get_job': {
+        if (!this.executor) {
+          return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
+        }
+        const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+        if (!jobId) {
+          return { result: { error: 'get_job requires a non-empty jobId' } };
+        }
+        const foundJob = this.executor.getJob(jobId);
+        const job = foundJob && foundJob.projectId === projectId ? foundJob : null;
+        return { result: { found: Boolean(job), jobId, job } };
+      }
+      case 'list_jobs': {
+        if (!this.executor) {
+          return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
+        }
+        let jobs = this.executor.listJobs(projectId);
+        if (typeof args.status === 'string') {
+          jobs = jobs.filter((j) => j.status === args.status);
+        }
+        const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(args.limit, 100) : 30;
+        return { result: { jobs: jobs.slice(0, limit), totalCount: jobs.length } };
+      }
+      case 'inspect_media': {
+        const rel = typeof args.relativePath === 'string' ? args.relativePath.trim() : '';
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (rel) {
+          const abs = await this.projectStore.resolveAssetAbsolutePath(projectId, rel);
+          return { result: await inspectLocalMediaFile(abs, rel) };
+        }
+        if (nodeId) {
+          const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+          const node = canvas.nodes.find((n) => n.id === nodeId);
+          if (!node) return { result: { error: `Node not found: ${nodeId}` } };
+          const outputs = node.data.outputAssets ?? [];
+          const assets = await Promise.all(
+            outputs.map(async (out) => {
+              const abs = await this.projectStore.resolveAssetAbsolutePath(projectId, out.relativePath);
+              return inspectLocalMediaFile(abs, out.relativePath);
+            }),
+          );
+          return {
+            result: {
+              ok: assets.length > 0 && assets.every((a) => a.ok === true),
+              nodeId,
+              assetCount: assets.length,
+              assets,
+            },
+            nodeId,
+          };
+        }
+        return { result: { error: 'inspect_media requires relativePath or nodeId' } };
+      }
+      case 'import_asset': {
+        const result = await importProjectAssetAndAttach({
+          projectStore: this.projectStore,
+          projectId,
+          canvasId: defaultCanvasId,
+          sourcePath: typeof args.sourcePath === 'string' ? args.sourcePath : undefined,
+          assetRelativePath: typeof args.assetRelativePath === 'string' ? args.assetRelativePath : undefined,
+          category: typeof args.category === 'string' ? (args.category as AssetCategory) : undefined,
+          role: typeof args.role === 'string' ? (args.role as any) : undefined,
+          attachToNodeId: typeof args.attachToNodeId === 'string' ? args.attachToNodeId : undefined,
+          createNode: args.createNode === true,
+          nodeLabel: typeof args.nodeLabel === 'string' ? args.nodeLabel : undefined,
+        });
+        return {
+          result: {
+            ok: true,
+            asset: result.asset,
+            ...(result.node ? { node: summarizeNode(result.node) } : {}),
+          },
+          ...(result.node ? { nodeId: result.node.id } : {}),
+        };
+      }
+      case 'cancel_job': {
+        if (!this.executor) {
+          return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
+        }
+        const jobId = String(args.jobId);
+        const cancelled = this.executor.cancelJob(jobId);
+        const job = this.executor.getJob(jobId);
+        return { result: { ok: true, jobId, cancelled, job } };
+      }
       default:
         throw new Error(`Unknown native tool: ${name}`);
     }
@@ -1269,7 +2212,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
               }
             }
 
-            const execOut = await this.executeNativeTool(session, normName, parsedArgs, projectDir);
+            const execOut = await this.executeNativeToolInternal(session, normName, parsedArgs, projectDir);
             toolResult = execOut.result;
             if (execOut.fileOps?.length) finishedFileOps = execOut.fileOps;
             if (execOut.nodeId) finishedNodeId = execOut.nodeId;

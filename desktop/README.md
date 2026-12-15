@@ -1,0 +1,172 @@
+# Desktop candidates
+
+From the repository root on Linux x64 with Node 24, npm, Bash, GNU make,
+a C/C++ toolchain, pkg-config, curl, tar, gzip and xz, run
+
+```sh
+npm ci
+npm --prefix desktop ci
+npm --prefix desktop run typecheck
+npm --prefix desktop run test:tools
+npm --prefix desktop run test:updates
+npm --prefix desktop run media
+npm --prefix desktop run pack:linux
+```
+
+This produces `desktop/release/linux-unpacked/opentv` and
+`desktop/release/OpenTV-0.1.0-linux-x86_64.AppImage`. Use `pack:dir` to skip
+the AppImage. The first build downloads Electron and builder tools.
+No signing or publishing is required.
+
+The main process launches the packaged Electron binary in Node mode on
+loopback. The ESM server, MCP entry and their shared dependencies live
+in `resources/app-server` alongside the web build and skills. No system
+Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
+can fall back to Electron in Node mode while the installation is available.
+
+## OpenDesign Cloud connector
+
+Keep npm optional dependencies enabled. The root lock pins
+`@powerformer/vela-cli` 0.1.14. Native builds for macOS arm64/x64, Windows
+x64 and Linux x64 copy its platform-specific vela executable into
+`resources/app-server/connector`. The prebuild check fails before Vite if a native package is missing.
+To recover from `npm ci --omit=optional`, run `npm ci --include=optional`
+in the repository root. Account commands use the binary directly, without a Node shim or
+the unrelated OpenCode payload. OPENTV_VELA_BIN and VELA_BIN still take
+precedence. Confirm the proprietary connector's redistribution permission
+before distribution.
+
+The Linux smoke test checks the real local account status and connector
+version with a temporary home and empty PATH. It holds the settings login
+POST at the renderer boundary, checks the busy state and responds locally.
+It does not authorize an account or exercise live OAuth.
+
+## Media tools
+
+Build natively for each target. The media step verifies SHA-256 before
+extracting FFmpeg 8.1.4, OpenH264 2.7.0 and zlib 1.4. It builds standalone
+LGPL 2.1+ FFmpeg programs with GPL, nonfree, version3, network protocols
+and external library autodetection disabled. OpenH264 replaces x264
+for H.264 output. The MP4 pipeline also uses native AAC and mov_text.
+Set MEDIA_JOBS for compiler parallelism (default 4). Build macOS with
+Xcode command-line tools and pkg-config. Both Mac builds set
+`MACOSX_DEPLOYMENT_TARGET=12.0` for all media dependencies, ffmpeg and
+ffprobe. [Electron's platform changes](https://www.electronjs.org/docs/latest/breaking-changes/)
+put the minimum at macOS 12 starting with Electron 38 and raise it to
+macOS 13 in Electron 44. This project pins Electron 43. Verify both binaries
+with `xcrun vtool -show-build` on each Mac architecture before distribution.
+
+On Windows use MSYS2 UCRT64,
+GNU make, GCC, pkgconf and the archive utilities above. Build from
+a directory and temporary path without spaces. Installed paths can contain spaces.
+
+In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
+texts, and sources/ with corresponding build sources and build script.
+OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+Keep all notices and sources in distributed packages. Review H.264/AAC
+patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
+does not cover our self-built OpenH264. Inventory the exact artifacts
+and provide source access alongside public downloads.
+
+Resolution order for each tool is an explicit FFMPEG_PATH or FFPROBE_PATH,
+then the packaged tool, then local installations. Restart after overriding.
+Tool overrides and PATH entries must be absolute. On Windows use local
+drive paths. Use an override with libx264 or libopenh264 and amix normalize
+support. Encoder detection is cached per executable for the server lifetime.
+The OpenH264 video bitrate is limited to 0.5–50 Mbps.
+
+## Headless verification
+
+Use a Linux host with Electron's shared libraries (including GTK 3, NSS
+and ALSA). The smoke test uses Chromium's headless Ozone backend, a
+temporary home and an empty PATH. It checks the packaged renderer, folder
+picker button and bridge, HTTP and stdio MCP handshakes, runtime state,
+media status in Settings → Privacy, project API
+and canvas, then closes the window, checks the sidecar PID and repeats
+with the saved project after a full restart.
+
+Run twice. Each run exports an MP4 through the packaged stitch endpoint
+and probes H.264, AAC and timed text, with an empty PATH and no overrides.
+
+```sh
+npm --prefix desktop run smoke:linux
+npm --prefix desktop run smoke:linux
+```
+
+On hosts without system FFmpeg, add `-- --missing` to test the warning and
+non-media operations after removing the tools from the temporary copy.
+To check overrides, supply both absolute paths
+
+```sh
+FFMPEG_PATH=/path/to/ffmpeg FFPROBE_PATH=/path/to/ffprobe npm --prefix desktop run smoke:linux -- --media
+```
+
+On an isolated test machine that disallows unprivileged user namespaces,
+append `-- --no-sandbox` to the default test or `--no-sandbox` after
+`--media`. This flag applies only to the test launch. Keep sandboxing on
+for distribution. The test does not interact with a native file dialog.
+
+## Other platforms still to verify
+
+- macOS — sign the app and helpers with Developer ID, check hardened
+  runtime entitlements for Electron's JIT and the Node-mode helper,
+  verify the RunAsNode fuse, notarize, staple and test both architectures.
+- Windows — build and test NSIS installation, upgrade and uninstall,
+  verify sidecar shutdown and paths with spaces. Unsigned packages can
+  trigger SmartScreen and unknown-publisher warnings.
+
+## Updates
+
+After the first window loads, installed NSIS, AppImage and Developer ID
+Mac builds check the public GitHub Releases feed for nexu-io/opentv once
+per launch. No repository token is bundled. Missing access, missing
+metadata and failed downloads are silent. Portable Windows and unpacked
+Linux skip checks.
+
+- Windows NSIS and Linux AppImage only announce new versions. They never
+  download or install updates. Users can open the fixed
+  [Releases page](https://github.com/nexu-io/opentv/releases) in their
+  browser, defer, or skip this version across launches. A newer version
+  prompts again. Automatic installation requires a future trusted publisher
+  or signed manifest verification.
+- Developer ID Mac candidates are notarized during packaging. A completed
+  download prompts for restart. Accepting stops the sidecar before handing
+  control to Squirrel. Later retries next launch. Unsigned and ad-hoc Mac
+  builds skip checks and require manual replacement.
+
+Run `npm --prefix desktop run test:updates` for offline simulations.
+The candidate builds never publish. For future release testing, retain the
+matching installers, block maps, signed Mac ZIPs and latest*.yml metadata.
+Combine both Mac ZIP entries in one latest-mac.yml before distribution.
+Validate an upgrade from an older installed version on each OS with a
+controlled feed before enabling public distribution.
+
+## Windows x64 acceptance checklist
+
+After native media preparation run `npm --prefix desktop run pack:win`.
+This builds assisted NSIS with a stable app ID and a distinct setup name.
+The optional portable target has its own filename and skips the updater.
+
+- Check an unsigned installer in a clean VM. Record any SmartScreen or
+  unknown-publisher warning. Install as a standard user into a writable
+  directory containing spaces and non-ASCII characters.
+- Open both shortcuts without system Node or FFmpeg. Check the folder
+  picker, create a project, export and reopen it. Verify the bundled
+  executables and FFmpeg concatenation with spaces in the temp path.
+- Close the window. Verify the sidecar exits, the port is released and
+  runtime.json is removed. Repeat while upgrading from the previous
+  version using the manually downloaded NSIS installer. Confirm shortcuts,
+  the chosen install path and projects survive without duplicate entries.
+- Uninstall while open and after a normal exit. Confirm shortcuts and
+  program files are removed, projects survive and no sidecar remains.
+
+## Manual candidate workflow
+
+Desktop candidates runs only via workflow_dispatch. It creates Actions
+artifacts for native Mac arm64 and Intel, Windows x64 NSIS and Linux x64.
+It never tags or publishes releases. Unsigned is the default. On a trusted
+revision, sign=true makes only the macOS packaging step consume the five
+Apple organization secrets. The signed build requires Developer ID, hardened
+runtime, JIT permission on both the main app and the Node-mode Helper,
+and a stapled notarization ticket on the app. Check Gatekeeper on a fresh
+Mac and test the actual downloaded DMG and extracted ZIP on both chips.

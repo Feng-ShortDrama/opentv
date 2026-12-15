@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Native builds only. Run from desktop/ with Bash, make and pkg-config.
+set -eo pipefail
+cd "$(dirname "$0")/.."
+src="$PWD/.media-src"
+out="$PWD/.media"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+prefix="$work/prefix"
+jobs=${MEDIA_JOBS:-4}
+exe=
+flags=()
+codec=()
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) platform=linux-x64 ;;
+  Darwin-arm64|Darwin-x86_64)
+    # Electron 43 supports Monterey on both architectures.
+    export MACOSX_DEPLOYMENT_TARGET=12.0
+    platform=darwin-x64
+    if [[ $(uname -m) = arm64 ]]; then platform=darwin-arm64; fi
+    codec+=(STATIC_LDFLAGS=-lc++) ;;
+  MINGW*-x86_64|UCRT*-x86_64)
+    platform=win32-x64
+    exe=.exe
+    prefix=$(cygpath -m "$prefix")
+    codec+=(OS=mingw_nt)
+    flags+=(--extra-ldflags=-static) ;;
+  *) echo "Unsupported media build host" >&2; exit 1 ;;
+esac
+
+mkdir -p "$src" "$prefix"
+rm -rf "$out"
+mkdir -p "$out/sources"
+fetch() {
+  local file="$src/$1" url=$2 digest=$3
+  local archive="$file"
+  if [[ ! -f "$file" ]]; then
+    archive="$work/archive"
+    curl --fail --location --retry 3 --output "$archive" "$url"
+  fi
+  if command -v sha256sum >/dev/null; then
+    echo "$digest  $archive" | sha256sum -c -
+  else
+    echo "$digest  $archive" | shasum -a 256 -c -
+  fi
+  if [[ "$archive" != "$file" ]]; then
+    mv "$archive" "$file"
+  fi
+  printf '%s  %s  %s\n' "$digest" "$1" "$url" >>"$out/SOURCES.txt"
+  tar -xf "$file" -C "$work"
+}
+fetch ffmpeg-8.1.4.tar.xz https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+fetch openh264-2.7.0.tar.gz https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
+fetch zlib-1.4.tar.xz https://zlib.net/zlib-1.4.tar.xz 4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c
+cp "$src/ffmpeg-8.1.4.tar.xz" "$src/zlib-1.4.tar.xz" "$out/sources/"
+cp scripts/media.sh "$out/sources/"
+cp scripts/MEDIA.txt "$out/"
+cd "$work"
+# Exclude upstream test vectors, retain all build sources before compilation.
+tar -czf "$out/sources/openh264-source.tar.gz" --exclude=openh264-2.7.0/res openh264-2.7.0
+cp ffmpeg-8.1.4/COPYING.LGPLv2.1 "$out/"
+cp ffmpeg-8.1.4/LICENSE.md "$out/FFmpeg-LICENSE.md"
+cp openh264-2.7.0/LICENSE "$out/OpenH264-LICENSE.txt"
+cp zlib-1.4/LICENSE "$out/zlib-LICENSE.txt"
+
+if [[ -n "$exe" ]]; then
+  cp "${MINGW_PREFIX:-/ucrt64}/share/licenses/winpthreads/COPYING" "$out/winpthreads-COPYING.txt"
+  make -C zlib-1.4 -j"$jobs" -f win32/Makefile.gcc libz.a
+  mkdir -p "$prefix/include" "$prefix/lib"
+  cp zlib-1.4/z{conf,lib}.h "$prefix/include/"
+  cp zlib-1.4/libz.a "$prefix/lib/"
+else
+  (cd zlib-1.4 && ./configure --static --prefix="$prefix" && make -j"$jobs" install)
+fi
+make -C openh264-2.7.0 -j"$jobs" PREFIX="$prefix" USE_ASM=No "${codec[@]}" install-static
+export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+unset PKG_CONFIG_PATH
+cd ffmpeg-8.1.4
+./configure --disable-autodetect --disable-gpl --disable-nonfree --disable-version3 \
+  --disable-shared --enable-static --disable-debug --disable-doc --disable-ffplay \
+  --disable-network --disable-iconv --disable-x86asm --disable-indevs --enable-indev=lavfi --disable-outdevs \
+  --enable-zlib --enable-libopenh264 --pkg-config-flags=--static \
+  --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" "${flags[@]}"
+grep -Fx '#define CONFIG_GPL 0' config.h
+grep -Fx '#define CONFIG_NONFREE 0' config.h
+grep -Fx '#define CONFIG_VERSION3 0' config.h
+make -j"$jobs" "ffmpeg$exe" "ffprobe$exe"
+for name in ffmpeg ffprobe; do
+  cp "$name$exe" "$out/"
+  "$out/$name$exe" -L 2>&1 | grep 'Lesser General Public License'
+done
+"$out/ffmpeg$exe" -hide_banner -h filter=amix | grep normalize
+"$out/ffmpeg$exe" -hide_banner -encoders | grep libopenh264
+# Exercise the native toolchain while it is still on the target runner.
+"$out/ffmpeg$exe" -v error -f lavfi -i color=s=320x180:d=0.4 -f lavfi -i sine=duration=0.4 \
+  -c:v libopenh264 -b:v 500k -pix_fmt yuv420p -c:a aac "$work/check.mp4"
+"$out/ffprobe$exe" -v error -show_entries stream=codec_name "$work/check.mp4" | grep h264
+echo "$platform" >"$out/platform"

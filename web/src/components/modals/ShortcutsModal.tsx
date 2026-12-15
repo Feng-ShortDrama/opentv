@@ -1,4 +1,5 @@
 import { Keyboard, X } from 'lucide-react';
+import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 import { detectClientPlatform, getModKeyLabel } from '../../utils/canvasInput';
 
@@ -45,9 +46,14 @@ export function ShortcutsModal() {
             <Keyboard size={16} />
             <h2 className="otv-modal-title">{t.modals.shortcutsTitle}</h2>
           </div>
-          <button type="button" className="otv-icon-btn" onClick={closeModal}>
-            <X size={16} />
-          </button>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={isZh ? '关闭' : 'Close'}
+            icon={<X size={16} aria-hidden="true" />}
+            onClick={closeModal}
+          />
         </div>
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {items.map((item) => (

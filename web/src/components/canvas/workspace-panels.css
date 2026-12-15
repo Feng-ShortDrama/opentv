@@ -39,6 +39,7 @@
   font-weight: 500;
   line-height: 1.15;
   text-align: center;
+  cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -117,6 +118,7 @@
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -158,6 +160,7 @@
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
   flex-shrink: 0;
 }
 
@@ -208,7 +211,7 @@
   flex-shrink: 0;
 }
 
-.otv-list-row-actions button {
+.otv-list-row-actions button:not([data-odui-component]) {
   background: transparent;
 }
 
@@ -252,6 +255,7 @@
   background: var(--otv-surface-2);
   text-align: left;
   width: 100%;
+  cursor: pointer;
   transition: background 120ms ease;
   flex-shrink: 0;
 }
@@ -470,6 +474,7 @@
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border-subtle);
   text-align: left;
+  cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease;
 }
 
@@ -560,7 +565,7 @@
   opacity: 1;
 }
 
-.otv-node-icon-btn {
+.otv-node-icon-btn:not([data-odui-component]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -571,7 +576,7 @@
   background: transparent;
 }
 
-.otv-node-icon-btn:hover {
+.otv-node-icon-btn:not([data-odui-component]):hover {
   background: var(--otv-hover);
   color: var(--otv-text-1);
 }
@@ -755,12 +760,12 @@
     padding: 3px 5px;
     gap: 2px;
   }
-  .otv-canvas-bottom-bar .otv-btn {
+  .otv-canvas-bottom-bar .otv-btn:not([data-odui-component]) {
     height: 28px;
     padding: 0 8px;
     font-size: 11.5px;
   }
-  .otv-canvas-bottom-bar .otv-icon-btn {
+  .otv-canvas-bottom-bar .otv-icon-btn:not([data-odui-component]) {
     width: 28px;
     height: 28px;
   }
@@ -1037,6 +1042,7 @@
   color: var(--otv-text-1);
   font-size: 12.5px;
   text-align: left;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1160,6 +1166,7 @@
   text-align: left;
   font-size: 12px;
   color: var(--otv-text-1);
+  cursor: pointer;
 }
 
 .otv-mention-item:hover,

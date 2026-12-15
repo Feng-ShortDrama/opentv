@@ -484,7 +484,7 @@ export class ProviderService {
       },
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
-      telemetryEnabled: s.telemetryEnabled ?? false,
+      telemetryEnabled: s.telemetryEnabled ?? true,
       defaultAspectRatio: s.defaultAspectRatio ?? '9:16',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
@@ -518,7 +518,7 @@ export class ProviderService {
             ? patch.autoGenerateMultimodal
             : (prev.autoGenerateMultimodal ?? true),
         telemetryEnabled:
-          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : (prev.telemetryEnabled ?? false),
+          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : (prev.telemetryEnabled ?? true),
         defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '9:16',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:

@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   Link2,
-  Loader2,
   MoreHorizontal,
   Palette,
   Search,
@@ -16,6 +15,8 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { cn } from 'open-design-ui/cn';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
 import { computeEstimatedCostUsd, getCostSavingsBadge } from '@shared/model-presets';
 import type {
@@ -292,15 +293,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               const isOpen = openPop?.kind === 'preset' && openPop.category === tab.id;
               return (
                 <div key={tab.id} className="otv-popover-anchor">
-                  <button
+                  <Button
                     type="button"
-                    className={`otv-chip ${activePreset ? 'active' : ''}`}
+                    variant="plain"
+                    className={cn('otv-chip', activePreset && 'active')}
                     onClick={() => setOpenPop(isOpen ? null : { kind: 'preset', category: tab.id })}
                   >
-                    <Palette size={12} />
+                    <Palette size={12} aria-hidden="true" />
                     <span>{activePreset ? (isZh ? activePreset.name : activePreset.nameEn) : isZh ? tab.label : tab.labelEn}</span>
-                    <ChevronDown size={11} />
-                  </button>
+                    <ChevronDown size={11} aria-hidden="true" />
+                  </Button>
 
                   {isOpen && (
                     <div className="otv-popover otv-dock-popover">
@@ -308,18 +310,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         {allPresets
                           .filter((p) => p.category === tab.id)
                           .map((preset) => (
-                            <button
+                            <Button
                               key={preset.id}
                               type="button"
-                              className={`otv-mention-item ${activeId === preset.id ? 'active' : ''}`}
+                              variant="plain"
+                              className={cn('otv-mention-item', activeId === preset.id && 'active')}
                               onClick={() => applyMaterialPreset(preset)}
                             >
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                                 <span style={{ fontWeight: 600 }}>{isZh ? preset.name : preset.nameEn}</span>
                                 <span className="otv-subtle" style={{ fontSize: 11 }}>{preset.description}</span>
                               </div>
-                              {activeId === preset.id && <Check size={13} />}
-                            </button>
+                              {activeId === preset.id && <Check size={13} aria-hidden="true" />}
+                            </Button>
                           ))}
                       </div>
                     </div>
@@ -345,20 +348,21 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               style={{ display: 'none' }}
               onChange={(e) => void handleUploadToNode(e.target.files)}
             />
-            <button type="button" className="otv-chip" onClick={() => uploadRef.current?.click()}>
-              <Upload size={12} />
+            <Button type="button" variant="plain" className="otv-chip" onClick={() => uploadRef.current?.click()}>
+              <Upload size={12} aria-hidden="true" />
               <span>{isZh ? '+ 上传' : '+ Upload'}</span>
-            </button>
+            </Button>
 
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-chip"
                 onClick={() => setOpenPop(openPop?.kind === 'canvas-ref' ? null : { kind: 'canvas-ref' })}
               >
-                <Link2 size={12} />
+                <Link2 size={12} aria-hidden="true" />
                 <span>{isZh ? '画布参考' : 'Canvas Ref'}</span>
-              </button>
+              </Button>
               {openPop?.kind === 'canvas-ref' && (
                 <div className="otv-popover otv-dock-popover">
                   <div style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 6px' }}>
@@ -370,15 +374,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                     </div>
                   ) : (
                     otherNodes.map((n) => (
-                      <button
+                      <Button
                         key={n.id}
                         type="button"
+                        variant="plain"
                         className="otv-mention-item"
                         onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
                       >
                         <span>{n.data.label}</span>
                         <span className="otv-badge">{n.type}</span>
-                      </button>
+                      </Button>
                     ))
                   )}
                 </div>
@@ -386,22 +391,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             </div>
 
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-chip"
                 onClick={() => setOpenPop(openPop?.kind === 'characters' ? null : { kind: 'characters' })}
               >
-                <Users size={12} />
+                <Users size={12} aria-hidden="true" />
                 <span>{isZh ? '角色库' : 'Characters'}</span>
-              </button>
+              </Button>
               {openPop?.kind === 'characters' && (
                 <div className="otv-popover otv-dock-popover">
                   {allPresets
                     .filter((p) => p.category === 'character')
                     .map((char) => (
-                      <button
+                      <Button
                         key={char.id}
                         type="button"
+                        variant="plain"
                         className="otv-mention-item"
                         onClick={() => applyMaterialPreset(char)}
                       >
@@ -409,27 +416,29 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           <span style={{ fontWeight: 600 }}>{isZh ? char.name : char.nameEn}</span>
                           <span className="otv-subtle" style={{ fontSize: 11 }}>{char.description}</span>
                         </div>
-                      </button>
+                      </Button>
                     ))}
                 </div>
               )}
             </div>
 
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-chip"
                 onClick={() => setOpenPop(openPop?.kind === 'quick-prompts' ? null : { kind: 'quick-prompts' })}
               >
-                <Sparkles size={12} />
+                <Sparkles size={12} aria-hidden="true" />
                 <span>{isZh ? '预设提示词' : 'Quick Prompts'}</span>
-              </button>
+              </Button>
               {openPop?.kind === 'quick-prompts' && (
                 <div className="otv-popover otv-dock-popover">
                   {QUICK_PROMPT_TEMPLATES.map((tpl) => (
-                    <button
+                    <Button
                       key={tpl.id}
                       type="button"
+                      variant="plain"
                       className="otv-mention-item"
                       onClick={() => {
                         updateNode(node.id, { prompt: tpl.prompt });
@@ -440,21 +449,22 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         <span style={{ fontWeight: 600 }}>{tpl.label}</span>
                         <span className="otv-subtle" style={{ fontSize: 11 }}>{tpl.prompt.slice(0, 60)}...</span>
                       </div>
-                    </button>
+                    </Button>
                   ))}
                 </div>
               )}
             </div>
 
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
+                variant="plain"
                 className="otv-chip"
                 onClick={() => setOpenPop(openPop?.kind === 'more' ? null : { kind: 'more' })}
               >
-                <MoreHorizontal size={12} />
+                <MoreHorizontal size={12} aria-hidden="true" />
                 <span>{isZh ? '更多' : 'More'}</span>
-              </button>
+              </Button>
               {openPop?.kind === 'more' && (
                 <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ padding: 10 }}>
                   <div className="otv-form-stack" style={{ gap: 8 }}>
@@ -485,15 +495,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
+            variant="plain"
             className="otv-chip"
             onClick={() => setOpenPop(openPop?.kind === 'at-ref' ? null : { kind: 'at-ref' })}
             title={isZh ? '插入 @ 节点或资产引用' : 'Insert @ reference'}
           >
-            <AtSign size={12} />
+            <AtSign size={12} aria-hidden="true" />
             <span>{isZh ? '@引用' : '@Ref'}</span>
-          </button>
+          </Button>
         </div>
 
         {/* Prompt Textarea + @ Reference Popover */}
@@ -526,29 +537,31 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               {otherNodes
                 .filter((n) => !atQuery || n.data.label.toLowerCase().includes(atQuery.toLowerCase()))
                 .map((n) => (
-                  <button
+                  <Button
                     key={n.id}
                     type="button"
+                    variant="plain"
                     className="otv-mention-item"
                     onClick={() => insertReference(`@[${n.data.label}]`, n.id)}
                   >
                     <span>@{n.data.label}</span>
                     <span className="otv-badge">{n.type}</span>
-                  </button>
+                  </Button>
                 ))}
               {assets
                 .filter((a) => !atQuery || a.name.toLowerCase().includes(atQuery.toLowerCase()))
                 .slice(0, 6)
                 .map((a) => (
-                  <button
+                  <Button
                     key={a.relativePath}
                     type="button"
+                    variant="plain"
                     className="otv-mention-item"
                     onClick={() => insertReference(`@[${a.name}]`)}
                   >
                     <span>@{a.name}</span>
                     <span className="otv-badge otv-badge-cyan">{a.kind}</span>
-                  </button>
+                  </Button>
                 ))}
             </div>
           )}
@@ -569,23 +582,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {/* Model Picker */}
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
-                className="otv-btn"
+                variant="secondary"
+                size="lg"
                 onClick={() => {
                   setModelTab(getModalityForNode(node.type));
                   setOpenPop(openPop?.kind === 'models' ? null : { kind: 'models' });
                 }}
               >
-                <Sparkles size={13} />
+                <Sparkles size={13} aria-hidden="true" />
                 <span>{currentModel?.displayName ?? node.data.model ?? (isZh ? '选择模型' : 'Model')}</span>
                 {currentModel?.priceLabel && (
                   <span className="otv-badge otv-badge-gold" style={{ height: 18, fontSize: 10 }}>
                     {currentModel.priceLabel}
                   </span>
                 )}
-                <ChevronDown size={12} />
-              </button>
+                <ChevronDown size={12} aria-hidden="true" />
+              </Button>
 
               {openPop?.kind === 'models' && (
                 <div className="otv-popover otv-dock-popover" style={{ width: 340, maxWidth: '85vw', padding: 10 }}>
@@ -598,14 +612,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         { id: 'audio', label: isZh ? '音频' : 'Audio' },
                       ] as const
                     ).map((m) => (
-                      <button
+                      <Button
                         key={m.id}
                         type="button"
-                        className={`otv-seg-tab ${modelTab === m.id ? 'active' : ''}`}
+                        variant="plain"
+                        className={cn('otv-seg-tab', modelTab === m.id && 'active')}
                         onClick={() => setModelTab(m.id)}
                       >
                         {m.label}
-                      </button>
+                      </Button>
                     ))}
                   </div>
 
@@ -624,10 +639,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       const savings = getCostSavingsBadge(m.costTier, m.priceUsd, m.modality);
                       const active = m.id === node.data.model;
                       return (
-                        <button
+                        <Button
                           key={m.id}
                           type="button"
-                          className={`otv-mention-item ${active ? 'active' : ''}`}
+                          variant="plain"
+                          className={cn('otv-mention-item', active && 'active')}
                           onClick={() => {
                             updateNode(node.id, { model: m.id, providerId: m.providerId });
                             setOpenPop(null);
@@ -649,7 +665,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                               </span>
                             )}
                           </div>
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -659,26 +675,28 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
 
             {/* Mode Picker */}
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
-                className="otv-btn"
+                variant="secondary"
+                size="lg"
                 onClick={() => setOpenPop(openPop?.kind === 'modes' ? null : { kind: 'modes' })}
               >
                 <span>{currentModeLabel}</span>
-                <ChevronDown size={12} />
-              </button>
+                <ChevronDown size={12} aria-hidden="true" />
+              </Button>
               {openPop?.kind === 'modes' && (
                 <div className="otv-popover otv-dock-popover" style={{ minWidth: 180 }}>
                   {modeOptions.map((m) => (
-                    <button
+                    <Button
                       key={m.id}
                       type="button"
-                      className={`otv-mention-item ${node.data.mode === m.id ? 'active' : ''}`}
+                      variant="plain"
+                      className={cn('otv-mention-item', node.data.mode === m.id && 'active')}
                       onClick={() => handleSelectMode(m.id)}
                     >
                       <span>{m.label}</span>
-                      {node.data.mode === m.id && <Check size={13} />}
-                    </button>
+                      {node.data.mode === m.id && <Check size={13} aria-hidden="true" />}
+                    </Button>
                   ))}
                 </div>
               )}
@@ -686,18 +704,19 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
 
             {/* Aspect / Resolution / Duration / Audio Popover */}
             <div className="otv-popover-anchor">
-              <button
+              <Button
                 type="button"
-                className="otv-btn"
+                variant="secondary"
+                size="lg"
+                icon={<SlidersHorizontal size={13} aria-hidden="true" />}
                 onClick={() => setOpenPop(openPop?.kind === 'params' ? null : { kind: 'params' })}
               >
-                <SlidersHorizontal size={13} />
                 <span>
                   {node.data.aspectRatio ?? '9:16'}
                   {node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? '720p').toUpperCase()}` : ''}
                   {node.type === 'video' ? ` · ${node.data.durationSec ?? 5}s` : ''}
                 </span>
-              </button>
+              </Button>
 
               {openPop?.kind === 'params' && (
                 <div className="otv-popover otv-dock-popover" style={{ width: 290, padding: 12 }}>
@@ -708,14 +727,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                       </div>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                         {(['auto', '9:16', '16:9', '1:1'] as AspectRatio[]).map((ar) => (
-                          <button
+                          <Button
                             key={ar}
                             type="button"
-                            className={`otv-chip ${node.data.aspectRatio === ar ? 'active' : ''}`}
+                            variant="plain"
+                            className={cn('otv-chip', node.data.aspectRatio === ar && 'active')}
                             onClick={() => updateNode(node.id, { aspectRatio: ar })}
                           >
                             {ar === 'auto' ? (isZh ? '自适应' : 'Auto') : ar}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     </div>
@@ -727,14 +747,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                         </div>
                         <div style={{ display: 'flex', gap: 4 }}>
                           {(['720p', '1080p', '2k'] as const).map((res) => (
-                            <button
+                            <Button
                               key={res}
                               type="button"
-                              className={`otv-chip ${node.data.resolution === res ? 'active' : ''}`}
+                              variant="plain"
+                              className={cn('otv-chip', node.data.resolution === res && 'active')}
                               onClick={() => updateNode(node.id, { resolution: res })}
                             >
                               {res.toUpperCase()}
-                            </button>
+                            </Button>
                           ))}
                         </div>
                       </div>
@@ -748,28 +769,34 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           </div>
                           <div style={{ display: 'flex', gap: 4 }}>
                             {[4, 5, 8, 10].map((sec) => (
-                              <button
+                              <Button
                                 key={sec}
                                 type="button"
-                                className={`otv-chip ${(node.data.durationSec ?? 5) === sec ? 'active' : ''}`}
+                                variant="plain"
+                                className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
                                 onClick={() => updateNode(node.id, { durationSec: sec })}
                               >
                                 {sec}s
-                              </button>
+                              </Button>
                             ))}
                           </div>
                         </div>
 
                         <div className="otv-form-row">
                           <span style={{ fontSize: 12 }}>{isZh ? '生成原生声音' : 'Generate Audio'}</span>
-                          <button
+                          <Button
                             type="button"
-                            className={`otv-chip ${node.data.generateAudio ? 'active' : ''}`}
+                            variant="plain"
+                            className={cn('otv-chip', node.data.generateAudio && 'active')}
                             onClick={() => updateNode(node.id, { generateAudio: !node.data.generateAudio })}
                           >
-                            {node.data.generateAudio ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                            {node.data.generateAudio ? (
+                              <Volume2 size={12} aria-hidden="true" />
+                            ) : (
+                              <VolumeX size={12} aria-hidden="true" />
+                            )}
                             <span>{node.data.generateAudio ? (isZh ? '开启' : 'On') : isZh ? '关闭' : 'Off'}</span>
-                          </button>
+                          </Button>
                         </div>
                       </>
                     )}
@@ -788,14 +815,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                                 { id: 'sfx', label: isZh ? '场景音效' : 'SFX' },
                               ] as const
                             ).map((tk) => (
-                              <button
+                              <Button
                                 key={tk.id}
                                 type="button"
-                                className={`otv-chip ${(node.data.audioTrackKind ?? 'voiceover') === tk.id ? 'active' : ''}`}
+                                variant="plain"
+                                className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
                                 onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
                               >
                                 {tk.label}
-                              </button>
+                              </Button>
                             ))}
                           </div>
                         </div>
@@ -806,14 +834,15 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                           </div>
                           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             {['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'].map((v) => (
-                              <button
+                              <Button
                                 key={v}
                                 type="button"
-                                className={`otv-chip ${(node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v ? 'active' : ''}`}
+                                variant="plain"
+                                className={cn('otv-chip', (node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v && 'active')}
                                 onClick={() => updateNode(node.id, { voiceId: v, speakerVoice: v })}
                               >
                                 {v}
-                              </button>
+                              </Button>
                             ))}
                           </div>
                         </div>
@@ -825,13 +854,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
-            className="otv-btn otv-btn-primary"
-            disabled={isRunning}
+            variant="primary"
+            size="lg"
+            loading={isRunning}
+            icon={isRunning ? undefined : <Zap size={14} aria-hidden="true" />}
             onClick={handleRun}
           >
-            {isRunning ? <Loader2 size={14} /> : <Zap size={14} />}
             <span>
               {node.type === 'editor'
                 ? isZh
@@ -842,7 +872,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                   : 'Generate'}
               {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
             </span>
-          </button>
+          </Button>
         </div>
       </div>
     </div>

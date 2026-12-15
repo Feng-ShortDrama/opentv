@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Loader2, Sparkles, Users } from 'lucide-react';
+import { Sparkles, Users } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
@@ -73,27 +74,32 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       )}
 
       <div style={{ display: 'flex', gap: 6 }}>
-        <button
+        <Button
           type="button"
-          className="otv-btn otv-btn-primary nodrag"
-          disabled={isRunning}
+          variant="primary"
+          size="md"
+          className="nodrag"
+          loading={isRunning}
           onClick={() => void runNode(id, { autoCreateWorkflow: nodeData.autoCreateWorkflow !== false })}
           style={{ flex: '1 1 0' }}
         >
-          {isRunning ? <Loader2 size={14} className="otv-spin" /> : <Sparkles size={14} />}
+          {!isRunning && <Sparkles size={14} aria-hidden="true" />}
           <span>{isZh ? '拆解分镜工作流' : 'Build Workflow'}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
-          className="otv-btn nodrag"
-          disabled={extracting || !nodeData.prompt?.trim()}
+          variant="secondary"
+          size="md"
+          className="nodrag"
+          loading={extracting}
+          disabled={!nodeData.prompt?.trim()}
           onClick={() => void handleExtract()}
           title={isZh ? '从剧本提取角色三视图与场景设定' : 'Extract characters & scenes'}
         >
-          {extracting ? <Loader2 size={13} className="otv-spin" /> : <Users size={13} />}
+          {!extracting && <Users size={13} aria-hidden="true" />}
           <span>{isZh ? '提取角色与场景' : 'Entities'}</span>
-        </button>
+        </Button>
       </div>
     </NodeFrame>
   );

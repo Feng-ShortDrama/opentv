@@ -11,6 +11,8 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -250,19 +252,15 @@ export function ModelProvidersSection() {
                 placeholder={isZh ? '搜索供应商...' : 'Search providers...'}
               />
             </div>
-            <button
+            <IconButton
               type="button"
-              className="otv-sc-btn otv-sc-btn--icon"
+              variant={onlyConfigured ? 'primary' : 'secondary'}
+              size="lg"
               title={isZh ? '仅显示已配置' : 'Filter configured only'}
+              aria-label={isZh ? '仅显示已配置' : 'Filter configured only'}
+              icon={<Filter size={13} aria-hidden="true" />}
               onClick={() => setOnlyConfigured((v) => !v)}
-              style={
-                onlyConfigured
-                  ? { background: 'var(--otv-surface-2)', borderColor: 'var(--otv-focus)' }
-                  : undefined
-              }
-            >
-              <Filter size={13} />
-            </button>
+            />
           </div>
           <div className="otv-sc-list-meta">
             <span>
@@ -276,9 +274,10 @@ export function ModelProvidersSection() {
             const configured = isConfigured(p);
             const active = !creating && activeProvider?.id === p.id;
             return (
-              <button
+              <Button
                 key={p.id}
                 type="button"
+                variant="plain"
                 className="otv-sc-list-item"
                 data-active={active ? 'true' : 'false'}
                 onClick={() => {
@@ -294,21 +293,22 @@ export function ModelProvidersSection() {
                   <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
                 )}
                 {configured && <span className="otv-sc-dot" title={isZh ? '已配置' : 'Configured'} />}
-              </button>
+              </Button>
             );
           })}
         </div>
 
         <div className="otv-sc-list-footer">
-          <button
+          <Button
             type="button"
-            className="otv-sc-btn"
-            style={{ width: '100%' }}
+            variant="secondary"
+            size="lg"
+            className="w-full"
+            icon={<Plus size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
           >
-            <Plus size={14} />
             <span>{isZh ? '添加供应商' : 'Add provider'}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -371,16 +371,17 @@ export function ModelProvidersSection() {
                     </label>
                   </div>
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
-                    <button type="button" className="otv-sc-btn" onClick={() => setCreating(false)}>
+                    <Button type="button" variant="secondary" size="lg" onClick={() => setCreating(false)}>
                       {isZh ? '取消' : 'Cancel'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="otv-sc-btn otv-sc-btn--primary"
+                      variant="primary"
+                      size="lg"
                       onClick={() => void handleCreateProvider()}
                     >
                       {isZh ? '保存供应商' : 'Save provider'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -422,23 +423,25 @@ export function ModelProvidersSection() {
 
                 <div className="otv-sc-row-actions">
                   {activeProvider.kind === 'opendesign-account' ? (
-                    <button
+                    <Button
                       type="button"
-                      className="otv-sc-btn"
+                      variant="secondary"
+                      size="lg"
                       onClick={() => setSettingsSection('account')}
                     >
                       <span>{isZh ? '管理账号' : 'Manage account'}</span>
-                      <ArrowRight size={13} />
-                    </button>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Button>
                   ) : (
                     <>
-                      <button
+                      <Button
                         type="button"
-                        className="otv-sc-btn"
-                        disabled={testingId === activeProvider.id}
+                        variant="secondary"
+                        size="lg"
+                        loading={testingId === activeProvider.id}
+                        icon={testingId === activeProvider.id ? undefined : <Zap size={13} aria-hidden="true" />}
                         onClick={() => void handleTestProvider(activeProvider)}
                       >
-                        <Zap size={13} />
                         <span>
                           {testingId === activeProvider.id
                             ? isZh
@@ -448,11 +451,12 @@ export function ModelProvidersSection() {
                               ? '测试连接'
                               : 'Test'}
                         </span>
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
-                        className="otv-sc-btn otv-sc-btn--primary"
-                        disabled={savingId === activeProvider.id}
+                        variant="primary"
+                        size="lg"
+                        loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
                         <span>
@@ -464,7 +468,7 @@ export function ModelProvidersSection() {
                               ? '保存配置'
                               : 'Save'}
                         </span>
-                      </button>
+                      </Button>
                     </>
                   )}
                 </div>
@@ -482,15 +486,17 @@ export function ModelProvidersSection() {
                           : 'Disabled providers are excluded from automatic routing'}
                       </div>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="plain"
                       role="switch"
                       aria-checked={activeProvider.enabled}
+                      aria-label={isZh ? '启用此供应商' : 'Enable provider'}
                       className="otv-sc-switch"
                       onClick={() => void handleToggleEnabled(activeProvider)}
                     >
                       <span className="otv-sc-switch-thumb" />
-                    </button>
+                    </Button>
                   </div>
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
                     <div className="otv-sc-form-grid">
@@ -518,18 +524,33 @@ export function ModelProvidersSection() {
                                 : 'sk-...'
                             }
                           />
-                          <button
+                          <IconButton
                             type="button"
-                            className="otv-sc-input-eye"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={
+                              revealKey[activeProvider.id]
+                                ? isZh
+                                  ? '隐藏密钥'
+                                  : 'Hide API key'
+                                : isZh
+                                  ? '显示密钥'
+                                  : 'Show API key'
+                            }
+                            icon={
+                              revealKey[activeProvider.id] ? (
+                                <EyeOff size={13} aria-hidden="true" />
+                              ) : (
+                                <Eye size={13} aria-hidden="true" />
+                              )
+                            }
                             onClick={() =>
                               setRevealKey((prev) => ({
                                 ...prev,
                                 [activeProvider.id]: !prev[activeProvider.id],
                               }))
                             }
-                          >
-                            {revealKey[activeProvider.id] ? <EyeOff size={13} /> : <Eye size={13} />}
-                          </button>
+                          />
                         </div>
                       </label>
 
@@ -548,14 +569,15 @@ export function ModelProvidersSection() {
 
                     {!isBuiltinProvider(activeProvider.id) && (
                       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <button
+                        <Button
                           type="button"
-                          className="otv-sc-btn otv-sc-btn--danger"
+                          variant="danger"
+                          size="lg"
+                          icon={<Trash2 size={13} aria-hidden="true" />}
                           onClick={() => void handleDeleteProvider(activeProvider)}
                         >
-                          <Trash2 size={13} />
                           <span>{isZh ? '删除供应商' : 'Delete provider'}</span>
-                        </button>
+                        </Button>
                       </div>
                     )}
                   </div>
@@ -565,13 +587,14 @@ export function ModelProvidersSection() {
               {/* Models Section */}
               <div className="otv-sc-section-bar">
                 <h3 className="otv-sc-section-title">{isZh ? '模型列表' : 'Models'}</h3>
-                <button
+                <Button
                   type="button"
-                  className="otv-sc-btn"
-                  disabled={syncingModels}
+                  variant="secondary"
+                  size="lg"
+                  loading={syncingModels}
+                  icon={syncingModels ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                   onClick={() => void handleSyncModels()}
                 >
-                  <RefreshCw size={13} />
                   <span>
                     {syncingModels
                       ? isZh
@@ -581,22 +604,23 @@ export function ModelProvidersSection() {
                         ? '同步模型'
                         : 'Sync models'}
                   </span>
-                </button>
+                </Button>
               </div>
 
               <div className="otv-sc-filter-bar">
                 <div className="otv-sc-seg">
                   {modalityTabs.map((tab) => (
-                    <button
+                    <Button
                       key={tab.id}
                       type="button"
+                      variant="plain"
                       className="otv-sc-seg-btn"
                       data-active={modality === tab.id ? 'true' : 'false'}
                       onClick={() => setModality(tab.id)}
                     >
                       <span>{tab.label}</span>
                       <span className="otv-sc-seg-count">{modalityCounts[tab.id]}</span>
-                    </button>
+                    </Button>
                   ))}
                 </div>
 
@@ -628,10 +652,21 @@ export function ModelProvidersSection() {
                           <span className="otv-sc-pill">
                             {m.modality.charAt(0).toUpperCase() + m.modality.slice(1)}
                           </span>
-                          <button
+                          <Button
                             type="button"
+                            variant="secondary"
+                            size="md"
                             className="otv-sc-default-btn"
                             data-default={isDefault ? 'true' : 'false'}
+                            style={
+                              isDefault
+                                ? {
+                                    background: 'var(--otv-success-soft)',
+                                    color: 'var(--otv-success)',
+                                    borderColor: 'transparent',
+                                  }
+                                : undefined
+                            }
                             onClick={async () => {
                               await setDefaultModel(m.modality, m.id);
                               pushToast(
@@ -644,13 +679,13 @@ export function ModelProvidersSection() {
                           >
                             {isDefault ? (
                               <>
-                                <Check size={12} />
+                                <Check size={12} aria-hidden="true" />
                                 <span>{isZh ? '默认' : 'Default'}</span>
                               </>
                             ) : (
                               <span>{isZh ? '设为默认' : 'Use model'}</span>
                             )}
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     );

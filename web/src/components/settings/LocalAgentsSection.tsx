@@ -14,6 +14,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -227,33 +229,30 @@ export function LocalAgentsSection() {
                 placeholder={isZh ? '搜索 Agent...' : 'Search Agents...'}
               />
             </div>
-            <button
+            <IconButton
               type="button"
-              className="otv-sc-btn otv-sc-btn--icon"
+              variant={onlyInstalled ? 'primary' : 'secondary'}
+              size="lg"
               title={isZh ? '仅显示已安装' : 'Show installed only'}
+              aria-label={isZh ? '仅显示已安装' : 'Show installed only'}
+              icon={<Filter size={13} aria-hidden="true" />}
               onClick={() => setOnlyInstalled((v) => !v)}
-              style={
-                onlyInstalled
-                  ? { background: 'var(--otv-surface-2)', borderColor: 'var(--otv-focus)' }
-                  : undefined
-              }
-            >
-              <Filter size={13} />
-            </button>
+            />
           </div>
 
           <div className="otv-sc-list-meta">
             <span>
               {isZh ? '本地 Agent' : 'Local Agents'} · {filteredAgents.length}
             </span>
-            <button
+            <IconButton
               type="button"
-              className="otv-sc-input-eye"
+              variant="ghost"
+              size="sm"
               title={isZh ? '重新扫描' : 'Rescan'}
+              aria-label={isZh ? '重新扫描' : 'Rescan'}
+              icon={<RefreshCw size={12} aria-hidden="true" />}
               onClick={() => void handleRefresh()}
-            >
-              <RefreshCw size={12} />
-            </button>
+            />
           </div>
         </div>
 
@@ -261,9 +260,10 @@ export function LocalAgentsSection() {
           {filteredAgents.map((agent) => {
             const active = !creating && activeAgent?.id === agent.id;
             return (
-              <button
+              <Button
                 key={agent.id}
                 type="button"
+                variant="plain"
                 className="otv-sc-list-item"
                 data-active={active ? 'true' : 'false'}
                 onClick={() => {
@@ -276,21 +276,22 @@ export function LocalAgentsSection() {
                 <span className="otv-sc-list-badge">{getAgentBadge(agent)}</span>
                 <span className="otv-sc-list-item-name">{agent.label}</span>
                 {agent.installed && <span className="otv-sc-dot" title={isZh ? '已安装' : 'Installed'} />}
-              </button>
+              </Button>
             );
           })}
         </div>
 
         <div className="otv-sc-list-footer">
-          <button
+          <Button
             type="button"
-            className="otv-sc-btn"
-            style={{ width: '100%' }}
+            variant="secondary"
+            size="lg"
+            className="w-full"
+            icon={<Plus size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
           >
-            <Plus size={14} />
             <span>{isZh ? '添加自定义 Agent' : 'Add custom Agent'}</span>
-          </button>
+          </Button>
           <div className="otv-sc-list-footer-hint">
             {isZh
               ? '直接使用本机已安装的编码与导演 Agent，复用其已有登录态。'
@@ -353,16 +354,17 @@ export function LocalAgentsSection() {
                     </label>
                   </div>
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
-                    <button type="button" className="otv-sc-btn" onClick={() => setCreating(false)}>
+                    <Button type="button" variant="secondary" size="lg" onClick={() => setCreating(false)}>
                       {isZh ? '取消' : 'Cancel'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="otv-sc-btn otv-sc-btn--primary"
+                      variant="primary"
+                      size="lg"
                       onClick={() => void handleAddCustomAgent()}
                     >
                       {isZh ? '保存 Agent' : 'Save Agent'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -410,8 +412,9 @@ export function LocalAgentsSection() {
 
               {/* 1 · Install Agent */}
               <div className="otv-sc-card">
-                <button
+                <Button
                   type="button"
+                  variant="plain"
                   className="otv-sc-card-head"
                   style={{ width: '100%', background: 'transparent', border: 0, cursor: 'pointer', textAlign: 'left' }}
                   onClick={() => setInstallOpen((v) => !v)}
@@ -419,8 +422,8 @@ export function LocalAgentsSection() {
                   <span className="otv-sc-card-title">
                     {isZh ? '1 · 安装 Agent' : '1 · Install Agent'}
                   </span>
-                  {installOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </button>
+                  {installOpen ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                </Button>
                 {installOpen && (
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
                     <div className="otv-sc-row-desc">
@@ -439,22 +442,23 @@ export function LocalAgentsSection() {
                           href={activeAgent.website}
                           target="_blank"
                           rel="noreferrer"
-                          className="otv-sc-btn"
-                          style={{ textDecoration: 'none' }}
+                          data-odui-component="button"
+                          className={buttonClasses('secondary', buttonSizes.lg)}
                         >
-                          <ExternalLink size={13} />
+                          <ExternalLink size={13} aria-hidden="true" />
                           <span>{isZh ? '官方指南' : 'Official guide'}</span>
                         </a>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        className="otv-sc-btn"
-                        disabled={refreshing}
+                        variant="secondary"
+                        size="lg"
+                        loading={refreshing}
+                        icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                         onClick={() => void handleRefresh()}
                       >
-                        <RefreshCw size={13} />
                         <span>{isZh ? '重新检测' : 'Check again'}</span>
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
@@ -504,32 +508,36 @@ export function LocalAgentsSection() {
                     {isZh ? '3 · Agent 模型' : '3 · Agent model'}
                   </h3>
                   <div className="otv-sc-row-actions">
-                    <button
+                    <Button
                       type="button"
-                      className="otv-sc-btn"
+                      variant="secondary"
+                      size="lg"
+                      loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
+                      icon={inspecting ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                       onClick={() => void handleInspectActive()}
                     >
-                      <RefreshCw size={13} className={inspecting ? 'otv-spin' : ''} />
                       <span>{isZh ? '探测当前' : 'Inspect'}</span>
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="otv-sc-btn"
-                      disabled={refreshing}
+                      variant="secondary"
+                      size="lg"
+                      loading={refreshing}
+                      icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
-                      <RefreshCw size={13} />
                       <span>{isZh ? '扫描全部' : 'Rescan all'}</span>
-                    </button>
-                    <button
+                    </Button>
+                    <IconButton
                       type="button"
-                      className="otv-sc-btn otv-sc-btn--icon"
+                      variant="secondary"
+                      size="lg"
                       title={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
+                      aria-label={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
+                      icon={<Plus size={14} aria-hidden="true" />}
                       onClick={() => setAddingModel((v) => !v)}
-                    >
-                      <Plus size={14} />
-                    </button>
+                    />
                   </div>
                 </div>
 
@@ -545,13 +553,14 @@ export function LocalAgentsSection() {
                         if (e.key === 'Enter') void handleAddCustomModel();
                       }}
                     />
-                    <button
+                    <Button
                       type="button"
-                      className="otv-sc-btn otv-sc-btn--primary"
+                      variant="primary"
+                      size="lg"
                       onClick={() => void handleAddCustomModel()}
                     >
                       {isZh ? '添加' : 'Add'}
-                    </button>
+                    </Button>
                   </div>
                 )}
 
@@ -566,8 +575,9 @@ export function LocalAgentsSection() {
                 </div>
 
                 <div className="otv-sc-agent-models">
-                  <button
+                  <Button
                     type="button"
+                    variant="plain"
                     className="otv-sc-agent-model-row"
                     data-active={activeAgentSelectedModel === '' ? 'true' : 'false'}
                     onClick={() =>
@@ -582,16 +592,17 @@ export function LocalAgentsSection() {
                         {isZh ? '使用该 Agent 自身配置的默认模型' : "Use the Agent's own default model"}
                       </div>
                     </div>
-                    {activeAgentSelectedModel === '' && <Check size={15} />}
-                  </button>
+                    {activeAgentSelectedModel === '' && <Check size={15} aria-hidden="true" />}
+                  </Button>
 
                   {filteredAgentModels.map((item) => {
                     const modelId = item.id;
                     const chosen = activeAgentSelectedModel === modelId;
                     return (
-                      <button
+                      <Button
                         key={modelId}
                         type="button"
+                        variant="plain"
                         className="otv-sc-agent-model-row"
                         data-active={chosen ? 'true' : 'false'}
                         onClick={() =>
@@ -607,8 +618,8 @@ export function LocalAgentsSection() {
                               : ''}
                           </div>
                         </div>
-                        {chosen && <Check size={15} />}
-                      </button>
+                        {chosen && <Check size={15} aria-hidden="true" />}
+                      </Button>
                     );
                   })}
                 </div>
@@ -646,36 +657,39 @@ export function LocalAgentsSection() {
               {/* Bottom Action Bar */}
               <div className="otv-sc-row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                 <div className="otv-sc-row-actions">
-                  <button
+                  <Button
                     type="button"
-                    className="otv-sc-btn otv-sc-btn--primary"
+                    variant="primary"
+                    size="lg"
                     onClick={() => void handleSetDefault()}
                   >
                     {isZh ? '设为默认 Agent' : 'Set as default Agent'}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="otv-sc-btn"
+                    variant="secondary"
+                    size="lg"
+                    icon={<FolderOpen size={13} aria-hidden="true" />}
                     onClick={() => void handleUseInProject()}
                   >
-                    <FolderOpen size={13} />
                     <span>{isZh ? '在当前项目中使用' : 'Use in this project'}</span>
-                  </button>
+                  </Button>
                 </div>
 
                 {activeAgent.isCustom && (
-                  <button
+                  <Button
                     type="button"
-                    className="otv-sc-btn otv-sc-btn--danger"
+                    variant="danger"
+                    size="lg"
+                    icon={<Trash2 size={13} aria-hidden="true" />}
                     onClick={async () => {
                       await deleteCustomAgent(activeAgent.id);
                       setSelectedId(localAgents.find((a) => a.id !== activeAgent.id)?.id ?? 'agy');
                       pushToast(isZh ? '已移除自定义 Agent' : 'Custom Agent removed', 'info');
                     }}
                   >
-                    <Trash2 size={13} />
                     <span>{isZh ? '移除' : 'Remove'}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
             </>

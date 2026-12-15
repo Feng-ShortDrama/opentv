@@ -16,8 +16,8 @@ patterns adapted from OpenDesign / OpenGame (Apache-2.0):
 Third-Party Dependencies Summary
 ================================================================================
 
-OpenTV relies on open-source packages declared in package.json and
-desktop/package.json, all compatible with Apache-2.0 redistribution:
+OpenTV uses dependencies declared in package.json and desktop/package.json.
+Separately licensed programs retain their own terms.
 
 1. Direct Dependencies (Permissive Licenses):
    - Apache-2.0: typescript, puppeteer-core
@@ -32,11 +32,16 @@ desktop/package.json, all compatible with Apache-2.0 redistribution:
    - Permissive licenses including MIT, ISC, Apache-2.0, BSD-2-Clause,
      BSD-3-Clause, 0BSD, CC-BY-4.0, and MIT/Zlib.
 
-3. Optional Proprietary Connector:
-   - @powerformer/vela-cli (UNLICENSED): Optional OpenDesign cloud account
-     sign-in connector CLI provided by OpenDesign. OpenTV operates 100%
-     login-free in local BYOK mode without invoking @powerformer/vela-cli.
+3. Proprietary account connector (desktop packages):
+   - @powerformer/vela-cli 0.1.14 (UNLICENSED), provided by OpenDesign.
+     The desktop package includes its platform-specific native vela executable
+     for optional OpenDesign Cloud sign-in. The Apache-2.0 license for OpenTV
+     does not grant rights to this executable. Local BYOK needs no sign-in.
 
-4. External System Binaries (Not Bundled):
-   - FFmpeg / FFprobe: Invoked externally from the user's host environment
-     when installed; no FFmpeg binaries are bundled in this repository.
+4. Standalone media programs (desktop packages):
+   - FFmpeg and ffprobe 8.1.4 (LGPL-2.1-or-later), built with OpenH264
+     2.7.0 (BSD-2-Clause) and zlib 1.4 (Zlib). For license texts, sources
+     and build instructions see app-server/media in the app resources.
+   - Windows media tools include MinGW-w64 winpthreads (MIT and BSD-style
+     terms) and GCC runtimes (libgcc and libstdc++, GPL-3.0-or-later with
+     GCC Runtime Library Exception 3.1). See app-server/media/MEDIA.txt.
