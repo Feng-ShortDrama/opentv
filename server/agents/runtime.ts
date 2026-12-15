@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
+import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AgentApproval,
   AgentChoiceCardResponse,
@@ -460,11 +461,11 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_templates',
-      description: 'List built-in and saved WorkflowTemplates (short-drama, comic-drama, lipsync, commercial, custom).',
+      description: `List built-in and saved WorkflowTemplates (${WORKFLOW_TEMPLATE_CATEGORIES.join(', ')}).`,
       parameters: {
         type: 'object',
         properties: {
-          category: { type: 'string', enum: ['short-drama', 'comic-drama', 'lipsync', 'commercial', 'custom'] },
+          category: { type: 'string', enum: [...WORKFLOW_TEMPLATE_CATEGORIES] },
         },
       },
     },

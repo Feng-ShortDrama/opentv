@@ -13,7 +13,16 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import {
+  formatModelLabel,
+  normalizeCreationPrompt,
+  resolveTemplateMode,
+  shouldShowWorkflowNodes,
+  type ResolvedTemplateMode,
+} from './templateHelpers';
 import './template-detail-modal.css';
+
+export { formatModelLabel, resolveTemplateMode, type ResolvedTemplateMode };
 
 export interface TemplateCategoryMeta {
   id: FeaturedCategory;
@@ -21,25 +30,9 @@ export interface TemplateCategoryMeta {
   en: string;
 }
 
-export type ResolvedTemplateMode = 'canvas' | 'reference' | 'agent-remix';
-
-export function resolveTemplateMode(item: FeaturedCanvasCase): ResolvedTemplateMode {
-  if (
-    item.hasBundle ||
-    Boolean(item.buildGraph) ||
-    (item.nodes?.length ?? 0) > 0 ||
-    item.isOfficial
-  ) {
-    return 'canvas';
-  }
-  if (item.workflowMode === 'canvas' || item.nodeCount > 0) {
-    return 'reference';
-  }
-  return 'agent-remix';
-}
-
 export function buildTemplateRemixPrompt(item: FeaturedCanvasCase, zh: boolean): string {
-  if (item.creationPrompt?.trim()) return item.creationPrompt.trim();
+  const normalizedPrompt = normalizeCreationPrompt(item.creationPrompt);
+  if (normalizedPrompt) return normalizedPrompt;
 
   const graphNodes = item.nodes?.length ? item.nodes : (item.buildGraph?.().nodes ?? []);
   const nodePrompts = graphNodes
@@ -64,40 +57,6 @@ export function buildTemplateRemixPrompt(item: FeaturedCanvasCase, zh: boolean):
     return `参考「${title}」的节奏与镜头语言，帮我策划一条 ${item.aspectRatio} 的原创复刻作品${durationText}。\n核心参考：${subtitle}${modelsText ? `\n推荐参考模型：${item.models?.slice(0, 4).join(' / ')}` : ''}\n请先拆解 4 幕核心分镜（含黄金 3 秒钩子、冲突升级、反转高潮、结尾留钩），并给出可直接替换的主角人设、关键帧提示词与台词配音建议。`;
   }
   return `Create an original ${item.aspectRatio} remix inspired by "${title}"${durationText}.\nReference summary: ${subtitle}${modelsText}\nBreak down a 4-beat shot list (3-second hook, escalating conflict, twist payoff, ending hook) with swappable character descriptions, keyframe prompts, and dialogue cues.`;
-}
-
-export function formatModelLabel(raw: string): string {
-  const cleaned = raw.trim();
-  if (!cleaned) return '';
-  if (!cleaned.includes('/')) return cleaned;
-  const parts = cleaned.split('/').filter(Boolean);
-  if (parts.length === 0) return '';
-  const slug = (parts.length >= 2 ? parts[1] : parts[0]).toLowerCase();
-  const known: Record<string, string> = {
-    'nano-banana-3': 'Nano Banana 3',
-    'nano-banana-2': 'Nano Banana 2',
-    'nano-banana-pro': 'Nano Banana Pro',
-    'gpt-image-2.5-flare': 'GPT Image 2.5',
-    'gpt-image-1.5': 'GPT Image 1.5',
-    'h3-developer': 'MiniMax H3',
-    'h3': 'MiniMax H3',
-    'magi-2': 'MAGI-2',
-    'happywan-2.2': 'HappyWan',
-    'happywan': 'HappyWan',
-    'gemini-2.5-flash-tts': 'Gemini TTS',
-    'gemini-2.5-flash': 'Gemini 2.5 Flash',
-    'deepseek-v3': 'DeepSeek V3',
-    'deepseek-chat': 'DeepSeek',
-    'seedance-2.0': 'Seedance 2.0',
-    'kling-2.1': 'Kling 2.1',
-    'veo-3': 'Veo 3',
-  };
-  if (known[slug]) return known[slug];
-  return slug
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((word) => (word.length <= 2 ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)))
-    .join(' ');
 }
 
 function formatNodeTypeTag(type: string, zh: boolean): string {
@@ -547,6 +506,7 @@ export function TemplateDetailModal({
       ? (zh ? '集数说明' : 'Episodes')
       : (zh ? '参考时长' : 'Duration');
   const metric4Value = item?.durationLabel || item?.episodesLabel || (zh ? '约 15 秒' : '~15s');
+  const showWorkflowNodes = shouldShowWorkflowNodes(previewNodes.length);
 
   return (
     <dialog
@@ -654,7 +614,7 @@ export function TemplateDetailModal({
                       className={`otv-tpl-tab ${activeTab === 'primary' ? 'active' : ''}`}
                       onClick={() => setActiveTab('primary')}
                     >
-                      {hasWorkflow
+                      {showWorkflowNodes
                         ? (zh ? `工作流节点 (${item.nodeCount})` : `Workflow Nodes (${item.nodeCount})`)
                         : (zh ? '镜头骨架' : 'Shot Beats')}
                     </Button>
@@ -672,50 +632,53 @@ export function TemplateDetailModal({
 
                   <div className="otv-tpl-tab-panel" role="tabpanel">
                     {activeTab === 'primary' ? (
-                      hasWorkflow ? (
+                      showWorkflowNodes ? (
                         <div className="otv-tpl-workflow-wrap">
-                          {previewNodes.length > 0 && (
-                            <div className="otv-tpl-node-grid">
-                              {previewNodes.map((node, idx) => {
-                                const data = node.data as { label?: string; nodeType?: string; model?: string } | undefined;
-                                const typeTag = formatNodeTypeTag(data?.nodeType || node.type || 'node', zh);
-                                const nodeLabel = data?.label || `${typeTag} ${idx + 1}`;
-                                const nodeModel = data?.model ? formatModelLabel(data.model) : undefined;
-                                return (
-                                  <div key={node.id || idx} className="otv-tpl-node-card">
-                                    <span className="otv-tpl-node-type">{typeTag}</span>
-                                    <strong className="otv-tpl-node-label" title={nodeLabel}>{nodeLabel}</strong>
-                                    {nodeModel && (
-                                      <span className="otv-tpl-node-model" title={nodeModel}>{nodeModel}</span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
+                          <div className="otv-tpl-node-grid">
+                            {previewNodes.map((node, idx) => {
+                              const data = node.data as { label?: string; nodeType?: string; model?: string } | undefined;
+                              const typeTag = formatNodeTypeTag(data?.nodeType || node.type || 'node', zh);
+                              const nodeLabel = data?.label || `${typeTag} ${idx + 1}`;
+                              const nodeModel = data?.model ? formatModelLabel(data.model) : undefined;
+                              return (
+                                <div key={node.id || idx} className="otv-tpl-node-card">
+                                  <span className="otv-tpl-node-type">{typeTag}</span>
+                                  <strong className="otv-tpl-node-label" title={nodeLabel}>{nodeLabel}</strong>
+                                  {nodeModel && (
+                                    <span className="otv-tpl-node-model" title={nodeModel}>{nodeModel}</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
 
                           <p className="otv-tpl-workflow-note">
-                            {mode === 'canvas'
-                              ? (zh
-                                  ? `包含 ${item.nodeCount} 个可编辑工作流节点${item.hasBundle ? '（完整工程包）' : ''}，打开画布后可逐节点替换提示词、参考图与模型，不会自动扣费生成。`
-                                  : `Includes ${item.nodeCount} editable workflow nodes. Opening creates a copy in your workspace without auto-generating.`)
-                              : (zh
-                                  ? `原始画布共 ${item.nodeCount} 个节点（本地预览已保留结构与模型参考）。点击「一键做同款」将创建项目并把参考提示词写入 AI 导演台，方便快速展开复刻。`
-                                  : `Source blueprint contains ${item.nodeCount} nodes. Remix creates a project with the reference prompt loaded into the AI Director node.`)}
+                            {zh
+                              ? `包含 ${item.nodeCount} 个可编辑工作流节点${item.hasBundle ? '（完整工程包）' : ''}，打开画布后可逐节点替换提示词、参考图与模型，不会自动扣费生成。`
+                              : `Includes ${item.nodeCount} editable workflow nodes. Opening creates a copy in your workspace without auto-generating.`}
                           </p>
                         </div>
                       ) : (
-                        <div className="otv-tpl-beats-grid">
-                          {resolvedBeats.map((beat, idx) => (
-                            <div key={`${beat.title}-${idx}`} className="otv-tpl-beat-card">
-                              <div className="otv-tpl-beat-head">
-                                <span className="otv-tpl-beat-index">{String(idx + 1).padStart(2, '0')}</span>
-                                {beat.time && <span className="otv-tpl-beat-time">{beat.time}</span>}
+                        <div className="otv-tpl-workflow-wrap">
+                          <div className="otv-tpl-beats-grid">
+                            {resolvedBeats.map((beat, idx) => (
+                              <div key={`${beat.title}-${idx}`} className="otv-tpl-beat-card">
+                                <div className="otv-tpl-beat-head">
+                                  <span className="otv-tpl-beat-index">{String(idx + 1).padStart(2, '0')}</span>
+                                  {beat.time && <span className="otv-tpl-beat-time">{beat.time}</span>}
+                                </div>
+                                <strong className="otv-tpl-beat-title">{beat.title}</strong>
+                                <p className="otv-tpl-beat-desc">{beat.description}</p>
                               </div>
-                              <strong className="otv-tpl-beat-title">{beat.title}</strong>
-                              <p className="otv-tpl-beat-desc">{beat.description}</p>
-                            </div>
-                          ))}
+                            ))}
+                          </div>
+                          {mode === 'reference' && item.nodeCount > 0 && (
+                            <p className="otv-tpl-workflow-note">
+                              {zh
+                                ? `参考画布原含 ${item.nodeCount} 个节点，点击「一键做同款」将创建项目并把参考提示词写入 AI 导演台。`
+                                : `Reference blueprint spans ${item.nodeCount} nodes. Remix creates a project with the reference prompt loaded into the AI Director node.`}
+                            </p>
+                          )}
                         </div>
                       )
                     ) : (

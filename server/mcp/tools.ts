@@ -8,6 +8,7 @@ import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
+import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -2199,13 +2200,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_list_templates',
     title: 'List Workflow Templates',
-    description:
-      'List built-in and custom saved WorkflowTemplates (short-drama, comic-drama, lipsync, commercial, custom).',
+    description: `List built-in and custom saved WorkflowTemplates (${WORKFLOW_TEMPLATE_CATEGORIES.join(', ')}).`,
     readOnlyHint: true,
     inputShape: {
-      category: z
-        .enum(['short-drama', 'comic-drama', 'lipsync', 'commercial', 'custom'])
-        .optional(),
+      category: z.enum(WORKFLOW_TEMPLATE_CATEGORIES).optional(),
     },
     handler: async (args, deps) => {
       const tplStore = deps.templateStore ?? new TemplateStore();

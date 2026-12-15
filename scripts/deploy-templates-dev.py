@@ -88,8 +88,10 @@ def _build_git_card_for_locale(
         merged["posterAccent"] = raw["posterAccent"]
     if loc.get("posterTag") or raw.get("posterTag"):
         merged["posterTag"] = loc.get("posterTag") or raw.get("posterTag")
-    if raw.get("creationPrompt"):
-        merged["creationPrompt"] = raw["creationPrompt"]
+    if isinstance(raw.get("creationPrompt"), str):
+        prompt = raw["creationPrompt"].strip()[:8000]
+        if prompt:
+            merged["creationPrompt"] = prompt
     set_if_missing_or_empty("durationLabel", raw.get("durationLabel"))
     set_if_missing_or_empty("episodesLabel", raw.get("episodesLabel"))
     set_if_missing_or_empty("sourceUrl", raw.get("sourceUrl"))

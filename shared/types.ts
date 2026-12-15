@@ -279,16 +279,19 @@ export interface CanvasDocument {
   updatedAt: string;
 }
 
-export type WorkflowTemplateCategory =
-  | 'short-drama'
-  | 'comic-drama'
-  | 'pet-ip'
-  | 'game-ad'
-  | 'lipsync'
-  | 'commercial'
-  | '3d-stage'
-  | 'mv'
-  | 'custom';
+export const WORKFLOW_TEMPLATE_CATEGORIES = [
+  'short-drama',
+  'comic-drama',
+  'pet-ip',
+  'game-ad',
+  'lipsync',
+  'commercial',
+  '3d-stage',
+  'mv',
+  'custom',
+] as const;
+
+export type WorkflowTemplateCategory = (typeof WORKFLOW_TEMPLATE_CATEGORIES)[number];
 
 export interface TemplateBeat {
   time?: string;

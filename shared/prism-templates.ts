@@ -1,12 +1,13 @@
-import type {
-  AspectRatio,
-  CanvasEdge,
-  CanvasNode,
-  ProjectMetadata,
-  TemplateBeat,
-  WorkflowTemplate,
-  WorkflowTemplateCategory,
-  WorkflowTemplateLocalization,
+import {
+  WORKFLOW_TEMPLATE_CATEGORIES,
+  type AspectRatio,
+  type CanvasEdge,
+  type CanvasNode,
+  type ProjectMetadata,
+  type TemplateBeat,
+  type WorkflowTemplate,
+  type WorkflowTemplateCategory,
+  type WorkflowTemplateLocalization,
 } from './types.ts';
 
 export const DEFAULT_PRISM_OPENTV_RESOURCE_ID = '59e8f943-a7b5-4279-a93e-63230b575004';
@@ -16,6 +17,7 @@ export const OPENTV_R2_PUBLIC_ORIGIN = 'https://releases.open-design.ai';
 export const OPENTV_R2_BUNDLE_PREFIX = 'open-tv/templates/objects/';
 export const OPENTV_R2_MEDIA_PREFIX = 'open-tv/templates/media/';
 export const MAX_TEMPLATE_BUNDLE_BYTES = 50 * 1024 * 1024;
+export const MAX_TEMPLATE_CREATION_PROMPT_CHARS = 8000;
 
 export const TEMPLATE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -206,17 +208,7 @@ export function sanitizeBeats(raw: unknown): TemplateBeat[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-const VALID_CATEGORIES = new Set<WorkflowTemplateCategory>([
-  'short-drama',
-  'comic-drama',
-  'pet-ip',
-  'game-ad',
-  'lipsync',
-  'commercial',
-  '3d-stage',
-  'mv',
-  'custom',
-]);
+const VALID_CATEGORIES = new Set<WorkflowTemplateCategory>(WORKFLOW_TEMPLATE_CATEGORIES);
 
 const VALID_ASPECT_RATIOS = new Set<AspectRatio>(['9:16', '16:9', '1:1', '4:3', '3:4']);
 
@@ -376,7 +368,7 @@ export function mapPrismPublicationToTemplates(
       posterGradient: primary.posterGradient,
       posterAccent: primary.posterAccent,
       posterTag: primary.posterTag,
-      creationPrompt: primary.creationPrompt,
+      creationPrompt: sanitizeShortText(primary.creationPrompt, MAX_TEMPLATE_CREATION_PROMPT_CHARS),
       ...(durationLabel ? { durationLabel } : {}),
       ...(episodesLabel ? { episodesLabel } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
