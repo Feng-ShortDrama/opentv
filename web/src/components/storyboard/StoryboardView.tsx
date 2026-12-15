@@ -450,7 +450,7 @@ export const StoryboardView: React.FC = () => {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             className="w-full"
             icon={<ArrowLeft size={14} aria-hidden="true" />}
             onClick={returnToCanvas}
@@ -491,7 +491,7 @@ export const StoryboardView: React.FC = () => {
             <Button
               type="button"
               variant="primary"
-              size="lg"
+              size="sm"
               loading={stitching}
               icon={stitching ? undefined : <Scissors size={14} aria-hidden="true" />}
               onClick={() => void handleStitchAll()}
@@ -515,7 +515,7 @@ export const StoryboardView: React.FC = () => {
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <SelectDropdown
-                size="lg"
+                size="sm"
                 style={{ minWidth: 148, maxWidth: 200 }}
                 value={consistencyLock?.styleId ?? ''}
                 ariaLabel={isZh ? '锁定画风' : 'Lock Style'}
@@ -538,7 +538,7 @@ export const StoryboardView: React.FC = () => {
               />
 
               <SelectDropdown
-                size="lg"
+                size="sm"
                 style={{ minWidth: 148, maxWidth: 200 }}
                 value={consistencyLock?.paletteId ?? ''}
                 ariaLabel={isZh ? '锁定配色' : 'Lock Palette'}
@@ -564,7 +564,7 @@ export const StoryboardView: React.FC = () => {
                 <Button
                   type="button"
                   variant="secondary"
-                  size="lg"
+                  size="sm"
                   loading={extracting}
                   icon={extracting ? undefined : <Users size={13} aria-hidden="true" />}
                   onClick={() => void handleExtractFromCanvas()}
@@ -576,7 +576,7 @@ export const StoryboardView: React.FC = () => {
               <Button
                 type="button"
                 variant={consistencyLock?.locked ? 'primary' : 'secondary'}
-                size="lg"
+                size="sm"
                 icon={
                   consistencyLock?.locked ? (
                     <Lock size={13} aria-hidden="true" />
@@ -694,7 +694,7 @@ export const StoryboardView: React.FC = () => {
                 href={finalUrl}
                 download={editorOutput?.name ?? 'final.mp4'}
                 data-odui-component="button"
-                className={buttonClasses('secondary', buttonSizes.lg)}
+                className={buttonClasses('secondary', buttonSizes.sm)}
               >
                 <Download size={13} aria-hidden="true" />
                 <span>{isZh ? '下载 MP4' : 'Download MP4'}</span>
@@ -724,7 +724,7 @@ export const StoryboardView: React.FC = () => {
             <Button
               type="button"
               variant="primary"
-              size="lg"
+              size="sm"
               icon={<ArrowLeft size={14} aria-hidden="true" />}
               onClick={returnToCanvas}
             >
@@ -823,7 +823,7 @@ export const StoryboardView: React.FC = () => {
                             <IconButton
                               type="button"
                               variant="ghost"
-                              size="sm"
+                              size="xs"
                               disabled={idx === 0}
                               title={isZh ? '上移镜头' : 'Move Up'}
                               aria-label={isZh ? '上移镜头' : 'Move Up'}
@@ -833,7 +833,7 @@ export const StoryboardView: React.FC = () => {
                             <IconButton
                               type="button"
                               variant="ghost"
-                              size="sm"
+                              size="xs"
                               disabled={idx === shots.length - 1}
                               title={isZh ? '下移镜头' : 'Move Down'}
                               aria-label={isZh ? '下移镜头' : 'Move Down'}
@@ -872,7 +872,7 @@ export const StoryboardView: React.FC = () => {
                       />
                       {shot.audioNode && (
                         <SelectDropdown
-                          size="lg"
+                          size="sm"
                           placement="bottom-end"
                           style={{ minWidth: 112 }}
                           value={shot.audioNode.data.voiceId ?? shot.audioNode.data.speakerVoice ?? 'Zephyr'}
@@ -892,7 +892,7 @@ export const StoryboardView: React.FC = () => {
                         <Button
                           type="button"
                           variant="secondary"
-                          size="lg"
+                          size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.imageNode!.id)}
                         >
@@ -903,7 +903,7 @@ export const StoryboardView: React.FC = () => {
                         <Button
                           type="button"
                           variant="secondary"
-                          size="lg"
+                          size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.videoNode!.id)}
                         >
@@ -914,7 +914,7 @@ export const StoryboardView: React.FC = () => {
                         <Button
                           type="button"
                           variant="secondary"
-                          size="lg"
+                          size="sm"
                           icon={<Play size={12} aria-hidden="true" />}
                           onClick={() => void runNode(shot.audioNode!.id)}
                         >
@@ -925,7 +925,7 @@ export const StoryboardView: React.FC = () => {
                         <Button
                           type="button"
                           variant="ghost"
-                          size="lg"
+                          size="sm"
                           onClick={() => {
                             selectNode((shot.videoNode ?? shot.imageNode)!.id);
                             returnToCanvas();

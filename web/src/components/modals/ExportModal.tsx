@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Film, Package, ShieldCheck, Upload, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Film,
+  Package,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem, AssetRef } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore, useI18n, type ExportModalTab } from '../../store/useAppStore';
+import { isPaidMultimodalPlan } from '../../utils/monetization';
+import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { exportPlan, exportSizes, fileStem } from './exportPlan';
 import './export-modal.css';
@@ -29,6 +42,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const canvas = useAppStore(s => s.getActiveCanvas());
   const projectAssets = useAppStore(s => s.projectAssets);
   const refreshProjectAssets = useAppStore(s => s.refreshProjectAssets);
+  const accountStatus = useAppStore(s => s.accountStatus);
   const stitchCanvas = useAppStore(s => s.stitchCanvas);
   const sync = useAppStore(s => s.syncState);
   const close = useAppStore(s => s.closeModal);
@@ -40,6 +54,23 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [result, setResult] = useState<AssetItem>();
+  const [upgradeDismissed, setUpgradeDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('opentv.firstExportUpgradeDismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const showFirstExportUpgrade =
+    Boolean(result) && !upgradeDismissed && !isPaidMultimodalPlan(accountStatus?.plan);
+  const dismissFirstExportUpgrade = () => {
+    setUpgradeDismissed(true);
+    try {
+      localStorage.setItem('opentv.firstExportUpgradeDismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (busy || initialTab === lastSyncedTabRef.current) return;
@@ -125,7 +156,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
       <div className="otv-modal otv-export" role="dialog" aria-modal="true" aria-labelledby="export-title">
         <div className="otv-modal-header">
           <h2 className="otv-modal-title" id="export-title">{modalTitle}</h2>
-          <IconButton type="button" variant="ghost" size="md" aria-label={t.app.close} disabled={busy}
+          <IconButton type="button" variant="ghost" size="xs" aria-label={t.app.close} disabled={busy}
             icon={<X size={16} aria-hidden="true" />} onClick={close} />
         </div>
         <div className="otv-modal-body">
@@ -171,10 +202,10 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   </div>
                   {!result && sources.length > 0 && (
                     <div className="otv-export-strip">
-                      <IconButton type="button" variant="ghost" size="sm" aria-label={zh ? '上一镜' : 'Previous shot'}
+                      <IconButton type="button" variant="ghost" size="xs" aria-label={zh ? '上一镜' : 'Previous shot'}
                         disabled={current <= 0} icon={<ChevronLeft size={14} aria-hidden="true" />} onClick={() => setIndex(current - 1)} />
                       <span aria-live="polite">{zh ? '素材预览' : 'Source preview'} · {current + 1} / {sources.length}</span>
-                      <IconButton type="button" variant="ghost" size="sm" aria-label={zh ? '下一镜' : 'Next shot'}
+                      <IconButton type="button" variant="ghost" size="xs" aria-label={zh ? '下一镜' : 'Next shot'}
                         disabled={current + 1 >= sources.length} icon={<ChevronRight size={14} aria-hidden="true" />} onClick={() => setIndex(current + 1)} />
                     </div>
                   )}
@@ -187,10 +218,56 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         ? (zh ? '已请求下载。若未开始，可重新下载。' : 'Download requested. You can download again if needed.')
                         : (zh ? `已更新画布节点「${editor?.data.label}」` : `Updated canvas node “${editor?.data.label}”`)}</span>
                       <span className="otv-muted">MP4 · {result.width} × {result.height} · 24 fps</span>
-                      <a className={buttonClasses('secondary', buttonSizes.lg)} data-odui-component="link-button"
+                      <a className={buttonClasses('secondary', buttonSizes.sm)} data-odui-component="link-button"
                         data-testid="export-download" href={url(result)} download={local ? file : result.name}>
                         <Download size={14} aria-hidden="true" /> {zh ? '下载 MP4' : 'Download MP4'}
                       </a>
+                      {showFirstExportUpgrade && (
+                        <div
+                          className="otv-card otv-card-pad"
+                          style={{
+                            marginTop: 'var(--od-space-10)',
+                            background: 'var(--otv-grad-banner)',
+                            borderColor: 'var(--otv-accent)',
+                            gap: 'var(--od-space-8)',
+                          }}
+                          data-testid="export-first-upgrade-card"
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                            <Sparkles size={14} style={{ color: 'var(--otv-cyan)', flexShrink: 0 }} aria-hidden="true" />
+                            <strong style={{ fontSize: 'var(--od-text-sm)' }}>
+                              {zh ? '首片已达成！批量做整集短剧更快' : 'First cut ready! Scale up your series'}
+                            </strong>
+                          </div>
+                          <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>
+                            {zh
+                              ? '本地导出永久免费。升级 OpenDesign Plus 可免配密钥直连全套图/视/音模型，享更高并发队列。'
+                              : 'Local export stays free forever. Upgrade to OpenDesign Plus for zero-key multimodal models and higher concurrency.'}
+                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}>
+                            <AttributedOutboundLink
+                              targetKind="billing_plan"
+                              hookId="export_first_upgrade"
+                              area="export_modal"
+                              element="export_first_upgrade"
+                              recommendedPlan="plus"
+                              variant="primary"
+                              size="sm"
+                              icon={<ArrowUpRight size={12} aria-hidden="true" />}
+                            >
+                              <span>{zh ? '升级 Plus 解锁多模态' : 'Upgrade to Plus'}</span>
+                            </AttributedOutboundLink>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={dismissFirstExportUpgrade}
+                            >
+                              <span>{zh ? '不再提示' : 'Dismiss'}</span>
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </>
                   ) : (
                     <>
@@ -309,13 +386,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 {result?.sizeBytes ? ` · ${(result.sizeBytes / 1048576).toFixed(1)} MB` : null}
               </span>
               {result ? (
-                <Button type="button" variant="primary" size="lg" onClick={close}>{zh ? '完成' : 'Done'}</Button>
+                <Button type="button" variant="primary" size="sm" onClick={close}>{zh ? '完成' : 'Done'}</Button>
               ) : (
                 <>
-                  <Button type="button" variant="secondary" size="lg" disabled={busy} onClick={close}>
+                  <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={close}>
                     {sources.length ? (zh ? '取消' : 'Cancel') : (zh ? '返回画布' : 'Back to canvas')}
                   </Button>
-                  <Button type="button" variant="primary" size="lg" data-testid="export-confirm"
+                  <Button type="button" variant="primary" size="sm" data-testid="export-confirm"
                     disabled={busy || blocked} loading={busy} onClick={handleExport}>
                     {busy ? (zh ? '正在导出…' : 'Exporting…') : failed ? (zh ? '重试' : 'Retry') : (zh ? '导出' : 'Export')}
                   </Button>
@@ -327,11 +404,11 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <span className="otv-muted otv-export-bundle-filename" title={bundleFilename}>
                 {bundleFilename}
               </span>
-              <Button type="button" variant="secondary" size="lg" onClick={close}>
+              <Button type="button" variant="secondary" size="sm" onClick={close}>
                 {t.app.close}
               </Button>
               <a
-                className={buttonClasses('primary', buttonSizes.lg)}
+                className={buttonClasses('primary', buttonSizes.sm)}
                 data-odui-component="link-button"
                 data-testid="export-bundle-download"
                 href={api.getExportProjectUrl(project.id)}

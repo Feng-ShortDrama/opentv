@@ -62,7 +62,7 @@ export function NodeActions({ id, busy, hovered, onPreview }: NodeActionsProps) 
       onDoubleClick={e => e.stopPropagation()}
     >
       {actions.map(({ label, icon: Icon, click, disabled }) => (
-        <IconButton key={label} type="button" size="md" variant="ghost"
+        <IconButton key={label} type="button" size="xs" variant="ghost"
           title={label} aria-label={label} icon={<Icon size={15} aria-hidden="true" />}
           disabled={disabled} onClick={() => void click()} />
       ))}
