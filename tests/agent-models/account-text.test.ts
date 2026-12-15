@@ -922,6 +922,8 @@ test('Super Agent creation routes account models, reports blocked nodes and resp
     assert.equal((await create(type)).model, 'opendesign:one');
   }
   assert.equal((await create('video')).model, 'opendesign:magi-2');
+  const seedance = 'doubao-seedance-2-5-flash-261115';
+  assert.equal((await create('video', { model: seedance })).model, seedance);
   const audio = await create('audio');
   assert.equal(audio.model, 'opendesign:minimax-tts');
   assert.equal(audio.blockedNodes, undefined);

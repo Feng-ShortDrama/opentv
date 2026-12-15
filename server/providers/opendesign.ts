@@ -26,7 +26,7 @@ import type {
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
-import { findCuratedModel } from '../../shared/model-presets.ts';
+import { findPricingModel } from '../../shared/model-presets.ts';
 import {
   findResolutionMatch,
   getActiveImageProfiles,
@@ -1488,7 +1488,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
   const parsedPrice = parseOpenDesignDescriptionPrice(description, modality);
-  const curatedMatch = parsedPrice.priceUsd === undefined ? findCuratedModel(modelId) : undefined;
+  const curatedMatch = parsedPrice.priceUsd === undefined ? findPricingModel(modelId) : undefined;
   const priceUsd = parsedPrice.priceUsd ?? curatedMatch?.priceUsd;
   const priceUnit = parsedPrice.priceUnit ?? curatedMatch?.priceUnit;
 
