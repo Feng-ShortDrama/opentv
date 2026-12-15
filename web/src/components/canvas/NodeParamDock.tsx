@@ -67,7 +67,8 @@ import type {
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { planLabel, showPricing, useAppStore, useI18n } from '@/store/useAppStore';
+import { planLabel, showPricing, useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';

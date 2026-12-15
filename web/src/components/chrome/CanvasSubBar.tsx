@@ -38,7 +38,8 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { flushCanvasSaves } from '../../store/canvasSaves';
-import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, showAccountAction, showPricing, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';

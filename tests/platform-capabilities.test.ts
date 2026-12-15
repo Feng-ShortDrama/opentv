@@ -330,11 +330,18 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   assert.equal(state().toasts.length, 1);
   assert.equal(await state().loginOpenDesign(), true);
   assert.equal(state().accountStatus.signedIn, false);
-  accountChanged({ state: 'signed-in', user: { id: 'fixture' } });
+  accountChanged({
+    state: 'signed-in', user: { id: 'fixture' },
+    workspace: { id: 'studio', name: 'Studio Team', role: 'editor' },
+  });
   summaryChanged({ available: true, balance: '7', plan: 'pro' });
   await Promise.resolve();
   assert.equal(state().billing.balance, '7');
+  assert.equal(state().accountStatus.workspaceId, 'studio');
+  assert.equal(state().accountStatus.workspaceRole, 'editor');
+  assert.equal(store.planLabel(state()), 'pro');
   const summary = renderToStaticMarkup(React.createElement(HostedBillingSummary, { balanceTestId: 'test' }));
+  assert.match(summary, />Studio Team</);
   assert.match(summary, />Pro</);
   assert.match(summary, />7</);
   const notice = renderToStaticMarkup(React.createElement(BillingNotice, {

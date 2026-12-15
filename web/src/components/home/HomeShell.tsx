@@ -29,7 +29,8 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { getSidebarBalance, showAccountAction, planLabel, showPricing, useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { getSidebarBalance, showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';

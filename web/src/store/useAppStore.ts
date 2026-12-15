@@ -67,7 +67,8 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
-import { getTranslations, type Locale, type TranslationDict } from '../i18n';
+import type { Locale } from '../i18n';
+import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -3705,7 +3706,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void source.billing.openUpgrade({ mode, hookId: hookId ?? 'opentv_pricing' }).then((result) => {
         if (source !== capabilities) return;
         if (!result.ok) reportCapabilityError(result.error);
-        else if (!result.data.opened) get().pushToast(getTranslations(get().locale).app.pricingUnavailable, 'error');
+        else if (!result.data.opened) get().pushToast(pricingUnavailable[get().locale], 'error');
       });
     } else if (kind === 'export') {
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
@@ -3927,9 +3928,4 @@ export function previewDefaultNodeAspectRatio(
     state,
     requestedMode,
   ).aspectRatio;
-}
-
-export function useI18n(): TranslationDict {
-  const locale = useAppStore((s) => s.locale);
-  return getTranslations(locale);
 }

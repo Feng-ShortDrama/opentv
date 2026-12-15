@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import type { MediaPreviewPayload } from '@/utils/nodeVisuals';
 
 export const MediaLightbox: React.FC = () => {

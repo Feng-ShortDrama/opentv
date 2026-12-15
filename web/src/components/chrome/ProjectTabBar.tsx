@@ -13,7 +13,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { confirmCanvasLeave, useAppStore, useI18n } from '../../store/useAppStore';
+import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { ProjectSwitcher, useProjectActions } from './ProjectSwitcher';
 
 // Private builds can provide a count without exposing a GitHub token.

@@ -13,7 +13,8 @@ import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
-import { confirmCanvasLeave, useAppStore, useI18n, type HomeTab } from '../store/useAppStore';
+import { confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([

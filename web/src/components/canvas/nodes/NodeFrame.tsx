@@ -10,7 +10,8 @@ import {
   type PortSpec,
 } from '@shared/canvas-ports';
 import type { CanvasNodeData, NodeType } from '@shared/types';
-import { useAppStore, useI18n } from '@/store/useAppStore';
+import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';

@@ -25,7 +25,6 @@ export const en = {
     lightMode: 'Light Theme',
     language: 'Language',
     hostSignInUnavailable: 'Host sign-in unavailable',
-    pricingUnavailable: 'Cannot open pricing',
     modelSelectionUnavailable: 'This model is unavailable or has multiple providers. Choose another model.',
     defaultModelSaved: 'Default model saved',
     signIn: 'Sign in with OpenDesign',

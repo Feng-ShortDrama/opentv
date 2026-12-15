@@ -25,7 +25,6 @@ export const zh = {
     lightMode: '浅色模式',
     language: '语言',
     hostSignInUnavailable: '宿主未提供登录服务',
-    pricingUnavailable: '无法打开套餐页面',
     modelSelectionUnavailable: '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。',
     defaultModelSaved: '默认模型已保存',
     signIn: '登录 OpenDesign',

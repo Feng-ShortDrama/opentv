@@ -15,7 +15,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, NodeType } from '@shared/types';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 
 export type ProviderSetupPendingAction =
   | {
