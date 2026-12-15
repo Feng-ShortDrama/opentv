@@ -158,6 +158,9 @@ export const en = {
     },
   },
   workspace: {
+    cameraRecorded: 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
+    cameraRecordingFailed: 'Failed to record 3D camera move',
+    cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
     matchFirstFrame: 'Match first frame',
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     synced: 'Synced',

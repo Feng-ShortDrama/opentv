@@ -593,44 +593,6 @@ esac
     throw new Error('Job never settled');
   }
 
-  it('normalizes camera uploads and reports fallback without losing the original video', async () => {
-    const root = await makeTempDir('opentv-camera-');
-    const handle = await createServer({
-      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
-    });
-    try {
-      const { url } = await handle.listen(0);
-      const { project } = await handle.store.createProject({ name: 'Camera' });
-      const upload = async (file: File) => {
-        const body = new FormData();
-        body.append('file', file);
-        body.append('transcodeToMp4', '1');
-        const response = await fetch(`${url}/api/projects/${project.id}/assets`, { method: 'POST', body });
-        assert.equal(response.status, 202);
-        const { job } = await response.json() as { job: WorkflowJob };
-        return poll<{ asset: { relativePath: string; mimeType: string }; transcodeFailed?: boolean }>(url, job);
-      };
-
-      const { ffmpeg } = await resolveMediaBinaries();
-      assert.ok(ffmpeg);
-      const input = path.join(root, 'move.mov');
-      await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=396x218:r=30:d=0.3', '-c:v', 'mpeg4', input]);
-      const converted = await upload(new File([await readFile(input)], 'move.mov', { type: 'video/quicktime' }));
-      assert.equal(converted.transcodeFailed, undefined);
-      assert.equal(converted.asset.mimeType, 'video/mp4');
-      const media = await probeMedia(path.join(project.rootDir, converted.asset.relativePath));
-      assert.deepEqual([media.videoCodec, media.width, media.height, media.fps], ['h264', 1280, 704, 24]);
-
-      const original = 'invalid video';
-      const fallback = await upload(new File([original], 'move.webm', { type: 'video/webm' }));
-      assert.equal(fallback.transcodeFailed, true);
-      assert.equal(fallback.asset.mimeType, 'video/webm');
-      assert.equal(await readFile(path.join(project.rootDir, fallback.asset.relativePath), 'utf8'), original);
-    } finally {
-      await handle.close();
-    }
-  });
-
   it('runs project operations as pollable jobs and retains explicit synchronous calls', { timeout: 20000 }, async () => {
     const root = await makeTempDir('opentv-jobs-');
     const handle = await createServer({

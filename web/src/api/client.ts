@@ -422,8 +422,7 @@ export const api = {
     if (opts?.role) form.append('role', opts.role);
     if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
     const data = await requestJob<{ transcodeFailed?: boolean }>(`/projects/${encodeURIComponent(projectId)}/assets`, {
-      method: 'POST',
-      body: form,
+      method: 'POST', body: form,
     });
     const asset = unwrap<AssetItem>(data, 'asset');
     return data.transcodeFailed ? { ...asset, transcodeFailed: true } : asset;

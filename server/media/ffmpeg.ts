@@ -786,10 +786,11 @@ export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
   inputExt = '.webm',
 ): Promise<Buffer | null> {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) return null;
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
+  let tmpDir: string | undefined;
   try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg) throw new Error('FFmpeg unavailable');
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
     const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
     const inPath = path.join(tmpDir, `input${safeExt}`);
     const outPath = path.join(tmpDir, 'output.mp4');
@@ -803,25 +804,24 @@ export async function transcodeVideoBufferToMp4(
     await execFileAsync(
       ffmpeg,
       [
-        '-y',
-        '-abort_on', 'empty_output',
-        '-i',
-        inPath,
+        '-y', '-abort_on', 'empty_output', '-i', inPath,
         '-vf',
         "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
         ...encoder,
-        '-movflags',
-        '+faststart',
-        '-an',
-        outPath,
+        '-movflags', '+faststart', '-an', outPath,
       ],
       { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
     );
-    const info = await stat(outPath);
-    if (!info.isFile() || info.size <= 0) return null;
-    return await readFile(outPath);
+    const output = await readFile(outPath);
+    if (!output.length) throw new Error('Empty MP4');
+    return output;
+  } catch (error) {
+    // Avoid logging FFmpeg stderr, which can include paths and media metadata.
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+    console.warn(`MP4 conversion failed (code ${code}). Keeping the original upload.`);
+    return null;
   } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

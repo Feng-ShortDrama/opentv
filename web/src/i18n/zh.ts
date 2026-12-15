@@ -158,6 +158,9 @@ export const zh = {
     },
   },
   workspace: {
+    cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
+    cameraRecordingFailed: '录制 3D 运镜白模失败',
+    cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
     matchFirstFrame: '跟随首帧',
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     synced: '已同步',

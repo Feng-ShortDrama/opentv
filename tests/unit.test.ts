@@ -16,6 +16,7 @@ import {
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { createDiagnosticsZip } from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { pollJob } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
@@ -40,6 +41,48 @@ describe('OpenTV Stage B Unit Tests', () => {
   after(async () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('normalizes camera uploads and reports fallback without losing the original video', async () => {
+    const root = await makeTempDir('opentv-camera-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { url } = await handle.listen(0);
+      const { project } = await handle.store.createProject({ name: 'Camera' });
+      const upload = async (file: File) => {
+        const body = new FormData();
+        body.append('file', file);
+        body.append('transcodeToMp4', '1');
+        return pollJob<{ asset: { relativePath: string; mimeType: string }; transcodeFailed?: boolean }>(
+          async (route, init) => {
+            const response = await fetch(url + '/api' + route, init);
+            assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+            return response.json();
+          },
+          `/projects/${project.id}/assets`, { method: 'POST', body },
+        );
+      };
+
+      const { ffmpeg } = await resolveMediaBinaries();
+      assert.ok(ffmpeg);
+      const input = path.join(root, 'move.mov');
+      await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=396x218:r=30:d=0.3', '-c:v', 'mpeg4', input]);
+      const converted = await upload(new File([await readFile(input)], 'move.mov', { type: 'video/quicktime' }));
+      assert.equal(converted.transcodeFailed, undefined);
+      assert.equal(converted.asset.mimeType, 'video/mp4');
+      const media = await probeMedia(path.join(project.rootDir, converted.asset.relativePath));
+      assert.deepEqual([media.videoCodec, media.width, media.height, media.fps], ['h264', 1280, 704, 24]);
+
+      const original = 'invalid video';
+      const fallback = await upload(new File([original], 'move.webm', { type: 'video/webm' }));
+      assert.equal(fallback.transcodeFailed, true);
+      assert.equal(fallback.asset.mimeType, 'video/webm');
+      assert.equal(await readFile(path.join(project.rootDir, fallback.asset.relativePath), 'utf8'), original);
+    } finally {
+      await handle.close();
     }
   });
 
