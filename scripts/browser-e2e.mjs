@@ -138,17 +138,30 @@ async function main() {
       page,
       'e2e-01-home-dark.png',
       'home-dashboard.png',
-      'OpenTV Home Dashboard (1440x900 dark theme) with Agent Creation Composer and both completed drama projects',
+      'OpenTV Home Dashboard (1440x900 dark theme) with a composer, playable samples and editable templates',
     );
 
     // Looking at a sample must not create a project or launch a run.
     assert.equal(await page.$('[data-testid="tab-home-btn"]'), null);
-    const projectCount = await page.$$eval('[data-testid^="project-card-"]', cards => cards.length);
-    await page.click('[data-testid="home-poster-case-cyber-changan"]');
+    assert.equal(await page.$('[data-testid="home-recent"]'), null);
+    assert.ok(await page.$('[data-testid="featured-case-case-xianxia-sword"]'));
+    const cover = '[data-testid="home-poster-case-cyber-changan"]';
+    const useTemplate = '[data-testid="featured-case-case-cyber-changan"]';
+    await page.mouse.move(1, 1);
+    assert.equal(await page.$eval(useTemplate, el => getComputedStyle(el).opacity), '0');
+    await page.hover(cover);
+    assert.equal(await page.$eval(useTemplate, el => getComputedStyle(el).opacity), '1');
+    const countProjects = async () => {
+      const response = await fetch(new URL('/api/projects', baseUrl));
+      assert.ok(response.ok);
+      return (await response.json()).projects.length;
+    };
+    const projectCount = await countProjects();
+    await page.click(cover);
     await page.waitForSelector('dialog[open] video', { visible: true });
     await page.keyboard.press('Escape');
     await page.waitForSelector('dialog[open] video', { hidden: true });
-    assert.equal(await page.$$eval('[data-testid^="project-card-"]', cards => cards.length), projectCount);
+    assert.equal(await countProjects(), projectCount);
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
     assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
@@ -319,9 +332,9 @@ async function main() {
     // 4. Open populated Neon Rain Short Drama project via Row 1 Home button (verifies goHome resets homeTab to 'home')
     await page.click('[data-testid="tab-home-btn"]');
     await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-    const hasNeonCard = await page.$('[data-testid="project-card-short-drama-neon-rain"]');
-    assert.ok(hasNeonCard, 'Expected seeded Neon Rain project card on Home');
-    await hasNeonCard.click();
+    await page.click('[data-testid="nav-projects"]');
+    await page.waitForSelector('[data-testid="project-card-short-drama-neon-rain"]');
+    await page.click('[data-testid="project-card-short-drama-neon-rain"]');
     await page.waitForSelector('.react-flow__node', { timeout: 15_000 });
     await sleep(600);
 

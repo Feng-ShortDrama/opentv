@@ -777,12 +777,17 @@ select option {
   text-overflow: ellipsis;
 }
 
+.otv-home-view {
+  display: flex;
+  flex-direction: column;
+}
+
 .otv-home-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--od-space-8);
-  margin-top: calc(-1 * var(--od-space-8));
+  margin-top: var(--od-space-10);
 }
 
 .otv-home-actions > button {
@@ -994,57 +999,6 @@ select option {
 
 .otv-card-pad {
   padding: 14px 16px;
-}
-
-.otv-project-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  border-radius: var(--otv-radius-md);
-  background: transparent;
-  overflow: visible;
-}
-
-.otv-project-thumb {
-  aspect-ratio: 16 / 10;
-  height: auto;
-  border-radius: var(--otv-radius-md);
-  background: var(--otv-surface-2);
-  border: 1px solid var(--otv-border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  overflow: hidden;
-  transition: border-color 140ms ease;
-}
-
-.otv-project-card:hover .otv-project-thumb {
-  border-color: var(--otv-border);
-}
-
-.otv-project-thumb-overlay {
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-
-.otv-project-card:hover .otv-project-thumb-overlay {
-  opacity: 1;
-}
-
-.otv-project-thumb img,
-.otv-project-thumb video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.otv-project-body {
-  padding: 2px 2px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
 }
 
 /* Workspace Layout (Row 2 + Rail + Rounded Inset Canvas + Agent Card) */
@@ -1535,6 +1489,8 @@ select option {
 
 /* Home templates */
 .otv-home-templates {
+  container-type: inline-size;
+  margin-top: clamp(var(--od-space-24), 4vh, var(--od-space-32));
   display: grid;
   gap: var(--od-space-12);
   min-width: 0;
@@ -1589,14 +1545,29 @@ select option {
 .otv-featured-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
-  gap: var(--od-space-16);
+  gap: var(--od-space-24) var(--od-space-16);
+}
+
+/* Keep the sample pair together above a three-column template grid. */
+@container (min-width: 964px) {
+  .otv-featured-grid[data-category="recommended"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .otv-featured-grid[data-category="recommended"] > article {
+    grid-column: span 2;
+  }
+
+  .otv-featured-grid[data-category="recommended"] > [data-has-sample="true"] {
+    grid-column: span 3;
+  }
 }
 
 .otv-featured-card {
   min-width: 0;
 }
 
-.otv-featured-poster {
+.otv-featured-cover {
   position: relative;
   width: 100%;
   aspect-ratio: 2.35;
@@ -1604,6 +1575,40 @@ select option {
   overflow: hidden;
   border-radius: var(--otv-radius-md);
   color: var(--od-neutral-n0);
+}
+
+.otv-featured-poster {
+  position: absolute;
+  inset: 0;
+  color: inherit;
+  border-radius: inherit;
+}
+
+.otv-featured-use {
+  position: absolute;
+  right: var(--od-space-12);
+  bottom: var(--od-space-12);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  border-radius: var(--otv-radius-sm);
+}
+
+/* Without a preview, use the full cover as a single click and keyboard target. */
+.otv-featured-card[data-has-sample="false"] .otv-featured-use {
+  inset: 0;
+  padding: var(--od-space-12);
+  border-radius: inherit;
+}
+
+.otv-featured-cover > button:focus-visible {
+  outline-offset: calc(-1 * var(--od-space-2));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .otv-featured-card:not(:hover, :focus-within) .otv-featured-use {
+    opacity: 0;
+  }
 }
 
 .otv-featured-poster img {
@@ -1615,53 +1620,43 @@ select option {
   object-position: center 12%;
 }
 
-.otv-featured-play,
-.otv-featured-pill-dark {
+.otv-featured-play {
   position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-6);
+  inset: 0;
+  margin: auto;
+  width: var(--od-space-40);
+  height: var(--od-space-40);
+  display: grid;
+  place-items: center;
   border-radius: var(--otv-radius-pill);
   background: var(--otv-media-scrim);
   color: var(--od-neutral-n0);
-  padding: var(--od-space-6) var(--od-space-10);
-  font-size: var(--od-text-sm);
-  font-weight: 500;
-}
-
-.otv-featured-pill-dark {
-  top: var(--od-space-12);
-  left: var(--od-space-12);
-  padding: var(--od-space-2) var(--od-space-8);
-  font-size: var(--od-text-xs);
-}
-
-.otv-featured-play {
-  bottom: var(--od-space-12);
-  left: var(--od-space-12);
+  opacity: 0;
 }
 
 .otv-featured-poster:is(:hover, :focus-visible) .otv-featured-play {
-  background: var(--od-neutral-n0);
-  color: var(--od-neutral-n11);
+  opacity: 1;
 }
 
 .otv-featured-poster-title {
-  font-size: var(--od-text-heading);
+  position: absolute;
+  inset: var(--od-space-16) var(--od-space-16) auto;
+  color: var(--od-neutral-n0);
+  display: grid;
+  gap: var(--od-space-4);
+  text-align: left;
+  font-size: var(--od-text-title);
   white-space: normal;
   font-weight: 600;
 }
 
-.otv-featured-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--od-space-12);
-  margin-top: var(--od-space-10);
+.otv-featured-poster-title > span {
+  font-size: var(--od-text-sm);
+  letter-spacing: 0.06em;
 }
 
 .otv-featured-copy {
-  min-width: 0;
+  margin-top: var(--od-space-10);
 }
 
 .otv-featured-copy h3,

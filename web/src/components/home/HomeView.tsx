@@ -2,23 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ArrowUp,
-  Clapperboard,
-  Clock,
   FileArchive,
   FolderOpen,
   Plus,
-  Search,
   SlidersHorizontal,
-  Trash2,
   Upload,
 } from 'lucide-react';
-import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
-import { api } from '../../api/client';
 import type { FeaturedCanvasCase } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore, useI18n } from '../../store/useAppStore';
@@ -37,7 +31,6 @@ export function HomeView() {
   const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
-  const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -48,7 +41,6 @@ export function HomeView() {
   const [selectedModelId, setSelectedModelId] = useState(
     textModels[0]?.id ?? 'deepseek-ai/deepseek-v4.1-flash',
   );
-  const [searchQuery, setSearchQuery] = useState('');
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -157,14 +149,8 @@ export function HomeView() {
     }
   };
 
-  const filteredProjects = projects.filter((p) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return p.name.toLowerCase().includes(q) || p.rootDir.toLowerCase().includes(q);
-  });
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="home-view">
+    <div className="otv-home-view" data-testid="home-view">
       <section className="otv-composer-card" aria-label={t.home.composerTitle}>
         <textarea
           rows={2}
@@ -252,124 +238,6 @@ export function HomeView() {
       </div>
 
       <HomeTemplates busy={busy} openingCaseId={openingCaseId} onUse={handleOpenFeaturedCase} />
-
-      {/* Recent Projects Grid (Shown when user has projects or is searching) */}
-      {(projects.length > 0 || searchQuery.trim().length > 0) && (
-      <section data-testid="home-recent" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-12)' }}>
-        <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{t.home.recentProjects}</h2>
-            {projectsLoaded && (
-              <Badge count={projects.length} showZero variant="neutral" size="sm" />
-            )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
-            <div className="otv-search-wrap" style={{ width: 220, maxWidth: '100%' }}>
-              <Search size={14} className="otv-subtle" />
-              <input
-                type="text"
-                placeholder={t.home.searchProjects}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-            {projects.length > 8 && (
-              <Button type="button" variant="secondary" size="lg" onClick={() => void navigate('/projects')}>
-                <span>{t.home.allProjects}</span>
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {filteredProjects.length === 0 ? (
-          <div
-            className="otv-card otv-card-pad"
-            style={{ alignItems: 'center', padding: 'var(--od-space-24) var(--od-space-16)', textAlign: 'center' }}
-          >
-            <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-sm)' }}>
-              {locale === 'zh-CN' ? '没有匹配的本地项目' : 'No matching local projects'}
-            </p>
-          </div>
-        ) : (
-          <div className="otv-grid-4">
-            {filteredProjects.slice(0, 8).map((p) => (
-              <div
-                key={p.id}
-                className="otv-project-card"
-                style={{ cursor: 'pointer' }}
-                onClick={() =>
-                  void navigate(
-                    buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
-                  )
-                }
-                data-testid={`project-card-${p.id}`}
-              >
-                <div className="otv-project-thumb">
-                  {p.coverAssetPath ? (
-                    <img
-                      src={api.getAssetFileUrl(p.id, p.coverAssetPath)}
-                      alt={p.name}
-                    />
-                  ) : (
-                    <Clapperboard size={26} strokeWidth={1.4} className="otv-subtle" />
-                  )}
-                  <span
-                    className="otv-badge otv-project-thumb-overlay"
-                    style={{ position: 'absolute', top: 8, left: 8 }}
-                  >
-                    {p.aspectRatio}
-                  </span>
-                  <IconButton
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="otv-project-thumb-overlay"
-                    style={{
-                      position: 'absolute',
-                      top: 6,
-                      right: 6,
-                      background: 'var(--otv-elevated)',
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void deleteProject(p.id);
-                    }}
-                    title={t.app.delete}
-                    aria-label={t.app.delete}
-                    icon={<Trash2 size={13} aria-hidden="true" />}
-                  />
-                </div>
-                <div className="otv-project-body">
-                  <div
-                    style={{
-                      fontWeight: 500,
-                      fontSize: 13,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {p.name}
-                  </div>
-                  <div className="otv-form-row">
-                    <span className="otv-subtle" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <Clock size={11} />
-                      {new Date(p.updatedAt).toLocaleDateString()}
-                    </span>
-                    {(p.totalCostUsd ?? 0) > 0 && (
-                      <span className="otv-subtle" style={{ fontSize: 11 }}>
-                        ${(p.totalCostUsd ?? 0).toFixed(3)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-      )}
     </div>
   );
 }

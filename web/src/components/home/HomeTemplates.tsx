@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Play, X } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
@@ -59,9 +59,9 @@ export function HomeTemplates({ busy, openingCaseId, onUse }: HomeTemplatesProps
   const [category, setCategory] = useState<FeaturedCategory>('recommended');
   const [preview, setPreview] = useState<FeaturedCanvasCase | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const items = FEATURED_CANVAS_CASES.filter(item =>
-    category === 'recommended' ? item.sample : item.category === category,
-  );
+  const items = category === 'recommended'
+    ? FEATURED_CANVAS_CASES
+    : FEATURED_CANVAS_CASES.filter(item => item.category === category);
 
   return (
     <section className="otv-home-templates" data-testid="home-featured-wall">
@@ -80,44 +80,44 @@ export function HomeTemplates({ busy, openingCaseId, onUse }: HomeTemplatesProps
           </Button>
         ))}
       </div>
-      <div className="otv-featured-grid">
+      <div className="otv-featured-grid" data-category={category}>
         {items.map(item => {
           const title = zh ? item.titleZh : item.titleEn;
           const subtitle = zh ? item.subtitleZh : item.subtitleEn;
           const sample = item.sample;
           return (
-            <article key={item.id} className="otv-featured-card">
-              <Button type="button" variant="plain" className="otv-featured-poster"
-                style={{ background: item.posterGradient }}
-                data-testid={`home-poster-${item.id}`}
-                aria-label={`${sample ? t.home.previewSample : t.home.useTemplate} ${title}`}
-                disabled={busy && !sample}
-                onClick={() => {
-                  if (!sample) return onUse(item);
-                  setPreview(item);
-                  dialog.current?.showModal();
-                }}>
+            <article key={item.id} className="otv-featured-card" data-has-sample={!!sample}>
+              <div className="otv-featured-cover" style={{ background: item.posterGradient }}>
                 {sample ? (
-                  <>
+                  <Button type="button" variant="plain" className="otv-featured-poster"
+                    data-testid={`home-poster-${item.id}`}
+                    aria-label={`${t.home.previewSample} ${title}`}
+                    onClick={() => {
+                      setPreview(item);
+                      dialog.current?.showModal();
+                    }}>
                     <img src={sample.poster} alt="" />
-                    <span className="otv-featured-play"><Play size={13} fill="currentColor" />{t.home.previewSample}</span>
-                  </>
+                    <span className="otv-featured-play" aria-hidden="true">
+                      <Play size={18} fill="currentColor" />
+                    </span>
+                  </Button>
                 ) : (
-                  <span className="otv-featured-poster-title">{title.split('·')[0].trim()}</span>
+                  <span className="otv-featured-poster-title">
+                    <span style={{ color: item.posterAccent }}>{zh ? item.posterTagZh : item.posterTagEn}</span>
+                    {title.split('·')[0].trim()}
+                  </span>
                 )}
-                <span className="otv-featured-pill-dark">{item.aspectRatio}</span>
-              </Button>
-              <div className="otv-featured-meta">
-                <div className="otv-featured-copy">
-                  <h3 title={title}>{title}</h3>
-                  <span title={subtitle}>{item.nodeCount} {zh ? '节点' : 'nodes'} · {item.estCost} · {subtitle}</span>
-                </div>
-                <Button type="button" variant="secondary" size="lg"
+                <Button type="button" variant="plain" className="otv-featured-use"
                   data-testid={`featured-case-${item.id}`}
+                  aria-label={`${t.home.useTemplate} ${title}`}
                   disabled={busy} loading={openingCaseId === item.id}
                   onClick={() => onUse(item)}>
-                  {t.home.useTemplate}
+                  <span className={buttonClasses('primary', buttonSizes.lg)}>{t.home.useTemplate}</span>
                 </Button>
+              </div>
+              <div className="otv-featured-copy">
+                <h3 title={title}>{title}</h3>
+                <span title={subtitle}>{item.nodeCount} {zh ? '节点' : 'nodes'} · {item.estCost} · {subtitle}</span>
               </div>
             </article>
           );
