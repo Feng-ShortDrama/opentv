@@ -30,6 +30,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
+import { normalizeAudioMode } from '../../shared/node-validation.ts';
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -56,7 +57,11 @@ import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
-import { loadGraphModels } from '../projects/account-models.ts';
+import {
+  loadAudioModelsForVoiceUpdate,
+  loadGraphModels,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
@@ -211,8 +216,11 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
           voiceId: { type: 'string', description: 'Choose a voice listed for the speech model, or omit for its default.' },
+          speakerVoice: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           mode: { type: 'string' },
           model: { type: 'string' },
+          providerId: { type: 'string' },
           aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
           resolution: { type: 'string', enum: ['480p', '720p', '1080p', '2k', '4k'] },
@@ -235,7 +243,11 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
           voiceId: { type: 'string', description: 'Choose a voice listed for the speech model.' },
+          speakerVoice: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
+          mode: { type: 'string' },
           model: { type: 'string' },
+          providerId: { type: 'string' },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
           resolution: { type: 'string' },
@@ -337,6 +349,9 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
                 voiceId: { type: 'string', description: 'Use a voice ID listed for this speech model or omit to use its default.' },
+                speakerVoice: { type: 'string' },
+                audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
+                providerId: { type: 'string' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
               },
             },
@@ -605,6 +620,16 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function audioNodeFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
+  const voice = args.voiceId ?? args.speakerVoice;
+  const role = args.audioTrackKind;
+  return {
+    ...(typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {}),
+    ...(role === 'voiceover' || role === 'bgm' || role === 'sfx' ? { audioTrackKind: role } : {}),
+    ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+  };
 }
 
 function summarizeNode(node: CanvasNode): Record<string, unknown> {
@@ -1574,7 +1599,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           mode,
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
-          ...(type === 'audio' && typeof args.voiceId === 'string' ? { voiceId: args.voiceId, speakerVoice: args.voiceId } : {}),
+          ...(type === 'audio' ? audioNodeFields(args) : {}),
           model,
           aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
           durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
@@ -1587,7 +1612,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
         routing?.bind(type, data);
         // Let account defaults win and leave dedicated modes to the executor.
-        if (!data.model && !requiresSpecializedModel(data)) {
+        if (!data.model && !requiresSpecializedModel(data) &&
+            (type !== 'audio' || normalizeAudioMode(mode, data.audioTrackKind) === 'text-to-speech')) {
           data.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
@@ -1606,27 +1632,49 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         return { result: { ...routing?.report([node]), nodeId: node.id, title: node.data.label, model: node.data.model }, nodeId: node.id };
       }
+      case 'update_node':
       case 'update_canvas_node': {
-        const nodeId = String(args.nodeId);
-        const patch: Partial<CanvasNode['data']> = {};
-        if (typeof args.title === 'string') patch.label = args.title;
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { result: { error: `${name} requires a non-empty nodeId` } };
+        const nested = args.data && typeof args.data === 'object' ? args.data as Record<string, unknown> : {};
+        const patch = { ...audioNodeFields(nested), ...audioNodeFields(args) };
+        const label = name === 'update_node' ? args.label : args.title;
+        if (typeof label === 'string') patch.label = label;
         if (typeof args.prompt === 'string') patch.prompt = args.prompt;
         if (typeof args.dialogueText === 'string') patch.dialogueText = args.dialogueText;
-        if (typeof args.voiceId === 'string') {
-          patch.voiceId = args.voiceId;
-          patch.speakerVoice = args.voiceId;
-        }
-        if (typeof args.model === 'string') patch.model = resolveModelAlias(args.model);
+        if (typeof args.mode === 'string') patch.mode = args.mode;
+        const model = args.model ?? nested.model;
+        if (typeof model === 'string') patch.model = resolveModelAlias(model);
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
-        const { node } = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, { data: patch });
+        const audioModels = await loadAudioModelsForVoiceUpdate(
+          this.providers, () => this.projectStore.getCanvas(projectId, defaultCanvasId), nodeId, patch,
+        );
+        const { canvas: updatedCanvas, meta: node } = await this.projectStore.mutateCanvas<CanvasNode>(
+          projectId,
+          defaultCanvasId,
+          (canvas) => {
+            const existing = canvas.nodes.find(n => n.id === nodeId);
+            if (!existing) throw new Error(`Node not found: ${nodeId}`);
+            if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, patch, audioModels);
+            const nextNode = { ...existing, data: { ...existing.data, ...patch } };
+            return {
+              patch: { nodes: canvas.nodes.map(n => n.id === nodeId ? nextNode : n) },
+              meta: nextNode,
+            };
+          },
+        );
+        if (name === 'update_node') {
+          emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
+          return { result: { updatedNode: summarizeNode(node) }, nodeId: node.id };
+        }
         emitEvent({
           type: 'canvas:updated',
           projectId,
-          canvasId: defaultCanvasId,
+          canvasId: updatedCanvas.id,
           nodeId: node.id,
           payload: { reason: 'agent-update-node', node },
         });
@@ -1826,10 +1874,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
           ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
           ...(typeof args.model === 'string' ? { model: args.model } : {}),
+          ...audioNodeFields(args),
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
         };
         routing?.bind(args.type as NodeType, data);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
@@ -1839,26 +1887,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
-      }
-      case 'update_node': {
-        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
-        if (!nodeId) {
-          return { result: { error: 'update_node requires a non-empty nodeId' } };
-        }
-        const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
-          data: {
-            ...(typeof args.label === 'string' ? { label: args.label } : {}),
-            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-            ...(typeof args.model === 'string' ? { model: args.model } : {}),
-            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId, speakerVoice: args.voiceId } : {}),
-          },
-        });
-        emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { updatedNode: summarizeNode(res.node) }, nodeId: res.node.id };
       }
       case 'delete_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -1945,7 +1973,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                   ...(item.resolution ? { resolution: item.resolution } : {}),
                   ...(item.durationSec ? { durationSec: item.durationSec } : {}),
-                  ...(item.voiceId ? { voiceId: item.voiceId } : {}),
+                  ...audioNodeFields(item),
                 },
               };
               routing?.bind(nodeType, node.data);

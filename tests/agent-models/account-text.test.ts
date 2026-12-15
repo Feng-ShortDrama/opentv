@@ -887,6 +887,71 @@ test('Super Agent leaves an omitted audio model open for a music-only account', 
   assert.equal(result.blockedNodes, undefined);
 });
 
+test('Super Agent and MCP audio routing honors voiceover, music and SFX intent on single and batch tools', async t => {
+  const { runtime, providers, project, store, state, signIn } = await fixture(t);
+  state.media = [
+    { model: 'minimax-music', kind: 'audio_music' },
+    { model: 'minimax-sfx', kind: 'audio_sound_effects' },
+    { model: 'minimax-tts', kind: 'audio_speech' },
+  ];
+  await signIn();
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-music' } });
+  const session = await runtime.createSession(project.id);
+  const created = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Voice', audioTrackKind: 'voiceover',
+  }) as { nodeId: string; model?: string };
+  assert.equal(created.model, 'opendesign:minimax-tts');
+  const saved = (await store.getCanvas(project.id)).nodes.find(n => n.id === created.nodeId);
+  assert.equal(saved?.data.model, 'opendesign:minimax-tts');
+  assert.equal(saved?.data.audioTrackKind, 'voiceover');
+
+  const tracks = [
+    { type: 'audio', key: 'voice', audioTrackKind: 'voiceover' },
+    { type: 'audio', key: 'music', audioTrackKind: 'bgm' },
+    { type: 'audio', key: 'sfx', mode: 'text-to-sfx' },
+    { type: 'audio', key: 'dialogue', dialogueText: '请上车。' },
+    { type: 'audio', key: 'implicit', prompt: '到站了。' },
+  ];
+  const expected = ['minimax-tts', 'minimax-music', 'minimax-sfx', 'minimax-tts', 'minimax-tts']
+    .map(model => `opendesign:${model}`);
+  const batch = await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: tracks }) as { createdNodeIds: string[] };
+  const nodes = (await store.getCanvas(project.id)).nodes;
+  const batchNodes = batch.createdNodeIds.map(id => nodes.find(n => n.id === id)!);
+  assert.deepEqual(batchNodes.map(n => n.data.model), expected);
+  assert.equal(batchNodes[0].data.audioTrackKind, 'voiceover');
+  assert.equal(batchNodes[1].data.audioTrackKind, 'bgm');
+
+  const deps = { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) };
+  const mcpAdded = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({
+    projectId: project.id, type: 'audio', label: 'MCP voice', audioTrackKind: 'voiceover',
+  }, deps) as { node: { id: string; data: { model?: string; audioTrackKind?: string } } };
+  assert.equal(mcpAdded.node.data.model, 'opendesign:minimax-tts');
+  assert.equal(mcpAdded.node.data.audioTrackKind, 'voiceover');
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:minimax-tts' } });
+  const mcpBatch = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+    projectId: project.id, nodes: tracks,
+  }, deps) as { addedNodes: { data: { model?: string; audioTrackKind?: string } }[] };
+  assert.deepEqual(mcpBatch.addedNodes.map(n => n.data.model), expected);
+  assert.equal(mcpBatch.addedNodes[0].data.audioTrackKind, 'voiceover');
+
+  state.media = [{ model: 'minimax-music', kind: 'audio_music' }];
+  await signIn();
+  const missing = await runtime.executeNativeTool(session, 'create_canvas_node', {
+    type: 'audio', title: 'Missing voice', audioTrackKind: 'voiceover',
+  }) as { nodeId: string; model?: string; blockedNodes?: { nodeId: string }[] };
+  const missingSaved = (await store.getCanvas(project.id)).nodes.find(n => n.id === missing.nodeId);
+  assert.notEqual(missingSaved?.data.model, 'opendesign:minimax-music');
+  assert.ok(missing.blockedNodes?.some(n => n.nodeId === missing.nodeId));
+  const template = await runtime.executeNativeTool(session, 'instantiate_template', {
+    templateId: 'tpl-digital-human-lipsync',
+  }) as { canvasId: string; blockedNodes?: { nodeId: string }[] };
+  const { nodes: templateNodes } = await store.getCanvas(project.id, template.canvasId);
+  const voice = templateNodes.find(n => n.type === 'audio')!;
+  assert.notEqual(voice.data.model, 'opendesign:minimax-music');
+  assert.ok(template.blockedNodes?.some(n => n.nodeId === voice.id));
+  assert.equal(state.chats + state.atlas, 0);
+});
+
 test('Super Agent creation routes account models, reports blocked nodes and respects compatible defaults', async t => {
   const { runtime, project, store, providers, state, signIn, apiUrl, configureAtlas } = await fixture(t);
   state.media = [magi, { model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'minimax-tts', kind: 'audio_speech' }];

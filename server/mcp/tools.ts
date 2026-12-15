@@ -43,7 +43,11 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
-import { loadGraphModels } from '../projects/account-models.ts';
+import {
+  loadAudioModelsForVoiceUpdate,
+  loadGraphModels,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -1317,6 +1321,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projectId = String(args.projectId);
       const nodeId = String(args.nodeId);
       const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
+      const rawData = args.data as Record<string, unknown> | undefined;
+      const audioModels = await loadAudioModelsForVoiceUpdate(
+        deps.providers, () => deps.projectStore.getCanvas(projectId, args.canvasId), nodeId, { ...rawData, ...args },
+      );
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
         args.canvasId,
@@ -1326,10 +1334,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             throw new Error(`Node not found: ${nodeId}`);
           }
           const existing = current.nodes[idx]!;
-          const rawData =
-            args.data && typeof args.data === 'object'
-              ? (args.data as Record<string, unknown>)
-              : undefined;
           const requestedTake =
             args.activeTakeIndex !== undefined ? args.activeTakeIndex : rawData?.activeTakeIndex;
           const takePatch: Partial<CanvasNodeData> = {};
@@ -1385,11 +1389,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...takePatch,
           };
           if (existing.type === 'audio') {
-            const voice = args.voiceId ?? args.speakerVoice ?? dataPatch.voiceId ?? dataPatch.speakerVoice;
-            if (typeof voice === 'string') {
-              dataPatch.voiceId = voice;
-              dataPatch.speakerVoice = voice;
-            }
+            if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
+            reconcileAudioNodeModelUpdate(existing.data, dataPatch, audioModels);
           }
           const nextNode: CanvasNode = {
             ...existing,

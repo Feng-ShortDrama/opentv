@@ -6,9 +6,9 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
-import { reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
-import { findCuratedModel } from '../../shared/model-presets.ts';
-import type { CanvasNode, CanvasNodeData, ModelModality, NodeType } from '../../shared/types.ts';
+import { getSpeechVoices, reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
+import { findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType } from '../../shared/types.ts';
 import type { ProviderService } from '../providers/store.ts';
 
 export interface BlockedNode {
@@ -31,7 +31,7 @@ export async function loadGraphModels(service: ProviderService) {
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
     const modality = accountModality(type, data);
     if (!modality) return;
-    const candidates = accountCandidates(models, modality);
+    const candidates = accountCandidates(models, modality, data);
     const requested = data.model ?? '';
     const match = matchAccountPreset(requested, modality, candidates);
     // Only substitute a different family for new Atlas presets, never an explicit custom model.
@@ -58,4 +58,43 @@ export async function loadGraphModels(service: ProviderService) {
     return blockedNodes.length ? { blockedNodes } : {};
   }
   return { bind, report };
+}
+
+export async function loadAudioModelsForVoiceUpdate(
+  service: ProviderService,
+  getCanvas: () => Promise<CanvasDocument>,
+  nodeId: string,
+  patch: Partial<CanvasNodeData>,
+): Promise<ModelDescriptor[]> {
+  if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return [];
+  const node = (await getCanvas()).nodes.find(node => node.id === nodeId);
+  if (node?.type !== 'audio') return [];
+  return service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => []);
+}
+
+export function reconcileAudioNodeModelUpdate(
+  current: Partial<CanvasNodeData>,
+  patch: Partial<CanvasNodeData>,
+  models: readonly ModelDescriptor[],
+): void {
+  const voice = patch.voiceId ?? patch.speakerVoice;
+  if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
+  const modelChanged = patch.model !== undefined && patch.model !== current.model;
+  const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
+  if (!modelChanged && !providerChanged) return;
+
+  const id = resolveModelAlias(patch.model ?? current.model ?? '');
+  const matches = models.filter(model => model.id === id ||
+    model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase()));
+  const curated = findCuratedModel(id);
+  const target = matches.find(model => model.providerId === current.providerId) ?? matches[0] ??
+    (!patch.providerId || curated?.providerId === patch.providerId ? curated : undefined);
+  if (modelChanged && patch.providerId === undefined) {
+    patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : undefined);
+  }
+  if (target && getSpeechVoices(target).length) {
+    Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));
+  } else if (voice === undefined) {
+    patch.voiceId = patch.speakerVoice = undefined;
+  }
 }

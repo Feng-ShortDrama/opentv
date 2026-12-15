@@ -397,6 +397,59 @@ test('OPEND-7130: registered native canvas tools create and replace a speech voi
   }
 });
 
+test('OPEND-7130: native and MCP model updates reconcile speech voices across models and providers', async t => {
+  const { home, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
+  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
+    customModels: [{
+      id: 'custom-voice', name: 'Custom Voice', displayName: 'Custom Voice', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { project, canvas } = await studio.store.createProject({ name: 'Voice switch' });
+  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
+  const deps = { projectStore: studio.store, providers, executor: studio.executor };
+  const byteplus = 'opendesign:byteplus-tts-2';
+  const eleven = 'opendesign:elevenlabs-v3';
+  const gemini = 'google/gemini-2.5-flash-tts';
+  const account = 'opendesign-account';
+  for (const tool of ['update_canvas_node', 'update_node', 'opentv_update_node']) {
+    const { nodeId } = await run('create_canvas_node', {
+      type: 'audio', title: tool, model: byteplus, voiceId: 'bp1',
+    }) as { nodeId: string };
+    const check = async (patch: Record<string, unknown>, model: string, provider: string, voice?: string) => {
+      if (tool === 'opentv_update_node') {
+        const result = await callOpenTvMcpTool(tool, { projectId: project.id, canvasId: canvas.id, nodeId, ...patch }, deps);
+        assert.ok(!result.isError);
+      } else {
+        await run(tool, { nodeId, ...patch });
+      }
+      const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+      const data = nodes.find(node => node.id === nodeId)!.data;
+      assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice],
+        [model, provider, voice, voice], `${tool} → ${model}`);
+    };
+    await check({ model: eleven }, eleven, account, 'el1');
+    await check({ data: { model: byteplus } }, byteplus, account, 'bp2');
+    await check({ data: { model: eleven, speakerVoice: 'el2' } }, eleven, account, 'el2');
+    await check({ model: gemini }, gemini, 'atlascloud', 'Zephyr');
+    await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok');
+    await check({ model: byteplus, voiceId: 'bp1' }, byteplus, account, 'bp1');
+    await check({ model: 'custom-voice', providerId: 'byok', voiceId: 'custom-nova' }, 'custom-voice', 'byok', 'custom-nova');
+    if (tool === 'opentv_update_node') {
+      await check({ activeTakeIndex: 0, data: { takeHistory: [{ modelId: eleven }] } }, eleven, account, 'el1');
+    }
+  }
+});
+
 test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
