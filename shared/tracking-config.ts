@@ -745,7 +745,7 @@ export function buildOpenDesignOutboundUrl(
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.billingUrl && (input.target === 'billing_plan' || input.target === 'billing_recharge')) {
     const destination = new URL(safeRechargeUrl(input.billingUrl));
-    for (const key of [...destination.searchParams.keys()]) {
+    for (const key of new Set(destination.searchParams.keys())) {
       if (/^(od_|utm_|hook_id$)/i.test(key)) destination.searchParams.delete(key);
     }
     cleanUrl = destination.href;

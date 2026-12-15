@@ -3747,7 +3747,11 @@ function selectTextModels(
     ?? available.find((m) => m.providerKind === 'opendesign-account');
   const resolve = (id?: string) => available.find(m => m.id === id)
     ?? available.find(m => id && m.id === agentProviderModelId(m.providerId, id));
-  const model = resolve(selected)
+  const current = resolve(selected);
+  // A saved endpoint can disappear or be disabled between turns. Do not
+  // silently send its next message to a different provider.
+  if (agent && selected?.startsWith('byok:') && !current) return { textModels, selectedModelId: '' };
+  const model = current
     ?? resolve(preferred)
     ?? (atlas && available.find((m) => m.providerId === atlas.id))
     ?? account ?? available[0];

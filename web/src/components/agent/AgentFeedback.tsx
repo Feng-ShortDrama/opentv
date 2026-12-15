@@ -1,3 +1,4 @@
+import { safeRechargeUrl } from '@shared/link-billing';
 import { getTranslations } from '@/i18n';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
@@ -65,7 +66,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
         hookId={hookId}
         area="agent_error"
         element={hookId}
-        billingUrl={rechargeUrl ?? recharge_url}
+        billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
         onOpenExternal={window.__OPENTV_DESKTOP__ ? openRecharge : undefined}
       >
         {action}
