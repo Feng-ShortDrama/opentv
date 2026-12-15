@@ -450,6 +450,7 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         { timeout: 8_000 },
         `/projects/${project.id}/storyboard/${c2WithNodes.id}`,
       );
+      await page.waitForSelector('.otv-storyboard', { timeout: 5_000 });
       assert.ok(await page.$('.otv-storyboard'), 'Deleting active canvas in Storyboard must preserve Storyboard view');
 
       // 9. Single remaining canvas hides trash icon

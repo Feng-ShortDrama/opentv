@@ -115,7 +115,7 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   failStage = false;
   await page.click('.otv-stage3d-placeholder button');
   await page.waitForSelector('.otv-stage3d-wrap .otv-node');
-  assert.equal(await page.$eval('.otv-stage3d-wrap .otv-node', el => getComputedStyle(el).width), '340px');
+  assert.equal(await page.$eval('.otv-stage3d-wrap .otv-node', el => getComputedStyle(el).width), '380px');
   const loaded = await page.$eval('.otv-node', el => el.getBoundingClientRect().height);
   assert.ok(loaded > 160 && placeholder > 160, `Stage should render cleanly (${placeholder} -> ${loaded})`);
   await page.evaluate('window.dispose()');

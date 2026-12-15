@@ -2029,7 +2029,7 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
       )}
 
       {/* General failure / timeout recovery card */}
-      {session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
+      {!session.turnError && session.error && session.errorCode !== 'AUTH_ERROR' && formattedError && (
         <div
           className={`otv-recovery-card is-${session.state === 'cancelled' ? 'cancelled' : 'failed'}`}
           role="alert"
@@ -2054,7 +2054,9 @@ export const ExecutionTimeline = React.memo<ExecutionTimelineProps>(({
             <div className="otv-recovery-msg" title={formattedError.detail}>
               {session.state === 'failed' && session.billing
                 ? <BillingNotice billing={session.billing} zh={isZh} />
-                : formattedError.summary}
+                : session.state === 'cancelled'
+                  ? session.error
+                  : formattedError.summary}
             </div>
             <div className="otv-recovery-actions">
               <Button

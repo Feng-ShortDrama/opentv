@@ -12,12 +12,11 @@ import {
   Music,
   Play,
   Plus,
-  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { Button, buttonClasses } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
 import type {
@@ -79,6 +78,57 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** Stable JSON signature of every timeline field that affects rendered output. */
+function computeExportSignature(t: EditorTimelineState): string {
+  return JSON.stringify({
+    aspectRatio: t.aspectRatio,
+    resolution: t.resolution,
+    fps: t.fps,
+    keepClipAudio: t.keepClipAudio,
+    burnSubtitles: t.burnSubtitles,
+    clips: t.clips.map((c) => ({
+      id: c.id,
+      track: c.track,
+      kind: c.kind,
+      assetPath: c.assetPath,
+      startSec: c.startSec,
+      durationSec: c.durationSec,
+      trimStartSec: c.trimStartSec,
+      trimEndSec: c.trimEndSec,
+      speed: c.speed,
+      volume: c.volume,
+      muted: c.muted,
+      brightness: c.brightness,
+      contrast: c.contrast,
+      saturation: c.saturation,
+      filterPreset: c.filterPreset,
+      transitionIn: c.transitionIn,
+      transitionDurationSec: c.transitionDurationSec,
+    })),
+    subtitles: t.subtitles,
+  });
+}
+
+function sanitizeDownloadFilename(label: string, fallback?: string): string {
+  const cleaned = label
+    .trim()
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  const base = cleaned || fallback?.trim() || 'opentv-final.mp4';
+  return /\.mp4$/i.test(base) ? base : `${base}.mp4`;
+}
+
+function triggerFileDownload(url: string, filename: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ nodeId }) => {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
@@ -135,6 +185,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const persistTimerRef = useRef<number | null>(null);
+  const lastRenderedSignatureRef = useRef<string | null>(null);
 
   // Hydrate assets when opening
   useEffect(() => {
@@ -691,55 +742,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     );
   };
 
-  const handleRenderExport = async () => {
-    const videoClips = timeline.clips.filter((c) => c.track === 'video');
-    if (videoClips.length === 0) {
-      pushToast(
-        isZh ? '请先添加至少一个视频或图片片段到时间线' : 'Add at least one video or image clip first',
-        'error',
-      );
-      return;
-    }
-    setPlaying(false);
-    setRendering(true);
-    setRenderProgress(10);
-
-    try {
-      const compactedClips = rippleCompactVideoTrack(timeline.clips);
-      const exportTimeline: EditorTimelineState = {
-        ...timeline,
-        clips: compactedClips,
-        subtitles: timeline.burnSubtitles === false ? [] : timeline.subtitles,
-      };
-      const asset = await stitchCanvas({
-        nodeId: effectiveNodeId,
-        timeline: exportTimeline,
-        aspectRatio: timeline.aspectRatio,
-        resolution: timeline.resolution,
-        fps: timeline.fps,
-        keepClipAudio: timeline.keepClipAudio,
-        burnSubtitles: timeline.burnSubtitles,
-      });
-
-      if (asset) {
-        setRenderProgress(100);
-        setLatestRender(asset);
-        const updatedTimeline: EditorTimelineState = {
-          ...timelineRef.current,
-          lastRenderedAssetPath: asset.relativePath,
-        };
-        timelineRef.current = updatedTimeline;
-        setTimeline(updatedTimeline);
-        persistTimelineToNode(updatedTimeline, true);
-      }
-    } finally {
-      window.setTimeout(() => {
-        setRendering(false);
-        setRenderProgress(0);
-      }, 450);
-    }
-  };
-
   const latestAssetRef: AssetRef | undefined =
     latestRender ??
     editorNode?.data.outputAssets?.[0] ??
@@ -759,6 +761,74 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       : '';
 
   const nodeTitle = editorNode?.data.label || (isZh ? '多轨剪辑器' : 'Video Editor');
+
+  const handleRenderExport = async () => {
+    const videoClips = timeline.clips.filter((c) => c.track === 'video');
+    if (videoClips.length === 0) {
+      pushToast(
+        isZh ? '请先添加至少一个视频或图片片段到时间线' : 'Add at least one video or image clip first',
+        'error',
+      );
+      return;
+    }
+
+    const currentSignature = computeExportSignature(timeline);
+    if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
+      triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
+      pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');
+      return;
+    }
+
+    setPlaying(false);
+    setRendering(true);
+    setRenderProgress(10);
+
+    try {
+      const compactedClips = rippleCompactVideoTrack(timeline.clips);
+      const exportTimeline: EditorTimelineState = {
+        ...timeline,
+        clips: compactedClips,
+        subtitles: timeline.burnSubtitles === false ? [] : timeline.subtitles,
+      };
+      const asset = await stitchCanvas({
+        nodeId: effectiveNodeId,
+        timeline: exportTimeline,
+        aspectRatio: timeline.aspectRatio,
+        resolution: timeline.resolution,
+        fps: timeline.fps,
+        keepClipAudio: timeline.keepClipAudio,
+        burnSubtitles: timeline.burnSubtitles,
+        silentToast: true,
+      });
+
+      if (asset) {
+        lastRenderedSignatureRef.current = currentSignature;
+        setRenderProgress(100);
+        setLatestRender(asset);
+        const updatedTimeline: EditorTimelineState = {
+          ...timelineRef.current,
+          lastRenderedAssetPath: asset.relativePath,
+        };
+        timelineRef.current = updatedTimeline;
+        setTimeline(updatedTimeline);
+        persistTimelineToNode(updatedTimeline, true);
+
+        if (activeProjectId) {
+          const downloadUrl = api.getAssetFileUrl(activeProjectId, asset);
+          triggerFileDownload(downloadUrl, sanitizeDownloadFilename(nodeTitle, asset.name));
+          pushToast(
+            isZh ? '成片导出完成，已开始下载' : 'Video exported — download started',
+            'success',
+          );
+        }
+      }
+    } finally {
+      window.setTimeout(() => {
+        setRendering(false);
+        setRenderProgress(0);
+      }, 450);
+    }
+  };
 
   return (
     <div
@@ -845,33 +915,22 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           </span>
 
           {latestDownloadUrl && (
-            <>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                icon={<Play size={13} aria-hidden="true" />}
-                onClick={() =>
-                  openMediaLightbox({
-                    kind: 'video',
-                    url: latestDownloadUrl,
-                    title: nodeTitle,
-                    subtitle: `${timeline.aspectRatio} · ${timeline.resolution.toUpperCase()}`,
-                  })
-                }
-              >
-                <span>{isZh ? '播成片' : 'Play Cut'}</span>
-              </Button>
-              <a
-                href={latestDownloadUrl}
-                download={latestAssetRef?.name || 'opentv-final.mp4'}
-                className={buttonClasses('secondary', 'sm')}
-                title={isZh ? '下载最新导出的 MP4 成片' : 'Download latest rendered MP4'}
-              >
-                <Download size={13} aria-hidden="true" />
-                <span>{isZh ? '下载' : 'Download'}</span>
-              </a>
-            </>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Play size={13} aria-hidden="true" />}
+              onClick={() =>
+                openMediaLightbox({
+                  kind: 'video',
+                  url: latestDownloadUrl,
+                  title: nodeTitle,
+                  subtitle: `${timeline.aspectRatio} · ${timeline.resolution.toUpperCase()}`,
+                })
+              }
+            >
+              <span>{isZh ? '预览成片' : 'Preview Cut'}</span>
+            </Button>
           )}
 
           <Button
@@ -880,18 +939,18 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             size="sm"
             loading={rendering}
             disabled={rendering}
-            icon={rendering ? undefined : <Sparkles size={14} aria-hidden="true" />}
+            icon={rendering ? undefined : <Download size={14} aria-hidden="true" />}
             onClick={() => void handleRenderExport()}
             data-testid="render-export-btn"
           >
             <span>
               {rendering
                 ? isZh
-                  ? `渲染中 ${Math.round(renderProgress)}%`
-                  : `Rendering ${Math.round(renderProgress)}%`
+                  ? `渲染导出中 ${Math.round(renderProgress)}%`
+                  : `Exporting ${Math.round(renderProgress)}%`
                 : isZh
-                  ? '渲染导出成片'
-                  : 'Render & Export'}
+                  ? '下载成片'
+                  : 'Download Video'}
             </span>
           </Button>
         </div>

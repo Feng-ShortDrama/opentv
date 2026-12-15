@@ -144,11 +144,12 @@ export async function listCompatibleModels(opts: {
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
   const cacheKey = `${opts.providerId}:${baseUrl}:${opts.apiKey ? opts.apiKey.slice(-6) : ''}:${customSig}`;
   const now = Date.now();
+  const useCache = !opts.forceRefresh && !opts.signal;
   const cached = compatibleModelsCache.get(cacheKey);
-  if (!opts.forceRefresh && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
+  if (useCache && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
     return cached.models;
   }
-  if (!opts.forceRefresh) {
+  if (useCache) {
     const inflight = compatibleModelsInFlight.get(cacheKey);
     if (inflight) return inflight;
   }

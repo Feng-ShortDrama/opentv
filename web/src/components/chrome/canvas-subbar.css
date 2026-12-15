@@ -183,6 +183,7 @@
   }
   .otv-subbar-sync-pill,
   .otv-subbar-models-pill,
+  .otv-subbar-icon-pill,
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     width: var(--od-control-sm);
     min-width: var(--od-control-sm);

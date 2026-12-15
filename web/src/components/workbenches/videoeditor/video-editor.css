@@ -37,6 +37,7 @@
 .otv-ve-header-left,
 .otv-ve-header-right {
   flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .otv-ve-header-sep {

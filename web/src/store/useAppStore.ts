@@ -899,6 +899,7 @@ export interface AppState {
     keepClipAudio?: boolean;
     resolution?: '720p' | '1080p';
     fps?: number;
+    silentToast?: boolean;
   }) => Promise<AssetItem | undefined>;
 
   refreshTemplates: () => Promise<void>;
@@ -3305,13 +3306,16 @@ function createAppStore(
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
+    const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       void get().refreshProjectAssets(activeProjectId);
-      get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
+      if (!silentToast) {
+        get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
+      }
       return res.asset;
     } catch (err) {
       if (err instanceof JobCancelledError) return undefined;

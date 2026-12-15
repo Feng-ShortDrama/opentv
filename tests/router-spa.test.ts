@@ -611,7 +611,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       };
       const input = '.otv-node-clean-textarea';
       const retry = '[data-testid="retry-canvas-save"]';
-      const switchTab = () => page.click('.otv-canvas-tab:not(.active)');
+      const switchTab = async () => {
+        await page.waitForSelector('.otv-canvas-tab:not(.active)', { timeout: 5_000 });
+        await page.click('.otv-canvas-tab:not(.active)');
+      };
       await page.goto(url + path);
       await page.waitForSelector(input);
       await page.click(input);
