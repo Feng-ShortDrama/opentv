@@ -4,11 +4,12 @@ import type { AppEvent } from '@shared/types';
 
 type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
 
-export function openApiEvents(): ApiEvents {
+export function openApiEvents(projectId?: string | null): ApiEvents {
   if (!canOpenEvents()) {
     return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
   }
-  if (!isApiMounted()) return new EventSource(apiUrl('/events'));
+  const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
+  if (!isApiMounted()) return new EventSource(apiUrl(path));
 
   // Native EventSource cannot use the shell's fetch or surface an HTTP status.
   const controller = new AbortController();
@@ -22,7 +23,7 @@ export function openApiEvents(): ApiEvents {
   });
 
   async function readStream() {
-    const response = await apiFetch('/events', {
+    const response = await apiFetch(path, {
       headers: { Accept: 'text/event-stream' }, cache: 'no-store', signal,
     });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
@@ -50,7 +51,7 @@ export function openApiEvents(): ApiEvents {
   return source;
 }
 
-export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void {
+export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: string | null): () => void {
   let source: ReturnType<typeof openApiEvents> | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
@@ -58,7 +59,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
 
   const connect = () => {
     if (closed) return;
-    source = openApiEvents();
+    source = openApiEvents(projectId);
 
     const current = source;
     const handleRaw = (raw: string) => {
@@ -78,6 +79,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       'message',
       'connected',
       'project:updated',
+      'studio:open',
       'canvas:updated',
       'assets:updated',
       'node:updated',

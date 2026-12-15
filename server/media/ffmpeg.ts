@@ -74,6 +74,8 @@ export interface SubtitleCue {
 }
 
 export interface StitchOptions {
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
   clips: StitchClipInput[];
   audioTracks?: StitchAudioInput[];
   outputPath: string;
@@ -257,9 +259,11 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
   };
 }
 
-async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000): Promise<string> {
+async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal): Promise<string> {
   try {
+    signal?.throwIfAborted();
     const { stdout } = await execFileAsync(ffmpegBin, args, {
+      signal,
       timeout,
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -369,6 +373,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
   }
 
+  const encode = (args: string[]) => runFfmpeg(ffmpeg, args, undefined, options.signal);
   const width = options.width ?? 1080;
   const height = options.height ?? 1920;
   const fps = options.fps ?? 24;
@@ -382,6 +387,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     const normalizedPaths: string[] = [];
 
     for (let i = 0; i < options.clips.length; i++) {
+      options.signal?.throwIfAborted();
+      options.onProgress?.(30 + Math.floor(45 * i / options.clips.length));
       const clip = options.clips[i];
       const absClipPath = path.resolve(clip.path);
       const ext = path.extname(absClipPath).toLowerCase();
@@ -391,7 +398,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       if (isImage) {
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
         const imageVf = buildClipVideoFilter(clip, width, height, fps, 1, true);
-        await runFfmpeg(ffmpeg, [
+        await encode([
           '-y',
           '-loop',
           '1',
@@ -508,10 +515,11 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         segPath,
       );
 
-      await runFfmpeg(ffmpeg, args);
+      await encode(args);
       normalizedPaths.push(segPath);
     }
 
+    options.onProgress?.(75);
     const hasTransitions =
       normalizedPaths.length >= 2 &&
       options.clips
@@ -713,21 +721,22 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         mixedPath,
       );
 
-      await runFfmpeg(ffmpeg, mixArgs);
+      await encode(mixArgs);
       currentVideoPath = mixedPath;
     }
 
+    options.signal?.throwIfAborted();
+    options.onProgress?.(85);
     if (hasSubtitles && resolvedSrt) {
       const srtPath = path.join(tempDir, 'subtitles.srt');
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
-        await writeFile(sidecarSrtPath, resolvedSrt, 'utf8');
         savedSrtPath = sidecarSrtPath;
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
       try {
-        await runFfmpeg(ffmpeg, [
+        await encode([
           '-y',
           '-i',
           currentVideoPath,
@@ -757,6 +766,9 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       }
     }
 
+    // Commit the final output without interrupting the destination write.
+    options.signal?.throwIfAborted();
+    options.onProgress?.(95);
     await runFfmpeg(ffmpeg, [
       '-y',
       '-i',
@@ -770,6 +782,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       options.outputPath,
     ]);
 
+    if (savedSrtPath) await writeFile(savedSrtPath, resolvedSrt, 'utf8');
     const finalProbe = await probeMedia(options.outputPath);
     return {
       outputPath: options.outputPath,
@@ -788,12 +801,14 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 export async function alignSequentialAudioTracks(
   clips: StitchClipInput[],
   tracks: StitchAudioInput[],
+  signal?: AbortSignal,
 ): Promise<StitchAudioInput[]> {
   if (tracks.length === 0) return [];
 
   const clipStartTimes: number[] = [];
   let cursor = 0;
   for (const clip of clips) {
+    signal?.throwIfAborted();
     clipStartTimes.push(Number(cursor.toFixed(3)));
     let dur = clip.durationSec;
     if (!dur || dur <= 0) {
@@ -821,6 +836,7 @@ export async function alignSequentialAudioTracks(
   const aligned: StitchAudioInput[] = [];
 
   for (const track of tracks) {
+    signal?.throwIfAborted();
     if (track.startSec !== undefined) {
       aligned.push(track);
       continue;

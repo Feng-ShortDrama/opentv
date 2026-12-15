@@ -81,6 +81,7 @@ export function HomeView() {
   const lastAgentSelection = useAppStore((s) => s.lastAgentSelection);
   const rememberAgentSelection = useAppStore((s) => s.rememberAgentSelection);
   const createProject = useAppStore((s) => s.createProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);

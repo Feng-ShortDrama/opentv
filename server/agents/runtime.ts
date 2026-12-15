@@ -2945,6 +2945,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
         }
         const jobId = String(args.jobId);
+        if (this.executor.getJob(jobId)?.projectId !== projectId) return { result: { ok: false, jobId, cancelled: false } };
         const cancelled = this.executor.cancelJob(jobId);
         const job = this.executor.getJob(jobId);
         return { result: { ok: true, jobId, cancelled, job } };
@@ -3652,6 +3653,12 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       selectedNodeIds: next.selectedNodeIds,
       requestId: next.requestId,
     });
+  }
+
+  async validateSessionCanvas(projectId: string, sessionId: string, canvasId?: string): Promise<void> {
+    // Check a snapshot before accepting the job. startTurn rechecks and binds the live session when the job runs.
+    const session = await this.getMutableSession(projectId, sessionId);
+    if (session) await this.assertAndBindSessionCanvas(projectId, { ...session }, canvasId);
   }
 
   private async assertAndBindSessionCanvas(

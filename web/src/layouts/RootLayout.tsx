@@ -1,9 +1,10 @@
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { AlertTriangle, LogIn } from 'lucide-react';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
+import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
 import { ProjectActionsProvider } from '../components/chrome/ProjectSwitcher';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
@@ -54,6 +55,55 @@ export function RootLayout() {
 
   const hostChrome = isHostChromeMode();
 
+  useEffect(() => abortJobRequests, []);
+  const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
+    if (targetProjectId) {
+      const res = await openProject(targetProjectId).catch(() => null);
+      if (res?.stale) return;
+      void navigate(
+        buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
+        { replace: true },
+      );
+      return;
+    }
+    const state = useAppStore.getState();
+    if (state.activeProjectId) {
+      void navigate(
+        buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
+        { replace: true },
+      );
+    } else if (state.projects.length > 0) {
+      const first = state.projects[0];
+      void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
+    } else {
+      const created = await createProject({
+        name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
+        kind: 'short-drama',
+        aspectRatio: '9:16',
+      }).catch(() => null);
+      if (created) {
+        void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
+          replace: true,
+        });
+      }
+    }
+  }, [openProject, navigate, createProject]);
+
+  useEffect(() => subscribeEvents((evt) => {
+      handleAppEvent(evt);
+      if (evt.type === 'studio:open') {
+        const targetView =
+          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
+        if (evt.projectId) {
+          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
+        } else if (targetView === 'settings') {
+          openSettings('providers');
+        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
+          void navigate(homeTabToPath(targetView as HomeTab));
+        }
+      }
+    }, activeProjectId), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings]);
+
   useEffect(() => {
     registerAppNavigate(navigate);
     return () => registerAppNavigate(null);
@@ -66,39 +116,6 @@ export function RootLayout() {
     if (initialTheme === 'dark' || initialTheme === 'light') {
       setTheme(initialTheme);
     }
-
-    const openOrCreateDefaultCanvas = async (targetProjectId?: string, targetCanvasId?: string) => {
-      if (targetProjectId) {
-        const res = await openProject(targetProjectId).catch(() => null);
-        if (res?.stale) return;
-        void navigate(
-          buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
-          { replace: true },
-        );
-        return;
-      }
-      const state = useAppStore.getState();
-      if (state.activeProjectId) {
-        void navigate(
-          buildWorkspacePath(state.activeProjectId, 'canvas', state.activeCanvasId ?? undefined),
-          { replace: true },
-        );
-      } else if (state.projects.length > 0) {
-        const first = state.projects[0];
-        void navigate(buildWorkspacePath(first.id, 'canvas', first.activeCanvasId), { replace: true });
-      } else {
-        const created = await createProject({
-          name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
-          kind: 'short-drama',
-          aspectRatio: '9:16',
-        }).catch(() => null);
-        if (created) {
-          void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
-            replace: true,
-          });
-        }
-      }
-    };
 
     void bootstrap().then(async () => {
       const pid = initialParams?.get('projectId');
@@ -121,21 +138,6 @@ export function RootLayout() {
           openSettings('providers');
         } else if (location.pathname === '/') {
           await openOrCreateDefaultCanvas();
-        }
-      }
-    });
-
-    const unsub = subscribeEvents((evt) => {
-      handleAppEvent(evt);
-      if (evt.type === 'studio:open') {
-        const targetView =
-          typeof evt.payload?.view === 'string' ? evt.payload.view : evt.projectId ? 'canvas' : undefined;
-        if (evt.projectId) {
-          void openOrCreateDefaultCanvas(evt.projectId, evt.canvasId);
-        } else if (targetView === 'settings') {
-          openSettings('providers');
-        } else if (targetView && HOST_HOME_VIEWS.has(targetView as HomeTab)) {
-          void navigate(homeTabToPath(targetView as HomeTab));
         }
       }
     });
@@ -182,14 +184,13 @@ export function RootLayout() {
     };
     window.addEventListener('message', onHostMessage);
     return () => {
-      unsub();
       window.removeEventListener('message', onHostMessage);
     };
   }, [
+    openOrCreateDefaultCanvas,
     bootstrap,
     createProject,
     createProjectFromTemplate,
-    handleAppEvent,
     hostChrome,
     navigate,
     openProject,

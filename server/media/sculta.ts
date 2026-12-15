@@ -34,6 +34,7 @@ export interface BuildScultaOptions {
   drawBlueprint?: boolean;
   canvasId?: string;
   signal?: AbortSignal;
+  onPersist?: () => void;
 }
 
 export interface RenderScultaViewOptions {
@@ -42,6 +43,7 @@ export interface RenderScultaViewOptions {
   outputName?: string;
   canvasId?: string;
   signal?: AbortSignal;
+  onPersist?: () => void;
 }
 
 interface ScultaCommandSpec {
@@ -558,6 +560,8 @@ export async function buildScultaAsset(
   const displayName = opts.name?.trim() || slug;
 
   // Register script source for reproducibility
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   await store.registerExistingAsset(project.id, scriptRelPath, {
     kind: 'script',
     category: 'script',
@@ -727,6 +731,8 @@ export async function renderScultaGlbView(
     );
   }
 
+  opts.signal?.throwIfAborted();
+  opts.onPersist?.();
   const previewAsset = await store.registerExistingAsset(project.id, previewRelPath, {
     kind: 'image',
     category: 'scene',

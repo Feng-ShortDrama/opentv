@@ -1,3 +1,5 @@
+import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { ApiError, pollJob } from '../../web/src/api/job-poll.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
 import { ModelUnavailableError, NoAccountModelError } from '../../server/providers/store.ts';
 import assert from 'node:assert/strict';
@@ -394,10 +396,17 @@ test('blocking agent messages preserve Link error classification and billing on 
   });
   t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const endpoint = `${url}/api/projects/${project.id}/agent/sessions/${session.id}`;
-  const send = () => fetch(`${endpoint}/messages`, {
+  const sessionPath = `/projects/${project.id}/agent/sessions/${session.id}`;
+  const endpoint = url + standaloneApiPrefix + sessionPath;
+  const init = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Hello' }),
-  });
+  };
+  const send = () => fetch(`${endpoint}/messages?wait=1`, init);
+  const sendAsync = () => pollJob(async (path, options) => {
+    const response = await fetch(url + standaloneApiPrefix + path, options);
+    assert.equal(response.status, options.method === 'POST' ? 202 : 200);
+    return response.json();
+  }, sessionPath + '/messages', init);
   for (const [upstream, classification] of [
     [400, undefined], [401, 'auth_expired'], [429, 'rate_limited'], [503, undefined], [403, undefined],
   ] as const) {
@@ -409,6 +418,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.doesNotMatch(body.error, /private upstream/);
     assert.equal(classifyNodeError(Object.assign(new Error(body.error), { body, status: response.status })), classification);
   }
+  await assert.rejects(sendAsync(), { status: 403, body: { status: 403, code: 'link_forbidden' } });
   for (const [status, code] of [[402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [400, 'tier_limit_exceeded']] as const) {
     state.status = status;
     state.error = { code, details: { reset_at: resetAt, recharge_url: rechargeUrl } };
@@ -416,6 +426,12 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.equal(response.status, status);
     const { billing } = await response.json();
     assert.deepEqual(billing, { code, resetAt, rechargeUrl });
+    await assert.rejects(sendAsync(), error => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, status);
+      assert.deepEqual(error.body, { status, billing });
+      return true;
+    });
     const events = await fetch(`${endpoint}/events`, { signal: AbortSignal.timeout(5000) });
     let frame = '';
     for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) {
@@ -426,7 +442,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.deepEqual(JSON.parse(frame.split('\n')[1].slice(6)).session.billing, billing);
     t.diagnostic(`POST /messages ${status} and GET /events snapshot ${JSON.stringify(billing)}`);
   }
-  assert.equal(state.chats, 8);
+  assert.equal(state.chats, 12);
 });
 
 test('account pins reject unprefixed IDs and a configured compatible provider stays on BYOK', async t => {
@@ -1252,7 +1268,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   };
   await page.goto(url);
   const instantiate = (id: string) => page.evaluate(async templateId => {
-    const response = await fetch('/api/projects/from-template', {
+    const response = await fetch('/api/projects/from-template?wait=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templateId }),
     });
     return response.json();
@@ -1265,7 +1281,17 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
       page.waitForResponse(res => res.url().endsWith('/run')),
       page.keyboard.press('Enter'),
     ]);
-    return response;
+    assert.equal(response.status(), 202);
+    const { jobId, job } = await response.json();
+    return page.evaluate(async ({ jobId, projectId }) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?projectId=${encodeURIComponent(projectId)}`);
+        const snapshot = await res.json();
+        if (['completed', 'error', 'cancelled'].includes(snapshot.job.status)) return snapshot;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('Timed out waiting for node job');
+    }, { jobId, projectId: job.projectId });
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');
@@ -1278,8 +1304,9 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   await page.waitForSelector(banner);
   assert.equal((await page.$$(banner + ' button')).length, 2);
   const response = await run();
-  assert.equal(response.status(), 400);
-  const error = await response.json();
+  assert.equal(response.job.status, 'error');
+  const error = response.result;
+  assert.equal(error.status, 400);
   assert.equal(error.code, 'no_account_model_for_modality');
   assert.equal(error.modality, 'image');
   assert.equal(error.billing, undefined);
@@ -1302,7 +1329,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     // The initial fit-to-canvas animation can also move the node under the pointer.
     await page.$eval(selector, node => (node as HTMLElement).click());
     await page.waitForSelector('[data-testid="dock-run-btn"]');
-    const result = await (await run()).json();
+    const { result } = await run();
     assert.equal(result.node.data.takeHistory.at(-1).modelId, 'opendesign:one');
     await capture('7088-' + type);
   }
