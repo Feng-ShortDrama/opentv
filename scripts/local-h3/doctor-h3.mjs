@@ -171,11 +171,17 @@ async function fetchJson(url, timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
-function hasNonEmptyFiles(dirPath) {
+function hasVerifiedH3cWeights(dirPath) {
   try {
     if (!existsSync(dirPath)) return false;
-    const entries = readdirSync(dirPath);
-    return entries.some((name) => !name.startsWith('.'));
+    if (existsSync(path.join(dirPath, '.fl2va-complete'))) return true;
+    // Also accept manually placed / offline-dir symlinked weights if transformer config + safetensors exist
+    const transformerDir = path.join(dirPath, 'FL2VA', 'transformer');
+    if (existsSync(path.join(transformerDir, 'config.json'))) {
+      const files = readdirSync(transformerDir);
+      if (files.some((f) => f.endsWith('.safetensors'))) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -225,7 +231,7 @@ async function probeServices(port, installDir, platform) {
   const comfyUiPath = detectComfyUiInstallPath(installDir);
   const h3cBin = detectH3cBinary(installDir, platform);
   const h3cModelDir = path.join(installDir, 'models', 'MiniMax-H3');
-  const h3cHasWeights = hasNonEmptyFiles(h3cModelDir);
+  const h3cHasWeights = hasVerifiedH3cWeights(h3cModelDir);
 
   const [statsRes, objInfoRes, sglang30k, sglang8k] = await Promise.all([
     fetchJson(`${comfyBaseUrl}/system_stats`),

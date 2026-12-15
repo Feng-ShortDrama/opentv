@@ -356,6 +356,7 @@ export interface ModelDescriptor {
   supportsAudioOutput?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
+  isDefault?: boolean;
   featured?: boolean;
 }
 

@@ -33,10 +33,14 @@ test('a corrupt download never reaches the cache and the next run retries',
   { skip: process.platform === 'win32' }, async t => {
     const root = await fixture(t, 'media.sh');
     await writeFile(path.join(root, 'curl'), `#!/bin/sh
-echo called >> "$PWD/requests"
 while [ "$1" != "--output" ]; do shift; done
+echo "$3" >> "$PWD/requests"
 echo corrupt > "$2"
 `, { mode: 0o755 });
+    const expectedRequests = [
+      'https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz',
+      'https://distfiles.macports.org/ffmpeg/ffmpeg-8.1.4.tar.xz',
+    ];
     for (let i = 0; i < 2; i++) {
       const result = spawnSync('bash', ['scripts/media.sh'], {
         cwd: root, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', PATH: root + ':' + process.env.PATH },
@@ -44,6 +48,7 @@ echo corrupt > "$2"
       assert.notEqual(result.status, 0);
       assert.match(result.stdout + result.stderr, /FAILED/);
       assert.equal(existsSync(path.join(root, '.media-src', 'ffmpeg-8.1.4.tar.xz')), false);
+      const requests = await readFile(path.join(root, 'requests'), 'utf8');
+      assert.equal(requests, (expectedRequests.join('\n') + '\n').repeat(i + 1));
     }
-    assert.equal(await readFile(path.join(root, 'requests'), 'utf8'), 'called\ncalled\n');
   });

@@ -262,9 +262,33 @@ export async function importProjectZip(
     : undefined;
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
+  const clearPackagedSourceIds = (doc: CanvasDocument): CanvasDocument => ({
+    ...doc,
+    nodes: doc.nodes.map((node) => {
+      const clearRef = <T extends { relativePath?: string; sourceProjectId?: string }>(ref: T): T => {
+        if (ref.sourceProjectId && ref.relativePath && fileMap.has(ref.relativePath)) {
+          const copy = { ...ref };
+          delete copy.sourceProjectId;
+          return copy;
+        }
+        return ref;
+      };
+      const data = { ...node.data };
+      if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
+      if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
+      if (data.takeHistory) {
+        data.takeHistory = data.takeHistory.map((take) =>
+          take.outputAssets
+            ? { ...take, outputAssets: take.outputAssets.map(clearRef) }
+            : take,
+        );
+      }
+      return { ...node, data };
+    }),
+  });
   for (const [name, data] of fileMap) {
     if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
-      canvases.set(name, storedCanvas(parseProjectFile('canvas', data.toString('utf8'))));
+      canvases.set(name, clearPackagedSourceIds(storedCanvas(parseProjectFile('canvas', data.toString('utf8')))));
     }
   }
   await store.ensureRoot();
