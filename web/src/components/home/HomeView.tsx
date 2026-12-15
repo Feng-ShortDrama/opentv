@@ -68,7 +68,7 @@ export function HomeView() {
       };
     });
   }, [textModels, providers, localAgents, selectedAgentId, locale]);
-  const defaultId = modelOptions.find(option => option.key === defaultKey)?.value;
+  const defaultId = modelOptions.find(option => option.key === defaultKey)?.value ?? '';
   const accountKey = accountStatus?.signedIn ? accountStatus.userId || 'cloud' : 'local';
   const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const zipInputRef = useRef<HTMLInputElement | null>(null);

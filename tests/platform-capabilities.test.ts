@@ -8,7 +8,7 @@ import { createServer } from 'vite';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
-import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
+import { agentSelection, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
   mode: 'byok', signedIn: false, connectorInstalled: true, checkedAt: '2026-01-01',
@@ -68,6 +68,16 @@ test('native account text keeps the Link default, explicit choices and configure
   assert.equal(selectTextModels(models, [], true, cloud.id, byok.id).selectedModelId, byok.id);
   assert.equal(selectTextModels(models, [], true, cloud.id, byok.id, modelKey(linkDefault)).selectedModelId, linkDefault.id);
   assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
+});
+
+test('filtered account and AtlasCloud text nodes keep their saved model', () => {
+  const atlas = CURATED_MODELS.find(m => m.modality === 'text')!;
+  const signedOut = selectTextModels([byok, cloud], [], false, undefined, cloud.id);
+  const signedIn = selectTextModels([cloud, atlas], [], true, undefined, atlas.id);
+  assert.equal(nodeModelId('text', cloud.id, signedOut.selectedModelId), cloud.id);
+  assert.equal(nodeModelId('text', atlas.id, signedIn.selectedModelId), atlas.id);
+  assert.equal(nodeModelId('text', undefined, signedIn.selectedModelId), cloud.id);
+  assert.equal(nodeModelId('image', undefined, signedIn.selectedModelId), undefined);
 });
 
 test('provider selections survive reordering, missing providers and same-id collisions', () => {

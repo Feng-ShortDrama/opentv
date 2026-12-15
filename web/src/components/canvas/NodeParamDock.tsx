@@ -65,7 +65,7 @@ import type {
   NodeStylePresets,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { modelKey } from '../../platform/models';
+import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels, useAppStore, useI18n } from '@/store/useAppStore';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
@@ -395,7 +395,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const { textModels, selectedModelId } = useAgentTextModels('opentv-native', node.data.model);
   const nodeModality = getModalityForNode(node.type);
-  const modelId = node.data.model || (nodeModality === 'text' ? selectedModelId : undefined);
+  const modelId = nodeModelId(nodeModality, node.data.model, selectedModelId);
   const currentModel = useMemo(() => {
     const candidates = models.filter(model => model.modality === nodeModality &&
       (!node.data.providerId || model.providerId === node.data.providerId));
