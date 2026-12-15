@@ -36,6 +36,10 @@ import type {
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
+import {
+  probeImageBufferDimensions,
+  probeImageFileDimensions,
+} from '../media/image-dimensions.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -1272,6 +1276,18 @@ export class ProjectStore {
     this.notifyWrite(project.id);
     await writeFile(absPath, opts.buffer);
 
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? probeImageBufferDimensions(opts.buffer)
+        : undefined;
+
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1295,8 +1311,8 @@ export class ProjectStore {
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: opts.buffer.length,
       canvasId: opts.canvasId,
@@ -1385,6 +1401,18 @@ export class ProjectStore {
       await copyFile(sourceAbsPath, absPath);
     }
 
+    const hasExplicitDims =
+      typeof opts.width === 'number' &&
+      Number.isFinite(opts.width) &&
+      opts.width > 0 &&
+      typeof opts.height === 'number' &&
+      Number.isFinite(opts.height) &&
+      opts.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
+
     const item: AssetItem = {
       id: `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1408,8 +1436,8 @@ export class ProjectStore {
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
-      width: opts.width,
-      height: opts.height,
+      width: hasExplicitDims ? opts.width : probedDims?.width,
+      height: hasExplicitDims ? opts.height : probedDims?.height,
       durationSec: opts.durationSec,
       sizeBytes: info.size,
       canvasId: opts.canvasId,
@@ -1444,6 +1472,18 @@ export class ProjectStore {
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
     const kind = meta.kind ?? inferAssetKindFromFilename(normalizedRel);
 
+    const hasExplicitDims =
+      typeof meta.width === 'number' &&
+      Number.isFinite(meta.width) &&
+      meta.width > 0 &&
+      typeof meta.height === 'number' &&
+      Number.isFinite(meta.height) &&
+      meta.height > 0;
+    const probedDims =
+      kind === 'image' && !hasExplicitDims
+        ? await probeImageFileDimensions(absPath)
+        : undefined;
+
     const item: AssetItem = {
       id: meta.id ?? `asset-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
@@ -1455,8 +1495,8 @@ export class ProjectStore {
       role: meta.role,
       mimeType: meta.mimeType ?? mimeTypeFromFilename(normalizedRel),
       name: meta.name ?? path.basename(normalizedRel),
-      width: meta.width,
-      height: meta.height,
+      width: hasExplicitDims ? meta.width : probedDims?.width,
+      height: hasExplicitDims ? meta.height : probedDims?.height,
       durationSec: meta.durationSec,
       sizeBytes: info.size,
       canvasId: meta.canvasId,

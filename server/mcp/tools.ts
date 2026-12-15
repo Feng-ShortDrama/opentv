@@ -28,6 +28,7 @@ import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilit
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -1469,7 +1470,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
         canvasId ?? currentCanvas?.id ?? args.canvasId,
-        (current) => {
+        async (current) => {
           const idx = current.nodes.findIndex((n) => n.id === nodeId);
           if (idx < 0) {
             throw new Error(`Node not found: ${nodeId}`);
@@ -1497,9 +1498,36 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               );
             }
             const chosen = effectiveTakes[requestedTake]!;
+            const hasCallerTakeHistory = Array.isArray(rawData?.takeHistory);
+            const enrichedOutputs = await enrichAssetRefsWithDimensions(
+              {
+                resolveAssetAbsolutePath: (pid, rel) => {
+                  if (deps.projectScope && pid !== deps.projectScope.id) {
+                    throw new Error('Cross-project asset probing is not permitted in scoped mode');
+                  }
+                  if (hasCallerTakeHistory && pid !== projectId) {
+                    throw new Error('Cross-project asset probing is not permitted for caller-supplied takes');
+                  }
+                  return deps.projectStore.resolveAssetAbsolutePath(pid, rel);
+                },
+                probeVideoDimensions: async (absPath) => {
+                  const probe = await ffmpegMedia.probeMedia(absPath);
+                  return probe.width > 0 && probe.height > 0
+                    ? { width: probe.width, height: probe.height }
+                    : undefined;
+                },
+              },
+              projectId,
+              chosen.outputAssets,
+            );
             takePatch.activeTakeIndex = requestedTake;
-            if (chosen.outputAssets) {
-              takePatch.outputAssets = chosen.outputAssets;
+            if (enrichedOutputs.assets) {
+              takePatch.outputAssets = enrichedOutputs.assets;
+            }
+            if (enrichedOutputs.changed) {
+              takePatch.takeHistory = effectiveTakes.map((take, i) =>
+                i === requestedTake ? { ...take, outputAssets: enrichedOutputs.assets } : take,
+              );
             }
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
@@ -1509,6 +1537,27 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               if (args.providerId === undefined && rawData?.providerId === undefined) {
                 takePatch.providerId = chosen.providerId;
               }
+            }
+            if (
+              chosen.aspectRatio !== undefined &&
+              args.aspectRatio === undefined &&
+              rawData?.aspectRatio === undefined
+            ) {
+              takePatch.aspectRatio = chosen.aspectRatio;
+            }
+            if (
+              chosen.resolution !== undefined &&
+              args.resolution === undefined &&
+              rawData?.resolution === undefined
+            ) {
+              takePatch.resolution = chosen.resolution;
+            }
+            if (
+              chosen.durationSec !== undefined &&
+              args.durationSec === undefined &&
+              rawData?.durationSec === undefined
+            ) {
+              takePatch.durationSec = chosen.durationSec;
             }
             if (chosen.costUsd !== undefined) {
               takePatch.lastCostUsd = chosen.costUsd;

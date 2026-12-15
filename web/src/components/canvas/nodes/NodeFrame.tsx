@@ -27,6 +27,7 @@ interface NodeFrameProps {
   wide?: boolean;
   mediaFrameless?: boolean;
   widthOverride?: number;
+  layoutSignature?: string;
   eyebrowRight?: string;
   onPreview?: () => void;
   children: React.ReactNode;
@@ -40,6 +41,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   wide,
   mediaFrameless = false,
   widthOverride,
+  layoutSignature,
   eyebrowRight,
   onPreview,
   children,
@@ -84,7 +86,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const portSignature = `${inputPorts.map((p) => p.id).join(',')}|${outputPorts.map((p) => p.id).join(',')}`;
   useLayoutEffect(() => {
     updateNodeInternals(id);
-  }, [id, portSignature, updateNodeInternals]);
+  }, [id, portSignature, widthOverride, layoutSignature, updateNodeInternals]);
 
   const getPortCompatClass = (
     port: PortSpec,

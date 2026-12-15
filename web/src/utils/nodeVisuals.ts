@@ -1,5 +1,13 @@
 import { useAppStore } from '@/store/useAppStore';
-import type { AspectRatio, ModelDescriptor } from '@shared/types';
+import type { ModelDescriptor } from '@shared/types';
+
+export {
+  getMediaNodeDimensions,
+  getNodeWidthForAspect,
+  resolveMediaStageLayout,
+  type MediaDimensions,
+  type MediaStageLayout,
+} from '@shared/media-node-layout';
 
 export interface MediaPreviewPayload {
   kind: 'image' | 'video';
@@ -35,21 +43,4 @@ export function formatShortModelName(modelId?: string, models?: ModelDescriptor[
     .replace(/\bSfx\b/gi, 'SFX')
     .replace(/\bMagi\b/gi, 'MAGI')
     .trim();
-}
-
-export function getMediaNodeDimensions(aspectRatio?: AspectRatio): { width: number; cssAspect: string } {
-  switch (aspectRatio) {
-    case '16:9':
-      return { width: 344, cssAspect: '16 / 9' };
-    case '4:3':
-      return { width: 312, cssAspect: '4 / 3' };
-    case '1:1':
-      return { width: 280, cssAspect: '1 / 1' };
-    case '3:4':
-      return { width: 256, cssAspect: '3 / 4' };
-    case '9:16':
-      return { width: 236, cssAspect: '9 / 16' };
-    default:
-      return { width: 288, cssAspect: '16 / 10' };
-  }
 }

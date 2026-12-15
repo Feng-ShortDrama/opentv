@@ -117,6 +117,9 @@ export interface NodeTake {
   modelId?: string;
   providerId?: string;
   voiceId?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
   prompt: string;
   costUsd?: number;
   durationMs?: number;

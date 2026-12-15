@@ -671,6 +671,15 @@
   object-fit: cover;
 }
 
+.otv-node .otv-media-stage {
+  border-bottom: 0;
+}
+
+.otv-node .otv-media-stage img,
+.otv-node .otv-media-stage video {
+  object-fit: contain;
+}
+
 /* Overlaid Minimal Video HUD (LibTV style) */
 .otv-video-hud {
   position: absolute;

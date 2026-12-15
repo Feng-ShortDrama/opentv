@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { Film, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
@@ -6,7 +6,7 @@ import { Slider } from 'open-design-ui/slider';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import { formatShortModelName, getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
+import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 function fmtSec(sec: number): string {
@@ -23,20 +23,54 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const models = useAppStore((s) => s.models);
   const isZh = locale === 'zh-CN';
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(nodeData.durationSec ?? 0);
-
   const output = nodeData.outputAssets?.[0];
   const videoUrl = output
     ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
-  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fallbackDurationRef = useRef(output?.durationSec ?? nodeData.durationSec ?? 0);
+  fallbackDurationRef.current = output?.durationSec ?? nodeData.durationSec ?? 0;
+
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(output?.durationSec ?? nodeData.durationSec ?? 0);
+  const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
+
+  const syncNaturalDimensions = useCallback((el: HTMLVideoElement | null, url: string) => {
+    if (!el || !url) return;
+    const width = el.videoWidth;
+    const height = el.videoHeight;
+    if (width > 0 && height > 0) {
+      setNaturalDims((prev) =>
+        prev && prev.url === url && prev.width === width && prev.height === height
+          ? prev
+          : { url, width, height },
+      );
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(fallbackDurationRef.current);
+    const el = videoRef.current;
+    if (el && videoUrl && el.readyState >= 1) {
+      syncNaturalDimensions(el, videoUrl);
+      if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
+    }
+  }, [videoUrl, syncNaturalDimensions]);
+
+  const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
+  const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
+    aspectRatio: nodeData.aspectRatio,
+    asset: videoUrl ? output : null,
+    natural: activeNatural,
+  });
   const modelShort = formatShortModelName(nodeData.model, models);
-  const previewSubtitle = [modelShort, nodeData.aspectRatio, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
+  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
+  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
     .filter(Boolean)
     .join(' · ');
 
@@ -81,25 +115,29 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       onPreview={videoUrl ? preview : undefined}
       mediaFrameless
       widthOverride={width}
+      layoutSignature={`${width}:${cssAspect}`}
     >
       {videoUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
-          style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
+          style={{ aspectRatio: cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
             preview();
           }}
         >
           <video
+            key={videoUrl}
             ref={videoRef}
             src={videoUrl}
+            muted={muted}
             playsInline
             loop
             preload="metadata"
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onLoadedMetadata={(e) => {
+              syncNaturalDimensions(e.currentTarget, videoUrl);
               const d = e.currentTarget.duration;
               if (Number.isFinite(d) && d > 0) setDuration(d);
             }}
