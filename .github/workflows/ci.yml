@@ -63,7 +63,7 @@ jobs:
             [ -z "$file" ] && continue
             case "$file" in
               *.md|docs/*) continue ;;
-              .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+              .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml|.github/workflows/harness-advice.yml)
                 ;;
               *)
                 run_core=true

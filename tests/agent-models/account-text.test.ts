@@ -997,9 +997,14 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     return response.json();
   }, id);
   const run = async () => {
-    const result = page.waitForResponse(res => res.url().endsWith('/run'));
-    await page.click('[data-testid="dock-run-btn"]');
-    return result;
+    // Selecting a blocked node animates fitView. The dock can move between
+    // Puppeteer's coordinate lookup and mouse dispatch, losing the click.
+    await page.focus('[data-testid="dock-run-btn"]');
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url().endsWith('/run')),
+      page.keyboard.press('Enter'),
+    ]);
+    return response;
   };
   const ab = await instantiate('tpl-ab-compare-h3-happywan');
   const videos = ab.canvas.nodes.filter((n: { type: string }) => n.type === 'video');

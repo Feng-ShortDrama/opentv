@@ -1,17 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync } from 'node:fs';
+import { globSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
-
-// Live exclusions. Keep the two offline reference scenarios in CI.
-const liveFiles = new Set([
-  'tests/provider-live.test.ts', // Signed-in Vela and real provider requests.
-]);
-const liveCases = [
-  '^SC-03, SC-04, SC-08, SC-09, SC-10 & SC-11:', // Invokes local Codex and agy.
-  '^SC-07 live smoke & SC-12 release hygiene:', // Paid AtlasCloud upscale.
-];
+import { liveCases, liveFiles } from './test-live-exclusions.mjs';
 
 const agents = process.argv.includes('--agents');
+// A renamed live scenario must fail discovery before a paid call can run.
+if (!agents) {
+  const source = readFileSync('tests/reference-scenarios.test.ts', 'utf8');
+  for (const pattern of liveCases) {
+    if (!source.includes(pattern.slice(1))) throw new Error('Stale live exclusion: ' + pattern);
+  }
+}
+
 const files = globSync('tests/**/*.test.ts')
   .map(file => file.split(sep).join('/'))
   .filter(file => !liveFiles.has(file) && file.startsWith('tests/agent-models/') === agents)
