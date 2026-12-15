@@ -6,6 +6,7 @@ import {
   Hand,
   Laptop,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Mouse,
   MousePointer2,
@@ -65,6 +66,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 
   const isZh = locale === 'zh-CN';
   const nodeCount = canvas?.nodes.length ?? 0;
+  const isWorkflowRunning = Boolean(
+    canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
+  );
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
     { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
@@ -359,11 +363,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             type="button"
             variant="primary"
             size="md"
-            icon={<Play size={13} aria-hidden="true" />}
+            disabled={isWorkflowRunning}
+            icon={
+              isWorkflowRunning ? (
+                <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+              ) : (
+                <Play size={13} aria-hidden="true" />
+              )
+            }
             onClick={() => void runWorkflow()}
             title={isZh ? '按 DAG 拓扑顺序运行整条工作流' : 'Run full DAG workflow'}
           >
-            <span>{isZh ? '运行工作流' : 'Run DAG'}</span>
+            <span>{isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : isZh ? '运行工作流' : 'Run DAG'}</span>
           </Button>
         </>
       )}

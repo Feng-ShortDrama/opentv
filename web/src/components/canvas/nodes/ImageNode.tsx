@@ -1,18 +1,18 @@
 import React from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, Sparkles, Wand2 } from 'lucide-react';
+import { Image as ImageIcon, Maximize2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { formatShortModelName, getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const updateNode = useAppStore((s) => s.updateNode);
-  const selectNode = useAppStore((s) => s.selectNode);
+  const models = useAppStore((s) => s.models);
   const isZh = locale === 'zh-CN';
 
   const output = nodeData.outputAssets?.[0];
@@ -20,60 +20,59 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
+  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const modelShort = formatShortModelName(nodeData.model, models);
+  const previewSubtitle = [modelShort, nodeData.aspectRatio, nodeData.resolution?.toUpperCase()]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
-    <NodeFrame id={id} nodeType="image" data={nodeData} selected={selected}>
+    <NodeFrame
+      id={id}
+      nodeType="image"
+      data={nodeData}
+      selected={selected}
+      mediaFrameless
+      widthOverride={width}
+    >
       {imgUrl ? (
-        <div className="otv-node-media">
-          <img src={imgUrl} alt={nodeData.label} />
+        <div
+          className="otv-media-stage"
+          style={{ aspectRatio: output?.width && output?.height ? `${output.width} / ${output.height}` : cssAspect }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
+          }}
+        >
+          <img src={imgUrl} alt={nodeData.label} draggable={false} />
+
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-media-expand-btn nodrag"
+            title={isZh ? '放大预览' : 'Expand preview'}
+            aria-label={isZh ? '放大预览' : 'Expand preview'}
+            onClick={(e) => {
+              e.stopPropagation();
+              openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
+            }}
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+          </Button>
+
+          {modelShort && <span className="otv-media-corner-tag">{modelShort}</span>}
         </div>
       ) : (
-        <div className="otv-node-placeholder">
-          <ImageIcon size={22} className="otv-subtle" />
-          <div className="otv-muted" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
+        <div className="otv-media-empty" style={{ aspectRatio: cssAspect }}>
+          <ImageIcon size={24} strokeWidth={1.5} className="otv-subtle" />
+          <div className="otv-media-empty-prompt">
             {nodeData.prompt
-              ? nodeData.prompt.slice(0, 90) + (nodeData.prompt.length > 90 ? '...' : '')
+              ? nodeData.prompt
               : isZh
-                ? '选中后在下方输入提示词生成图片'
-                : 'Select node and enter prompt below'}
+                ? '选中后在下方输入画面描述'
+                : 'Select and describe the frame below'}
           </div>
-          <div className="otv-node-quick-btns nodrag">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="rounded-full"
-              icon={<Sparkles size={11} aria-hidden="true" />}
-              onClick={() => {
-                updateNode(id, { mode: 'image-to-image' });
-                selectNode(id);
-              }}
-            >
-              <span>{isZh ? '图生图' : 'Img2Img'}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="rounded-full"
-              icon={<Wand2 size={11} aria-hidden="true" />}
-              onClick={() => {
-                updateNode(id, {
-                  mode: 'image-to-image',
-                  model: 'google/nano-banana-3/edit',
-                  resolution: '2k',
-                });
-                selectNode(id);
-              }}
-            >
-              <span>{isZh ? '图片高清' : 'HD Upscale'}</span>
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {nodeData.model && (
-        <div className="otv-subtle" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {nodeData.model}
+          {modelShort && <span className="otv-media-empty-model">{modelShort}</span>}
         </div>
       )}
     </NodeFrame>

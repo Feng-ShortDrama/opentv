@@ -158,3 +158,74 @@ test('linking checks inactive canvases and importing empty projects creates a v1
   await store.deleteAsset(imported.project.id, copy.relativePath);
   assert.deepEqual(await json(index), { schemaVersion: 1 });
 });
+
+test('global assets skip only incompatible projects while scoped requests report the error', async (t) => {
+  const { root, store, project, paths } = await fixture(t);
+  const other = await store.createProject({ name: 'Other' });
+  const asset = await store.saveAssetBuffer(other.project.id, {
+    filename: 'other.txt',
+    buffer: Buffer.from('other'),
+  });
+  const handle = await createServer({
+    projectsDir: store.projectsRoot,
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+  });
+  t.after(() => handle.close());
+  for (const [raw, message] of [
+    ['{"schemaVersion":2}', future],
+    ['{', /Invalid JSON/],
+    ['[]', /Expected a JSON object/],
+    ['null', /Expected a JSON object/],
+  ] as const) {
+    await writeFile(paths[2], raw);
+    const global = await handle.app.request('/api/assets');
+    assert.equal(global.status, 200);
+    const { assets } = await global.json();
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0].id, asset.id);
+    const scoped = await handle.app.request('/api/projects/' + project.id + '/assets');
+    assert.equal(scoped.status, 400);
+    assert.match((await scoped.json()).error, message);
+  }
+});
+
+test('future asset indexes block buffer saves and file imports before any files are added', async (t) => {
+  const { store, project, paths, asset } = await fixture(t);
+  const index = '{"schemaVersion":2}';
+  await writeFile(paths[2], index);
+  const source = path.join(project.rootDir, asset.relativePath);
+  const before = await readdir(path.dirname(source));
+  const opts = { filename: 'extra.txt' };
+  await assert.rejects(store.saveAssetBuffer(project.id, { ...opts, buffer: Buffer.from('extra') }), future);
+  await assert.rejects(store.importAssetFile(project.id, source, opts), future);
+  assert.deepEqual(await readdir(path.dirname(source)), before);
+  assert.equal(await readFile(paths[2], 'utf8'), index);
+});
+
+test('linking an incompatible project or canvas leaves the folder layout untouched', async (t) => {
+  const { root, store, project, canvas } = await fixture(t);
+  const meta = path.join(root, 'project.json');
+  await writeFile(meta, JSON.stringify({ ...project, schemaVersion: 2 }));
+  const before = await readdir(root);
+  await assert.rejects(store.linkFolder(root), future);
+  assert.deepEqual(await readdir(root), before);
+
+  const file = 'external.json';
+  await writeFile(meta, JSON.stringify({ ...project, canvases: [{ ...project.canvases[0], file }] }));
+  await writeFile(path.join(root, file), JSON.stringify({ ...canvas, schemaVersion: 2 }));
+  const withCanvas = await readdir(root);
+  await assert.rejects(store.linkFolder(root), future);
+  assert.deepEqual(await readdir(root), withCanvas);
+});
+
+test('ZIP preflight checks referenced canvases outside the canvases directory before extraction', async (t) => {
+  const { store, project, canvas } = await fixture(t);
+  const file = 'other/board.json';
+  const zip = new JSZip();
+  zip.file('project.json', JSON.stringify({ ...project, canvases: [{ ...project.canvases[0], file }] }));
+  zip.file(file, JSON.stringify({ ...canvas, schemaVersion: 2 }));
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), future);
+  assert.deepEqual(await readdir(store.projectsRoot), [project.id]);
+});

@@ -25,7 +25,20 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
+import type {
+  AgentId,
+  AgentModelsStatus,
+  AgentStatus,
+  PreviewResult,
+  RestoreResult,
+} from '../../../server/agent-models/types';
 import { detectClientSurface, isBrowserDntEnabled } from '../tracking/tracert';
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  recommended?: boolean;
+}
 
 export interface HealthResponse {
   ok: boolean;
@@ -158,10 +171,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    const msg =
-      typeof parsed === 'object' && parsed !== null && 'error' in parsed
-        ? String((parsed as { error: unknown }).error)
-        : `HTTP ${res.status}`;
+    const error = parsed && typeof parsed === 'object' && 'error' in parsed ? parsed.error : undefined;
+    const detail = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown } : undefined;
+    const msg = [error, detail?.message, detail?.code].find(
+      (item): item is string => typeof item === 'string' && !!item.trim(),
+    ) ?? `HTTP ${res.status}`;
     throw new ApiError(msg, res.status, parsed);
   }
 
@@ -515,6 +529,35 @@ export const api = {
       body: JSON.stringify({}),
     });
     return unwrap<AccountStatus>(data, 'account');
+  },
+
+  getAgentModelsStatus() {
+    return request<AgentModelsStatus>('/api/agent-models/status');
+  },
+
+  listAgentModels(agent: AgentId) {
+    return request<{ models: AgentModel[] }>(`/api/agent-models/models?agent=${agent}`);
+  },
+
+  previewAgentModel(agent: AgentId, model: string) {
+    return request<PreviewResult>('/api/agent-models/preview', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model }),
+    });
+  },
+
+  enableAgentModel(agent: AgentId, model: string, previewId: string) {
+    return request<AgentStatus>('/api/agent-models/enable', {
+      method: 'POST',
+      body: JSON.stringify({ agent, model, previewId }),
+    });
+  },
+
+  restoreAgentModels(agent: AgentId | 'all') {
+    return request<RestoreResult>('/api/agent-models/restore', {
+      method: 'POST',
+      body: JSON.stringify({ agent }),
+    });
   },
 
   async listLocalAgents(refresh?: boolean): Promise<LocalAgentInfo[]> {
