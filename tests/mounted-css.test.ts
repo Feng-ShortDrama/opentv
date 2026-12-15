@@ -142,10 +142,13 @@ test('first load counts shared imports and CSS once at gzip level 9, excluding l
     menu: { file: 'switcher.js', name: 'ProjectSwitcher' },
   };
   let gzip = 0;
+  let total = 0;
   for (const { file } of Object.values(manifest)) {
-    const contents = Array.from({ length: 1200 }, (_, i) => file + (i % 117)).join(' ');
+    const contents = Array.from({ length: 1200 }, (_, i) => file + (i % 250)).join(' ');
     writeFileSync(path.join(dir, file), contents);
-    if (['App.js', 'state.js', 'ui.css'].includes(file)) gzip += gzipSync(contents, { level: 9 }).length;
+    const bytes = gzipSync(contents, { level: 9 }).length;
+    total += bytes;
+    if (['App.js', 'state.js', 'ui.css'].includes(file)) gzip += bytes;
   }
   const run = () => {
     const file = path.join(dir, 'manifest.map');
@@ -154,7 +157,9 @@ test('first load counts shared imports and CSS once at gzip level 9, excluding l
       encoding: 'utf8', stdio: 'pipe',
     });
   };
-  assert.ok(run().includes(`/ ${gzip} gzip bytes (3 files)`));
+  const output = run();
+  assert.ok(output.includes(`All non-map files: ${total} gzip bytes`));
+  assert.ok(output.includes(`/ ${gzip} gzip bytes (3 files)`));
   manifest.app.imports.push('settings');
   assert.throws(run, /Expected lazy SettingsCenter/);
   manifest.app.imports.push('missing');
