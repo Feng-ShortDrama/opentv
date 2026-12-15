@@ -53,6 +53,10 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+          cache: ${{ !inputs.sign && 'npm' || '' }}
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
       - name: Install locked dependencies and check the desktop
         shell: bash
         run: |
@@ -60,29 +64,78 @@ jobs:
           npm --prefix desktop ci
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
+      # media.sh pins the archives, patches and build flags. Keep signed
+      # releases on their original clean build path.
+      - name: Restore native media tools
+        id: media
+        if: '!inputs.sign'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            desktop/.media
+            desktop/media.sha256
+          key: media-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
       - name: Prepare MinGW
-        if: runner.os == 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
+          cache: ${{ !inputs.sign }}
           install: >-
             make diffutils patch tar gzip xz curl perl
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
       - name: Build Windows media tools
-        if: runner.os == 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           set -e
           sed -i 's/\r$//' desktop/scripts/media.sh
           bash desktop/scripts/media.sh
       - name: Build Unix media tools
-        if: runner.os != 'Windows'
+        if: steps.media.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]] && ! command -v pkg-config; then
             brew install pkgconf
           fi
           npm --prefix desktop run media
+      - name: Verify native media tools and bundled sources
+        if: '!inputs.sign'
+        shell: bash
+        working-directory: desktop
+        env:
+          CACHE_HIT: ${{ steps.media.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const files = readdirSync('.media', { recursive: true, withFileTypes: true });
+          const hashes = files.filter(file => !file.isDirectory()).map(file => {
+            assert(file.isFile());
+            const path = file.parentPath + '/' + file.name;
+            return createHash('sha256').update(readFileSync(path)).digest('hex') + '  ' + path;
+          }).sort().join('\n');
+          if (process.env.CACHE_HIT === 'true') {
+            assert.equal(hashes, readFileSync('media.sha256', 'utf8'), 'Media cache checksum mismatch');
+          } else {
+            writeFileSync('media.sha256', hashes);
+          }
+          assert.equal(readFileSync('.media/platform', 'utf8').trim(), process.platform + '-' + process.arch);
+          assert.deepEqual(readFileSync('.media/MEDIA.txt'), readFileSync('scripts/MEDIA.txt'));
+          assert.deepEqual(readFileSync('.media/sources/media.sh'), readFileSync('scripts/media.sh'));
+          JS
+          .media/ffmpeg -hide_banner -encoders | grep libopenh264
+          .media/ffprobe -version
+      - name: Cache verified media before packaging
+        if: "!inputs.sign && steps.media.outputs.cache-hit != 'true'"
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            desktop/.media
+            desktop/media.sha256
+          key: ${{ steps.media.outputs.cache-primary-key }}
       - name: Build application
         run: npm --prefix desktop run build
       - name: Package AppImage
@@ -190,6 +243,40 @@ jobs:
           for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
+      - name: Verify candidate files and update metadata
+        shell: bash
+        working-directory: desktop/release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          require_file() {
+            local pattern=$1
+            shift
+            for file in "$@"; do
+              if [[ -f "$file" && -s "$file" ]]; then return 0; fi
+            done
+            echo "::error::Missing or empty $RUNNER_OS artifact matching $pattern"
+            exit 1
+          }
+          case "$RUNNER_OS" in
+            macOS)
+              require_file '*.dmg' ./*.dmg
+              require_file '*.zip' ./*.zip
+              # Notarized DMGs may omit update info. The ZIP supplies the blockmap.
+              require_file '*.zip.blockmap' ./*.zip.blockmap
+              require_file latest-mac.yml latest-mac.yml
+              ;;
+            Windows)
+              require_file '*-setup.exe' ./*-setup.exe
+              require_file '*.blockmap' ./*.blockmap
+              require_file latest.yml latest.yml
+              ;;
+            Linux)
+              require_file '*.AppImage' ./*.AppImage
+              require_file latest-linux.yml latest-linux.yml
+              ;;
+            *) echo "::error::Unexpected platform $RUNNER_OS"; exit 1 ;;
+          esac
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
