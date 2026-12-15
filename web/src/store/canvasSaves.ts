@@ -1,71 +1,121 @@
-type Save = (signal?: AbortSignal) => Promise<void | boolean>;
+type Save = {
+  write: (signal: AbortSignal) => Promise<unknown>;
+  timer?: ReturnType<typeof setTimeout>;
+  inFlight?: Promise<void>;
+  failures: number;
+};
 
-// Debounce per canvas. A later change on the same canvas must be written
-// after the previous request, even if that request is already in flight.
-export function createCanvasSaves(onDirty?: (dirty: boolean) => void) {
-  const dirty = new Map<string, symbol>();
-  const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>();
-  const active = new Map<string, Promise<void>>();
+const backoff = [1000, 2000, 4000];
+
+export function createCanvasSaves() {
   const lifetime = new AbortController();
+  const pending = new Map<string, Save>();
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(listener => listener());
+
+  function schedule(key: string, save: Save, delay: number) {
+    clearTimeout(save.timer);
+    save.timer = setTimeout(() => void flush(key), delay);
+  }
+
+  async function drain(key: string, save: Save) {
+    // Each closure captures one immutable document. Only its own acknowledgement
+    // can clear it. A newer edit supersedes even a failed write.
+    while (!lifetime.signal.aborted) {
+      const write = save.write;
+      try {
+        await write(lifetime.signal);
+      } catch {
+        if (lifetime.signal.aborted) return;
+        if (write !== save.write) continue;
+        save.inFlight = undefined;
+        const delay = backoff[save.failures++];
+        if (delay !== undefined) schedule(key, save, delay);
+        notify();
+        return;
+      }
+      if (write !== save.write) continue;
+      pending.delete(key);
+      notify();
+      return;
+    }
+  }
+
+  function flush(key: string) {
+    const save = pending.get(key);
+    if (!save) return;
+    clearTimeout(save.timer);
+    return save.inFlight ??= drain(key, save);
+  }
+
+  function enqueue(key: string, write: Save['write']) {
+    if (lifetime.signal.aborted) return;
+    const save = pending.get(key) ?? { write, failures: 0 };
+    save.write = write;
+    save.failures = 0;
+    pending.set(key, save);
+    if (!save.inFlight) schedule(key, save, 250);
+    notify();
+  }
+
+  async function flushAll() {
+    // Include edits made on other canvases while awaiting a slow request.
+    do {
+      await Promise.all(Array.from(pending.keys(), flush));
+    } while ([...pending.values()].some(save => save.inFlight || !save.failures));
+    return pending.size === 0;
+  }
+
+  async function canLeave(confirmDiscard: () => boolean) {
+    if (await flushAll()) return true;
+    if (!confirmDiscard()) return false;
+    for (const save of pending.values()) clearTimeout(save.timer);
+    pending.clear();
+    notify();
+    return true;
+  }
+
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (!pending.size) return;
+    // Browsers cannot await a PUT in beforeunload. Protect unacknowledged
+    // edits with the native prompt while starting any debounced writes.
+    // Electron already flushed before its native dialog. A second PUT here
+    // could save the very version the user just elected to discard.
+    if (typeof window === 'undefined' || !('__OPENTV_DESKTOP__' in window)) void flushAll();
+    event.preventDefault();
+    event.returnValue = true;
+  }
 
   return {
-    async schedule(write: Save, immediate: boolean, key = '') {
-      const revision = Symbol();
-      dirty.set(key, revision);
-      onDirty?.(true);
-      clearTimeout(pending.get(key)?.timer);
-      pending.delete(key);
-
-      function run() {
-        pending.delete(key);
-        const request = (active.get(key) ?? Promise.resolve()).then(async () => {
-          if (lifetime.signal.aborted) return;
-          const saved = await write(lifetime.signal).catch(() => false);
-          if (saved !== false && dirty.get(key) === revision) {
-            dirty.delete(key);
-            if (!dirty.size) onDirty?.(false);
-          }
-        }).finally(() => {
-          if (active.get(key) === request) active.delete(key);
-        });
-        active.set(key, request);
-        return request;
-      }
-
-      if (immediate) return run();
-      pending.set(key, { timer: setTimeout(run, 250), run });
-    },
-    async remove(key: string, deleteCanvas: () => Promise<unknown>) {
-      const edit = pending.get(key);
-      clearTimeout(edit?.timer);
-      pending.delete(key);
-      await active.get(key);
-      try {
-        await deleteCanvas();
-        if (dirty.delete(key) && !dirty.size) onDirty?.(false);
-      } catch (error) {
-        if (edit && !pending.has(key) && !lifetime.signal.aborted) void edit.run();
-        throw error;
-      }
-    },
-    async flush() {
-      for (const { timer, run } of pending.values()) {
-        clearTimeout(timer);
-        void run();
-      }
-      await Promise.all(active.values());
-    },
+    enqueue, flush, flushAll, canLeave, beforeUnload,
     async dispose() {
+      // Drain all pending and already-running writes before releasing Shell transport.
       const timeout = setTimeout(() => lifetime.abort(), 2000);
       try {
         await Promise.race([
-          this.flush(),
+          flushAll(),
           new Promise<void>(resolve => lifetime.signal.addEventListener('abort', () => resolve(), { once: true })),
         ]);
       } finally {
         clearTimeout(timeout);
         lifetime.abort();
+        for (const save of pending.values()) clearTimeout(save.timer);
+        pending.clear();
+        listeners.clear();
       }
     },
-  };
+    hasUnsavedChanges: (key?: string) => key === undefined ? pending.size > 0 : pending.has(key),
+    status: () => {
+      for (const save of pending.values()) if (save.failures) return 'error';
+      return pending.size ? 'syncing' : 'synced';
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  } as const;
 }
+
+// Shared with embedded hosts. Subscribe and re-read hasUnsavedChanges on change.
+export const canvasSaves = createCanvasSaves();
+export const { hasUnsavedChanges, subscribe: subscribeCanvasSaves, flushAll: flushCanvasSaves } = canvasSaves;

@@ -65,6 +65,15 @@ export default defineConfig({
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
           }
+          // Keep the store's framework-independent canvas code out of the entry bundle.
+          if (
+            normalized.endsWith('/shared/canvas-graph.ts') ||
+            normalized.endsWith('/shared/canvas-ports.ts') ||
+            normalized.endsWith('/web/src/store/canvasSaves.ts') ||
+            normalized.endsWith('/web/src/store/reconcileCanvas.ts')
+          ) {
+            return 'canvas-core';
+          }
           if (normalized.startsWith(apiDir)) {
             return 'opentv-api';
           }

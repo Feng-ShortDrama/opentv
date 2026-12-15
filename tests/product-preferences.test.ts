@@ -42,46 +42,51 @@ test('unmount flushes only the latest edit and waits for its bounded save', asyn
   const saves = createCanvasSaves();
   const pending = Promise.withResolvers<void>();
   let calls = 0;
-  await saves.schedule(async () => assert.fail('superseded save'), false);
-  await saves.schedule(async (signal) => {
+  saves.enqueue('a', async () => assert.fail('superseded save'));
+  saves.enqueue('a', async signal => {
     assert.ok(signal instanceof AbortSignal);
     calls++;
     await pending.promise;
-  }, false);
+  });
   let disposed = false;
-  const done = saves.flush().then(() => { disposed = true; });
+  const done = saves.dispose().then(() => { disposed = true; });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
   assert.equal(disposed, false);
   pending.resolve();
   await done;
-  await saves.flush();
+  await saves.flushAll();
   assert.equal(calls, 1);
   assert.equal(disposed, true);
 });
 
 test('a failed or superseded save keeps leave protection until every canvas is saved', async () => {
   const changes: boolean[] = [];
-  const saves = createCanvasSaves(dirty => changes.push(dirty));
-  const pending = Promise.withResolvers<boolean>();
-  const older = saves.schedule(() => pending.promise, true, 'one');
-  const newer = saves.schedule(async () => false, true, 'one');
-  pending.resolve(true);
-  await Promise.all([older, newer]);
-  await saves.schedule(async () => true, true, 'two');
+  const saves = createCanvasSaves();
+  saves.subscribe(() => changes.push(saves.hasUnsavedChanges()));
+  const pending = Promise.withResolvers<void>();
+  saves.enqueue('one', () => pending.promise);
+  const older = saves.flush('one');
+  saves.enqueue('one', async () => { throw new Error('failed'); });
+  pending.resolve();
+  await older;
+  saves.enqueue('two', async () => {});
+  await saves.flush('two');
   assert.ok(changes.length && changes.every(Boolean));
-  await saves.schedule(async () => true, true, 'one');
+  saves.enqueue('one', async () => {});
+  await saves.flush('one');
   assert.equal(changes.at(-1), false);
 });
 
 test('teardown saves both canvases and waits for a write already started by its timer', async () => {
   const dirty: boolean[] = [];
-  const saves = createCanvasSaves(value => dirty.push(value));
+  const saves = createCanvasSaves();
+  saves.subscribe(() => dirty.push(saves.hasUnsavedChanges()));
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  await saves.schedule(async () => { started.resolve(); await finish.promise; }, false, 'A');
+  saves.enqueue('A', async () => { started.resolve(); await finish.promise; });
   let second = 0;
-  await saves.schedule(async () => { second++; }, false, 'B');
+  saves.enqueue('B', async () => { second++; });
   await started.promise;
   let done = false;
   const disposing = saves.dispose().then(() => { done = true; });
@@ -97,7 +102,7 @@ test('teardown saves both canvases and waits for a write already started by its 
 test('unmount bounds slow saves and aborts their requests', async () => {
   const saves = createCanvasSaves();
   let request: AbortSignal | undefined;
-  await saves.schedule(async signal => { request = signal; await new Promise(() => {}); }, false);
+  saves.enqueue('a', async signal => { request = signal; await new Promise(() => {}); });
   await saves.dispose();
   assert.equal(request?.aborted, true);
 });
