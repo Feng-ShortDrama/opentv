@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildProjectPath,
@@ -37,6 +38,37 @@ function resolveChromeBinary(): string | null {
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+describe('Desktop project shortcuts', () => {
+  const ctrl = {
+    ctrlKey: true, altKey: false, metaKey: false, shiftKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false,
+  };
+  const body = { tagName: 'BODY', isContentEditable: false };
+
+  it('maps Ctrl+N and Ctrl+O to the existing project menu actions', () => {
+    assert.equal(projectShortcut({ ...ctrl, key: 'n' }, body, false), 'new-project');
+    assert.equal(projectShortcut({ ...ctrl, key: 'O' }, body, false), 'link-folder');
+    assert.equal(projectShortcut({ ...ctrl, key: 's' }, body, false), null);
+  });
+
+  it('leaves editing, dialogs, repeated keys and other shortcuts alone', () => {
+    for (const key of ['n', 'o']) {
+      const event = { ...ctrl, key };
+      for (const tagName of ['INPUT', 'SELECT', 'TEXTAREA']) {
+        assert.equal(projectShortcut(event, { ...body, tagName }, false), null);
+      }
+      assert.equal(projectShortcut(event, { ...body, isContentEditable: true }, false), null);
+      assert.equal(projectShortcut(event, body, true), null);
+      for (const change of [
+        { ctrlKey: false }, { altKey: true }, { metaKey: true }, { shiftKey: true },
+        { repeat: true }, { isComposing: true }, { defaultPrevented: true },
+      ]) {
+        assert.equal(projectShortcut({ ...event, ...change }, body, false), null);
+      }
+    }
+  });
+});
 
 describe('OpenTV History Router & SPA Fallback Tests', () => {
   const tempDirs: string[] = [];
