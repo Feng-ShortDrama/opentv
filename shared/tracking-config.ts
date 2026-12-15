@@ -27,6 +27,16 @@ export const OPENTV_UTM_HEADERS = {
   utm_term: 'x-opentv-utm-term',
   ref: 'x-opentv-ref',
 } as const satisfies Record<UtmParamKey, string>;
+export const OPENTV_REFERRING_DOMAIN_HEADER = 'x-opentv-referring-domain' as const;
+export const OPENTV_FIRST_UTM_HEADERS = {
+  utm_source: 'x-opentv-first-utm-source',
+  utm_medium: 'x-opentv-first-utm-medium',
+  utm_campaign: 'x-opentv-first-utm-campaign',
+  utm_content: 'x-opentv-first-utm-content',
+  utm_term: 'x-opentv-first-utm-term',
+  ref: 'x-opentv-first-ref',
+} as const satisfies Record<UtmParamKey, string>;
+export const OPENTV_FIRST_REFERRING_DOMAIN_HEADER = 'x-opentv-first-referring-domain' as const;
 export const OPENTV_UTM_SCOPE_HEADER = 'x-opentv-utm-scope' as const;
 export type UtmHeaderScope = 'session' | 'first_touch';
 
@@ -631,8 +641,35 @@ export function buildUtmHeaders(
       headers[OPENTV_UTM_HEADERS[key]] = val;
     }
   }
+  if (safe.referring_domain) {
+    headers[OPENTV_REFERRING_DOMAIN_HEADER] = safe.referring_domain;
+  }
   if (Object.keys(headers).length > 0 && scope) {
     headers[OPENTV_UTM_SCOPE_HEADER] = scope;
+  }
+  return headers;
+}
+
+export function buildUtmSnapshotHeaders(
+  snapshot: UtmAttributionSnapshot | null | undefined,
+): Record<string, string> {
+  if (!snapshot) return {};
+  const headers: Record<string, string> = {};
+  const safeFirst = sanitizeUtmTouch(snapshot.firstTouch);
+  if (safeFirst) {
+    for (const key of UTM_PARAM_KEYS) {
+      const val = safeFirst[key];
+      if (val) {
+        headers[OPENTV_FIRST_UTM_HEADERS[key]] = val;
+      }
+    }
+    if (safeFirst.referring_domain) {
+      headers[OPENTV_FIRST_REFERRING_DOMAIN_HEADER] = safeFirst.referring_domain;
+    }
+  }
+  const safeSession = sanitizeUtmTouch(snapshot.sessionUtm);
+  if (safeSession) {
+    Object.assign(headers, buildUtmHeaders(safeSession, 'session'));
   }
   return headers;
 }

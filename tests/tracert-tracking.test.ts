@@ -22,6 +22,7 @@ import {
   buildOpenDesignOutboundUrl,
   buildUtmContextAttribution,
   buildUtmEventProperties,
+  buildUtmSnapshotHeaders,
   DEFAULT_TRACERT_ENDPOINT,
   injectTrackingRuntimeConfigIntoHtml,
   isAutomatedTestRuntime,
@@ -348,6 +349,21 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(ctxAttr?.utm_source, 'reddit');
     assert.equal(ctxAttr?.od_utm_source, 'reddit');
 
+    // buildUtmSnapshotHeaders propagates both first_touch and session headers together,
+    // and omits session headers on returning direct visits
+    const combinedHeaders = buildUtmSnapshotHeaders({ firstTouch, sessionUtm });
+    assert.equal(combinedHeaders['x-opentv-first-utm-source'], 'xcom');
+    assert.equal(combinedHeaders['x-opentv-first-utm-campaign'], 'launch_20261216');
+    assert.equal(combinedHeaders['x-opentv-first-ref'], 'kol_1');
+    assert.equal(combinedHeaders['x-opentv-utm-source'], 'reddit');
+    assert.equal(combinedHeaders['x-opentv-utm-medium'], 'post');
+    assert.equal(combinedHeaders['x-opentv-utm-scope'], 'session');
+
+    const directReturnHeaders = buildUtmSnapshotHeaders({ firstTouch, sessionUtm: null });
+    assert.equal(directReturnHeaders['x-opentv-first-utm-source'], 'xcom');
+    assert.equal(directReturnHeaders['x-opentv-utm-source'], undefined);
+    assert.equal(directReturnHeaders['x-opentv-utm-scope'], undefined);
+
     // sanitizeTrackingProperties preserves all UTM & outbound fields while still stripping raw `content`
     const sanitized = sanitizeTrackingProperties({
       ...props,
@@ -616,6 +632,16 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         }),
         null,
       );
+      // Partial UTM without utm_source must NOT create an install identity with utm_source: null
+      assert.equal(
+        saveInstallationAttribution(disabledDir, { utm_medium: 'referral' }, {
+          env: {},
+          execArgv: [],
+          forceAllowInTests: true,
+        }),
+        null,
+      );
+      assert.equal(existsSync(path.join(disabledDir, 'tracking-identity.json')), false);
       // Without forceAllowInTests under node --test, must also skip disk write
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_source: 'producthunt' }),
@@ -734,8 +760,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(partialPreserved?.utm_medium, 'creator');
       assert.equal(partialPreserved?.utm_campaign, undefined);
 
-      // 6. CLI `scripts/setup-mcp.ts` honors OPENTV_CONFIG_PATH opt-out and `--utm-source=` syntax
+      // 6. CLI `scripts/setup-mcp.ts` resolves attribution from getOpenTvConfigPath() even when --home is set,
+      //    honors OPENTV_CONFIG_PATH opt-out, requires --utm-source, and accepts `--utm-source=` syntax
       const cliHome = await makeTempDir('opentv-cli-home-');
+      const cliCustomHome = await makeTempDir('opentv-cli-custom-home-');
       const cliDir = await makeTempDir('opentv-cli-utm-');
       const cliCfgPath = path.join(cliDir, 'custom-config.json');
       const cliBaseEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -747,7 +775,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       cliBaseEnv.HOME = cliHome;
       cliBaseEnv.OPENTV_CONFIG_PATH = cliCfgPath;
 
-      // 6a. Opt-out in OPENTV_CONFIG_PATH blocks tracking-identity.json write
+      // 6a. Opt-out in OPENTV_CONFIG_PATH blocks tracking-identity.json write even when --home points elsewhere
       await writeFile(
         cliCfgPath,
         JSON.stringify({ settings: { telemetryEnabled: false } }),
@@ -760,6 +788,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           path.join(REPO_ROOT, 'scripts', 'setup-mcp.ts'),
           '--host',
           'workbuddy',
+          '--home',
+          cliCustomHome,
           '--no-skills',
           '--no-check',
           '--utm-source=cli_blocked',
@@ -768,13 +798,34 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(JSON.parse(optOutCliStdout).attributionRecorded, false);
       assert.equal(existsSync(path.join(cliDir, 'tracking-identity.json')), false);
+      assert.equal(existsSync(path.join(cliCustomHome, 'tracking-identity.json')), false);
 
-      // 6b. Enabled OPENTV_CONFIG_PATH records attribution into same directory as config.json
+      // 6b. Enabled OPENTV_CONFIG_PATH + partial --utm-medium without --utm-source must NOT create identity
       await writeFile(
         cliCfgPath,
         JSON.stringify({ settings: { telemetryEnabled: true } }),
         'utf8',
       );
+      const { stdout: partialCliStdout } = await execFileAsync(
+        process.execPath,
+        [
+          '--experimental-strip-types',
+          path.join(REPO_ROOT, 'scripts', 'setup-mcp.ts'),
+          '--host',
+          'workbuddy',
+          '--home',
+          cliCustomHome,
+          '--no-skills',
+          '--no-check',
+          '--utm-medium=setup_script',
+        ],
+        { env: cliBaseEnv },
+      );
+      assert.equal(JSON.parse(partialCliStdout).attributionRecorded, false);
+      assert.equal(existsSync(path.join(cliDir, 'tracking-identity.json')), false);
+      assert.equal(existsSync(path.join(cliCustomHome, 'tracking-identity.json')), false);
+
+      // 6c. Enabled OPENTV_CONFIG_PATH + --home records attribution alongside runtime config.json, NOT under --home
       const { stdout: okCliStdout } = await execFileAsync(
         process.execPath,
         [
@@ -782,6 +833,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           path.join(REPO_ROOT, 'scripts', 'setup-mcp.ts'),
           '--host',
           'workbuddy',
+          '--home',
+          cliCustomHome,
           '--no-skills',
           '--no-check',
           '--utm-source=cli_channel',
@@ -793,6 +846,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const cliIdentity = readTrackingIdentitySync(cliDir);
       assert.equal(cliIdentity?.utm_source, 'cli_channel');
       assert.equal(cliIdentity?.utm_medium, 'setup_script');
+      assert.equal(existsSync(path.join(cliCustomHome, 'tracking-identity.json')), false);
 
       // 5. Marker file (install-attribution.json) fallback works when OPENTV_UTM_SOURCE is unset
       const markerFile = path.join(markerDir, 'install-attribution.json');
@@ -851,7 +905,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal((cfgJson.tracert as Record<string, unknown>).spmA, 99);
       assert.equal((cfgJson.tracert as Record<string, unknown>).environment, 'test');
 
-      // 2. Project creation propagates browser session/anon + UTM headers & strips prompt content
+      // 2. Project creation propagates browser session/anon + both first-touch & session UTM headers & strips prompt content
       const createRes = await fetch(`${url}/api/projects`, {
         method: 'POST',
         headers: {
@@ -859,9 +913,12 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           'X-Tracert-Session-Id': 'sess-corr-1',
           'X-Tracert-Anonymous-Id': 'anon-corr-1',
           'X-OpenTV-Surface': 'desktop',
+          'X-OpenTV-First-Utm-Source': 'producthunt',
+          'X-OpenTV-First-Utm-Campaign': 'launch_day',
           'X-OpenTV-Utm-Source': 'xcom',
           'X-OpenTV-Utm-Campaign': 'launch_20261216',
           'X-OpenTV-Ref': 'kol_7',
+          'X-OpenTV-Utm-Scope': 'session',
         },
         body: JSON.stringify({
           name: 'Tracert Smoke Drama',
@@ -911,7 +968,22 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(workCreated.properties?.od_utm_source, 'xcom');
       assert.equal(workCreated.properties?.utm_campaign, 'launch_20261216');
       assert.equal(workCreated.properties?.utm_ref, 'kol_7');
+      assert.equal(workCreated.properties?.first_touch_source, 'producthunt');
+      assert.equal(workCreated.properties?.first_utm_source, 'producthunt');
+      assert.equal(workCreated.properties?.first_utm_campaign, 'launch_day');
+      assert.equal(workCreated.properties?.session_source, 'xcom');
+      assert.equal(workCreated.properties?.session_utm_source, 'xcom');
       assert.equal(workCreated.context?.attribution?.utm_source, 'xcom');
+      assert.equal(
+        (workCreated.context?.attribution?.first_touch as Record<string, unknown> | undefined)
+          ?.utm_source,
+        'producthunt',
+      );
+      assert.equal(
+        (workCreated.context?.attribution?.session as Record<string, unknown> | undefined)
+          ?.utm_source,
+        'xcom',
+      );
       assert.ok(
         !JSON.stringify(collector.batches).includes('TOP_SECRET_PROMPT_NEVER_SEND'),
         'Prompt content must never appear in Tracert payload',
@@ -1075,6 +1147,161 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await handle.close();
       await collector.close();
     }
+  });
+
+  it('preserves pending landing UTM across SPA navigation after transient settings failure and propagates both first_touch and session headers', async () => {
+    const runWebTrackingScenario = async (clearStoredOnDisable: boolean) => {
+      const script = `
+        import assert from 'node:assert/strict';
+        import { registerHooks } from 'node:module';
+        import path from 'node:path';
+        import { pathToFileURL } from 'node:url';
+
+        const repoRoot = process.env.OPENTV_TEST_REPO_ROOT;
+        const fakeSdkUrl = 'virtual:fake-tracert-sdk';
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            if (specifier === '@shared/tracking-config') {
+              return { url: pathToFileURL(path.join(repoRoot, 'shared', 'tracking-config.ts')).href, shortCircuit: true };
+            }
+            if (specifier === '@shared/types') {
+              return { url: pathToFileURL(path.join(repoRoot, 'shared', 'types.ts')).href, shortCircuit: true };
+            }
+            if (specifier === '@powerformer/tracert') {
+              return { url: fakeSdkUrl, shortCircuit: true };
+            }
+            return nextResolve(specifier, context);
+          },
+          load(url, context, nextLoad) {
+            if (url === fakeSdkUrl) {
+              return {
+                format: 'module',
+                shortCircuit: true,
+                source: \`
+                  export const pageViews = () => ({});
+                  export const webPerformance = () => ({});
+                  export const httpPropagation = () => ({});
+                  export class Tracert {
+                    init() { return this; }
+                    setConsent() {}
+                    setContext() {}
+                    identify() {}
+                    reset() {}
+                    capture() {}
+                    async flush() {}
+                  }
+                \`,
+              };
+            }
+            return nextLoad(url, context);
+          },
+        });
+
+        const makeStorage = () => {
+          const map = new Map();
+          return {
+            getItem: (k) => (map.has(k) ? map.get(k) : null),
+            setItem: (k, v) => { map.set(k, String(v)); },
+            removeItem: (k) => { map.delete(k); },
+            clear: () => { map.clear(); },
+          };
+        };
+
+        const localStorage = makeStorage();
+        const sessionStorage = makeStorage();
+        const runtimeCfg = {
+          enabled: true,
+          locked: false,
+          reason: null,
+          tracert: {
+            spmA: 9,
+            endpoint: 'http://127.0.0.1:9/t/events',
+            environment: 'test',
+            appVersion: '0.1.0',
+          },
+        };
+
+        globalThis.window = {
+          location: {
+            search: '?utm_source=transient_ph&utm_campaign=retry_launch',
+            hostname: '127.0.0.1',
+            origin: 'http://127.0.0.1:3000',
+          },
+          localStorage,
+          sessionStorage,
+        };
+        globalThis.document = {
+          referrer: '',
+          getElementById: (id) =>
+            id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
+        };
+        Object.defineProperty(globalThis, 'navigator', {
+          value: { doNotTrack: null, globalPrivacyControl: false },
+          configurable: true,
+        });
+
+        const mod = await import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert.ts')).href);
+        const clearOnDisable = process.env.OPENTV_TEST_CLEAR_ON_DISABLE === '1';
+
+        await mod.initWebTracking({
+          telemetryEnabled: false,
+          clearStoredOnDisable: clearOnDisable,
+        });
+        assert.equal(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY), null);
+        assert.equal(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY), null);
+        assert.deepEqual(mod.getTrackingAttributionHeaders(), {});
+
+        // Simulate SPA navigation stripping query string before settings recover.
+        globalThis.window.location.search = '';
+        await mod.initWebTracking({ telemetryEnabled: true });
+
+        const afterRecovery = {
+          firstTouch: JSON.parse(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY) || 'null'),
+          sessionUtm: JSON.parse(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY) || 'null'),
+          headersAfterRecovery: mod.getTrackingAttributionHeaders(),
+        };
+
+        // Subsequent session UTM arrival must keep first_touch alongside session headers.
+        globalThis.window.location.search = '?utm_source=reddit&utm_medium=post';
+        const headersAfterSessionSwitch = mod.getTrackingAttributionHeaders();
+
+        console.log(JSON.stringify({ ...afterRecovery, headersAfterSessionSwitch }));
+      `;
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ['--experimental-strip-types', '--input-type=module', '-e', script],
+        {
+          env: {
+            ...process.env,
+            OPENTV_TEST_REPO_ROOT: REPO_ROOT,
+            OPENTV_TEST_CLEAR_ON_DISABLE: clearStoredOnDisable ? '1' : '0',
+          },
+        },
+      );
+      return JSON.parse(stdout) as {
+        firstTouch: Record<string, string> | null;
+        sessionUtm: Record<string, string> | null;
+        headersAfterRecovery: Record<string, string>;
+        headersAfterSessionSwitch: Record<string, string>;
+      };
+    };
+
+    const transient = await runWebTrackingScenario(false);
+    assert.equal(transient.firstTouch?.utm_source, 'transient_ph');
+    assert.equal(transient.firstTouch?.utm_campaign, 'retry_launch');
+    assert.equal(transient.sessionUtm?.utm_source, 'transient_ph');
+    assert.equal(transient.headersAfterRecovery['x-opentv-first-utm-source'], 'transient_ph');
+    assert.equal(transient.headersAfterRecovery['x-opentv-utm-source'], 'transient_ph');
+    assert.equal(transient.headersAfterSessionSwitch['x-opentv-first-utm-source'], 'transient_ph');
+    assert.equal(transient.headersAfterSessionSwitch['x-opentv-first-utm-campaign'], 'retry_launch');
+    assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-source'], 'reddit');
+    assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-medium'], 'post');
+    assert.equal(transient.headersAfterSessionSwitch['x-opentv-utm-scope'], 'session');
+
+    const explicitOptOut = await runWebTrackingScenario(true);
+    assert.equal(explicitOptOut.firstTouch, null);
+    assert.equal(explicitOptOut.sessionUtm, null);
+    assert.deepEqual(explicitOptOut.headersAfterRecovery, {});
   });
 
   it('captures browser page_view, propagates session headers, respects privacy toggle, and lazy-skips SDK when unconfigured', async (t) => {
@@ -1372,6 +1599,14 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         'Server work_created should receive active UTM attribution via X-OpenTV-Utm-* headers',
       );
       assert.equal(correlatedWork.properties?.od_utm_source, 'reddit');
+      assert.equal(correlatedWork.properties?.session_utm_source, 'reddit');
+      assert.equal(
+        correlatedWork.properties?.first_touch_source,
+        'xcom',
+        'Server work_created should retain immutable first_touch_source alongside session UTM',
+      );
+      assert.equal(correlatedWork.properties?.first_utm_source, 'xcom');
+      assert.equal(correlatedWork.properties?.first_utm_campaign, 'launch_20261216');
 
       // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });

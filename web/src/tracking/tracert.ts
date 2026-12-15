@@ -3,7 +3,7 @@ import {
   buildOpenDesignOutboundUrl,
   buildUtmContextAttribution,
   buildUtmEventProperties,
-  buildUtmHeaders,
+  buildUtmSnapshotHeaders,
   generateTrackingUuid,
   hasUtmParams,
   OPENTV_PRODUCT,
@@ -135,10 +135,14 @@ function removeStoredUtm(storage: Storage | null, key: string): void {
   }
 }
 
-function resetInMemoryUtmAttribution(): void {
+function resetInMemoryUtmAttribution(
+  options: { readonly preservePendingLanding?: boolean } = {},
+): void {
   currentUtmSnapshot = Object.freeze({ firstTouch: null, sessionUtm: null });
-  pendingInitialLanding = null;
-  lastSeenLocationSearch = null;
+  if (!options.preservePendingLanding) {
+    pendingInitialLanding = null;
+    lastSeenLocationSearch = null;
+  }
   utmSyncedOnce = false;
 }
 
@@ -510,7 +514,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
     if (dntBlocked || input.clearStoredOnDisable !== false) {
       clearStoredUtmAttribution();
     } else {
-      resetInMemoryUtmAttribution();
+      resetInMemoryUtmAttribution({ preservePendingLanding: true });
     }
   }
   notifyStatusListeners();
@@ -624,14 +628,7 @@ export function createTrackingEntryId(): string {
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
   if (!shouldCollectNow()) return {};
-  const snapshot = syncInboundUtmAttribution();
-  if (hasUtmParams(snapshot.sessionUtm)) {
-    return buildUtmHeaders(snapshot.sessionUtm, 'session');
-  }
-  if (hasUtmParams(snapshot.firstTouch)) {
-    return buildUtmHeaders(snapshot.firstTouch, 'first_touch');
-  }
-  return {};
+  return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
 }
 
 export function getCurrentUtmSnapshot(): UtmAttributionSnapshot {

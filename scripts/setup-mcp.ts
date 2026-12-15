@@ -225,10 +225,10 @@ async function main(): Promise<void> {
   });
 
   let attributionRecorded = false;
-  if (!opts.dryRun && utmInput) {
-    const configFilePath = opts.home
-      ? path.join(path.resolve(opts.home), 'config.json')
-      : getOpenTvConfigPath();
+  if (!opts.dryRun && utmInput?.utm_source) {
+    // Always resolve attribution alongside the runtime config file (OPENTV_CONFIG_PATH or ~/.opentv/config.json),
+    // keeping --home scoped to managed MCP launcher/state files.
+    const configFilePath = getOpenTvConfigPath();
     const configDir = path.dirname(configFilePath);
     const saved = saveInstallationAttribution(configDir, utmInput, {
       configFilePath,

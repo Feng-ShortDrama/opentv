@@ -23,7 +23,10 @@ import {
   isAutomatedTestRuntime,
   isTelemetryForceDisabled,
   normalizeTracertEnvironment,
+  OPENTV_FIRST_REFERRING_DOMAIN_HEADER,
+  OPENTV_FIRST_UTM_HEADERS,
   OPENTV_PRODUCT,
+  OPENTV_REFERRING_DOMAIN_HEADER,
   OPENTV_UTM_HEADERS,
   OPENTV_UTM_SCOPE_HEADER,
   parseOpenTvHookId,
@@ -76,6 +79,7 @@ export interface RequestTrackingContext {
   readonly userId?: string | null;
   readonly surface?: TrackingSurface;
   readonly dnt?: boolean;
+  readonly firstTouch?: UtmTouch | null;
   readonly utm?: UtmTouch | null;
   readonly utmScope?: UtmHeaderScope;
 }
@@ -345,7 +349,9 @@ export function saveInstallationAttribution(
 
   const safeUtm = sanitizeUtmTouch(utm);
   const existing = readTrackingIdentitySync(configDir);
-  if (!hasUtmParams(safeUtm)) {
+  // Require an explicit utm_source before creating or updating install attribution
+  // so partial fields (e.g. --utm-medium alone) never freeze utm_source as null.
+  if (!safeUtm?.utm_source) {
     return existing;
   }
 
@@ -353,20 +359,15 @@ export function saveInstallationAttribution(
   if (!existing) {
     const created: TrackingIdentity = Object.freeze({
       installation_id: randomUUID(),
-      utm_source: safeUtm?.utm_source ?? null,
-      ...(safeUtm?.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
-      ...(safeUtm?.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
-      ...(safeUtm?.utm_content ? { utm_content: safeUtm.utm_content } : {}),
-      ...(safeUtm?.utm_term ? { utm_term: safeUtm.utm_term } : {}),
-      ...(safeUtm?.ref ? { ref: safeUtm.ref } : {}),
+      utm_source: safeUtm.utm_source,
+      ...(safeUtm.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
+      ...(safeUtm.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
+      ...(safeUtm.utm_content ? { utm_content: safeUtm.utm_content } : {}),
+      ...(safeUtm.utm_term ? { utm_term: safeUtm.utm_term } : {}),
+      ...(safeUtm.ref ? { ref: safeUtm.ref } : {}),
       created_at: new Date().toISOString(),
     });
     return writeIdentityFileExclusive(filePath, created);
-  }
-
-  // Keep existing first-touch attribution intact unless a new explicit utm_source is provided.
-  if (!safeUtm?.utm_source) {
-    return existing;
   }
 
   const updated: TrackingIdentity = Object.freeze({
@@ -395,11 +396,19 @@ function sanitizeHeaderId(raw: string | null): string | undefined {
   return trimmed;
 }
 
-function extractRequestUtm(req: Request): UtmTouch | null {
+function extractRequestUtmFromHeaderMap(
+  req: Request,
+  headerMap: Readonly<Record<(typeof UTM_PARAM_KEYS)[number], string>>,
+  referringDomainHeader: string,
+): UtmTouch | null {
   const raw: Record<string, string> = {};
   for (const key of UTM_PARAM_KEYS) {
-    const val = parseUtmParamValue(key, req.headers.get(OPENTV_UTM_HEADERS[key]));
+    const val = parseUtmParamValue(key, req.headers.get(headerMap[key]));
     if (val) raw[key] = val;
+  }
+  const referringDomain = req.headers.get(referringDomainHeader)?.trim().toLowerCase();
+  if (referringDomain) {
+    raw.referring_domain = referringDomain;
   }
   return Object.keys(raw).length > 0 ? sanitizeUtmTouch(raw) : null;
 }
@@ -419,19 +428,32 @@ export function extractRequestTrackingContext(
     req.headers.get('dnt')?.trim() === '1' ||
     req.headers.get('sec-gpc')?.trim() === '1' ||
     req.headers.get('x-opentv-dnt')?.trim() === '1';
-  const utm = extractRequestUtm(req);
+  const headerFirstTouch = extractRequestUtmFromHeaderMap(
+    req,
+    OPENTV_FIRST_UTM_HEADERS,
+    OPENTV_FIRST_REFERRING_DOMAIN_HEADER,
+  );
+  const headerUtm = extractRequestUtmFromHeaderMap(
+    req,
+    OPENTV_UTM_HEADERS,
+    OPENTV_REFERRING_DOMAIN_HEADER,
+  );
   const rawUtmScope = req.headers.get(OPENTV_UTM_SCOPE_HEADER)?.trim().toLowerCase();
-  const utmScope: UtmHeaderScope | undefined = utm
-    ? rawUtmScope === 'first_touch'
+  const isLegacyFirstTouchOnly = Boolean(headerUtm && rawUtmScope === 'first_touch');
+  const firstTouch = headerFirstTouch ?? (isLegacyFirstTouchOnly ? headerUtm : null);
+  const sessionUtm = isLegacyFirstTouchOnly ? null : headerUtm;
+  const utmScope: UtmHeaderScope | undefined = sessionUtm
+    ? 'session'
+    : isLegacyFirstTouchOnly
       ? 'first_touch'
-      : 'session'
-    : undefined;
+      : undefined;
   return {
     ...(sessionId ? { sessionId } : {}),
     ...(anonymousId ? { anonymousId } : {}),
     surface,
     ...(dnt ? { dnt: true } : {}),
-    ...(utm ? { utm } : {}),
+    ...(firstTouch ? { firstTouch } : {}),
+    ...(sessionUtm ? { utm: sessionUtm } : {}),
     ...(utmScope ? { utmScope } : {}),
   };
 }
@@ -759,11 +781,12 @@ export class OpenTvTracker {
       const sessionId = ctx?.sessionId || this.processSessionId;
       const userId = ctx?.userId !== undefined ? ctx.userId : (this.getUserId?.() ?? null);
       const localFirstTouch = identityToUtmTouch(identity);
+      const requestFirstTouch = sanitizeUtmTouch(ctx?.firstTouch ?? null);
       const requestUtm = sanitizeUtmTouch(ctx?.utm ?? null);
       const firstTouch =
-        ctx?.utmScope === 'first_touch'
-          ? (localFirstTouch ?? requestUtm)
-          : localFirstTouch;
+        localFirstTouch ??
+        requestFirstTouch ??
+        (ctx?.utmScope === 'first_touch' ? requestUtm : null);
       const sessionUtm = ctx?.utmScope === 'first_touch' ? null : requestUtm;
       const utmProps = buildUtmEventProperties({ firstTouch, sessionUtm });
       const utmContext = buildUtmContextAttribution({ firstTouch, sessionUtm });

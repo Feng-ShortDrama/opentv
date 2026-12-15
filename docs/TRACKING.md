@@ -171,7 +171,7 @@
 2. **Web / Electron Renderer 双层存储**（实现见 [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)）：
    - 首次触达 `first_touch`：`localStorage['opentv.tracking.first_touch']` — 仅在首次携带合法 UTM/外部 referrer 或服务端下发 `installUtm` 时写入一次，后续访问**永不覆写**。
    - 当前会话 `session_utm`：`sessionStorage['opentv.tracking.session_utm']` — 当前访问 URL 携带任一合法 UTM 参数时覆盖刷新（且遵循不混拼原则：局部会话 UTM 不会用旧 `first_touch` 的子字段补齐，避免跨活动串味）。
-   - **严格 fail-closed 门禁**：模块加载期仅在内存暂存首次到达 URL，在 `/api/settings` 确认 `telemetryEnabled === true` 且未触发 DNT / `OPENTV_TELEMETRY=0` / 未配置 `spmA` 之前**零读取、零写入 `localStorage`/`sessionStorage`**；用户关闭隐私开关或检测到 DNT 时立刻清除两条存储键。
+   - **严格 fail-closed 门禁**：模块加载期仅在内存暂存首次到达 URL，在 `/api/settings` 确认 `telemetryEnabled === true` 且未触发 DNT / `OPENTV_TELEMETRY=0` / 未配置 `spmA` 之前**零读取、零写入 `localStorage`/`sessionStorage`**；若仅因 `/api/settings` 首屏请求瞬时失败而暂缓初始化，不清空已有 `localStorage` 且保留内存中未消费的首访着陆快照，避免恢复前的 SPA 跳转丢失首访 UTM；用户显式关闭隐私开关或检测到 DNT 时立刻清除两条存储键与内存快照。
 3. **Desktop / CLI 安装与首次启动归因**（实现见 [`server/tracking.ts`](../server/tracking.ts)、[`desktop/src/sidecar.ts`](../desktop/src/sidecar.ts)、[`scripts/setup-mcp.ts`](../scripts/setup-mcp.ts)）：
    - `tracking-identity.json` 结构（位于 `~/.opentv/tracking-identity.json`，权限 `0600`，原子写入）：
      ```json
@@ -183,9 +183,9 @@
      }
      ```
    - 首次启动来源优先级：`OPENTV_UTM_SOURCE`（及可选 `OPENTV_UTM_*`）环境变量 → `OPENTV_INSTALL_ATTRIBUTION_FILE` → `~/.opentv/install-attribution.json` → `shared/install-attribution.json`（Electron 桌面端自动探测包内 `install-attribution.json`）。
-   - **普通启动永不覆写已有首次归因**（与 OpenGame/OpenMotion `tracking/node.ts` 100% 一致）；仅显式执行 `npm run setup -- --host <host> --utm-source <channel>` 且遥测开启时才更新 `utm_source` 并保留原 `installation_id`（不带 `--utm-source` 的重装同样保留已有值）。
+   - **普通启动永不覆写已有首次归因**（与 OpenGame/OpenMotion `tracking/node.ts` 100% 一致）；仅显式执行 `npm run setup -- --host <host> --utm-source <channel>` 且遥测开启时才创建/更新 `utm_source` 并保留原 `installation_id`（缺少 `utm_source` 的局部参数不创建空 `utm_source` 身份，也不覆写已有值；归因路径固定对齐运行时 `getOpenTvConfigPath()`，不随 `--home` 偏移）。
    - 服务端通过 `BrowserTrackingRuntimeConfig.installUtm`（仅在遥测开启时只读透传，不触发磁盘写入）为桌面端 / 本地 Web 首访兜底 `first_touch`。
-   - Web API 请求头透传：`web/src/api/client.ts` 在遥测激活且非 DNT 时自动附带 `X-OpenTV-Utm-Source` / `X-OpenTV-Utm-Medium` / `X-OpenTV-Utm-Campaign` / `X-OpenTV-Utm-Content` / `X-OpenTV-Utm-Term` / `X-OpenTV-Ref` 以及作用域头 `X-OpenTV-Utm-Scope: session | first_touch`，服务端 `extractRequestTrackingContext()` 按作用域合入后端业务事件（直接回访仅作 `first_touch` 兜底，不误标 `session_utm_*`）。
+   - Web API 请求头透传：`web/src/api/client.ts` 在遥测激活且非 DNT 时通过独立头同时透传首访快照（`X-OpenTV-First-Utm-*` / `X-OpenTV-First-Referring-Domain`）与当前会话快照（`X-OpenTV-Utm-*` / `X-OpenTV-Referring-Domain` + `X-OpenTV-Utm-Scope: session`），服务端 `extractRequestTrackingContext()` 将两者合并写入后端业务事件（直接回访仅传 `X-OpenTV-First-*`，不误标 `session_utm_*`；会话切换时后端仍保留不可变的 `first_touch_source` / `first_utm_*`）。
 
 ### 5.2 事件公参归因字段字典
 
