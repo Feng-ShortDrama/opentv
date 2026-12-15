@@ -38,17 +38,18 @@ export function PricingModal() {
         <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div
             className="otv-card otv-card-pad"
-            style={{ background: 'var(--otv-grad-banner)', gap: 8 }}
+            data-testid="pricing-modal-cost-banner"
+            style={{ background: 'var(--otv-grad-banner)', gap: 'var(--od-space-8)' }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Sparkles size={16} style={{ color: 'var(--otv-cyan)' }} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+              <Sparkles size={16} aria-hidden="true" style={{ color: 'var(--otv-cyan)', flexShrink: 0 }} />
               <strong>
                 {locale === 'zh-CN'
                   ? '为什么 OpenTV 可以做到 1/5 ~ 1/10 制作成本？'
                   : 'How OpenTV cuts AI Short Drama cost by 5x–10x'}
               </strong>
             </div>
-            <div className="otv-muted" style={{ fontSize: 12 }}>
+            <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', lineHeight: 1.5 }}>
               {locale === 'zh-CN'
                 ? `对比旗舰 Seedance 2.5 ($${FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC}/s)，OpenTV 优先路由 MiniMax H3 ($0.015/s)、HappyWan ($0.045/s) 与 Nano Banana 3 ($0.017/张)，一部 60 秒 12 镜短剧仅需约 $0.35 ~ $0.65。`
                 : `Compared to flagship Seedance 2.5 ($${FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC}/s), OpenTV routes seamlessly to MiniMax H3 ($0.015/s), HappyWan ($0.045/s), and Nano Banana 3 ($0.017/img).`}
