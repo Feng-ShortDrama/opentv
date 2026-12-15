@@ -556,7 +556,8 @@ test('browser login selects Link for the agent and canvas and both billing error
     const option = `[data-testid="home-${field}-option-${id}"]`;
     await page.waitForSelector(option, { visible: true });
     assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
-    await page.click(option);
+    // Discovery can replace the menu item between the visibility check and the click.
+    await page.locator(option).click();
     await page.waitForSelector(`[data-testid="home-${field}"][data-value="${id}"]`);
   };
   await choose('agent', 'codex');
