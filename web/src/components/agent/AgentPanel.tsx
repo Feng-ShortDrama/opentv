@@ -1772,6 +1772,7 @@ export const AgentPanel: React.FC = () => {
                 align="start"
                 compact
                 isZh={isZh}
+                testId="agent-composer-model-picker"
                 onSelect={handleModelPickerSelect}
               />
             </div>

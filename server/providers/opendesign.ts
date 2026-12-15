@@ -2407,6 +2407,7 @@ export async function generateOpenDesignText(
   try {
     const res = await generateCompatibleText({
       ...opts,
+      onReasoningDelta: undefined,
       baseUrl: linkRoot(linkBaseUrl) + '/v1',
       apiKey: runtimeKey,
       headers: {
@@ -2418,7 +2419,8 @@ export async function generateOpenDesignText(
       httpError: (status, body) => new LinkError(status, body),
     });
     invalidateOpenDesignStatusCache();
-    return res;
+    const { reasoning: _ignoredReasoning, ...safeRes } = res;
+    return safeRes;
   } catch (error) {
     if (opts.signal?.aborted || error instanceof LinkError) throw error;
     throw new LinkError();
