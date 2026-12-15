@@ -6,6 +6,7 @@ import {
   ReactFlowProvider,
   applyEdgeChanges,
   applyNodeChanges,
+  useNodesInitialized,
   useReactFlow,
   useViewport,
   type Connection,
@@ -28,6 +29,7 @@ import {
 } from '@/utils/canvasInput';
 import { CanvasBottomBar } from './CanvasBottomBar';
 import { CanvasScrollbars } from './CanvasScrollbars';
+import { MediaLightbox } from './MediaLightbox';
 import { NodeParamDock } from './NodeParamDock';
 import { AudioNode } from './nodes/AudioNode';
 import { DirectorNode } from './nodes/DirectorNode';
@@ -67,6 +69,7 @@ const CanvasInner: React.FC = () => {
   const openModal = useAppStore((s) => s.openModal);
 
   const reactFlow = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
   const lastPaneClickRef = useRef<number>(0);
@@ -75,6 +78,8 @@ const CanvasInner: React.FC = () => {
   const classifyWheel = useMemo(() => createWheelClassifier(), []);
 
   const [spacePanning, setSpacePanning] = useState(false);
+  const [dimsTick, setDimsTick] = useState(0);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [spawnPicker, setSpawnPicker] = useState<{
     screenX: number;
     screenY: number;
@@ -97,7 +102,7 @@ const CanvasInner: React.FC = () => {
         selected: selectedNodeIds.includes(n.id),
         measured: measuredRef.current[n.id],
       })),
-    [canvasNodes, selectedNodeIds],
+    [canvasNodes, selectedNodeIds, dimsTick],
   );
 
   const runningIds = useMemo(
@@ -126,10 +131,22 @@ const CanvasInner: React.FC = () => {
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasNodeData>>[]) => {
+      let dimsChanged = false;
       for (const c of changes) {
         if (c.type === 'dimensions' && c.dimensions) {
-          measuredRef.current[c.id] = c.dimensions;
+          const prev = measuredRef.current[c.id];
+          if (
+            !prev ||
+            prev.width !== c.dimensions.width ||
+            prev.height !== c.dimensions.height
+          ) {
+            measuredRef.current[c.id] = c.dimensions;
+            dimsChanged = true;
+          }
         }
+      }
+      if (dimsChanged) {
+        setDimsTick((t) => t + 1);
       }
 
       const selectChanges = changes.filter(
@@ -455,24 +472,63 @@ const CanvasInner: React.FC = () => {
     [canvasNodes, selectedNodeId],
   );
 
-  // Position NodeParamDock neatly below the selected node when within stage, clamped cleanly
+  // Auto-fit newly opened or template-instantiated canvases once React Flow finishes measuring nodes
+  const lastFittedCanvasRef = useRef<string | null>(null);
+  const canvasIdentity = canvas
+    ? `${canvas.projectId}:${canvas.id}:${canvasNodes.length > 0 ? 'nonempty' : 'empty'}`
+    : null;
+  useEffect(() => {
+    if (!canvasIdentity || canvasNodes.length === 0 || !nodesInitialized) return;
+    if (lastFittedCanvasRef.current === canvasIdentity) return;
+    const raf = window.requestAnimationFrame(() => {
+      lastFittedCanvasRef.current = canvasIdentity;
+      void reactFlow.fitView({ padding: 0.16, maxZoom: 1, duration: 240 });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [canvasIdentity, canvasNodes.length, nodesInitialized, reactFlow]);
+
+  // Keep stage dimensions reactive so anchored overlays re-clamp on window resize
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      if (!cr) return;
+      setStageSize((prev) =>
+        Math.abs(prev.w - cr.width) < 1 && Math.abs(prev.h - cr.height) < 1
+          ? prev
+          : { w: cr.width, h: cr.height },
+      );
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Position NodeParamDock cleanly below the selected node using its real measured bounds
   const dockAnchorStyle = useMemo((): React.CSSProperties | undefined => {
     if (!selectedNode || !stageRef.current) return undefined;
     const rect = stageRef.current.getBoundingClientRect();
-    if (rect.width < 400 || rect.height < 300) return undefined;
-    const nodeScreenX = selectedNode.position.x * viewport.zoom + viewport.x + 140 * viewport.zoom;
-    const nodeScreenY = selectedNode.position.y * viewport.zoom + viewport.y + 240 * viewport.zoom;
-    const dockHalfW = Math.min(340, (rect.width - 36) / 2);
-    const clampedLeft = Math.min(Math.max(nodeScreenX, dockHalfW + 18), rect.width - dockHalfW - 18);
-    const maxTop = Math.max(24, rect.height - 285);
-    const clampedTop = Math.min(Math.max(nodeScreenY + 14, 24), maxTop);
+    const stageW = stageSize.w || rect.width;
+    const stageH = stageSize.h || rect.height;
+    if (stageW < 360 || stageH < 280) return undefined;
+    const dims = measuredRef.current[selectedNode.id];
+    const nodeW = dims?.width ?? (selectedNode.type === 'image' || selectedNode.type === 'video' ? 300 : 292);
+    const nodeH = dims?.height ?? 240;
+    const nodeCenterX = (selectedNode.position.x + nodeW / 2) * viewport.zoom + viewport.x;
+    const nodeBottomY = (selectedNode.position.y + nodeH) * viewport.zoom + viewport.y;
+    const dockHalfW = Math.min(270, (stageW - 32) / 2);
+    const clampedLeft = Math.min(Math.max(nodeCenterX, dockHalfW + 16), stageW - dockHalfW - 16);
+    const dockEstHeight = 196;
+    const bottomSafeZone = 68;
+    const maxTop = Math.max(12, stageH - dockEstHeight - bottomSafeZone);
+    const clampedTop = Math.min(Math.max(nodeBottomY + 12, 12), maxTop);
     return {
       left: `${Math.round(clampedLeft)}px`,
       top: `${Math.round(clampedTop)}px`,
       bottom: 'auto',
       transform: 'translateX(-50%)',
     };
-  }, [selectedNode, viewport]);
+  }, [selectedNode, viewport, dimsTick, stageSize]);
 
   return (
     <div
@@ -638,6 +694,9 @@ const CanvasInner: React.FC = () => {
 
       {/* Floating Node Parameter Dock */}
       {selectedNode && <NodeParamDock key={selectedNode.id} node={selectedNode} anchorStyle={dockAnchorStyle} />}
+
+      {/* Full-Resolution Media Lightbox */}
+      <MediaLightbox />
 
       {/* Mac-style Bidirectional Canvas Overlay Scrollbars */}
       <CanvasScrollbars

@@ -288,6 +288,9 @@ export const AgentPanel: React.FC = () => {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || !activeProjectId || sending) return;
+    const prevInput = input;
+    const currentMentions = mentions;
+    const currentAttachments = attachments;
     setSending(true);
     try {
       let sid = activeSession?.id;
@@ -300,8 +303,6 @@ export const AgentPanel: React.FC = () => {
         sid = created.id;
       }
       if (!overrideText) setInput('');
-      const currentMentions = mentions;
-      const currentAttachments = attachments;
       setMentions([]);
       setAttachments([]);
       await sendAgentMessage(activeProjectId, sid, {
@@ -313,6 +314,10 @@ export const AgentPanel: React.FC = () => {
         attachments: currentAttachments,
         selectedNodeIds,
       });
+    } catch {
+      if (!overrideText) setInput(prevInput);
+      setMentions(currentMentions);
+      setAttachments(currentAttachments);
     } finally {
       setSending(false);
     }
@@ -524,7 +529,7 @@ export const AgentPanel: React.FC = () => {
                         <summary>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             {tc.status === 'running' ? (
-                              <Loader2 size={12} />
+                              <Loader2 size={12} className="otv-spin" />
                             ) : tc.status === 'error' ? (
                               <AlertCircle size={12} style={{ color: 'var(--otv-danger)' }} />
                             ) : (
@@ -696,7 +701,7 @@ export const AgentPanel: React.FC = () => {
           />
 
           <div className="otv-agent-header-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)', flex: '1 1 0', minWidth: 0, overflow: 'hidden' }}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -707,7 +712,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 aria-label={isZh ? '上传本地文件/剧本' : 'Upload file'}
                 icon={<Upload size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -716,7 +722,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 aria-label={isZh ? '@ 提及模型/节点/资源' : '@ Mention'}
                 icon={<AtSign size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -728,7 +735,8 @@ export const AgentPanel: React.FC = () => {
               <IconButton
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
+                style={{ width: 25, height: 25, flexShrink: 0 }}
                 title={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 aria-label={isZh ? '/ 快捷导演技能' : '/ Skill shortcuts'}
                 icon={<Slash size={13} strokeWidth={1.7} aria-hidden="true" />}
@@ -741,7 +749,7 @@ export const AgentPanel: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                style={{ maxWidth: 112 }}
+                style={{ height: 25, padding: '0 var(--od-space-6)', fontSize: 'var(--od-text-xs)', minWidth: 0, maxWidth: 108, overflow: 'hidden' }}
                 onClick={() => setConfigOpen((v) => !v)}
                 title={`${activeAgentLabel} · ${activeModelLabel}`}
               >
@@ -749,10 +757,10 @@ export const AgentPanel: React.FC = () => {
               </Button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
               <SelectDropdown
                 variant="ghost"
-                size="md"
+                size="sm"
                 placement="top-end"
                 style={{ fontSize: 'var(--od-text-sm)' }}
                 value={execMode}
@@ -768,7 +776,7 @@ export const AgentPanel: React.FC = () => {
               <Button
                 type="button"
                 variant="primary"
-                size="md"
+                size="sm"
                 className="otv-btn-primary"
                 loading={sending}
                 disabled={!input.trim() || !activeProjectId}
