@@ -121,6 +121,18 @@ export function AgentModelsPanel({ status, setStatus }: {
     }
   }
 
+  if (!status) {
+    if (!error) return null;
+    return (
+      <div role="alert" className="otv-sc-section-bar otv-go-notice">
+        {error}
+        <Button variant="secondary" disabled={busy} onClick={() => setRefresh(n => n + 1)}>
+          {zh ? '重试' : 'Retry'}
+        </Button>
+      </div>
+    );
+  }
+
   const feedback = (
     <>
       {error && <div role="alert" className="otv-go-notice">{error}</div>}
@@ -139,9 +151,9 @@ export function AgentModelsPanel({ status, setStatus }: {
     </>
   );
 
-  if (!status?.enabled) {
-    const saved = status?.agents.filter(canRestore);
-    if (!saved?.length) return null;
+  if (!status.enabled) {
+    const saved = status.agents.filter(canRestore);
+    if (!saved.length) return null;
     return (
       <section className="otv-sc-card">
         {feedback}

@@ -267,6 +267,25 @@ test('Local Agents previews the selected model, requires confirmation and restor
     assert.ok(!(await page.$eval(claude, el => el.textContent))?.includes('Restore original'));
   }
 
+  await t.test('initial status failure offers retry without exposing switching', async () => {
+    enabled = false;
+    failRefresh = true;
+    agents[0] = { ...agents[0], state: 'switched', model: 'gpt-5.4' };
+    await page.goto(origin + '/settings/local');
+    const alert = '[data-testid="settings-agents-panel"] [role="alert"]';
+    await page.waitForSelector(alert + ' button:enabled');
+    assert.match(await page.$eval(alert, el => el.textContent), /Could not load Agent status/);
+    assert.equal(await page.$eval(alert + ' button', el => el.textContent.trim()), 'Retry');
+    assert.equal(await page.$('.otv-go, [data-agent]'), null);
+    assert.doesNotMatch(await text(), /OpenDesign GO/);
+    failRefresh = false;
+    await page.click(alert + ' button');
+    await page.waitForSelector('[data-agent="codex"] button:enabled');
+    assert.equal(await page.$(alert), null);
+    assert.match(await text(), /Restore original/);
+    assert.doesNotMatch(await text(), /OpenDesign GO/);
+  });
+
   await t.test('disabled switching only exposes saved changes until restored', async () => {
     enabled = false;
     agents[0] = { ...agents[0], state: 'switched', model: 'gpt-5.4' };
