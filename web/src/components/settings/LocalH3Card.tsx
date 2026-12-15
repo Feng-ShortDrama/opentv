@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -7,6 +7,7 @@ import {
   Copy,
   Cpu,
   HardDrive,
+  Loader2,
   Play,
   Plug,
   RefreshCw,
@@ -15,6 +16,17 @@ import {
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+
+interface LocalH3LaunchLogState {
+  running: boolean;
+  pid?: number;
+  exitCode: number | null;
+  command?: string;
+  logPath: string;
+  startedAt?: string;
+  progressPercent?: number;
+  lines: string[];
+}
 
 export function LocalH3Card() {
   const locale = useAppStore((s) => s.locale);
@@ -30,10 +42,13 @@ export function LocalH3Card() {
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [startLogPath, setStartLogPath] = useState<string | null>(null);
+  const [launchState, setLaunchState] = useState<LocalH3LaunchLogState | null>(null);
+  const [showLogs, setShowLogs] = useState(false);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
   const [showCommands, setShowCommands] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const pollCountRef = useRef(0);
+  const wasLaunchingRef = useRef(false);
 
   const loadStatus = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -48,13 +63,49 @@ export function LocalH3Card() {
     }
   }, []);
 
+  const loadLaunchLogs = useCallback(async () => {
+    try {
+      const next = await api.getLocalH3Logs();
+      setLaunchState(next);
+      if (next.running) {
+        setShowLogs(true);
+      }
+      if (wasLaunchingRef.current && !next.running) {
+        // Script just finished installing/starting — re-probe live services & refresh models immediately
+        await loadStatus(true);
+        await Promise.all([refreshProviders(), refreshModels()]);
+      }
+      wasLaunchingRef.current = next.running;
+    } catch {
+      // ignore transient poll failures
+    }
+  }, [loadStatus, refreshModels, refreshProviders]);
+
   useEffect(() => {
     void loadStatus(false);
-  }, [loadStatus]);
+    void loadLaunchLogs();
+  }, [loadLaunchLogs, loadStatus]);
+
+  useEffect(() => {
+    if (!launchState?.running) return;
+    pollCountRef.current = 0;
+    const timer = window.setInterval(() => {
+      pollCountRef.current += 1;
+      void loadLaunchLogs();
+      if (pollCountRef.current % 3 === 0) {
+        void loadStatus(true);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [launchState?.running, loadLaunchLogs, loadStatus]);
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
   const runningService = report?.services.find((s) => s.running);
   const isRunning = Boolean(report?.activeEndpoint || runningService);
+  const isLaunching = Boolean(starting || launchState?.running);
+  const launchFailed = Boolean(
+    !isLaunching && !isRunning && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
+  );
   const activeEngine = report?.activeEngine ?? runningService?.engine;
   const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
 
@@ -97,11 +148,17 @@ export function LocalH3Card() {
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
       });
-      setStartLogPath(res.logPath);
+      setShowLogs(true);
+      wasLaunchingRef.current = true;
+      await loadLaunchLogs();
       pushToast(
-        isZh
-          ? '已在后台启动本地 MiniMax H3 脚本，稍后点击「重新检测」确认就绪'
-          : 'Launched local MiniMax H3 script in background. Click Re-scan shortly.',
+        res.alreadyRunning
+          ? isZh
+            ? '本地 MiniMax H3 正在后台下载/启动中，下方可实时查看进度'
+            : 'Local MiniMax H3 is already installing/starting in background.'
+          : isZh
+            ? '已开始后台安装/启动本地 MiniMax H3，下方将实时刷新进度与日志'
+            : 'Started local MiniMax H3 in background; live progress is shown below.',
         'info',
       );
     } catch (err) {
@@ -152,8 +209,8 @@ export function LocalH3Card() {
       data-testid="local-h3-card"
     >
       {/* Header Row */}
-      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 10 }}>
-        <div style={{ minWidth: 0 }}>
+      <div className="otv-form-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+        <div style={{ flex: '1 1 280px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Cpu size={15} className="otv-accent-text" />
             <strong style={{ fontSize: 14 }}>
@@ -164,22 +221,34 @@ export function LocalH3Card() {
                 className={`otv-badge ${
                   isRunning
                     ? 'otv-badge-success'
-                    : report.canRunLocally
-                      ? 'otv-badge-cyan'
-                      : 'otv-badge-gold'
+                    : isLaunching
+                      ? 'otv-badge-warning'
+                      : launchFailed
+                        ? 'otv-badge-danger'
+                        : report.canRunLocally
+                          ? 'otv-badge-cyan'
+                          : 'otv-badge-gold'
                 }`}
               >
                 {isRunning
                   ? isZh
                     ? `运行中 · ${activeEngine}`
                     : `Running · ${activeEngine}`
-                  : report.canRunLocally
+                  : isLaunching
                     ? isZh
-                      ? '硬件达标 · 未启动'
-                      : 'Ready · Stopped'
-                    : isZh
-                      ? '推荐使用云端'
-                      : 'Cloud Recommended'}
+                      ? `安装 / 启动中${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
+                      : `Installing / Starting${launchState?.progressPercent !== undefined ? ` · ${launchState.progressPercent}%` : '...'}`
+                    : launchFailed
+                      ? isZh
+                        ? `启动异常 (code ${launchState?.exitCode})`
+                        : `Launch failed (${launchState?.exitCode})`
+                      : report.canRunLocally
+                        ? isZh
+                          ? '硬件达标 · 未启动'
+                          : 'Ready · Stopped'
+                        : isZh
+                          ? '推荐使用云端'
+                          : 'Cloud Recommended'}
               </span>
             )}
             {localProvider && (
@@ -188,7 +257,7 @@ export function LocalH3Card() {
               </span>
             )}
           </div>
-          <div className="otv-muted" style={{ fontSize: 12, marginTop: 3 }}>
+          <div className="otv-muted" style={{ fontSize: 12, marginTop: 3, overflowWrap: 'anywhere' }}>
             {loading && !report
               ? isZh
                 ? '正在检测本机显卡、内存与本地推理服务...'
@@ -205,7 +274,10 @@ export function LocalH3Card() {
             type="button"
             className="otv-btn"
             disabled={loading}
-            onClick={() => void loadStatus(true)}
+            onClick={() => {
+              void loadStatus(true);
+              void loadLaunchLogs();
+            }}
             data-testid="local-h3-rescan-btn"
           >
             <RefreshCw size={13} />
@@ -226,9 +298,13 @@ export function LocalH3Card() {
                   ? isZh
                     ? '接入中...'
                     : 'Connecting...'
-                  : isZh
-                    ? '一键接入本地服务'
-                    : 'Connect Local Service'}
+                  : localProvider
+                    ? isZh
+                      ? '重新同步本地模型'
+                      : 'Re-sync Local Models'
+                    : isZh
+                      ? '一键接入本地服务'
+                      : 'Connect Local Service'}
               </span>
             </button>
           )}
@@ -237,19 +313,27 @@ export function LocalH3Card() {
             <button
               type="button"
               className="otv-btn otv-btn-primary"
-              disabled={starting}
+              disabled={isLaunching}
               onClick={() => void handleStartScript()}
               data-testid="local-h3-start-btn"
             >
-              <Play size={13} />
+              {isLaunching ? (
+                <Loader2 size={13} className="otv-spin" />
+              ) : (
+                <Play size={13} />
+              )}
               <span>
-                {starting
+                {isLaunching
                   ? isZh
-                    ? '启动中...'
-                    : 'Launching...'
-                  : isZh
-                    ? '一键启动脚本'
-                    : 'Launch Local H3'}
+                    ? `后台安装 / 启动中${launchState?.progressPercent !== undefined ? ` (${launchState.progressPercent}%)` : '...'}`
+                    : `Starting${launchState?.progressPercent !== undefined ? ` (${launchState.progressPercent}%)` : '...'}`
+                  : launchFailed
+                    ? isZh
+                      ? '重试一键启动'
+                      : 'Retry Launch'
+                    : isZh
+                      ? '一键启动脚本'
+                      : 'Launch Local H3'}
               </span>
             </button>
           )}
@@ -311,19 +395,81 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {/* Background launch log hint */}
-      {startLogPath && (
+      {/* Live background launch progress & terminal tail */}
+      {launchState && (launchState.running || launchState.lines.length > 0) && (
         <div
           style={{
-            padding: '8px 10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '10px 12px',
             borderRadius: 'var(--otv-radius-sm)',
             background: 'var(--otv-inset)',
             fontSize: 11.5,
           }}
-          className="otv-muted"
         >
-          {isZh ? '后台脚本已启动，实时日志路径：' : 'Background launcher started. Log path: '}
-          <code style={{ fontFamily: 'var(--otv-font-mono)' }}>{startLogPath}</code>
+          <div className="otv-form-row" style={{ gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              {launchState.running ? (
+                <Loader2 size={12} className="otv-spin otv-accent-text" />
+              ) : (
+                <Terminal size={12} className="otv-subtle" />
+              )}
+              <span style={{ fontWeight: 600 }}>
+                {launchState.running
+                  ? isZh
+                    ? `后台正在安装 / 启动本地 H3${launchState.progressPercent !== undefined ? `（${launchState.progressPercent}%）` : '…'}`
+                    : `Installing / starting local H3 in background${launchState.progressPercent !== undefined ? ` (${launchState.progressPercent}%)` : '...'}`
+                  : isZh
+                    ? '最近一次后台启动日志'
+                    : 'Latest background launch log'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="otv-btn otv-btn-ghost"
+              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+              onClick={() => setShowLogs((v) => !v)}
+            >
+              <span>{showLogs ? (isZh ? '收起日志' : 'Hide log') : isZh ? '展开日志' : 'Show log'}</span>
+              {showLogs ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+          </div>
+          {launchState.running && launchState.progressPercent !== undefined && (
+            <div
+              style={{
+                height: 4,
+                borderRadius: 999,
+                background: 'var(--otv-border-subtle)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${launchState.progressPercent}%`,
+                  height: '100%',
+                  background: 'var(--otv-accent)',
+                  transition: 'width 300ms ease',
+                }}
+              />
+            </div>
+          )}
+          {showLogs && launchState.lines.length > 0 && (
+            <pre
+              className="otv-code-block"
+              style={{
+                margin: 0,
+                maxHeight: 160,
+                overflowY: 'auto',
+                fontSize: 11,
+                lineHeight: 1.45,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}
+            >
+              {launchState.lines.slice(-12).join('\n')}
+            </pre>
+          )}
         </div>
       )}
 

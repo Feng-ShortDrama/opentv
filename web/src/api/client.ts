@@ -656,14 +656,36 @@ export const api = {
     mirror?: 'default' | 'cn';
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
-  }): Promise<{ started: boolean; command: string; logPath: string; message: string }> {
-    return request<{ started: boolean; command: string; logPath: string; message: string }>(
-      '/api/local-h3/start',
-      {
-        method: 'POST',
-        body: JSON.stringify(input ?? {}),
-      },
-    );
+  }): Promise<{
+    started: boolean;
+    alreadyRunning?: boolean;
+    command: string;
+    logPath: string;
+    message: string;
+  }> {
+    return request<{
+      started: boolean;
+      alreadyRunning?: boolean;
+      command: string;
+      logPath: string;
+      message: string;
+    }>('/api/local-h3/start', {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
+    });
+  },
+
+  async getLocalH3Logs(): Promise<{
+    running: boolean;
+    pid?: number;
+    exitCode: number | null;
+    command?: string;
+    logPath: string;
+    startedAt?: string;
+    progressPercent?: number;
+    lines: string[];
+  }> {
+    return request('/api/local-h3/logs');
   },
 
   async checkMcpConnection(mode: 'both' | 'http' | 'stdio' = 'both'): Promise<McpCheckResponse> {

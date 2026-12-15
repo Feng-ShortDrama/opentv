@@ -67,6 +67,7 @@ import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
+  getLocalH3LaunchStatus,
   launchLocalH3StartScript,
   runLocalH3Doctor,
 } from './providers/local-video.ts';
@@ -1617,6 +1618,11 @@ export async function createServer(
     };
     const result = await launchLocalH3StartScript(REPO_ROOT, body);
     return c.json(result);
+  });
+
+  app.get('/api/local-h3/logs', async (c) => {
+    const status = await getLocalH3LaunchStatus();
+    return c.json(status);
   });
 
   // ==================== USER SETTINGS & DIAGNOSTICS ====================

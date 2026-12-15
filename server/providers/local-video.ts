@@ -1200,6 +1200,116 @@ export async function runLocalH3Doctor(
   return report;
 }
 
+export interface LocalH3LaunchStatus {
+  running: boolean;
+  pid?: number;
+  exitCode: number | null;
+  command?: string;
+  logPath: string;
+  startedAt?: string;
+  progressPercent?: number;
+  lines: string[];
+}
+
+let activeH3Launch: {
+  pid?: number;
+  running: boolean;
+  exitCode: number | null;
+  command: string;
+  logPath: string;
+  startedAt: string;
+} | null = null;
+
+function isPidAlive(pid: number | undefined): boolean {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function detectDetachedH3ScriptRunning(): Promise<boolean> {
+  if (process.platform === 'win32') return false;
+  try {
+    const { stdout } = await execFileAsync('pgrep', ['-f', 'scripts/local-h3/(start|setup)-h3\\.sh'], {
+      timeout: 1500,
+    });
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function parseLogTail(raw: string, maxLines = 18): { lines: string[]; progressPercent?: number } {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const rawLines = normalized.split('\n');
+  const cleaned: string[] = [];
+  for (const line of rawLines) {
+    // Collapse carriage-return progress updates (e.g. curl) to the latest segment on that line
+    const segments = line.split('\r').filter((s) => s.trim().length > 0);
+    if (segments.length > 0) {
+      cleaned.push(segments[segments.length - 1]);
+    }
+  }
+  const tail = cleaned.slice(-maxLines);
+  let progressPercent: number | undefined;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const m = tail[i].match(/^\s*(\d{1,3})\s+\d+(?:\.\d+)?[kMGTP]?\s+\1\s+/);
+    if (m) {
+      progressPercent = Math.min(100, Math.max(0, Number(m[1])));
+      break;
+    }
+    const pct = tail[i].match(/(\d{1,3})%/);
+    if (pct) {
+      progressPercent = Math.min(100, Math.max(0, Number(pct[1])));
+      break;
+    }
+  }
+  return { lines: tail, progressPercent };
+}
+
+export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
+  const logPath = path.join(os.homedir(), '.opentv', 'logs', 'local-h3.log');
+  let running = false;
+  let exitCode: number | null = activeH3Launch?.exitCode ?? null;
+
+  if (activeH3Launch?.running) {
+    if (isPidAlive(activeH3Launch.pid)) {
+      running = true;
+    } else {
+      activeH3Launch.running = false;
+    }
+  }
+  if (!running) {
+    running = await detectDetachedH3ScriptRunning();
+  }
+
+  let lines: string[] = [];
+  let progressPercent: number | undefined;
+  try {
+    const raw = await readFile(logPath, 'utf8');
+    const slice = raw.length > 64 * 1024 ? raw.slice(-64 * 1024) : raw;
+    const parsed = parseLogTail(slice, 16);
+    lines = parsed.lines;
+    progressPercent = running ? parsed.progressPercent : undefined;
+  } catch {
+    // Log file does not exist yet
+  }
+
+  return {
+    running,
+    pid: activeH3Launch?.pid,
+    exitCode: running ? null : exitCode,
+    command: activeH3Launch?.command,
+    logPath,
+    startedAt: activeH3Launch?.startedAt,
+    progressPercent,
+    lines,
+  };
+}
+
 export async function launchLocalH3StartScript(
   repoRoot: string,
   opts?: {
@@ -1207,10 +1317,27 @@ export async function launchLocalH3StartScript(
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
   },
-): Promise<{ started: boolean; command: string; logPath: string; message: string }> {
+): Promise<{
+  started: boolean;
+  alreadyRunning?: boolean;
+  command: string;
+  logPath: string;
+  message: string;
+}> {
   const logDir = path.join(os.homedir(), '.opentv', 'logs');
   mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, 'local-h3.log');
+
+  const existingStatus = await getLocalH3LaunchStatus();
+  if (existingStatus.running) {
+    return {
+      started: true,
+      alreadyRunning: true,
+      command: existingStatus.command ?? 'scripts/local-h3/start-h3.sh',
+      logPath,
+      message: `Local MiniMax H3 startup/setup script is already running. Logs: ${logPath}`,
+    };
+  }
 
   const mirror = opts?.mirror ?? 'default';
   const engine = opts?.engine ?? 'auto';
@@ -1242,10 +1369,11 @@ export async function launchLocalH3StartScript(
   }
 
   const command = [bin, ...args.map((a) => (a.includes(' ') ? `"${a}"` : a))].join(' ');
+  const startedAt = new Date().toISOString();
 
   const logFd = openSync(logPath, 'a');
   try {
-    writeSync(logFd, `\n--- [${new Date().toISOString()}] Launching: ${command} ---\n`);
+    writeSync(logFd, `\n--- [${startedAt}] Launching: ${command} ---\n`);
     const child = spawn(bin, args, {
       cwd: repoRoot,
       detached: true,
@@ -1254,6 +1382,21 @@ export async function launchLocalH3StartScript(
         ...process.env,
         ...(mirror === 'cn' ? { HF_ENDPOINT: 'https://hf-mirror.com' } : {}),
       },
+    });
+    activeH3Launch = {
+      pid: child.pid,
+      running: true,
+      exitCode: null,
+      command,
+      logPath,
+      startedAt,
+    };
+    child.on('exit', (code) => {
+      if (activeH3Launch && activeH3Launch.pid === child.pid) {
+        activeH3Launch.running = false;
+        activeH3Launch.exitCode = code;
+      }
+      clearLocalH3DoctorCache();
     });
     child.unref();
   } finally {
