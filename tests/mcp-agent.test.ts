@@ -52,6 +52,7 @@ import {
   writeRuntimeState,
 } from '../server/mcp/runtime-state.ts';
 import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
 
@@ -2272,9 +2273,10 @@ if (args.at(-1).includes('FAIL')) {
       const modelId = agentId === 'hermes' ? 'default' : 'deepseek-flash';
       const session = await runtime.createSession(project.id, { agentId, modelId });
       if (agentId === 'dsh') {
-        await writeFile(path.join(project.rootDir, 'sessions', session.id + '.json'),
-          JSON.stringify({ ...session, agentId: 'deepseek-harness' }));
+        const file = path.join(project.rootDir, RUNTIME_SESSIONS, session.id + '.json');
+        await writeFile(file, JSON.stringify({ ...session, agentId: 'deepseek-harness' }));
         assert.equal((await runtime.listSessions(project.id)).find(s => s.id === session.id)?.agentId, 'dsh');
+        assert.equal(JSON.parse(await readFile(file, 'utf8')).agentId, 'dsh');
       }
       const result = await runtime.sendMessage(project.id, session.id, { content });
       assert.equal(result.agentId, agentId);

@@ -366,7 +366,7 @@ export const AgentPanel: React.FC = () => {
     return (
       <Button
         variant="primary"
-        size="md"
+        size="sm"
         type="button"
         className="otv-agent-reopen-pill"
         onClick={() => setAgentDock('sidebar')}
@@ -850,7 +850,7 @@ export const AgentPanel: React.FC = () => {
               {isRunning && !input.trim() ? (
                 <Button
                   variant="secondary"
-                  size="sm"
+                  size="xs"
                   type="button"
                   className="otv-turn-action"
                   onClick={() => activeSession && void stopAgentSession(activeProjectId, activeSession.id)}
@@ -862,7 +862,7 @@ export const AgentPanel: React.FC = () => {
               ) : (
                 <Button
                   variant="primary"
-                  size="sm"
+                  size="xs"
                   type="button"
                   className="otv-btn-primary otv-turn-action"
                   disabled={!input.trim() || !currentModelId}
