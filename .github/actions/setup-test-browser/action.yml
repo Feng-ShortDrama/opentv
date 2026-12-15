@@ -1,0 +1,24 @@
+name: Set up test browser
+description: Use the Linux runner's Chrome or install a cached Playwright fallback
+runs:
+  using: composite
+  steps:
+    # Puppeteer uses the runner image's Chrome. Only download a browser
+    # on images without Chrome, and share that fallback across both suites.
+    - name: Locate system Chrome
+      shell: bash
+      run: echo "CHROME_PATH=$(command -v google-chrome || true)" >> "$GITHUB_ENV"
+    - name: Cache Playwright and Chromium fallback
+      if: env.CHROME_PATH == ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-1.66.0
+    - name: Install fallback browser
+      if: env.CHROME_PATH == ''
+      shell: bash
+      run: |
+        npx --yes playwright@1.66.0 install chromium --no-shell
+        chrome=$(find ~/.cache/ms-playwright -name chrome -type f -print -quit)
+        test -x "$chrome"
+        echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
