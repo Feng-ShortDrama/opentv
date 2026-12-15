@@ -205,7 +205,7 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  // Tool summaries are truncated JSON persisted in the session and sent over SSE.
+  // Tool output previews are truncated JSON persisted in the session and sent over SSE.
   const native = await agentRuntime.createSession(project.id, {});
   t.mock.method(handle.providers, 'listModels', async () => []);
   const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
@@ -220,8 +220,10 @@ test('session attachments, camera captures and templates store paths through leg
   const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
   const tool = turn.messages.at(-1)?.toolCalls?.[0];
   assert.equal(tool?.status, 'completed');
-  assert.ok(tool.resultSummary && tool.resultSummary.includes(asset.relativePath));
-  assert.doesNotMatch(tool.resultSummary, /\/api\//);
+  const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+  assert.ok(preview && preview.includes(asset.relativePath));
+  assert.doesNotMatch(preview, /\/api\//);
+  assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
