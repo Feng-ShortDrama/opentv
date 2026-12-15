@@ -115,7 +115,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
+import { archiveDisposition, HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -734,7 +734,7 @@ export async function createServer(
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
-              'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+              'Content-Disposition': archiveDisposition(filename, projectId),
               'Content-Length': String(buffer.length),
             },
           });

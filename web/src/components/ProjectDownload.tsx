@@ -5,7 +5,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { api, JobCancelledError } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 
-export function ProjectDownload({ projectId, compact }: { projectId: string; compact?: boolean }) {
+export function ProjectDownload({ projectId, compact, bundle, disabled }: { projectId: string; compact?: boolean; bundle?: boolean; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), [projectId]);
@@ -41,21 +41,21 @@ export function ProjectDownload({ projectId, compact }: { projectId: string; com
       size="md"
       title={label}
       aria-label={label}
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={() => void download()}
       icon={progress ? <span>{progress}</span> : <Download size={13} aria-hidden="true" />}
     />
   ) : (
     <Button
-      data-testid="download-project"
+      data-testid={bundle ? "export-bundle-download" : "download-project"}
       type="button"
-      variant="secondary"
-      size="lg"
-      disabled={busy}
+      variant={bundle ? "primary" : "secondary"}
+      size={bundle ? "sm" : "lg"}
+      disabled={busy || disabled}
       onClick={() => void download()}
-      icon={<Archive size={14} aria-hidden="true" />}
+      icon={bundle ? <Download size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
     >
-      <span>{progress ?? label}</span>
+      <span>{progress ?? (bundle ? (locale === 'zh-CN' ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip') : label)}</span>
     </Button>
   );
 }

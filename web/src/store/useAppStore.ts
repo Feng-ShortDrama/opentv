@@ -26,11 +26,6 @@ import {
 } from '@shared/canvas-ports';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
-import {
-  applyNodeOverrides,
-  validateCanvasNodeInputs,
-  validateCanvasWorkflowInputs,
-} from '@shared/node-validation';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -152,11 +147,12 @@ export interface CanvasHistorySnapshot {
 export type DrawerKind = 'nodes' | 'materials' | 'assets' | 'add' | 'tools' | null;
 export type AgentDockMode = 'sidebar' | 'floating' | 'closed';
 export type CanvasToolMode = 'select' | 'pan';
+export type ExportModalTab = 'video' | 'bundle';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
   | { kind: 'pricing' }
-  | { kind: 'export' }
+  | { kind: 'export'; tab?: ExportModalTab }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
@@ -3631,6 +3627,8 @@ function createAppStore(
         if (!result.ok) reportCapabilityError(result.error);
         else if (!result.data.opened) get().pushToast(get().locale === 'zh-CN' ? '无法打开套餐页面' : 'Cannot open pricing', 'error');
       });
+    } else if (kind === 'export') {
+      set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {

@@ -117,19 +117,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     }
   };
 
-  const handlePublishShare = async () => {
-    const shareText = `OpenTV Project: ${project.name}\nFolder: ${project.rootDir}\nCanvases: ${canvases.length}`;
-    try {
-      await navigator.clipboard.writeText(shareText);
-      pushToast(
-        locale === 'zh-CN' ? '已复制项目分享信息，可前往导出打包 .opentv.zip' : 'Project info copied — open Export to download .opentv.zip',
-        'success',
-      );
-    } catch {
-      openModal('export');
-    }
-  };
-
   const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
@@ -1015,32 +1002,33 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Popover>
         </div>
 
+        {!hostChrome && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Share2 size={14} aria-hidden="true" />}
+            onClick={() => openModal('export', 'bundle')}
+            title={t.workspace.shareBundle}
+            aria-label={t.workspace.shareBundle}
+            data-testid="share-bundle-btn"
+          >
+            <span className="otv-hide-tablet">{t.workspace.shareBundle}</span>
+          </Button>
+        )}
+
         <Button
           type="button"
-          variant="secondary"
+          variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           icon={<Download size={14} aria-hidden="true" />}
-          onClick={() => openModal('export')}
+          onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-hide-tablet">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          <span className="otv-hide-compact">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
         </Button>
-
-        {!hostChrome && (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={<Share2 size={14} aria-hidden="true" />}
-            onClick={() => void handlePublishShare()}
-            title={t.workspace.publishShare}
-            aria-label={t.workspace.publishShare}
-          >
-            <span className="otv-hide-compact">{t.workspace.publishShare}</span>
-          </Button>
-        )}
       </div>
     </div>
   );

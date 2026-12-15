@@ -123,7 +123,7 @@ export const en = {
     openMembership: 'Upgrade',
     budgetBadge: '1/10 Cost',
     exportSettings: 'Export video',
-    publishShare: 'Publish & Share',
+    shareBundle: 'Share bundle',
     saveTemplate: 'Save Template',
     undo: 'Undo',
     redo: 'Redo',
@@ -215,7 +215,7 @@ export const en = {
   },
   modals: {
     pricingTitle: 'Membership & Plans',
-    exportTitle: 'Export video',
+    exportTitle: 'Export & Share',
     shortcutsTitle: 'Canvas Keyboard Shortcuts',
     helpTitle: 'OpenTV Guide',
     linkFolderTitle: 'Link Local Folder as OpenTV Project',
