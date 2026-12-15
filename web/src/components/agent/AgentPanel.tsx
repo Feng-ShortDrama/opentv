@@ -1,3 +1,4 @@
+import { getTranslations } from '@/i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
@@ -72,6 +73,7 @@ export const AgentPanel: React.FC = () => {
   const compactAgentSession = useAppStore((s) => s.compactAgentSession);
 
   const isZh = locale === 'zh-CN';
+  const feedback = getTranslations(locale).agentFeedback;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   const activeSession = useMemo(() => {
@@ -335,7 +337,7 @@ export const AgentPanel: React.FC = () => {
     const store = useAppStore.getState();
     for (const file of files) {
       if (!isAgentAssetPath(file.webkitRelativePath || file.name)) {
-        store.pushToast(isZh ? '请选择普通图片、视频、音频或剧本文件。' : 'Choose a media file or script.', 'warning');
+        store.pushToast(feedback.fileType, 'warning');
         continue;
       }
       try {
@@ -344,7 +346,7 @@ export const AgentPanel: React.FC = () => {
           setInput(prev => [prev.trim(), asset.relativePath].filter(Boolean).join(' ') + ' ');
         }
       } catch {
-        store.pushToast(isZh ? '文件导入失败，请重试。' : 'Could not import the file. Try again.', 'error');
+        store.pushToast(feedback.importFailed, 'error');
       }
     }
   };
@@ -867,8 +869,8 @@ export const AgentPanel: React.FC = () => {
                 }}
                 title={
                   currentPermissionMode === 'on-request'
-                    ? isZh ? '关键写入前弹出确认' : 'Ask before edits'
-                    : isZh ? '明确指定的操作直接执行，额外扣费和删除需确认' : 'Confirm additional charges and deletions'
+                    ? feedback.ask
+                    : feedback.auto
                 }
               >
                 <ShieldCheck size={11} />

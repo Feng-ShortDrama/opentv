@@ -1,3 +1,4 @@
+import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import { SwitchError } from '../agent-models/error.ts';
 import { createLink } from '../agent-models/link.ts';
@@ -6,17 +7,6 @@ import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
-
-export class AgentTurnError extends Error {
-  code: string;
-  details?: { resetAt?: string | number; rechargeUrl?: string };
-
-  constructor(code: string, message: string, details?: AgentTurnError['details']) {
-    super(message);
-    this.code = code;
-    this.details = details;
-  }
-}
 
 type LinkModel = Awaited<ReturnType<ReturnType<typeof createLink>['loadCatalog']>>['data'][number];
 
@@ -53,7 +43,7 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
       }
     },
     async listModels(signal) {
-      if (!(await profile)?.runtimeKey) throw new AgentTurnError('not_signed_in', '请先登录 Vela。');
+      if (!(await profile)?.runtimeKey) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
       const { data } = await link.loadCatalog(signal);
       return data.filter((row) => row.enabled !== false &&
         (!row.architecture?.output_modalities || row.architecture.output_modalities.includes('text')))
@@ -119,8 +109,8 @@ export async function selectAgentModel(
       }
     }
   }
-  if (unavailable) throw new AgentTurnError('model_unavailable', '无法读取账户模型列表。');
+  if (unavailable) throw new AgentTurnError('model_unavailable', 'Cannot load the account model catalog.');
   if (fallback) return { source, model: fallback };
-  if (!signedIn) throw new AgentTurnError('not_signed_in', '请先登录 Vela。');
-  throw new AgentTurnError('model_unavailable', '没有可用的文本模型。');
+  if (!signedIn) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
+  throw new AgentTurnError('model_unavailable', 'No text models available.');
 }

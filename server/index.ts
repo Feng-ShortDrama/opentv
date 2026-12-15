@@ -103,6 +103,7 @@ import {
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { AgentTurnError } from './agents/turn-error.ts';
 import { LinkError } from './providers/link.ts';
 import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
 import {
@@ -287,7 +288,7 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
-    if (err instanceof LinkError && err.billing) {
+    if ((err instanceof LinkError || err instanceof AgentTurnError) && err.billing) {
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
     }
     if (err instanceof OpenDesignMediaError) {

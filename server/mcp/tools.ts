@@ -932,7 +932,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const [projects, media, providerList, account, runtime] = await Promise.all([
         deps.projectScope
-          ? Promise.all([deps.projectStore.getProject(deps.projectScope.id)])
+          ? deps.projectStore.getProject(deps.projectScope.id).then(project => [project])
           : deps.projectStore.listProjects(),
         ffmpegMedia.getMediaToolStatus(),
         deps.providers.listProviders(),

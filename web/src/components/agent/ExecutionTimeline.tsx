@@ -1,3 +1,4 @@
+import { getTranslations } from '@/i18n';
 import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -469,6 +470,9 @@ const ApprovalCard: React.FC<{
   sessionId: string;
   isZh: boolean;
 }> = ({ approval, projectId, sessionId, isZh }) => {
+  const copy = useAppStore(s => getTranslations(s.locale).agentFeedback);
+  const paid = approval.target === 'opentv_run_node' || approval.target === 'opentv_run_workflow' ||
+    approval.target === 'opentv_extract_entities';
   const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const [busy, setBusy] = useState(false);
 
@@ -487,6 +491,7 @@ const ApprovalCard: React.FC<{
         <ShieldAlert size={15} />
         <span>{approval.title}</span>
       </div>
+      {paid && <strong>{copy.charge}</strong>}
       {approval.detail && <pre className="otv-approval-detail">{approval.detail}</pre>}
       <div className="otv-approval-actions">
         <Button
@@ -509,7 +514,7 @@ const ApprovalCard: React.FC<{
         </Button>
         {approval.target && (
           <Button variant="secondary" size="sm" type="button" disabled={busy} onClick={() => act('session')}>
-            {isZh ? '本会话允许同类操作' : 'Allow this action for this session'}
+            {paid ? copy.sessionCharge : copy.session}
           </Button>
         )}
       </div>
@@ -609,6 +614,11 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
   onChoiceSubmit,
   onContinueTurn,
 }) => {
+  const copy = useAppStore(s => getTranslations(s.locale).agentFeedback);
+  const pushToast = useAppStore(s => s.pushToast);
+  const authRequired = session.turnError?.code === 'not_signed_in' || session.errorCode === 'AUTH_ERROR';
+  const billingTitle = session.turnError?.code === 'insufficient_balance' ? copy.balanceTitle
+    : session.turnError?.code === 'tier_limit_exceeded' ? copy.tierTitle : undefined;
   const turns = useMemo<TimelineTurn[]>(() => {
     const out: TimelineTurn[] = [];
     let current: TimelineTurn | null = null;
@@ -664,7 +674,8 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
     <div className="otv-timeline">
       {turns.map((turn, turnIdx) => {
         const isLastTurn = turnIdx === turns.length - 1;
-        const assistant = turn.finalAssistant;
+        const assistant = turn.finalAssistant?.approvalDeclined
+          ? { ...turn.finalAssistant, content: copy.declined } : turn.finalAssistant;
         const changedFiles = assistant ? session.turnChangedFiles?.[assistant.id] : undefined;
         const turnUserMentions = turn.userMessage?.mentions ?? [];
 
@@ -735,8 +746,9 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
 
       {session.canUndoDeletion && !session.turnActivity && (
         <Button variant="secondary" size="sm" type="button"
-          onClick={() => void api.undoAgentDeletion(session.projectId, session.id)}>
-          {isZh ? '撤销删除节点' : 'Undo node deletion'}
+          onClick={() => void api.undoAgentDeletion(session.projectId, session.id)
+            .catch(() => pushToast(copy.undoFailed, 'error'))}>
+          {copy.undo}
         </Button>
       )}
 
@@ -757,13 +769,13 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
           <div className="otv-recovery-header">
             <AlertTriangle size={14} />
             <span>
-              {session.errorCode === 'AUTH_ERROR'
-                ? isZh ? 'Agent 认证已失效或未登录' : 'Authentication Required'
+              {billingTitle ?? (authRequired
+                ? copy.authTitle
                 : session.errorCode === 'TIMEOUT'
                   ? isZh ? '请求超时，可继续执行' : 'Request Timed Out'
                   : session.state === 'cancelled'
                     ? isZh ? '已停止执行' : 'Stopped'
-                    : isZh ? '执行遇到错误' : 'Turn Failed'}
+                    : isZh ? '执行遇到错误' : 'Turn Failed')}
             </span>
           </div>
           <div className="otv-recovery-msg">{session.turnError ? <AgentErrorNotice error={session.turnError} /> : session.error}</div>
@@ -774,7 +786,7 @@ export const ExecutionTimeline: React.FC<ExecutionTimelineProps> = ({
               type="button"
               onClick={() => onContinueTurn(isZh ? '继续完成刚才的任务' : 'Continue from where you stopped')}
             >
-              {session.errorCode === 'AUTH_ERROR' ? (
+              {authRequired ? (
                 <>
                   <RefreshCw size={12} />
                   <span>{isZh ? '重新尝试' : 'Retry'}</span>

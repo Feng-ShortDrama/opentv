@@ -49,7 +49,9 @@ test('direct imports copy named files into assets and reject sensitive or linked
   assert.match(relative, /^assets\//);
   await writeFile(file, 'changed');
   assert.equal(await readFile(path.join(project.rootDir, relative), 'utf8'), 'first');
-  for (const sensitive of ['.ssh/a.txt', 'Library/Keychains/example.png', 'credentials.txt',
+  assert.ok(isAgentAssetPath('C:/Users/Author/AppData/Local/Temp/scene one.txt'));
+  for (const sensitive of ['AppData/Local/Temp/.ssh/key.txt', 'AppData/Local/Tempest/private.txt',
+    'AppData/Roaming/Browser/profile.jpg', '.ssh/a.txt', 'Library/Keychains/example.png', 'credentials.txt',
     'Chrome/User Data/profile.jpg', '.aws/config.md', '.env', 'id_rsa', 'config.pem', 'tokens.txt']) {
     assert.equal(isAgentAssetPath(sensitive), false);
     await assert.rejects(send('import "' + path.join(root, sensitive) + '"'), /拖进对话/);

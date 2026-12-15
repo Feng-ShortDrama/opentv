@@ -572,6 +572,7 @@ export interface AgentMessage {
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
+  approvalDeclined?: boolean;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;

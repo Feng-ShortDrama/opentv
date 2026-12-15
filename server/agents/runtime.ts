@@ -62,6 +62,7 @@ import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { AgentTurnError } from './turn-error.ts';
 import { LinkError } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
@@ -163,6 +164,7 @@ interface ActiveRunEntry {
   pendingApprovals: Map<string, (approved: boolean) => void>;
   promise: Promise<{ session: AgentSession; assistantMessage?: AgentMessage }>;
   stopped: boolean;
+  declined?: boolean;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -941,6 +943,7 @@ export class AgentRuntime {
   private defaultMcpUrl?: string;
   private readonly repoRoot: string;
   private readonly grants = new Map<string, Set<string>>();
+  private readonly sessionWrites = new Map<string, Promise<void>>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
@@ -1119,9 +1122,22 @@ export class AgentRuntime {
   }
 
   async saveSession(session: AgentSession): Promise<AgentSession> {
-    const root = await this.resolveProjectDir(session.projectId);
-    await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
-    return session;
+    // A tool start and its approval can overlap. Windows cannot reliably
+    // replace the same file twice concurrently, and older snapshots must not win.
+    const key = runKey(session.projectId, session.id);
+    const write = async () => {
+      const root = await this.resolveProjectDir(session.projectId);
+      await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
+    };
+    const previous = this.sessionWrites.get(key);
+    const pending = previous ? previous.then(write, write) : write();
+    this.sessionWrites.set(key, pending);
+    try {
+      await pending;
+      return session;
+    } finally {
+      if (this.sessionWrites.get(key) === pending) this.sessionWrites.delete(key);
+    }
   }
 
   async createSession(projectId: string, input: CreateSessionInput = {}): Promise<AgentSession> {
@@ -1227,6 +1243,15 @@ export class AgentRuntime {
     }
   }
 
+  private async promptModels() {
+    try {
+      return await this.providers.listModels({});
+    } catch {
+      // The conversation can still use the configured model without a catalog.
+      return [];
+    }
+  }
+
   async resolveMentions(
     projectId: string,
     canvasId: string | undefined,
@@ -1238,7 +1263,7 @@ export class AgentRuntime {
     const project = await this.projectStore.getProject(projectId).catch(() => null);
     const targetCanvasId = canvasId || project?.activeCanvasId;
     const canvas = targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null;
-    const allModels = skipCatalog ? [] : await this.providers.listModels({}).catch(() => []);
+    const allModels = skipCatalog ? [] : await this.promptModels();
 
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
@@ -1349,7 +1374,7 @@ export class AgentRuntime {
     const projectDir = project.rootDir;
     const targetCanvasId = canvasId || project.activeCanvasId || 'canvas-1';
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
-    const allModels = skipCatalog ? [] : await this.providers.listModels({}).catch(() => []);
+    const allModels = skipCatalog ? [] : await this.promptModels();
     const modelLines = allModels
       .filter(isModelAvailable)
       .slice(0, 35)
@@ -1468,7 +1493,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         type: 'agent:confirm', projectId, sessionId, canvasId: session.canvasId,
         payload: { projectId, sessionId, requestId: approvalId, toolName, title, detail },
       });
-      return await answer.promise;
+      const approved = await answer.promise;
+      if (!approved && !signal.aborted && toolName) active.declined = true;
+      return approved;
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener('abort', deny);
@@ -3061,6 +3088,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       chosenModel,
       turnStartedAt,
       abortController,
+      pi,
     );
     runEntry.promise = turnPromise;
 
@@ -3079,14 +3107,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     chosenModel: string,
     turnStartedAt: number,
     abortController: AbortController,
+    pi: boolean,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
     const session = initialSession;
     const native = session.agentId === NATIVE_AGENT_ID;
-    const pi = native && process.env.OPENTV_PI_AGENT !== '0';
     const messageId = input.receiptId || 'msg-' + randomUUID();
 
     const sessionId = session.id;
     const projectId = session.projectId;
+    const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
     let lastAssistantMessage: AgentMessage | undefined;
@@ -3166,6 +3195,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onMessageDelta: async (id, delta, phase) => {
+        if (declined()) return;
         const existing = session.messages.find((m) => m.id === id);
         const rawText = `${existing?.content ?? ''}${delta}`;
         const streamingChoice = hasStreamingChoiceCardFence(rawText);
@@ -3188,8 +3218,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       },
       onMessageComplete: async (id, text, phase) => {
         const existing = session.messages.find((m) => m.id === id);
+        const approvalDeclined = declined();
+        if (approvalDeclined) text = 'The action was not approved and did not run.';
         const extracted = extractChoiceCardFromText(text);
         const msg: AgentMessage = {
+          ...(approvalDeclined ? { approvalDeclined } : {}),
           id,
           role: 'assistant',
           content: extracted ? extracted.text : text,
@@ -3410,15 +3443,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       });
     } catch (error) {
       const aborted = abortController.signal.aborted;
-      const failure = error as { code?: string; details?: unknown };
-      const billing = error instanceof LinkError ? error.billing : undefined;
+      const failure = error as { code?: string };
+      const billing = error instanceof LinkError || error instanceof AgentTurnError ? error.billing : undefined;
       const message = error instanceof Error ? error.message : String(error);
-      const code = aborted ? 'ABORTED' : classifyAgentErrorCode(message);
+      const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
       session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
       if (native) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
-        details: billing ?? (pi ? failure.details as NonNullable<AgentSession['turnError']>['details'] : undefined),
+        details: error instanceof AgentTurnError ? error.details : billing,
       };
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;

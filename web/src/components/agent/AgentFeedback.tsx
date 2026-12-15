@@ -1,3 +1,4 @@
+import { getTranslations } from '@/i18n';
 import { Button } from 'open-design-ui/button';
 import { safeRechargeUrl } from '@shared/link-billing';
 import type { AgentTurnError } from '@shared/types';
@@ -11,50 +12,51 @@ async function openRecharge(url: string) {
     window.open(url, '_blank', 'noopener,noreferrer');
     return;
   }
-  const result = await desktop.openExternal(url).catch(() => null);
-  if (!result?.ok) {
-    const state = useAppStore.getState();
-    state.pushToast(state.locale === 'zh-CN' ? '无法打开充值页面' : 'Could not open the top-up page', 'error');
+  try {
+    if ((await desktop.openExternal(url)).ok) return;
+  } catch {
+    // The same localized notice handles a rejected IPC call and an explicit failure.
   }
+  const state = useAppStore.getState();
+  state.pushToast(getTranslations(state.locale).agentFeedback.openFailed, 'error');
 }
 
 export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   const locale = useAppStore((s) => s.locale);
   const openSettings = useAppStore((s) => s.openSettings);
-  const zh = locale === 'zh-CN';
+  const copy = getTranslations(locale).agentFeedback;
   if (error.code === 'aborted') {
-    return <div className="otv-muted">{zh ? '已停止生成。' : 'Generation stopped.'}</div>;
+    return <div className="otv-muted">{copy.stopped}</div>;
   }
   if (error.code === 'not_signed_in') {
     return (
       <div role="alert">
-        <div>{zh ? '请先登录，再使用账户模型。' : 'Sign in to use your account models.'}</div>
+        <div>{copy.auth}</div>
         <Button type="button" size="sm" onClick={() => openSettings('account')}>
-          {zh ? '登录 OpenDesign' : 'Sign in to OpenDesign'}
+          {copy.signIn}
         </Button>
       </div>
     );
   }
   if (error.code === 'rate_limited') {
-    return <div role="alert">{zh ? '请求过于频繁，请稍后重试。' : 'Too many requests. Please try again later.'}</div>;
+    return <div role="alert">{copy.slow}</div>;
   }
   if (error.code === 'model_unavailable') {
-    return <div role="alert">{zh ? '当前模型不可用，请选择其他模型。' : 'This model is unavailable. Please choose another model.'}</div>;
+    return <div role="alert">{copy.model}</div>;
   }
   const tier = error.code === 'tier_limit_exceeded';
   if (!tier && error.code !== 'insufficient_balance') {
-    return <div role="alert">{error.message || (zh ? '生成失败，请重试。' : 'Generation failed. Please try again.')}</div>;
+    return <div role="alert">{error.message || copy.failed}</div>;
   }
   const { resetAt, rechargeUrl, recharge_url } = error.details ?? {};
   const url = safeRechargeUrl(rechargeUrl ?? recharge_url);
   const reset = resetAt == null ? null : new Date(typeof resetAt === 'number' && resetAt < 1e12 ? resetAt * 1000 : resetAt);
-  const action = tier ? (zh ? '升级套餐' : 'Upgrade plan') : (zh ? '去充值' : 'Top up');
+  const action = tier ? copy.upgrade : copy.topUp;
   return (
     <div role="alert">
-      <div>{tier ? (zh ? '已达到套餐限额。' : 'Plan limit reached.')
-        : (zh ? '套餐额度或余额不足。' : 'Insufficient plan allowance or account balance.')}</div>
+      <div>{tier ? copy.tier : copy.balance}</div>
       {reset && Number.isFinite(reset.getTime()) && (
-        <div>{zh ? '额度恢复时间：' : 'Allowance resets at '}{reset.toLocaleString(locale)}</div>
+        <div>{copy.reset}{reset.toLocaleString(locale)}</div>
       )}
       {window.__OPENTV_DESKTOP__ ? (
         <Button type="button" size="sm" onClick={() => void openRecharge(url)}>{action}</Button>

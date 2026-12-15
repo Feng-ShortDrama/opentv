@@ -153,9 +153,10 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   snapshot({});
   await visible(reply.content);
   emit('agent:delta', { messageId: 'stale', delta: 'Stale frame' });
-  for (const [id, label] of [['one', 'Deny'], ['two', 'Allow this action for this session']]) {
+  for (const [id, label] of [['one', 'Deny'], ['two', 'Allow charges for this tool this session']]) {
     snapshot({ state: 'waiting', approvals: [{ id, target: 'opentv_run_node', title: 'Generate ' + id, detail: 'Test' }] });
     await visible('Generate ' + id);
+    await visible('This action may use credits.');
     await click(label);
     await until(() => decisions.length === (id === 'one' ? 1 : 2));
     await visible('Stop');
@@ -178,6 +179,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     const link = rechargeUrl.includes('billing.') ? { recharge_url: rechargeUrl } : { rechargeUrl };
     await finish('billing error', 'insufficient_balance', { resetAt: '2030-12-01T00:00:00Z', ...link });
     await visible('Insufficient plan allowance');
+    await visible('Insufficient credits');
     await visible('2030');
     const opened = await page.evaluate(() => {
       delete document.body.dataset.opened;
@@ -204,6 +206,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   await send('Login');
   await finish('login error', 'not_signed_in');
   await visible('Sign in to OpenDesign');
+  await visible('Sign-in required');
   await send('Unavailable');
   await finish('No such model', 'model_unavailable');
   await visible('This model is unavailable');

@@ -30,6 +30,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     messages: { role: string; content: string }[];
   }> = [];
   let pending = Promise.withResolvers<void>();
+  const workspaceRequests: Array<[string, string | undefined]> = [];
   let hostId = '';
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
@@ -40,6 +41,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       return res.end(JSON.stringify({ models: [] }));
     }
     if (!['/v1/models', '/v1/chat/completions'].includes(req.url!)) return res.writeHead(404).end();
+    workspaceRequests.push([req.url!, req.headers['x-vela-workspace-id'] as string | undefined]);
     authorized &&= req.headers.authorization === 'Bearer fixture-runtime';
     if (req.url === '/v1/models') {
       res.setHeader('Content-Type', 'application/json');
@@ -195,6 +197,17 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
   });
 
+  await t.test('pi uses the same validated workspace for discovery and generation', async (t) => {
+    const profile = await handle.providers.getAgentLinkProfile();
+    assert.ok(profile);
+    t.mock.method(handle.providers, 'getAgentLinkProfile', async () => ({ ...profile, workspaceId: 'workspace-test' }));
+    const before = workspaceRequests.length;
+    assert.equal((await post('messages', { content: 'hello' })).status, 200);
+    assert.deepEqual(workspaceRequests.slice(before), [
+      ['/v1/models', 'workspace-test'], ['/v1/chat/completions', 'workspace-test'],
+    ]);
+  });
+
   await t.test('a preferred account model overrides the Link default and keeps its prefix locally', async () => {
     const settings = await handle.providers.getUserSettings();
     try {
@@ -241,6 +254,9 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await post('confirm', { requestId, approved: false })).status, 200);
     assert.equal((await post('confirm', { requestId, approved: true })).status, 404);
     await done;
+    const last = (await handle.agentRuntime.getSession(project.id, session.id))?.messages.at(-1);
+    assert.ok(last?.approvalDeclined);
+    assert.match(last.content, /did not run/);
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
   });
 
@@ -440,11 +456,23 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     }
   });
 
+  await t.test('sync billing errors retain the account recovery contract', async () => {
+    recharge = 'https://billing.open-design.ai/plans';
+    const response = await post('messages', { content: 'pay' });
+    assert.equal(response.status, 402);
+    const body = await response.json();
+    assert.deepEqual(body.billing, {
+      code: 'insufficient_balance', rechargeUrl: recharge, resetAt: new Date(1800000000000).toISOString(),
+    });
+    assert.doesNotMatch(JSON.stringify(body), /private response/);
+  });
+
   await t.test('missing runtime credential', async () => {
     await login(false);
     const error = next('agent:error');
     await post('messages?wait=0', { content: 'offline' });
     assert.equal((await error).payload?.code, 'not_signed_in');
+    assert.equal((await handle.agentRuntime.getSession(project.id, session.id))?.errorCode, 'AUTH_ERROR');
   });
 
   await t.test('AtlasCloud and compatible BYOK keep keys and model IDs bound to their own endpoints', async (t) => {

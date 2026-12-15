@@ -32,6 +32,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     for await (const chunk of req) raw += chunk;
     const last = JSON.parse(raw).messages.at(-1);
     const input = last.content[0]?.text ?? last.content;
+    if (input === 'login') return res.writeHead(401).end('{}');
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta: unknown, finish_reason: string | null) => res.write(
       'data: ' + JSON.stringify({
@@ -46,7 +47,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     } else {
       send({ role: 'assistant', tool_calls: [{
         id: 'remove', index: 0, type: 'function',
-        function: { name: 'opentv_delete_node', arguments: JSON.stringify({ nodeId: 'scene' }) },
+        function: { name: input === 'generate' ? 'opentv_run_node' : 'opentv_delete_node', arguments: JSON.stringify({ nodeId: 'scene' }) },
       }] }, null);
       send({}, 'tool_calls');
     }
@@ -68,7 +69,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   assert.ok(address && typeof address !== 'string');
   await mkdir(amr);
   await writeFile(path.join(amr, 'config.json'), JSON.stringify({
-    profiles: { prod: { controlKey: 'fixture', runtimeKey: 'fixture-runtime', linkUrl: 'http://127.0.0.1:' + address.port } },
+    profiles: { prod: { controlKey: 'fixture', runtimeKey: 'fixture-runtime', apiUrl: 'http://127.0.0.1:' + address.port, linkUrl: 'http://127.0.0.1:' + address.port } },
   }));
   const { createServer } = await import('../server/index.ts');
   handle = await createServer({
@@ -96,7 +97,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     }
     return req.continue();
   });
-  await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
+  await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', location.search.includes('zh-CN') ? 'zh-CN' : 'en-US'));
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');
   await page.keyboard.press('Escape');
@@ -110,10 +111,23 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const visible = (text: string) => page.waitForFunction((s) => document.body.innerText.includes(s), {}, text);
   await visible('Delete Canvas Node');
   await click('Deny', 'approve');
-  await visible('Tool result received');
+  await visible('The action was not approved and did not run.');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('Tool result received')), false);
   await page.type('.otv-agent-composer textarea', 'hold');
   await page.keyboard.press('Enter');
   await visible('Waiting for stop');
   await click('Stop', 'stop');
   await visible('Generation stopped.');
+
+  await page.goto(url + '/?lang=zh-CN', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');
+  await page.keyboard.press('Escape');
+  await page.type('[data-testid="home-composer-input"]', 'generate');
+  await page.keyboard.press('Enter');
+  await visible('本次操作可能扣费');
+  await click('拒绝', 'approve');
+  await visible('此操作未获批准，已跳过。');
+  await page.type('.otv-agent-composer textarea', 'login');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.otv-recovery-header')?.textContent?.includes('请先登录'));
 });

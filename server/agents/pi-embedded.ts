@@ -13,7 +13,8 @@ import { emitEvent } from '../events.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { OPENTV_MCP_RESOURCES, OPENTV_MCP_TOOL_MAP, type McpDeps } from '../mcp/tools.ts';
 import type { OpenTvAgentTool, OpenTvToolContext } from './pi-contract.ts';
-import { AgentTurnError, selectAgentModel } from './pi-models.ts';
+import { AgentTurnError } from './turn-error.ts';
+import { selectAgentModel } from './pi-models.ts';
 import { requiresConfirmation } from './turn-policy.ts';
 import type { ProviderAdapterCallbacks } from './adapters.ts';
 import { classifyAgentTool, normalizeOpenTvToolName } from '../../shared/agent-utils.ts';
@@ -71,7 +72,7 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
       detail: (typeof input.nodeId === 'string' ? '节点 ' + input.nodeId.slice(0, 80) + ' · ' : '') +
         (Array.isArray(input.nodeIds) ? input.nodeIds.length + ' 个节点 · ' : '') + tool.description,
     });
-    if (!approved) return { block: true, reason: 'User declined the operation. Do not retry.' };
+    if (!approved) return { block: true, terminate: true, reason: 'The action was not approved and did not run.' };
   };
   const extensions: ReturnType<ResourceLoader['getExtensions']> = {
     runtime: createExtensionRuntime(), errors: [],
@@ -158,10 +159,11 @@ async function responseError(response: Response): Promise<AgentTurnError> {
       rechargeUrl: safeRechargeUrl(details?.recharge_url, '') || undefined,
     });
   }
+  if (response.status === 401) return new AgentTurnError('not_signed_in', 'Authentication required.');
   if (response.status === 429 || response.status === 503) {
-    return new AgentTurnError('rate_limited', '模型请求过于频繁，请稍后再试。');
+    return new AgentTurnError('rate_limited', 'Too many requests. Please try again later.');
   }
-  return new AgentTurnError('model_unavailable', '模型请求失败 (HTTP ' + response.status + ')。');
+  return new AgentTurnError('model_unavailable', 'Model request failed (HTTP ' + response.status + ').');
 }
 
 function summary(result: { content?: Array<{ type: string; text?: string }> }): string {
@@ -174,8 +176,8 @@ export async function runPiTurn(turn: PiTurn): Promise<void> {
   } catch (error) {
     // Provider exceptions may contain request data. Only expose our own bounded errors.
     if (error instanceof AgentTurnError) throw error;
-    if (turn.context.signal.aborted) throw new AgentTurnError('aborted', '已中止。');
-    throw new AgentTurnError('model_unavailable', '无法完成模型请求。');
+    if (turn.context.signal.aborted) throw new AgentTurnError('aborted', 'Aborted.');
+    throw new AgentTurnError('model_unavailable', 'Cannot complete the model request.');
   }
 }
 
@@ -189,7 +191,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const { source, model: info } = await selectAgentModel(deps.providers, turn.requested, signal);
   const [baseUrl, key] = await Promise.all([source.baseUrl(), source.apiKey()]);
   signal.throwIfAborted();
-  if (!baseUrl || !key) throw new AgentTurnError('not_signed_in', '缺少模型服务凭据。');
+  if (!baseUrl || !key) throw new AgentTurnError('not_signed_in', 'Authentication required.');
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false,
     refreshOnCreate: false, signal,
@@ -206,7 +208,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   });
   await runtime.setRuntimeApiKey(source.id, key);
   const model = runtime.getModel(source.id, info.id);
-  if (!model) throw new AgentTurnError('model_unavailable', '模型不可用。');
+  if (!model) throw new AgentTurnError('model_unavailable', 'Model unavailable.');
   assistantMsg.modelId = source.id === 'opentv-vela' ? 'opendesign:' + model.id : model.id;
   let failure: AgentTurnError | undefined;
   // Pi formats provider errors as text. Capture structured billing fields before that conversion.
@@ -226,10 +228,21 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const prompt = [turn.systemPrompt, session.compactedSummary, session.engineSwitchHistory,
     'Use the registered opentv_ tool names. Local imports use project assetRelativePath only.',
     await director.read(deps)].filter(Boolean).join('\n\n');
+  let updateError: Error | undefined;
+  let updates = Promise.resolve();
   const { session: pi } = await createAgentSession({
     cwd, agentDir: path.join(resolveOpenTvHome(), 'pi-agent'), modelRuntime: runtime, model, noTools: 'builtin',
     customTools: tools.map((tool) => customTool(tool, turn)),
-    resourceLoader: resources(prompt, tools, context),
+    resourceLoader: resources(prompt, tools, {
+      ...context,
+      async confirm(request) {
+        // Finish tool-start callbacks before publishing the waiting snapshot.
+        await updates;
+        if (updateError) throw updateError;
+        signal.throwIfAborted();
+        return context.confirm(request);
+      },
+    }),
     settingsManager: SettingsManager.inMemory({
       retry: { enabled: false, provider: { maxRetries: 0 } }, compaction: { enabled: false },
     }),
@@ -240,10 +253,11 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const callbacks = turn.callbacks;
   const reasoningId = messageId + '-reasoning';
   let reasoning = '';
-  let updates = Promise.resolve();
   const report = (fn: () => void | Promise<void>) => {
-    updates = updates.then(() => signal.aborted ? undefined : fn());
-    void updates.catch(() => {});
+    updates = updates.then(() => signal.aborted || updateError ? undefined : fn()).catch(error => {
+      // Keep the event emitter synchronous, but do not lose persistence errors.
+      updateError = error instanceof Error ? error : new Error('Cannot persist turn');
+    });
   };
   const unsubscribe = pi.subscribe((event) => {
     if (event.type === 'message_update') {
@@ -263,7 +277,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       const { input, output, totalTokens } = event.message.usage;
       report(() => callbacks.onUsageUpdate({ inputTokens: input, outputTokens: output, totalTokens }));
-      if (event.message.stopReason === 'error') failure ??= new AgentTurnError('model_unavailable', '模型请求失败。');
+      if (event.message.stopReason === 'error') failure ??= new AgentTurnError('model_unavailable', 'Model request failed.');
     } else if (event.type === 'tool_execution_start' || event.type === 'tool_execution_update' ||
         event.type === 'tool_execution_end') {
       const calls = assistantMsg.toolCalls ??= [];
@@ -304,10 +318,11 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     await pi.prompt(turn.userMessage.content, { expandPromptTemplates: false });
     await pi.waitForIdle();
     await updates;
+    if (updateError) throw updateError;
     if (reasoning && !signal.aborted) await callbacks.onReasoningComplete(reasoningId, reasoning);
     signal.throwIfAborted();
     if (failure) throw failure;
-    if (!settled) throw new AgentTurnError('model_unavailable', '会话意外结束。');
+    if (!settled) throw new AgentTurnError('model_unavailable', 'Session ended unexpectedly.');
     await callbacks.onMessageComplete(messageId, assistantMsg.content || '已完成。', 'final_answer');
   } finally {
     signal.removeEventListener('abort', abort);
