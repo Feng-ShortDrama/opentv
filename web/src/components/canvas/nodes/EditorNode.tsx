@@ -30,7 +30,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const finalAsset = nodeData.outputAssets?.[0];
   const finalUrl = finalAsset
-    ? finalAsset.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, finalAsset.relativePath) : '')
+    ? api.getAssetFileUrl(activeProjectId, finalAsset)
     : '';
 
   return (

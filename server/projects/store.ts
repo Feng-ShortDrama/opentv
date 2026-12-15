@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { buildAssetUrl } from '../../shared/asset-urls.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
 import type {
   AspectRatio,
@@ -32,6 +33,9 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
+
+export { buildAssetUrl };
 
 const ASSET_SUBDIRS = [
   'characters',
@@ -100,11 +104,6 @@ export function defaultSubdirForAsset(
   if (kind === 'audio') return 'audio';
   if (kind === 'script') return 'scripts';
   return 'images';
-}
-
-export function buildAssetUrl(projectId: string, relativePath: string): string {
-  const cleanRel = relativePath.replace(/^\/+/, '');
-  return `/api/projects/${encodeURIComponent(projectId)}/assets/file?path=${encodeURIComponent(cleanRel)}`;
 }
 
 export async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
@@ -241,10 +240,12 @@ export interface CanvasWriteOptions {
   expectedRevision?: string;
 }
 
+// Hash the same relative references on read, save and optimistic revision checks.
 function attachCanvasRevision(doc: CanvasDocument): CanvasDocument {
+  const stored = storedCanvas(doc);
   return {
-    ...doc,
-    revision: computeCanvasRevision(doc),
+    ...stored,
+    revision: computeCanvasRevision(stored),
   };
 }
 
@@ -750,7 +751,7 @@ export class ProjectStore {
     existing.projectId = project.id;
 
     if (options?.expectedRevision !== undefined) {
-      const currentRevision = computeCanvasRevision(existing);
+      const currentRevision = computeCanvasRevision(storedCanvas(existing));
       if (currentRevision !== options.expectedRevision) {
         throw new CanvasRevisionConflictError(options.expectedRevision, currentRevision);
       }
@@ -1072,7 +1073,7 @@ export class ProjectStore {
     projectRoot: string,
     index: Record<string, AssetItem>,
   ): Promise<void> {
-    await writeJsonAtomic(path.join(projectRoot, 'assets-index.json'), index);
+    await writeJsonAtomic(path.join(projectRoot, 'assets-index.json'), storedAssetIndex(index));
   }
 
   private async walkAssetFiles(
@@ -1138,7 +1139,7 @@ export class ProjectStore {
         projectId: project.id,
         projectName: project.name,
         relativePath: file.relativePath,
-        url: buildAssetUrl(project.id, file.relativePath),
+        url: buildAssetUrl(project.id, { relativePath: file.relativePath, url: indexed?.url }),
         kind,
         category: inferredCategory,
         role: indexed?.role,

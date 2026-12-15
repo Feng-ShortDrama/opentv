@@ -14,7 +14,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const output = nodeData.outputAssets?.[0];
   const audioUrl = output
-    ? output.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, output.relativePath) : '')
+    ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
   const modeLabel =

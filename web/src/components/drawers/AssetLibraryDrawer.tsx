@@ -205,7 +205,7 @@ export const AssetLibraryDrawer: React.FC = () => {
         ) : (
           <div className="otv-asset-grid-2">
             {filtered.map((asset) => {
-              const src = asset.url || api.getAssetFileUrl(asset.projectId, asset.relativePath);
+              const src = api.getAssetFileUrl(asset.projectId, asset);
               return (
                 <div
                   key={`${asset.projectId}:${asset.relativePath}`}

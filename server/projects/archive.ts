@@ -8,8 +8,8 @@ import type {
   CanvasDocument,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
-  buildAssetUrl,
   ProjectStore,
   sanitizeFilename,
   writeJsonAtomic,
@@ -23,6 +23,16 @@ function isSafeArchiveRelativePath(rel: string): boolean {
   }
   const parts = rel.split('/');
   return parts.every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+function parseCanvas(data: Buffer): CanvasDocument | undefined {
+  try {
+    const doc = JSON.parse(data.toString('utf8'));
+    return Array.isArray(doc?.nodes) ? doc : undefined;
+  } catch {
+    // Preserve unrelated files in the canvases directory verbatim.
+    return undefined;
+  }
 }
 
 async function addDirectoryToZip(
@@ -42,6 +52,13 @@ async function addDirectoryToZip(
       await addDirectoryToZip(zipFolder, full, rel);
     } else if (entry.isFile()) {
       const content = await readFile(full);
+      if (rel.startsWith('canvases/') && rel.endsWith('.json')) {
+        const doc = parseCanvas(content);
+        if (doc) {
+          zipFolder.file(rel, JSON.stringify(storedCanvas(doc), null, 2));
+          continue;
+        }
+      }
       zipFolder.file(rel, content);
     }
   }
@@ -64,7 +81,13 @@ export async function exportProjectZip(
 
   const assetsIndexPath = path.join(project.rootDir, 'assets-index.json');
   if (existsSync(assetsIndexPath)) {
-    rootFolder.file('assets-index.json', await readFile(assetsIndexPath));
+    const contents = await readFile(assetsIndexPath, 'utf8');
+    try {
+      const index = storedAssetIndex(JSON.parse(contents));
+      rootFolder.file('assets-index.json', JSON.stringify(index, null, 2));
+    } catch {
+      // As on import, a malformed optional index should not block recovery of the assets.
+    }
   }
 
   await addDirectoryToZip(rootFolder, path.join(project.rootDir, 'canvases'), 'canvases');
@@ -163,25 +186,11 @@ export async function importProjectZip(
     await mkdir(path.dirname(targetPath), { recursive: true });
 
     if (relName.startsWith('canvases/') && relName.endsWith('.json')) {
-      try {
-        const canvasDoc = JSON.parse(data.toString('utf8')) as CanvasDocument;
+      const canvasDoc = parseCanvas(data);
+      if (canvasDoc) {
         canvasDoc.projectId = newProjectId;
-        for (const node of canvasDoc.nodes ?? []) {
-          for (const ref of node.data?.outputAssets ?? []) {
-            if (ref.relativePath) {
-              ref.url = buildAssetUrl(newProjectId, ref.relativePath);
-            }
-          }
-          for (const ref of node.data?.inputAssets ?? []) {
-            if (ref.relativePath) {
-              ref.url = buildAssetUrl(newProjectId, ref.relativePath);
-            }
-          }
-        }
-        await writeJsonAtomic(targetPath, canvasDoc);
+        await writeJsonAtomic(targetPath, storedCanvas(canvasDoc));
         continue;
-      } catch {
-        // Fall through to raw write if non-standard JSON
       }
     }
 
@@ -201,10 +210,9 @@ export async function importProjectZip(
           ...item,
           projectId: newProjectId,
           projectName: opts.name?.trim() || parsedMeta.name,
-          url: buildAssetUrl(newProjectId, item.relativePath || key),
         };
       }
-      await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), rewritten);
+      await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), storedAssetIndex(rewritten));
     } catch {
       // Ignore malformed assets-index.json
     }

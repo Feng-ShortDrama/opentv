@@ -1,3 +1,4 @@
+import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
   AgentExecutionMode,
@@ -311,9 +312,7 @@ export const api = {
     return unwrap<AssetItem>(data, 'asset');
   },
 
-  getAssetFileUrl(projectId: string, relativePath: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/assets/file?path=${encodeURIComponent(relativePath)}`;
-  },
+  getAssetFileUrl: buildAssetUrl,
 
   async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
     job?: WorkflowJob;

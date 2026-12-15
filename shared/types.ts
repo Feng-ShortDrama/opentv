@@ -120,7 +120,8 @@ export interface ScriptShot {
 export interface AssetRef {
   id: string;
   relativePath: string;
-  url: string;
+  /** External URL or a derived local file URL in API responses. */
+  url?: string;
   kind: AssetKind;
   category?: AssetCategory;
   role?: AssetRole;

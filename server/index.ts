@@ -51,7 +51,6 @@ import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
-  buildAssetUrl,
   CanvasRevisionConflictError,
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
@@ -1235,7 +1234,6 @@ export async function createServer(
       const assetRef: AssetRef = {
         id: asset.id,
         relativePath: asset.relativePath,
-        url: buildAssetUrl(projectId, asset.relativePath),
         kind: 'video',
         category: 'final',
         role: 'final',
