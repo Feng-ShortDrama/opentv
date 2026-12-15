@@ -542,7 +542,7 @@ export class OpenTvTracker {
   trackExportFinished(input: {
     exportKind: 'video_stitch' | 'project_zip';
     durationMs: number;
-    outcome: 'success' | 'failure';
+    outcome: 'success' | 'failure' | 'cancelled';
     clipCount?: number;
     hasSubtitles?: boolean;
     error?: unknown;

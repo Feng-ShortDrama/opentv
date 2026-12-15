@@ -1,13 +1,13 @@
 import type { AppEvent } from '@shared/types';
 
-export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void {
+export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: string | null): () => void {
   let source: EventSource | null = null;
   let closed = false;
   let reconnectTimer: number | null = null;
 
   const connect = () => {
     if (closed) return;
-    source = new EventSource('/api/events');
+    source = new EventSource(projectId ? `/api/events?projectId=${encodeURIComponent(projectId)}` : '/api/events');
 
     const handleRaw = (raw: string) => {
       try {

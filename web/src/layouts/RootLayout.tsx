@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Outlet, useLocation, useNavigate } from 'react-router';
+import { abortJobRequests } from '../api/job-poll';
 import { subscribeEvents } from '../api/sse';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
@@ -48,6 +49,9 @@ export function RootLayout() {
   const redo = useAppStore((s) => s.redo);
 
   const hostChrome = isHostChromeMode();
+
+  useEffect(() => abortJobRequests, []);
+  useEffect(() => subscribeEvents(handleAppEvent, activeProjectId), [handleAppEvent, activeProjectId]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -118,10 +122,6 @@ export function RootLayout() {
       }
     });
 
-    const unsub = subscribeEvents((evt) => {
-      handleAppEvent(evt);
-    });
-
     const onHostMessage = (event: MessageEvent) => {
       const data = event.data as {
         type?: string;
@@ -164,14 +164,12 @@ export function RootLayout() {
     };
     window.addEventListener('message', onHostMessage);
     return () => {
-      unsub();
       window.removeEventListener('message', onHostMessage);
     };
   }, [
     bootstrap,
     createProject,
     createProjectFromTemplate,
-    handleAppEvent,
     hostChrome,
     navigate,
     openModal,

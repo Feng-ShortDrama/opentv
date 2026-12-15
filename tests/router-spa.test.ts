@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import {
   buildProjectPath,
@@ -39,6 +40,44 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('retries only transient job reads, stops on abort and removes expired jobs', async () => {
+    const job = {
+      id: 'jid', projectId: 'project name', canvasId: 'canvas', kind: 'node',
+      status: 'running', progress: 10, startedAt: new Date().toISOString(),
+    };
+    const ticket = { jobId: job.id, job };
+    const calls: string[] = [];
+    const send = async <T>(url: string): Promise<T> => {
+      calls.push(url);
+      if (calls.length === 1) return ticket as T;
+      if (calls.length === 2) throw new ApiError('Transient', 503);
+      return { job: { ...job, status: 'completed' }, result: 'ok' } as T;
+    };
+    assert.equal(await pollJob(send, '/submit'), 'ok');
+    const path = '/api/jobs/jid?projectId=project%20name';
+    assert.deepEqual(calls, ['/submit', path, path]);
+    for (const error of [new DOMException('Account changed', 'AbortError'), new ApiError('Gone', 404)]) {
+      let reads = 0;
+      let removed = false;
+      await assert.rejects(pollJob(async <T>(url: string) => {
+        if (url === '/submit') return ticket as T;
+        reads++;
+        throw error;
+      }, '/submit', {}, (_, expired) => { removed = !!expired; }), error);
+      assert.equal(reads, 1);
+      assert.equal(removed, error instanceof ApiError);
+    }
+    const controller = new AbortController();
+    for (const abort of [() => abortJobRequests(), () => controller.abort()]) {
+      const pending = pollJob(async <T>(url: string) => {
+        assert.equal(url, '/submit');
+        return ticket as T;
+      }, '/submit', { signal: controller.signal }, () => queueMicrotask(abort));
+      await assert.rejects(pending, { name: 'AbortError' });
+    }
+    await assert.rejects(pollJob(async <T>() => ticket as T, '/submit', {}, undefined, 5), { name: 'TimeoutError' });
   });
 
   it('maps home tabs and workspace paths cleanly using History API paths without hash', () => {
@@ -404,7 +443,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);
       await page.click('[data-testid="download-project"]');
       const { jobId } = await (await exported).json() as { jobId: string };
-      assert.equal((await polled).url(), `${url}/api/jobs/${jobId}`);
+      assert.equal((await polled).url(), `${url}/api/jobs/${jobId}?projectId=${project.id}`);
       const zipPath = path.join(downloadPath, 'router-test-drama.opentv.zip');
       for (let i = 0; i < 100 && !existsSync(zipPath); i++) {
         await new Promise(resolve => setTimeout(resolve, 50));

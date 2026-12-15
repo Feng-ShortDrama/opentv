@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +26,7 @@ import {
   readProjectFile,
 } from './schema.ts';
 
-const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
+export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
 
 function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -121,7 +122,10 @@ async function addDirectoryToZip(
       await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvasFiles);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
-        zipFolder.file(rel, await readFile(full));
+        // Open each input only as JSZip consumes it, even with thousands of clips.
+        zipFolder.file(rel, Readable.from((async function* () {
+          yield* createReadStream(full);
+        })(), { objectMode: false }));
       } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
         const canvas = await readProjectFile('canvas', full);
         zipFolder.file(rel, serialize(storedCanvas(canvas)));
@@ -135,11 +139,7 @@ async function addDirectoryToZip(
   }
 }
 
-export async function exportProjectZip(
-  store: ProjectStore,
-  projectId: string,
-  onProgress?: (percent: number) => void,
-): Promise<{ buffer: Buffer; filename: string }> {
+async function projectArchive(store: ProjectStore, projectId: string) {
   const project = await store.getProject(projectId);
   const slug = sanitizeFilename(project.name || project.id)
     .toLowerCase()
@@ -173,23 +173,27 @@ export async function exportProjectZip(
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
   await addDirectoryToZip(rootFolder, project.rootDir, 'sessions', serialize);
 
-  let lastPercent = 0;
-  const buffer = await zip.generateAsync({
-    type: 'nodebuffer',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  }, ({ percent }) => {
+  return { zip, filename: `${slug}.opentv.zip` };
+}
+
+const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
+
+export async function exportProjectZip(store: ProjectStore, projectId: string) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
+}
+
+export async function streamProjectZip(store: ProjectStore, projectId: string, progress: (percent: number) => void) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  let last = 0;
+  const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);
-    if (step > lastPercent) {
-      lastPercent = step;
-      onProgress?.(step);
+    if (step > last) {
+      last = step;
+      progress(step);
     }
   });
-
-  return {
-    buffer,
-    filename: `${slug}.opentv.zip`,
-  };
+  return { filename, stream };
 }
 
 export async function importProjectZip(

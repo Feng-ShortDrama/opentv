@@ -533,7 +533,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
-        await writeFile(sidecarSrtPath, resolvedSrt, 'utf8');
         savedSrtPath = sidecarSrtPath;
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
@@ -584,6 +583,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       options.outputPath,
     ]);
 
+    if (savedSrtPath) await writeFile(savedSrtPath, resolvedSrt, 'utf8');
     const finalProbe = await probeMedia(options.outputPath);
     return {
       outputPath: options.outputPath,

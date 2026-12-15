@@ -641,9 +641,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listJobs().then((jobs) => {
-          set({ jobs });
-        }).catch(() => undefined),
         api.listTemplates().then((templates) => {
           set({ templates });
         }).catch(() => undefined),
@@ -1596,7 +1593,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   cancelJob: async (jobId) => {
     try {
-      const res = await api.cancelJob(jobId);
+      const job = get().jobs.find(j => j.id === jobId);
+      if (!job) return;
+      const res = await api.cancelJob(jobId, job.projectId);
       if (res.job) {
         set((state) => ({
           jobs: state.jobs.map((j) => (j.id === jobId ? res.job! : j)),
@@ -2307,6 +2306,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected' && state.activeProjectId) {
+      const projectId = state.activeProjectId;
+      const previous = new Set(state.jobs.filter(job => job.projectId === projectId));
+      void api.listJobs(projectId).then(jobs => {
+        if (get().activeProjectId !== projectId) return;
+        const ids = new Set(jobs.map(job => job.id));
+        set(current => ({ jobs: current.jobs.filter(job => !previous.has(job) || ids.has(job.id)) }));
+        for (const job of jobs.reverse()) updateJob(job);
+      }).catch(() => {});
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
@@ -2484,8 +2494,9 @@ export function useI18n(): TranslationDict {
 
 // Polling also drives the jobs menu when SSE is disconnected. A delayed
 // submission or progress response must never regress a terminal event.
-function updateJob(job: WorkflowJob) {
+function updateJob(job: WorkflowJob, expired = false) {
   useAppStore.setState(state => {
+    if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
     const previous = state.jobs.find(j => j.id === job.id);
     if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
     return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };

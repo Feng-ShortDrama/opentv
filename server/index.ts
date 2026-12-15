@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { basePath } from 'hono/route';
+import { bodyLimit } from 'hono/body-limit';
 import JSZip from 'jszip';
 import type {
   AspectRatio,
@@ -59,7 +61,7 @@ import {
 import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
-import { exportProjectZip, importProjectZip } from './projects/archive.ts';
+import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   CanvasRevisionConflictError,
@@ -90,7 +92,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { HttpJobs } from './workflows/http-jobs.ts';
+import { HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -117,6 +119,10 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 };
 
 export interface ServerOptions {
+  jobLimits?: JobLimits;
+  // Standalone owns the entire local store. A hosted adapter must supply
+  // authorization before sharing a backend between users.
+  canAccessProject?: (request: Request, projectId: string) => boolean;
   port?: number;
   host?: string;
   projectsDir?: string;
@@ -242,9 +248,11 @@ export async function createServer(
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
+    options.jobLimits,
   );
 
-  const jobs = new HttpJobs(executor);
+  await cleanAbandonedExports(options.jobLimits?.tempRoot);
+  const jobs = new HttpJobs(executor, options.jobLimits);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
@@ -317,7 +325,10 @@ export async function createServer(
     });
   });
 
+  const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
   app.get('/api/events', (c) => {
+    const scope = c.req.query('projectId');
+    if (scope && !allowed(c, scope)) return c.notFound();
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -351,6 +362,9 @@ export async function createServer(
         });
 
         unsubscribe = eventBus.subscribe((evt) => {
+          if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
+          if (evt.projectId && !allowed(c, evt.projectId)) return;
+          if (evt.type !== 'project:updated' && evt.projectId && scope !== evt.projectId) return;
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
@@ -493,7 +507,10 @@ export async function createServer(
     return c.json(result, 201);
   });
 
-  app.post('/api/projects/import', async (c) => {
+  app.post('/api/projects/import', (c, next) => bodyLimit({
+    maxSize: MAX_ARCHIVE_BYTES + (c.req.header('content-type')?.includes('multipart/form-data') ? 1024 * 1024 : 0),
+    onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
+  })(c, next), async (c) => {
     const contentType = c.req.header('content-type') || '';
     let buffer: Buffer;
     let customName: string | undefined;
@@ -504,6 +521,7 @@ export async function createServer(
       if (!fileEntry || typeof fileEntry === 'string') {
         return c.json({ error: 'Missing ZIP file field "file"' }, 400);
       }
+      if (fileEntry.size > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
       buffer = Buffer.from(await fileEntry.arrayBuffer());
       const nameEntry = form.get('name');
       if (typeof nameEntry === 'string' && nameEntry.trim()) {
@@ -514,6 +532,8 @@ export async function createServer(
       customName = c.req.query('name') || undefined;
     }
 
+    if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
+    const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
       const result = await importProjectZip(store, buffer, {
         name: customName,
@@ -532,7 +552,7 @@ export async function createServer(
         source: 'import_zip',
         kind: result.project.kind,
         aspectRatio: result.project.aspectRatio,
-        ctx: extractRequestTrackingContext(c.req.raw),
+        ctx,
       });
       return result;
     }, 201);
@@ -616,38 +636,39 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  app.get('/api/projects/:id/export', async (c) => {
+  app.on(['POST', 'GET'], '/api/projects/:id/export', async (c) => {
+    if (c.req.method !== 'POST' && c.req.query('wait') !== '1') {
+      return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
+    }
     const projectId = c.req.param('id');
-    return jobs.run(c, { kind: 'export', projectId, message: '正在打包项目' }, async ({ jobId, progress }) => {
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    // Use only the public mount, never the upstream service URL or its path.
+    const prefix = basePath(c) === '/api/opentv' ? '/api/opentv' : '/api';
+    return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
-      const ctx = extractRequestTrackingContext(c.req.raw);
       try {
-        const { buffer, filename } = await exportProjectZip(store, projectId, percent => {
-          progress(percent, '正在压缩项目');
-        });
-        const archive = jobId ? await jobs.archive(jobId, buffer, filename, c.req.url) : undefined;
+        let result;
+        if (jobId) {
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
+          result = await jobs.archive(jobId, projectId, prefix, filename, stream, signal);
+        } else {
+          const { buffer, filename } = await exportProjectZip(store, projectId);
+          result = new Response(new Uint8Array(buffer), {
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+              'Content-Length': String(buffer.length),
+            },
+          });
+        }
         tracker.trackExportFinished({
-          exportKind: 'project_zip',
-          durationMs: Date.now() - startedAt,
-          outcome: 'success',
-          ctx,
+          exportKind: 'project_zip', durationMs: Date.now() - startedAt, outcome: 'success', ctx,
         });
-        if (archive) return archive;
-        return new Response(new Uint8Array(buffer), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/zip',
-            'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
-            'Content-Length': String(buffer.length),
-          },
-        });
+        return result;
       } catch (error) {
         tracker.trackExportFinished({
-          exportKind: 'project_zip',
-          durationMs: Date.now() - startedAt,
-          outcome: 'failure',
-          error,
-          ctx,
+          exportKind: 'project_zip', durationMs: Date.now() - startedAt,
+          outcome: signal.aborted ? 'cancelled' : 'failure', error, ctx,
         });
         throw error;
       }
@@ -1024,9 +1045,9 @@ export async function createServer(
       string,
       unknown
     >;
-    return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId }) => {
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
       const startedAt = Date.now();
-      const ctx = extractRequestTrackingContext(c.req.raw);
 
       try {
         const result = await executor.runNode(projectId, canvasId, nodeId, {
@@ -1056,7 +1077,7 @@ export async function createServer(
         }
         tracker.trackGenerationFinished({
           durationMs: Date.now() - startedAt,
-          outcome: 'failure',
+          outcome: signal.aborted ? 'cancelled' : 'failure',
           error,
           ctx,
         });
@@ -1090,9 +1111,9 @@ export async function createServer(
       concurrency?: number;
       stopOnError?: boolean;
     };
-    return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId }) => {
+    const ctx = extractRequestTrackingContext(c.req.raw);
+    return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
       const startedAt = Date.now();
-      const ctx = extractRequestTrackingContext(c.req.raw);
       try {
         const result = await executor.runWorkflow(projectId, canvasId, {
           jobId,
@@ -1118,7 +1139,7 @@ export async function createServer(
         tracker.trackWorkflowRunFinished({
           totalNodes: body.nodeIds?.length ?? 0,
           durationMs: Date.now() - startedAt,
-          outcome: 'failure',
+          outcome: signal.aborted ? 'cancelled' : 'failure',
           error,
           ctx,
         });
@@ -1142,6 +1163,7 @@ export async function createServer(
       burnSubtitles?: boolean;
     };
 
+    const stitchCtx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
       const project = await store.getProject(projectId);
       let canvas = await store.getCanvas(projectId, canvasId);
@@ -1173,7 +1195,7 @@ export async function createServer(
       if (clipRelPaths.length === 0) {
         const error = '没有可合并的视频或画面片段，请先生成镜头。';
         if (submittedId) throw new Error(error);
-        return c.json({ error }, 400);
+        return Response.json({ error }, { status: 400 });
       }
 
       const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
@@ -1245,7 +1267,7 @@ export async function createServer(
         }
       }
 
-      const jobId = submittedId ?? `stitch-${randomUUID().slice(0, 8)}`;
+      const jobId = submittedId ?? `stitch-${randomUUID()}`;
       const startedAt = new Date().toISOString();
       const stitchJob = {
         id: jobId, projectId, canvasId, nodeId: body.nodeId, kind: 'stitch' as const,
@@ -1257,7 +1279,6 @@ export async function createServer(
       }
 
       const stitchStartedMs = Date.now();
-      const stitchCtx = extractRequestTrackingContext(c.req.raw);
 
       let stitched;
       try {
@@ -1277,7 +1298,7 @@ export async function createServer(
         tracker.trackExportFinished({
           exportKind: 'video_stitch',
           durationMs: Date.now() - stitchStartedMs,
-          outcome: 'failure',
+          outcome: signal.aborted ? 'cancelled' : 'failure',
           clipCount: absClips.length,
           hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
           error,
@@ -1382,24 +1403,35 @@ export async function createServer(
   });
 
   app.get('/api/jobs', (c) => {
-    const projectId = c.req.query('projectId') || undefined;
-    return c.json({ jobs: executor.listJobs(projectId) });
+    const projectId = c.req.query('projectId');
+    if (!projectId || !allowed(c, projectId)) return c.notFound();
+    const visible = executor.listJobs(projectId).filter(job => job.kind !== 'import');
+    return c.json({ jobs: visible }, 200, { 'Cache-Control': 'no-store' });
   });
+
+  const scopedJob = (c: Context, id: string) => {
+    const job = executor.getJob(id);
+    if (!job || job.projectId !== c.req.query('projectId')) return;
+    // Imports use a random, unlisted scope returned only to the submitting client.
+    if (job.kind === 'import' || allowed(c, job.projectId)) return job;
+  };
 
   app.get('/api/jobs/:jid', (c) => {
-    const job = executor.getJob(c.req.param('jid'));
-    if (!job) {
-      return c.json({ error: 'Job not found' }, 404);
-    }
-    return c.json({ job, result: jobs.result(job.id) }, 200, { 'Cache-Control': 'no-store' });
+    const job = scopedJob(c, c.req.param('jid'));
+    if (!job) return c.notFound();
+    return c.json({ job, result: jobs.result(job) }, 200, { 'Cache-Control': 'no-store' });
   });
 
-  app.get('/api/jobs/:jid/download', (c) => jobs.download(c.req.param('jid')));
+  app.get('/api/jobs/:jid/download', (c) => {
+    const job = scopedJob(c, c.req.param('jid'));
+    return job ? jobs.download(job, c.req.header('range')) : c.notFound();
+  });
 
   app.post('/api/jobs/:jid/cancel', (c) => {
-    const jid = c.req.param('jid');
-    const ok = executor.cancelJob(jid);
-    return c.json({ ok, job: executor.getJob(jid) });
+    const job = scopedJob(c, c.req.param('jid'));
+    if (!job) return c.notFound();
+    const ok = executor.cancelJob(job.id);
+    return c.json({ ok, job: executor.getJob(job.id) });
   });
 
   // ==================== TEMPLATES & USAGE ANALYTICS ====================
@@ -1594,9 +1626,10 @@ export async function createServer(
     if (!body?.code?.trim()) {
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
-    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal }) => {
+    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       return buildScultaAsset(store, projectId, {
         signal,
+        onPersist: () => progress(90, '正在保存素材', false),
         name: body.name,
         code: body.code,
         unit: body.unit,
@@ -1619,9 +1652,10 @@ export async function createServer(
     if (!body?.glbRelativePath?.trim()) {
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
-    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal }) => {
+    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       return renderScultaGlbView(store, projectId, {
         signal,
+        onPersist: () => progress(90, '正在保存素材', false),
         glbRelativePath: body.glbRelativePath,
         views: body.views,
         outputName: body.outputName,
@@ -1769,7 +1803,9 @@ export async function createServer(
         2,
       ),
     );
-    zip.file('jobs.json', JSON.stringify(executor.listJobs().slice(0, 50), null, 2));
+    const summary = executor.listJobs().filter(job => job.kind !== 'import' && allowed(c, job.projectId))
+      .slice(0, 50).map(({ kind, status, startedAt, finishedAt }) => ({ kind, status, startedAt, finishedAt }));
+    zip.file('jobs.json', JSON.stringify(summary, null, 2));
 
     const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     return new Response(new Uint8Array(buf), {

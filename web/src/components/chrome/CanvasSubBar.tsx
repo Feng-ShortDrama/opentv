@@ -48,7 +48,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const viewMode = useAppStore((s) => s.viewMode);
   const syncState = useAppStore((s) => s.syncState);
-  const jobs = useAppStore((s) => s.jobs);
+  const allJobs = useAppStore((s) => s.jobs);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
@@ -82,6 +82,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const jobs = allJobs.filter(job => job.projectId === project.id);
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
 
   const commitTitle = () => {

@@ -1,3 +1,5 @@
+import { ApiError, pollJob } from './job-poll';
+export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
@@ -135,18 +137,6 @@ export interface McpSetupResponse {
   verification: McpProbeResult | null;
 }
 
-export class ApiError extends Error {
-  status: number;
-  body?: unknown;
-
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.body = body;
-  }
-}
-
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const dnt = isBrowserDntEnabled();
@@ -182,41 +172,13 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
-export class JobCancelledError extends Error {}
-
-let reportJob: ((job: WorkflowJob) => void) | undefined;
-export function observeJobs(observer: (job: WorkflowJob) => void) {
+let reportJob: ((job: WorkflowJob, expired?: boolean) => void) | undefined;
+export function observeJobs(observer: typeof reportJob) {
   reportJob = observer;
 }
 
-async function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
-  const { jobId, job } = await request<{ jobId: string; job: WorkflowJob }>(url, init);
-  reportJob?.(job);
-  let failures = 0;
-  let delay = 100;
-  for (;;) {
-    await new Promise(resolve => setTimeout(resolve, delay * (1 + failures)));
-    delay = 750;
-    let snapshot: { job: WorkflowJob; result?: T };
-    try {
-      snapshot = await request(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
-      failures = 0;
-    } catch (error) {
-      // Retry reads only. Replaying submission could generate or charge twice.
-      if ((error instanceof ApiError && error.status < 500) || ++failures > 3) throw error;
-      continue;
-    }
-    reportJob?.(snapshot.job);
-    switch (snapshot.job.status) {
-      case 'completed':
-        if (snapshot.result === undefined) throw new Error('Missing job result');
-        return snapshot.result;
-      case 'error':
-        throw new Error(snapshot.job.error || snapshot.job.message || 'Job failed');
-      case 'cancelled':
-        throw new JobCancelledError(snapshot.job.message || 'Job cancelled');
-    }
-  }
+function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
+  return pollJob<T>(request, url, init, reportJob);
 }
 
 function unwrap<T>(data: unknown, key: string): T {
@@ -305,8 +267,8 @@ export const api = {
     return { project: unwrap<ProjectMetadata>(data, 'project') };
   },
 
-  async exportProject(projectId: string): Promise<{ downloadUrl: string; filename: string }> {
-    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/export`, { cache: 'no-store' });
+  async exportProject(projectId: string, signal?: AbortSignal): Promise<{ downloadUrl: string; filename: string }> {
+    return requestJob(`/api/projects/${encodeURIComponent(projectId)}/export`, { signal, method: 'POST', cache: 'no-store' });
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -418,13 +380,13 @@ export const api = {
     });
   },
 
-  async listJobs(): Promise<WorkflowJob[]> {
-    const data = await request<unknown>('/api/jobs');
+  async listJobs(projectId: string): Promise<WorkflowJob[]> {
+    const data = await request<unknown>(`/api/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
-  async cancelJob(jobId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
-    return request(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+  async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
+    return request(`/api/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
