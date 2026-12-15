@@ -141,6 +141,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // All valid frontend routes (including /assets and deep workspace routes) must serve index.html
       const spaRoutes = [
         '/',
+        '/index.html',
         '/projects',
         '/assets',
         '/assets/',
@@ -166,7 +167,11 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
           /text\/html/,
           `Expected text/html for SPA route ${route}`,
         );
-        assert.equal(res.headers.get('cache-control'), 'no-cache');
+        assert.equal(
+          res.headers.get('cache-control'),
+          'no-store, no-cache, must-revalidate',
+          `Expected no-store Cache-Control for SPA route ${route}`,
+        );
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
 
@@ -184,6 +189,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       // Missing /assets/* static files MUST return 404 (not index.html)
       for (const missingAsset of [
         '/assets/missing-chunk-xyz.js',
+        '//assets/missing-chunk-xyz.js',
         '/assets/missing-style.css',
         '/assets/nested/missing.js',
         '/assets/..%5cindex.html',

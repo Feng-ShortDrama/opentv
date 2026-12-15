@@ -26,6 +26,7 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
 import { isHostChromeMode } from '../../utils/hostChrome';
@@ -60,6 +61,8 @@ function SidebarUsage() {
       className={({ isActive }) => `otv-nav-item otv-sidebar-usage ${isActive ? 'active' : ''}`}
       data-testid="nav-usage"
       title={`${t.app.localUsage} · ${summary}`}
+      onMouseEnter={() => void preloadHomeTab('usage')}
+      onFocus={() => void preloadHomeTab('usage')}
     >
       <BarChart3 size={15} strokeWidth={1.7} aria-hidden="true" />
       <span>
@@ -130,6 +133,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 end={item.id === 'home'}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -146,6 +151,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 to={homeTabToPath(item.id)}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -346,6 +353,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     type="button"
                     variant={matchedTab === item.id ? 'primary' : 'secondary'}
                     size="md"
+                    onMouseEnter={() => void preloadHomeTab(item.id)}
+                    onFocus={() => void preloadHomeTab(item.id)}
                     onClick={() => void navigate(homeTabToPath(item.id))}
                   >
                     <Icon size={13} aria-hidden="true" />
