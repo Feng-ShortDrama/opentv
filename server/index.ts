@@ -62,11 +62,12 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from './media/sculta.ts';
+import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
+import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
-  buildAssetUrl,
   CanvasRevisionConflictError,
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
@@ -775,6 +776,32 @@ export async function createServer(
     return c.json({ assets });
   });
 
+  app.post('/api/projects/:id/assets/copy', async (c) => {
+    const projectId = c.req.param('id');
+    const { sourceProjectId, relativePath } = await c.req.json<{ sourceProjectId: string; relativePath: string }>();
+    if (typeof sourceProjectId !== 'string' || !sourceProjectId || !isSafeRelativeAssetPath(relativePath)) {
+      return c.json({ error: 'A source project and a relative asset path are required' }, 400);
+    }
+    const source = (await store.listProjectAssets(sourceProjectId))
+      .find((item) => item.relativePath === relativePath);
+    if (!source) return c.json({ error: 'Source asset not found' }, 404);
+    const file = await store.resolveAssetAbsolutePath(sourceProjectId, relativePath);
+    const asset = await store.importAssetFile(projectId, file, {
+      filename: source.name,
+      kind: source.kind,
+      category: source.category,
+      role: source.role,
+      mimeType: source.mimeType,
+      width: source.width,
+      height: source.height,
+      durationSec: source.durationSec,
+      model: source.model,
+      prompt: source.prompt,
+    });
+    emitEvent({ type: 'assets:updated', projectId, payload: { asset } });
+    return c.json({ asset }, 201);
+  });
+
   app.post('/api/projects/:id/assets', async (c) => {
     const projectId = c.req.param('id');
     const contentType = c.req.header('content-type') || '';
@@ -1272,7 +1299,6 @@ export async function createServer(
       const assetRef: AssetRef = {
         id: asset.id,
         relativePath: asset.relativePath,
-        url: buildAssetUrl(projectId, asset.relativePath),
         kind: 'video',
         category: 'final',
         role: 'final',
@@ -2083,7 +2109,7 @@ export async function createServer(
         permissionMode: body.permissionMode,
         followUpMode: body.followUpMode,
         mentions: body.mentions,
-        attachments: body.attachments,
+        attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
         selectedNodeIds: body.selectedNodeIds,
         choiceCardResponse: body.choiceCardResponse,
         canvasId: body.canvasId,

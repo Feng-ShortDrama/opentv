@@ -4,6 +4,7 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { isExternalAssetUrl } from '@shared/asset-urls';
 import type { AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
@@ -75,7 +76,21 @@ export const AssetLibraryDrawer: React.FC = () => {
     }
   };
 
-  const spawnAssetNode = (asset: AssetItem) => {
+  const spawnAssetNode = async (source: AssetItem) => {
+    if (!activeProjectId) return;
+    let asset = source;
+    if (source.projectId !== activeProjectId && !isExternalAssetUrl(source.url)) {
+      const canvasId = useAppStore.getState().activeCanvasId;
+      try {
+        asset = await api.copyAsset(activeProjectId, source.projectId, source.relativePath);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Asset copy failed', 'error');
+        return;
+      }
+      void refreshProjectAssets(activeProjectId);
+      const current = useAppStore.getState();
+      if (current.activeProjectId !== activeProjectId || current.activeCanvasId !== canvasId) return;
+    }
     if (asset.kind === 'model3d') {
       openModal('sculta-3d', asset.relativePath);
       return;
@@ -222,12 +237,12 @@ export const AssetLibraryDrawer: React.FC = () => {
         ) : (
           <div className="otv-asset-grid-2">
             {filtered.map((asset) => {
-              const src = asset.url || api.getAssetFileUrl(asset.projectId, asset.relativePath);
+              const src = api.getAssetFileUrl(asset.projectId, asset);
               return (
                 <div
                   key={`${asset.projectId}:${asset.relativePath}`}
                   className="otv-asset-tile"
-                  onClick={() => spawnAssetNode(asset)}
+                  onClick={() => void spawnAssetNode(asset)}
                   title={isZh ? '点击添加到画布' : 'Click to add onto canvas'}
                 >
                   <div className="otv-asset-thumb">

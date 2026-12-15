@@ -285,11 +285,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
       if (!incomingIds.has(n.id)) continue;
       const out = n.data.outputAssets?.[0];
       if (!out) continue;
-      const url = out.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, out.relativePath) : undefined);
+      const url = api.getAssetFileUrl(activeProjectId, out);
       items.push({ id: `up-${n.id}`, label: n.data.label, url, kind: out.kind });
     }
     (node.data.inputAssets ?? []).forEach((a, idx) => {
-      const url = a.url || (activeProjectId ? api.getAssetFileUrl(activeProjectId, a.relativePath) : undefined);
+      const url = api.getAssetFileUrl(activeProjectId, a);
       items.push({ id: `in-${a.id}-${idx}`, label: a.name, url, kind: a.kind, removableIndex: idx });
     });
     return items;

@@ -11,6 +11,7 @@ import type {
   ProjectMetadata,
   WorkflowTemplate,
 } from '../../shared/types.ts';
+import { storedNodes } from './asset-paths.ts';
 import { ProjectStore, writeJsonAtomic } from './store.ts';
 
 export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
@@ -507,7 +508,7 @@ export class TemplateStore {
       throw new Error('Template name is required');
     }
     const existing = await this.readCustomTemplates();
-    const sanitizedNodes: CanvasNode[] = (input.nodes ?? []).map((n) => ({
+    const sanitizedNodes: CanvasNode[] = storedNodes(input.nodes ?? []).map((n) => ({
       ...structuredClone(n),
       data: {
         ...structuredClone(n.data),

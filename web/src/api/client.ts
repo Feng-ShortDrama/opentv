@@ -1,3 +1,4 @@
+import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -335,9 +336,15 @@ export const api = {
     return unwrap<AssetItem>(data, 'asset');
   },
 
-  getAssetFileUrl(projectId: string, relativePath: string): string {
-    return `/api/projects/${encodeURIComponent(projectId)}/assets/file?path=${encodeURIComponent(relativePath)}`;
+  async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
+    const data = await request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+      method: 'POST',
+      body: JSON.stringify({ sourceProjectId, relativePath }),
+    });
+    return unwrap<AssetItem>(data, 'asset');
   },
+
+  getAssetFileUrl: buildAssetUrl,
 
   async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
     job?: WorkflowJob;
