@@ -927,7 +927,7 @@ export interface AppState {
       choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   stopAgentSession: (projectId: string, sessionId: string) => Promise<void>;
   approveAgentAction: (
     projectId: string,
@@ -3518,10 +3518,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           };
         });
       }
+      return true;
     } catch (err) {
+      if (err instanceof ApiError && (err.body as { code?: string })?.code === 'session_provider_mismatch') {
+        get().pushToast(getTranslations(get().locale).agentFeedback.model, 'warning');
+        void get().loadSessions(projectId, targetCanvasId);
+        return false;
+      }
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
       get().pushToast(msg, 'error', linkBilling(err));
+      return false;
     }
   },
 
@@ -4178,10 +4185,10 @@ function selectTextModels(
     ?? available.find((m) => m.providerKind === 'opendesign-account');
   const resolve = (id?: string) => available.find(m => m.id === id)
     ?? available.find(m => id && m.id === agentProviderModelId(m.providerId, id));
-  const current = resolve(selected);
+  const current = agent ? available.find(m => m.id === selected) : resolve(selected);
   // A saved endpoint can disappear or be disabled between turns. Do not
   // silently send its next message to a different provider.
-  if (agent && selected?.startsWith('byok:') && !current) return { textModels, selectedModelId: '' };
+  if (agent && selected && selected !== 'default' && !current) return { textModels, selectedModelId: '' };
   const model = current
     ?? resolve(preferred)
     ?? (atlas && available.find((m) => m.providerId === atlas.id))

@@ -1,5 +1,6 @@
 export const en = {
   agentFeedback: {
+    chooseModel: 'Choose a model',
     toolTitles: {
       opentv_write_canvas_file: 'Write or replace a canvas script',
       opentv_build_3d_sculta: 'Run Sculta locally (may download software)',

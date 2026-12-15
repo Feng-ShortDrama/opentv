@@ -1,5 +1,6 @@
 export const zh = {
   agentFeedback: {
+    chooseModel: '请重新选择模型',
     toolTitles: {
       opentv_write_canvas_file: '写入或覆盖画布脚本',
       opentv_build_3d_sculta: '在本机运行 Sculta（可能下载软件）',

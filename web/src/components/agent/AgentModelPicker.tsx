@@ -67,6 +67,7 @@ export interface AgentModelPickerProps {
   align?: 'start' | 'end';
   disabled?: boolean;
   compact?: boolean;
+  emptyLabel?: string;
   isZh?: boolean;
 }
 
@@ -78,6 +79,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   align = 'end',
   disabled = false,
   compact = false,
+  emptyLabel,
   isZh = true,
 }) => {
   const localAgents = useAppStore((s) => s.localAgents);
@@ -290,7 +292,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   };
 
   const activeModelObj = getAgentModelItems(activeAgent).find((m) => m.id === modelId);
-  const triggerModelLabel = activeModelObj?.label || modelId || (isZh ? '暂无可用模型' : 'No models available');
+  const triggerModelLabel = activeModelObj?.label || modelId || emptyLabel || (isZh ? '暂无可用模型' : 'No models available');
   const visibleFavorites = favorites.flatMap(fav => {
     const ag = allAgents.find(a => a.id === fav.agentId);
     if (!ag?.installed || (ag.id === 'opentv-native' && unavailable.has(fav.modelId))) return [];

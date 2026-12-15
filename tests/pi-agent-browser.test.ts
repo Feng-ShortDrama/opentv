@@ -23,9 +23,20 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     AMR_HOME: amr, OPENTV_HOME: path.join(home, '.opentv'), OPENTV_TELEMETRY: '0',
   });
   delete process.env.OPENTV_PI_AGENT;
+  let missing = false;
+  const received: string[] = [];
   const link = httpServer(async (req, res) => {
+    if (req.url === '/mini/models') return res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }));
+    if (req.url === '/mini/chat/completions') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      received.push(JSON.parse(raw).model);
+      const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
+    }
     if (req.url === '/v1/models') {
-      return res.end(JSON.stringify({ data: [{ id: 'director', default: true }] }));
+      return res.end(JSON.stringify({ data: missing ? [] : [{ id: 'director', default: true }] }));
     }
     if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
     let raw = '';
@@ -82,17 +93,26 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await page.setViewport({ width: 1440, height: 900 });
   page.setDefaultTimeout(7000);
   await page.setRequestInterception(true);
+  const changes: string[] = [];
+  let sessionUrl = '';
   page.on('request', (req) => {
     const { origin, pathname } = new URL(req.url());
     if (origin !== url) return req.abort();
+    if (pathname.endsWith('/turn')) {
+      sessionUrl = req.url().slice(0, -'/turn'.length);
+      changes.push('turn');
+    }
+    if (req.method() === 'PATCH' && req.url() === sessionUrl) changes.push('patch');
     // Only the picker and account status need fixtures. Use the real session, SSE and decision routes.
     if (pathname === '/api/models' || pathname === '/api/account/status') {
       const model = {
         id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
         isDefault: true, providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [],
       };
+      const mini = { ...model, id: 'gpt-4o', name: 'gpt-4o', displayName: 'gpt-4o',
+        providerKind: 'openai-compatible', providerId: 'Mini-A' };
       return req.respond({
-        contentType: 'application/json', body: JSON.stringify(pathname === '/api/models' ? [model] : { signedIn: true }),
+        contentType: 'application/json', body: JSON.stringify(pathname === '/api/models' ? [missing ? mini : model] : { signedIn: true }),
       });
     }
     return req.continue();
@@ -118,6 +138,50 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await visible('Waiting for stop');
   await click('Stop', 'stop');
   await visible('Generation stopped.');
+
+  // Keep the account signed in but remove its model. A new provider must
+  // receive no history or next turn until the user explicitly selects it.
+  await handle.providers.upsertProvider({
+    id: 'Mini-A', name: 'Mini-A', enabled: true, kind: 'openai-compatible',
+    baseUrl: 'http://127.0.0.1:' + address.port + '/mini', defaultTextModel: 'gpt-4o',
+  });
+  missing = true;
+  changes.length = 0;
+  const saved = (await (await fetch(sessionUrl)).json()).session;
+  assert.equal(saved.modelId, 'opendesign:director');
+  assert.ok(saved.messages.length >= 2);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await visible('Generation stopped.');
+  const composer = '.otv-agent-composer textarea';
+  await page.type(composer, 'Continue');
+  await page.keyboard.press('Enter');
+  await visible('This model is unavailable. Please choose another model.');
+  assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Continue');
+  assert.deepEqual(changes, []);
+  const modelId = 'byok:Mini-A:gpt-4o';
+  const sendDirect = (modelId: string) => fetch(sessionUrl + '/turn', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Unselected endpoint', modelId }),
+  });
+  for (const id of [modelId, 'gpt-4o', '']) {
+    const rejected = await sendDirect(id);
+    assert.equal(rejected.status, 409);
+    assert.equal((await rejected.json()).code, 'session_provider_mismatch');
+  }
+  const unchanged = (await (await fetch(sessionUrl)).json()).session;
+  assert.equal(unchanged.modelId, saved.modelId);
+  assert.deepEqual(unchanged.messages, saved.messages);
+  assert.deepEqual(received, []);
+  await page.click('.otv-agent-composer .otv-picker-trigger');
+  await page.locator('.otv-picker-model-select[data-model="' + modelId + '"]').click();
+  await page.focus(composer);
+  await page.keyboard.press('Enter');
+  await visible('Mini received');
+  assert.deepEqual(changes, ['patch', 'turn']);
+  assert.deepEqual(received, ['gpt-4o']);
+  assert.equal((await sendDirect('byok:Mini-B:gpt-4o')).status, 409);
+  assert.equal((await sendDirect('opendesign:director')).status, 409);
+  missing = false;
 
   await page.goto(url + '/?lang=zh-CN', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');

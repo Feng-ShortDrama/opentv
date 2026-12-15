@@ -124,6 +124,8 @@ export const AgentPanel: React.FC = () => {
   const { selectedModelId: currentModelId } = useAgentTextModels(
     currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
   );
+  const signedIn = useAppStore(s => s.accountStatus?.signedIn);
+  const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? draftPermissionMode;
@@ -355,7 +357,9 @@ export const AgentPanel: React.FC = () => {
     const pending = pendingSelections.current.get(key);
     if (pending?.sending) return;
     if (!pending && !currentModelId) {
-      pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
+      const signIn = signedIn === false && activeSession?.modelId?.startsWith('opendesign:');
+      pushToast(signIn ? feedback.auth : needsSelection ? feedback.model :
+        (isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.'), 'warning');
       return;
     }
     if (pending) pending.sending = true;
@@ -384,7 +388,7 @@ export const AgentPanel: React.FC = () => {
       setSlashOpen(false);
     }
 
-    await startAgentTurn(activeProjectId, sess.id, {
+    const accepted = await startAgentTurn(activeProjectId, sess.id, {
       content: trimmed,
       agentId: pending?.target.agentId ?? currentAgentId,
       modelId: pending?.target.modelId ?? currentModelId,
@@ -397,6 +401,13 @@ export const AgentPanel: React.FC = () => {
       choiceCardResponse: extra?.choiceCardResponse,
       canvasId: targetCanvasId,
     });
+    if (!accepted && extra?.clearInput !== false) {
+      const current = useAppStore.getState();
+      if (current.activeProjectId !== activeProjectId || current.activeCanvasId !== targetCanvasId ||
+          current.activeSessionId[key] !== sess.id) return;
+      setInput(value => value || textToSend);
+      setMentions(value => value.length ? value : currentMentions);
+    }
   };
 
   const attachFiles = async (files: File[]) => {
@@ -905,6 +916,7 @@ export const AgentPanel: React.FC = () => {
               <AgentModelPicker
                 agentId={currentAgentId}
                 modelId={currentModelId}
+                emptyLabel={needsSelection ? feedback.chooseModel : undefined}
                 reasoning={currentReasoning}
                 align="end"
                 compact

@@ -95,12 +95,37 @@ import {
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 export class TurnInProgressError extends Error {}
+export class SessionProviderMismatchError extends Error {
+  constructor() {
+    super('Select the new model in this session before sending a message.');
+  }
+}
 
 function runKey(projectId: string, sessionId: string) {
   return JSON.stringify([projectId, sessionId]);
 }
 
 export const NATIVE_AGENT_ID = 'opentv-native';
+
+// The composer persists explicit selections with PATCH. A turn must not
+// silently hand the saved conversation to another endpoint. Legacy bare IDs
+// carry no provider identity, so only an exact match is safe for those.
+function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
+  const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
+  if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
+  if (agent !== session.agentId) throw new SessionProviderMismatchError();
+  const saved = session.modelId;
+  if (!saved || saved === 'default') return input;
+  if (input.modelId === undefined) return { ...input, modelId: saved };
+  const requested = input.modelId;
+  if (saved === requested) return input;
+  if (typeof requested === 'string') {
+    if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
+    const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
+    if (provider && /^byok:([^:]+):.+$/.exec(requested)?.[1] === provider) return input;
+  }
+  throw new SessionProviderMismatchError();
+}
 
 export class SessionCanvasMismatchError extends Error {
   readonly code = 'session_canvas_mismatch';
@@ -175,6 +200,7 @@ export interface UpdateAgentSessionPatch {
 }
 
 interface ResolvedMentions {
+  canvas?: CanvasDocument;
   contextLines: string[];
   textModelOverride?: string;
   preferredMediaModels: string[];
@@ -1409,7 +1435,7 @@ export class AgentRuntime {
       }
     }
 
-    return { contextLines, textModelOverride, preferredMediaModels };
+    return { contextLines, textModelOverride, preferredMediaModels, canvas: canvas ?? undefined };
   }
 
   private async buildCanvasSystemPrompt(
@@ -2432,8 +2458,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     content: string,
     selected: string[],
     callbacks: ProviderAdapterCallbacks,
+    turnCanvas?: CanvasDocument,
   ): Promise<void> {
-    const canvas = await this.projectStore.getCanvas(session.projectId, session.canvasId);
+    // Authorize against the canvas captured at submission. It may already be
+    // disappearing by the time an accepted turn starts its first model call.
+    const canvas = turnCanvas ?? await this.projectStore.getCanvas(session.projectId, session.canvasId);
     session.canvasId = canvas.id;
     const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id);
     const recentHistory: ChatMessage[] = [];
@@ -2947,6 +2976,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
+    input = checkSessionProvider(session, input);
     const now = Date.now();
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
@@ -3031,13 +3061,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
     const messageId = 'msg-' + randomUUID();
-    const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
+    const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId }, 'message');
     const run = this.activeRuns.get(runKey(projectId, sessionId));
     const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
     return { sessionId, messageId, completion };
   }
 
-  async startTurn(projectId: string, sessionId: string, input: SendAgentMessageInput) {
+  async startTurn(
+    projectId: string, sessionId: string, input: SendAgentMessageInput,
+    source: 'composer' | 'message' = 'composer',
+  ) {
     const key = runKey(projectId, sessionId);
     while (this.starting.has(key)) await this.starting.get(key);
     if (this.closing || this.deleting.has(key) || (input.receiptId && this.activeRuns.has(key))) {
@@ -3046,7 +3079,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const gate = Promise.withResolvers<void>();
     this.starting.set(key, gate.promise);
     try {
-      return await this.beginTurn(projectId, sessionId, input);
+      return await this.beginTurn(projectId, sessionId, input, source);
     } finally {
       this.starting.delete(key);
       gate.resolve();
@@ -3057,6 +3090,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     projectId: string,
     sessionId: string,
     input: SendAgentMessageInput,
+    source: 'composer' | 'message',
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     const session =
@@ -3066,6 +3100,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
+    if (source === 'composer') input = checkSessionProvider(session, input);
 
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {
@@ -3444,7 +3479,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const approvedScripts = new Map<string, string>();
         const sanitize = await resultSanitizer(projectDir);
         const key = runKey(projectId, sessionId);
-        const canvas = await this.projectStore.getCanvas(projectId, turn.canvasId);
+        abortController.signal.throwIfAborted();
+        const canvas = resolvedMentions.canvas ?? await this.projectStore.getCanvas(projectId, turn.canvasId);
         if (session.canvasId === turn.canvasId) session.canvasId = canvas.id;
         turn.canvasId = canvas.id;
         const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id);
@@ -3517,6 +3553,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           input.content,
           input.selectedNodeIds ?? [],
           callbacks,
+          resolvedMentions.canvas,
         );
       } else {
         await this.runLocalCliTurn(
@@ -3619,7 +3656,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<AgentSession> {
-    const startRes = await this.startTurn(projectId, sessionId, input);
+    const startRes = await this.startTurn(projectId, sessionId, input, 'message');
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (active) {
       await active.promise;

@@ -41,7 +41,7 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime, TurnInProgressError, readSwitchedAgentModel, SessionCanvasMismatchError } from './agents/runtime.ts';
+import { AgentRuntime, TurnInProgressError, readSwitchedAgentModel, SessionCanvasMismatchError, SessionProviderMismatchError } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -365,6 +365,9 @@ export async function createServer(
         },
         409,
       );
+    }
+    if (err instanceof SessionProviderMismatchError) {
+      return c.json({ error: err.message, code: 'session_provider_mismatch' }, 409);
     }
     if (err instanceof SessionCanvasMismatchError) {
       return c.json(
