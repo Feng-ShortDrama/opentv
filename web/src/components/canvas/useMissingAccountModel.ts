@@ -1,3 +1,4 @@
+import { compatibleMediaFallback } from '@shared/compatible-provider';
 import { useMemo } from 'react';
 import { accountCandidates, accountModality } from '@shared/account-models';
 import type { CanvasNode } from '@shared/types';
@@ -16,6 +17,7 @@ export function useMissingAccountModel() {
       if (!enabled || (atlas && !data.model?.startsWith('opendesign:'))) return;
       const modality = accountModality(type, data);
       if (!modality || accountCandidates(models, modality).length) return;
+      if (compatibleMediaFallback(providers, modality, data.model, data.providerId)) return;
       if (warnings.some(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed')) return;
       return modality;
     };

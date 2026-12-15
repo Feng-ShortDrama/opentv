@@ -1,3 +1,4 @@
+import { compatibleMediaFallback } from '../../shared/compatible-provider.ts';
 import { missingAccountModelMessage } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -1086,6 +1087,7 @@ export class ProviderService {
     }
 
     // If AtlasCloud has no key, try OpenDesign account or OpenAI-compatible provider automatically.
+    let compat: ProviderConfig | undefined;
     const opendesign = pickProvider('opendesign-account', 'opendesign-account');
     if (opendesign) {
       const odStatus = await getOpenDesignAccountStatus(false);
@@ -1152,11 +1154,12 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
-        throw new NoAccountModelError(fallbackModality);
+        compat = compatibleMediaFallback(enabled, fallbackModality, resolvedId, explicitProviderId);
+        if (!compat) throw new NoAccountModelError(fallbackModality);
       }
     }
 
-    const compat = enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
+    compat ??= enabled.find((p) => p.kind === 'openai-compatible' && p.baseUrl);
     if (compat) {
       const compatDefault =
         fallbackModality === 'text'

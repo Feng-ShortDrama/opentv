@@ -1,6 +1,5 @@
 import type { AccountStatus, CanvasNode, ProviderConfig } from '../../../shared/types.ts';
-
-const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
+import { KEY_REQUIRED_PRESETS } from '../../../shared/compatible-provider.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',

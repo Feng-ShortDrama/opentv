@@ -1,3 +1,4 @@
+import { compatibleMediaFallback } from '../../shared/compatible-provider.ts';
 import { accountCandidates, accountModality, matchAccountPreset, missingAccountModelMessage } from '../../shared/account-models.ts';
 import { reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
 import { findCuratedModel } from '../../shared/model-presets.ts';
@@ -42,6 +43,7 @@ export async function loadGraphModels(service: ProviderService) {
     for (const { id, type, data } of nodes) {
       const modality = accountModality(type, data);
       if (!modality || accountCandidates(models, modality).length) continue;
+      if (compatibleMediaFallback(providers, modality, data.model, data.providerId)) continue;
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
       blockedNodes.push({ nodeId: id, label: data.label, modality,
         reason: warning?.message ?? missingAccountModelMessage(modality, false) });

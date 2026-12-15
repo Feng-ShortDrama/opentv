@@ -58,7 +58,15 @@ async function fixture(t: TestContext) {
       res.end(JSON.stringify(data));
     };
     const bearer = req.headers.authorization;
-    if (req.url === '/byok/models' && bearer) return json({ data: [{ id: 'custom' }] });
+    if (req.url === '/byok/models' && bearer) return json({ data: [{ id: 'custom' }, { id: 'gpt-image-1' }, { id: 'tts-1' }] });
+    if (req.url === '/byok/images/generations' || req.url === '/byok/audio/speech') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const image = req.url.endsWith('generations');
+      if (!bearer || JSON.parse(raw).model !== (image ? 'gpt-image-1' : 'tts-1')) return json({}, 400);
+      if (image) return json({ data: [{ b64_json: 'aW1hZ2U=' }] });
+      return res.end('speech');
+    }
     if (req.url === '/byok/chat/completions' && bearer && bearer !== 'Bearer ' + runtimeKey) {
       return json({ choices: [{ message: { content: 'compatible' } }] });
     }
@@ -659,6 +667,36 @@ for (const catalog of ['text', 'text+video', 'empty', 'full']) {
     assert.equal(state.chats + state.atlas, 0);
   });
 }
+
+test('empty account media catalogs preserve configured compatible image and speech defaults', async t => {
+  const { providers, apiUrl, signIn, state, project, store } = await fixture(t);
+  state.media = [];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'openai', enabled: true, baseUrl: apiUrl + '/byok', apiKey: '', defaultImageModel: 'gpt-image-1',
+  });
+  await assert.rejects(providers.resolveModel(undefined, 'image'), NoAccountModelError);
+  await providers.upsertProvider({
+    id: 'byok', enabled: true, baseUrl: apiUrl + '/byok', apiKey: randomUUID(),
+    defaultImageModel: 'gpt-image-1', defaultAudioModel: 'tts-1',
+  });
+  const image = await providers.generateImage({ prompt: 'Scene' });
+  assert.equal(image.providerId, 'byok');
+  assert.equal(image.outputs[0].buffer.toString(), 'image');
+  const speech = await providers.generateAudio({ prompt: 'Line', providerId: 'atlascloud' });
+  assert.equal(speech.providerId, 'byok');
+  assert.equal(speech.outputs[0].buffer.toString(), 'speech');
+  await assert.rejects(providers.resolveModel(undefined, 'video'), NoAccountModelError);
+  await assert.rejects(providers.resolveModel('opendesign:stale', 'image'), NoAccountModelError);
+  const result = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({
+    projectId: project.id,
+    nodes: [{ type: 'image', model: presets.image }, { type: 'audio' }, { type: 'video' }],
+  }, { projectStore: store, providers, executor: new WorkflowExecutor(store, createWorkflowProviderAdapter(providers)) });
+  assert.ok(Array.isArray(result.blockedNodes));
+  assert.deepEqual(result.blockedNodes.map(n => n.modality), ['video']);
+  await providers.upsertProvider({ id: 'byok', enabled: false });
+  await assert.rejects(providers.resolveModel(undefined, 'image'), NoAccountModelError);
+});
 
 test('stale account text IDs cannot reach Link, defaults recover before submission', async t => {
   const { providers, signIn, state } = await fixture(t);

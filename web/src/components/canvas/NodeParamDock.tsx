@@ -1,3 +1,4 @@
+import { compatibleMediaFallback } from '@shared/compatible-provider';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { useMissingAccountModel } from './useMissingAccountModel';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -493,6 +494,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       (!provider.enabled || !provider.hasApiKey);
     if (!missingKey) return { ready: true as const };
     if (accountStatus?.signedIn) {
+      if (!odModelsForModality.length && compatibleMediaFallback(providers, nodeModality, modelId, node.data.providerId)) {
+        return { ready: true as const };
+      }
       if (nodeModality === 'text' && odModelsForModality.length > 0) {
         return { ready: true as const };
       }
