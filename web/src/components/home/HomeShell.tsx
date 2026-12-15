@@ -3,6 +3,7 @@ import {
   Award,
   BookOpen,
   BarChart3,
+  Coins,
   FolderKanban,
   Gem,
   HelpCircle,
@@ -73,11 +74,11 @@ function SidebarUsage() {
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
   const hostChrome = hostChromeProp ?? isHostChromeMode();
   const t = useI18n();
+  const locale = useAppStore((s) => s.locale);
   const location = useLocation();
   const navigate = useNavigate();
 
   const syncHomeRoute = useAppStore((s) => s.syncHomeRoute);
-  const locale = useAppStore((s) => s.locale);
   const setLocale = useAppStore((s) => s.setLocale);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -120,7 +121,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     <div className="otv-home-shell" data-testid="home-shell">
       {!hostChrome && (
       <aside className="otv-home-sidebar">
-        <div className="otv-nav-group">
+        <div className="otv-sidebar-scroll">
           {mainNav.map((item) => {
             const Icon = item.icon;
             return (
@@ -154,19 +155,32 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
           })}
         </div>
 
-        <div className="otv-nav-group" style={{ position: 'relative' }}>
+        <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
+          <NavLink
+            to={homeTabToPath('usage')}
+            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+            data-testid="nav-usage"
+          >
+            <Coins size={15} strokeWidth={1.7} />
+            <span>{t.app.creditsCost}</span>
+          </NavLink>
           <Button
             type="button"
             variant="plain"
-            className="otv-nav-item"
+            className="otv-nav-item otv-nav-item--member"
             data-testid="sidebar-pricing-btn"
             onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
-            <Gem size={15} strokeWidth={1.7} style={{ color: 'var(--otv-cyan)' }} aria-hidden="true" />
-            <span>{t.app.memberCenter}</span>
+            <span className="otv-nav-item--member-left">
+              <Gem size={15} strokeWidth={1.7} />
+              <span>{t.app.memberCenter}</span>
+            </span>
+            <span className="otv-member-micro-pill">
+              {accountStatus?.signedIn ? 'PRO' : '1/10'}
+            </span>
           </Button>
 
-          <Divider hairline="subtle" className="my-1.5" />
+          <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
           <SidebarUsage />
 
@@ -186,7 +200,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     fallback={avatarInitial}
                     alt={userLabel}
                   />
-                  <div style={{ minWidth: 0, textAlign: 'left' }}>
+                  <div className="otv-sidebar-user-meta" style={{ minWidth: 0, textAlign: 'left' }}>
                     <div
                       style={{
                         fontSize: 'var(--od-text-sm)',
@@ -198,7 +212,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       {userLabel}
                     </div>
                     <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : 'AtlasCloud / Local'}
+                      {accountStatus?.signedIn ? 'OpenDesign Cloud' : locale === 'zh-CN' ? '自配密钥模式' : 'Local Keys'}
                     </div>
                   </div>
                 </Button>
@@ -266,6 +280,18 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 data-testid="sidebar-settings-btn"
                 onClick={() => {
                   setShowUserMenu(false);
+                  openModal('pricing');
+                }}
+              >
+                <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
+                <span>{t.app.memberCenter}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                onClick={() => {
+                  setShowUserMenu(false);
                   openModal('settings', 'models');
                 }}
               >
@@ -298,6 +324,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <MessageSquare size={14} aria-hidden="true" />
                 <span>{t.app.feedback}</span>
               </Button>
+              <Divider hairline="subtle" />
               {accountStatus?.signedIn ? (
                 <Button
                   type="button"
