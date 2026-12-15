@@ -14,6 +14,8 @@ import {
   resolveModelAlias,
 } from '../shared/model-presets.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import { createDiagnosticsZip } from '../server/diagnostics.ts';
+import { ProviderService } from '../server/providers/store.ts';
 import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
@@ -38,6 +40,114 @@ describe('OpenTV Stage B Unit Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('limits every diagnostics ZIP entry to public support metadata', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-');
+    const configPath = path.join(root, 'config.json');
+    const url = 'https://private-user:private-password@example.invalid/private-output?signature=private-signature';
+    const headers = { Authorization: 'Bearer private-token', Cookie: 'session=private-cookie' };
+    const ids = ['atlascloud', 'fal', 'wavespeed', 'openai-compatible', 'comfyui'];
+    const providers = ids.map(id => ({
+      id, kind: id === 'comfyui' ? 'openai-compatible' : id, name: 'private-name',
+      enabled: true, apiKey: 'private-key-' + id, baseUrl: url, defaultImageModel: 'private-model',
+    }));
+    await writeFile(configPath, JSON.stringify({
+      providers: [...providers, { id: 'private-id', kind: 'private-kind', enabled: false }],
+      settings: {
+        defaultAgent: { agentId: 'private-agent', modelId: 'private-model' },
+        defaultModels: { text: 'private-model' },
+        customAgentModels: { 'private-agent': ['private-model'] },
+        defaultResolution: 'private-invalid', autoGenerateMultimodal: headers,
+      },
+      mcpServers: { local: { env: { KEY: 'private-env' }, headers } },
+    }));
+    const service = new ProviderService(configPath);
+    t.mock.method(service, 'getAccountStatus', async () => ({
+      signedIn: true, mode: 'hybrid', connectorInstalled: true,
+      email: 'private-user@example.invalid', userId: 'private-user', displayName: 'private-name',
+      controlKey: 'private-control', runtimeKey: 'private-runtime', authUrl: url,
+      plan: 'private-plan', connectorVersion: 'private-version',
+    }));
+    const bin = path.join(os.homedir(), 'private-folder', 'bin');
+    const agent = {
+      id: 'private-agent', label: 'private-label', bin, installed: true, isCustom: true,
+      supportsMcp: true, models: ['private-model'], argsTemplate: Object.values(headers),
+      description: 'private-description', discoveryError: url, version: 'private-version',
+      credentials: { apiKey: 'private-model-key' }, env: { KEY: 'private-env' }, headers,
+    };
+    const buffer = await createDiagnosticsZip(service, {
+      ffmpegAvailable: true, ffprobeAvailable: true, ffmpegPath: bin, ffprobePath: bin,
+    }, [agent], [{
+      id: 'private-job', projectId: 'private-project', canvasId: 'private-canvas',
+      kind: 'node', status: 'error', progress: 10, startedAt: 'private-date',
+      message: 'private-prompt', error: url,
+    }]);
+    const zip = await JSZip.loadAsync(buffer);
+    assert.deepEqual(Object.keys(zip.files).sort(), [
+      'account-redacted.json', 'agents.json', 'health.json', 'jobs.json', 'providers-redacted.json', 'settings.json',
+    ]);
+    const read = async (name: string) => JSON.parse(await zip.file(name)!.async('string'));
+    for (const name of Object.keys(zip.files)) {
+      assert.doesNotMatch(await zip.file(name)!.async('string'), /private-|Authorization|Cookie|Bearer|https?:\/\//);
+    }
+    const health = await read('health.json');
+    assert.equal(health.ffmpegPath, '~');
+    assert.equal(health.ffprobePath, '~');
+    assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: true, supportsMcp: true, bin: '~' }]);
+    assert.deepEqual(await read('account-redacted.json'), { signedIn: true, mode: 'hybrid', connectorInstalled: true });
+    assert.deepEqual(await read('jobs.json'), [{ kind: 'node', status: 'error' }]);
+    assert.equal((await read('settings.json')).defaultResolution, undefined);
+    const summaries = await read('providers-redacted.json');
+    assert.deepEqual(summaries.slice(0, ids.length), providers.map(p => ({
+      kind: p.kind, enabled: true, hasApiKey: true, hasBaseUrl: true,
+    })));
+    assert.deepEqual(summaries[ids.length], {
+      kind: 'unknown', enabled: false, hasApiKey: false, hasBaseUrl: false,
+    });
+  });
+
+  it('exports diagnostics safely with malformed provider fields and unavailable home lookup', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-invalid-');
+    const configPath = path.join(root, 'config.json');
+    const invalid = [123, { token: 'private-token' }, ['private-value'], '   '];
+    await writeFile(configPath, JSON.stringify({
+      providers: invalid.map((value, index) => ({
+        id: 'private-provider-' + index, kind: 'fal', enabled: true, apiKey: value, baseUrl: value,
+      })),
+    }));
+    const service = new ProviderService(configPath);
+    t.mock.method(service, 'getAccountStatus', async () => null);
+    const home = t.mock.method(os, 'homedir', () => { throw new Error('private-home-error'); });
+    const media = {
+      ffmpegAvailable: 'private-flag', ffprobeAvailable: 1,
+      ffmpegPath: path.join(root, 'private-file'), ffprobePath: { value: 'private-path' },
+    };
+    const agents = [null, { bin: ['private-bin'], isCustom: true }];
+    // @ts-expect-error Simulate malformed discovery data crossing the runtime boundary.
+    const zip = await JSZip.loadAsync(await createDiagnosticsZip(service, media, agents, [null]));
+    assert.ok(home.mock.callCount() > 0);
+    const read = async (name: string) => JSON.parse(await zip.file(name)!.async('string'));
+    for (const entry of Object.values(zip.files)) {
+      assert.doesNotMatch(await entry.async('string'), /private-|apiKeyLength|baseUrlLength/);
+    }
+    assert.deepEqual((await read('providers-redacted.json')).slice(0, invalid.length), invalid.map(() => ({
+      kind: 'fal', enabled: true, hasApiKey: false, hasBaseUrl: false,
+    })));
+    const health = await read('health.json');
+    assert.equal(health.ffmpegAvailable, false);
+    assert.equal(health.ffprobeAvailable, false);
+    assert.equal(health.ffmpegPath, undefined);
+    assert.equal(health.ffprobePath, undefined);
+    assert.deepEqual(await read('account-redacted.json'), { signedIn: false, connectorInstalled: false });
+    assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: false, supportsMcp: false }]);
+    assert.deepEqual(await read('jobs.json'), []);
+
+    // @ts-expect-error Simulate missing results and a non-array agent snapshot.
+    const missing = await JSZip.loadAsync(await createDiagnosticsZip(service, null, {}, null));
+    assert.equal(JSON.parse(await missing.file('health.json')!.async('string')).ffmpegAvailable, false);
+    assert.deepEqual(JSON.parse(await missing.file('agents.json')!.async('string')), []);
+    assert.deepEqual(JSON.parse(await missing.file('jobs.json')!.async('string')), []);
   });
 
   it('returns a stable 400 for a default image run without AtlasCloud credentials', async (t) => {

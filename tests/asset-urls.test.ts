@@ -222,24 +222,21 @@ test('session attachments, camera captures and templates store paths through leg
   assert.equal(tool?.status, 'completed');
   assert.ok(tool.resultSummary && tool.resultSummary.includes(asset.relativePath));
   assert.doesNotMatch(tool.resultSummary, /\/api\//);
-  generate.mock.restore();
-
-  // Stop after the real runtime persists the user message, before any agent turn.
-  t.mock.method(agentRuntime, 'resolveMentions', async () => { throw new Error('Offline test'); });
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;
+  const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
   await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
-  const savedSession = JSON.parse(await readFile(path.join(project.rootDir, file), 'utf8'));
+  const savedSession = JSON.parse(await readFile(runtimeFile, 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
-  await writeFile(path.join(project.rootDir, file), raw);
+  await writeFile(runtimeFile, raw);
   const { buffer } = await exportProjectZip(store, project.id);
   const zip = await JSZip.loadAsync(buffer);
   const archived = await zip.file('example/' + file)!.async('string');
@@ -248,7 +245,7 @@ test('session attachments, camera captures and templates store paths through leg
   assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
   assert.equal(message.attachments[0].relativePath, asset.relativePath);
   assert.equal(message.attachments[1].url, external[1]);
-  assert.equal(await readFile(path.join(project.rootDir, file), 'utf8'), raw);
+  assert.equal(await readFile(runtimeFile, 'utf8'), raw);
   zip.file('example/' + file, raw);
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
