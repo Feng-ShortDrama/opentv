@@ -38,14 +38,15 @@ test('product CSS handles document roots and rejects ambiguous root semantics', 
   assert.throws(() => transform('@page { margin: 0 }'), /Unsupported/);
 });
 
-test('all mounted popovers and dropdowns specify a portal container', () => {
+test('all mounted popovers, dropdowns and comboboxes specify a portal container', () => {
+  const overlays = new Set(['PopoverContent', 'DropdownContent', 'Combobox.Portal']);
   for (const file of globSync('web/src/**/*.tsx')) {
     const source = readFileSync(file, 'utf8');
-    if (!/(Popover|Dropdown)Content/.test(source)) continue;
+    if (![...overlays].some(name => source.includes(name))) continue;
     const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     function visit(node: ts.Node) {
       if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-          /^(Popover|Dropdown)Content$/.test(node.tagName.getText(tree))) {
+          overlays.has(node.tagName.getText(tree))) {
         assert.ok(node.attributes.properties.some(prop => ts.isJsxAttribute(prop) &&
           prop.name.getText(tree) === 'container' && prop.initializer), file);
       }

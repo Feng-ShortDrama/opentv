@@ -166,13 +166,9 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
     const isZh = useAppStore.getState().locale === 'zh-CN';
     const chunkError = isChunkLoadError(error);
 
-    const chunkHint = this.context
-      ? onClose
-        ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
-        : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.')
-      : isZh
-        ? '可能是前端资源已更新或网络连接中断，请刷新页面以获取最新资源。'
-        : 'A lazy-loaded bundle could not be fetched. Reload the page to fetch the latest assets.';
+    const chunkHint = onClose
+      ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
+      : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.');
 
     const card = (
       <div
@@ -205,7 +201,9 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
         </div>
         <p className="otv-muted" style={{ margin: 0, fontSize: 12.5 }}>
           {chunkError
-            ? chunkHint
+            ? this.context ? chunkHint : isZh
+              ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
+              : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
             : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
         </p>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -219,15 +217,17 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             <RefreshCw size={13} aria-hidden="true" />
             <span>{isZh ? '重试' : 'Retry'}</span>
           </Button>
-          {!this.context && <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            onClick={this.handleReload}
-            data-testid="route-error-reload"
-          >
-            <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
-          </Button>}
+          {!this.context && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={this.handleReload}
+              data-testid="route-error-reload"
+            >
+              <span>{isZh ? '刷新页面' : 'Reload Page'}</span>
+            </Button>
+          )}
           {onClose ? (
             <Button type="button" variant="ghost" size="lg" onClick={this.handleClose}>
               <span>{isZh ? '关闭' : 'Close'}</span>

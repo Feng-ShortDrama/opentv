@@ -17,11 +17,34 @@ export function shellCapabilities(sdk: ShellSdk): Capabilities {
 }
 
 export function canvasGuard(sdk: ShellSdk, locale: string) {
-  let guarded = false;
   const message = /^zh/i.test(locale) ? '画布有未保存的更改。' : 'The canvas has unsaved changes.';
-  return (dirty: boolean) => {
-    if (dirty === guarded || !sdk.available('chrome@1')) return;
-    guarded = dirty;
-    return sdk.chrome.setLeaveGuard({ guard: dirty ? { message } : null }).then(() => {});
-  };
+  let applied: boolean | undefined = false;
+  let desired = false;
+  let closed = false;
+  let queue = Promise.resolve();
+
+  function update(dirty: boolean, final = false) {
+    if (closed || !sdk.available('chrome@1')) return queue;
+    closed = final;
+    desired = dirty;
+    queue = queue.then(async () => {
+      if (!final && (dirty !== desired || dirty === applied)) return;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const result = await sdk.chrome.setLeaveGuard({ guard: dirty ? { message } : null });
+          if (result.ok) {
+            applied = dirty;
+            return;
+          }
+        } catch {
+          // A rejected bridge call may still have changed the host guard.
+        }
+        applied = undefined;
+        if (desired !== dirty) return;
+      }
+    });
+    return queue;
+  }
+
+  return { set: (dirty: boolean) => update(dirty), dispose: () => update(false, true) };
 }

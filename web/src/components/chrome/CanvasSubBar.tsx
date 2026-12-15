@@ -38,7 +38,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
-import { showAccountAction, showPricing, useAppStore, useI18n } from '../../store/useAppStore';
+import { planLabel as selectPlan, showAccountAction, showPricing, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatCompactUsd,
@@ -65,6 +65,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
   const canUndo = useAppStore((s) => s.canUndo);
@@ -126,8 +127,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const jobsLabel = isZh ? '任务队列' : 'Jobs';
   const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
   const scope = formatWorkspaceScope(accountStatus, isZh);
-  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
+  const planLabel = formatPlanTierLabel(useAppStore(selectPlan) ?? accountStatus?.billing?.planTier, isZh);
   const cloudBilling = accountStatus?.billing;
+  const balance = hostBalance ?? (cloudBilling ? formatUsd(cloudBilling.balanceUsd) : null);
   const workspaces = accountStatus?.workspaces ?? [];
   const activeWorkspaceId =
     accountStatus?.workspaceId ??
@@ -136,7 +138,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     '';
   const projectSpendUsd = project.totalCostUsd ?? 0;
   const avatarTitle = accountStatus?.signedIn
-    ? `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${cloudBilling ? ` (${formatUsd(cloudBilling.balanceUsd)})` : ''}`
+    ? `${accountStatus.email ?? accountStatus.displayName ?? 'OpenDesign'} · ${scope.displayName}${balance ? ` (${balance})` : ''}`
     : t.app.byokMode;
 
   return (
@@ -587,16 +589,16 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 style={{ height: 28, cursor: 'pointer' }}
                 data-testid="canvas-cost-pill"
                 title={
-                  accountStatus?.signedIn && cloudBilling
+                  accountStatus?.signedIn && balance
                     ? isZh
-                      ? `OpenDesign 云端余额（${scope.kindLabel}：${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}）· 本项目预估花费 ${formatUsd(projectSpendUsd)}`
-                      : `OpenDesign Cloud Balance (${scope.kindLabel}: ${scope.displayName} ${formatUsd(cloudBilling.balanceUsd)}) · Est. project spend ${formatUsd(projectSpendUsd)}`
+                      ? `OpenDesign 云端余额（${scope.kindLabel}：${scope.displayName} ${balance}）· 本项目预估花费 ${formatUsd(projectSpendUsd)}`
+                      : `OpenDesign Cloud Balance (${scope.kindLabel}: ${scope.displayName} ${balance}) · Est. project spend ${formatUsd(projectSpendUsd)}`
                     : isZh
                       ? `本项目本地估算花费 ${formatUsd(projectSpendUsd)}（非云端余额）`
                       : `Estimated local project spend ${formatUsd(projectSpendUsd)} (not cloud balance)`
                 }
                 aria-label={
-                  accountStatus?.signedIn && cloudBilling
+                  accountStatus?.signedIn && balance
                     ? isZh
                       ? '查看 OpenDesign 云端余额与工作区'
                       : 'Inspect OpenDesign cloud balance and workspace'
@@ -605,7 +607,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       : 'Inspect estimated project spend'
                 }
               >
-                {accountStatus?.signedIn && cloudBilling ? (
+                {accountStatus?.signedIn && balance ? (
                   <>
                     <Wallet size={12} aria-hidden="true" />
                     <span
@@ -619,7 +621,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                       {scope.isTeam ? scope.shortBadge : isZh ? '余额' : 'Bal'}
                     </span>
                     <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {formatCompactUsd(cloudBilling.balanceUsd)}
+                      {cloudBilling ? formatCompactUsd(cloudBilling.balanceUsd) : balance}
                     </span>
                   </>
                 ) : (
@@ -709,7 +711,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         color: 'var(--otv-text-1)',
                       }}
                     >
-                      {cloudBilling ? formatUsd(cloudBilling.balanceUsd) : '—'}
+                      {balance ?? '—'}
                     </span>
                   </div>
                   <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
@@ -883,7 +885,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   {scope.isTeam
                     ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
                     : scope.kindLabel}
-                  {cloudBilling ? ` · ${formatUsd(cloudBilling.balanceUsd)}` : ''}
+                  {balance ? ` · ${balance}` : ''}
                 </div>
               )}
             </div>

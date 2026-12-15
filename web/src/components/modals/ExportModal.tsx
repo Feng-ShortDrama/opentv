@@ -408,7 +408,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <Button type="button" variant="secondary" size="sm" onClick={close}>
                 {t.app.close}
               </Button>
-              <ProjectDownload projectId={project.id} bundle disabled={sync !== 'synced'} />
+              <ProjectDownload projectId={project.id} disabled={sync !== 'synced'} />
             </>
           )}
         </div>

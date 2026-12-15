@@ -200,3 +200,31 @@ test('home previews use the product API and ship no media files', async (t) => {
   const files = await readdir(new URL('./dist/', import.meta.url), { recursive: true });
   assert.deepEqual(files.filter((name) => /\.(?:mp4|png)$/i.test(name)), []);
 });
+
+test('leave guard serializes bridge calls, retries failures and clears on disposal', async () => {
+  const { canvasGuard } = await import('./src/host.ts');
+  const first = Promise.withResolvers();
+  const calls = [];
+  const guard = canvasGuard({
+    available: () => true,
+    chrome: {
+      async setLeaveGuard({ guard }) {
+        calls.push(!!guard);
+        if (calls.length === 1) return first.promise;
+        if (calls.length === 2) throw new Error('transport');
+        if (calls.length === 4) return { ok: false };
+        return { ok: true };
+      },
+    },
+  }, 'en-US');
+  void guard.set(true);
+  await Promise.resolve();
+  const clearing = guard.set(false);
+  assert.deepEqual(calls, [true]);
+  first.resolve({ ok: true });
+  await clearing;
+  await guard.set(true);
+  await guard.set(false);
+  await guard.dispose();
+  assert.deepEqual(calls, [true, false, false, true, true, false, false]);
+});

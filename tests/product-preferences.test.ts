@@ -65,11 +65,39 @@ test('a failed or superseded save keeps leave protection until every canvas is s
   const saves = createCanvasSaves(dirty => changes.push(dirty));
   const pending = Promise.withResolvers<boolean>();
   const older = saves.schedule(() => pending.promise, true, 'one');
-  await saves.schedule(async () => false, true, 'one');
+  const newer = saves.schedule(async () => false, true, 'one');
   pending.resolve(true);
-  await older;
+  await Promise.all([older, newer]);
   await saves.schedule(async () => true, true, 'two');
   assert.ok(changes.length && changes.every(Boolean));
   await saves.schedule(async () => true, true, 'one');
   assert.equal(changes.at(-1), false);
+});
+
+test('teardown saves both canvases and waits for a write already started by its timer', async () => {
+  const dirty: boolean[] = [];
+  const saves = createCanvasSaves(value => dirty.push(value));
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  await saves.schedule(async () => { started.resolve(); await finish.promise; }, false, 'A');
+  let second = 0;
+  await saves.schedule(async () => { second++; }, false, 'B');
+  await started.promise;
+  let done = false;
+  const disposing = saves.dispose().then(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(second, 1);
+  assert.equal(done, false);
+  assert.equal(dirty.at(-1), true);
+  finish.resolve();
+  await disposing;
+  assert.equal(dirty.at(-1), false);
+});
+
+test('unmount bounds slow saves and aborts their requests', async () => {
+  const saves = createCanvasSaves();
+  let request: AbortSignal | undefined;
+  await saves.schedule(async signal => { request = signal; await new Promise(() => {}); }, false);
+  await saves.dispose();
+  assert.equal(request?.aborted, true);
 });

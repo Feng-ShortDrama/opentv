@@ -63,6 +63,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const isZh = locale === 'zh-CN';
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const projects = useAppStore((s) => s.projects);
   const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
@@ -260,10 +261,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     : 'Cloud Balance (Personal)'}
               </span>
               <div className="otv-kpi-value" data-testid="usage-cloud-balance">
-                {billing ? formatUsd(billing.balanceUsd) : '—'}
+                {hostBalance ?? (billing ? formatUsd(billing.balanceUsd) : '—')}
               </div>
               <span className="otv-kpi-sub">
-                {billing
+                {hostBalance || billing
                   ? isZh
                     ? 'OpenDesign 云端实时可用余额（独立于本地估算）'
                     : 'Live OpenDesign cloud balance (separate from local estimates)'

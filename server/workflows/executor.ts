@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
@@ -131,6 +132,7 @@ export interface RunNodeOptions {
   idempotencyKey?: string;
   autoCreateWorkflow?: boolean;
   signal?: AbortSignal;
+  beginStitchCommit?: () => () => void;
   overrides?: {
     model?: string;
     prompt?: string;
@@ -1110,6 +1112,7 @@ export class WorkflowExecutor {
     const controller = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
+    let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
       if (options.signal.aborted) {
@@ -1518,7 +1521,7 @@ export class WorkflowExecutor {
           effectiveNode.data.aspectRatio ?? project.aspectRatio,
           effectiveNode.data.resolution ?? '1080p',
         );
-        const filename = `final-${Date.now()}.mp4`;
+        const filename = `final-${Date.now()}-${randomUUID()}.mp4`;
         const relativePath = `assets/videos/${filename}`;
         const absOutputPath = path.join(project.rootDir, relativePath);
 
@@ -1536,6 +1539,13 @@ export class WorkflowExecutor {
 
         const stitched = await ffmpegMedia.stitchClips({
           signal: controller.signal,
+          onProgress: progress => {
+            if (progress >= 95 && job.cancellable !== false) {
+              releaseStitchCommit = options.beginStitchCommit?.();
+            }
+            job = this.upsertJob({ ...job, progress, cancellable: progress < 95 });
+            controller.signal.throwIfAborted();
+          },
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
@@ -1545,6 +1555,12 @@ export class WorkflowExecutor {
           subtitlesSrt,
         });
 
+        // A shutdown or an external signal can still abort during the final mux.
+        if (controller.signal.aborted) {
+          await rm(stitched.outputPath, { force: true });
+          if (stitched.srtPath) await rm(stitched.srtPath, { force: true });
+          controller.signal.throwIfAborted();
+        }
         const registered = await this.store.registerExistingAsset(
           project.id,
           relativePath,
@@ -1682,6 +1698,7 @@ export class WorkflowExecutor {
       });
       throw error;
     } finally {
+      releaseStitchCommit?.();
       if (this.activeNodeJobs.get(nodeExecKey) === jobId) {
         this.activeNodeJobs.delete(nodeExecKey);
       }
@@ -2002,6 +2019,15 @@ export class WorkflowExecutor {
 
     let completedCount = 0;
     let totalCostUsd = 0;
+    // Parallel editors can overlap. Keep the workflow locked until the last
+    // editor has attached its final asset to the canvas.
+    let committingEditors = 0;
+    const beginStitchCommit = () => {
+      if (++committingEditors === 1) job = this.upsertJob({ ...job, cancellable: false });
+      return () => {
+        if (--committingEditors === 0) job = this.upsertJob({ ...job, cancellable: true });
+      };
+    };
 
     try {
       for (const level of levels) {
@@ -2018,6 +2044,7 @@ export class WorkflowExecutor {
                 autoCreateWorkflow: false,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,
                 signal: wfController.signal,
+                beginStitchCommit,
               }),
             ),
           );

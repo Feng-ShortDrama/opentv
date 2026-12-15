@@ -40,7 +40,7 @@ export const mount: ProductMount = async (el, ctx) => {
     const account = await sdk.session.getAccount();
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
     const guard = canvasGuard(sdk, ctx.locale);
-    cleanup.push(() => guard(false));
+    cleanup.push(guard.dispose);
     const preferences = await shellPreferences(sdk.storage);
     const doc = el.ownerDocument;
     const root = doc.createElement('div');
@@ -53,7 +53,7 @@ export const mount: ProductMount = async (el, ctx) => {
 
     const store = initializeStore(preferences, {
       root,
-      onDirty: guard,
+      onDirty: guard.set,
       locale: ctx.locale,
       setLocale: (locale) => { void sdk.i18n.setLocale({ locale }); },
     });

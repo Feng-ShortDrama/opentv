@@ -160,6 +160,7 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const hostBalance = useAppStore(s => !s.standalone && s.billing.available ? s.billing.balance : null);
   const plan = useAppStore(planLabel);
   const accountAction = useAppStore(showAccountAction);
   const billing = useAppStore((s) => s.billing);
@@ -506,7 +507,7 @@ export function SettingsCenter() {
                       </span>
                     </div>
                     <div className="otv-sc-row-desc">
-                      {billing ? (
+                      {hostBalance ? plan : billing ? (
                         [
                           billing.subscriptionCreditsUsd !== undefined
                             ? isZh
@@ -556,7 +557,7 @@ export function SettingsCenter() {
                         color: 'var(--otv-text-1)',
                       }}
                     >
-                      {billing ? formatUsd(billing.balanceUsd) : '—'}
+                      {hostBalance ?? (billing ? formatUsd(billing.balanceUsd) : '—')}
                     </span>
                     <span className="otv-sc-row-desc">
                       {scope.isTeam

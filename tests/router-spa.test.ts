@@ -427,7 +427,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.$('.otv-project-open :is(button, a)'), null);
       assert.equal(await page.$$eval('.otv-project-open time[datetime][title]', times => times.length), 3);
       await page.focus('.otv-project-open');
-      for (const selector of ['a[download]', 'button']) {
+      for (const selector of ['button[aria-label^="Export project "]', 'button[aria-label^="Delete "]']) {
         await page.keyboard.press('Tab');
         assert.ok(await page.evaluate(s => document.activeElement?.matches('.otv-project-actions ' + s), selector));
       }
@@ -665,12 +665,12 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const client = await page.createCDPSession();
       await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
       await page.click('[data-testid="export-settings-btn"]');
-      await page.waitForSelector('.otv-export-files > summary');
-      await page.click('.otv-export-files > summary');
-      await page.waitForSelector('[data-testid="download-project"]');
+      await page.waitForSelector('[data-testid="export-tab-bundle"]');
+      await page.click('[data-testid="export-tab-bundle"]');
+      await page.waitForSelector('[data-testid="export-bundle-download"]');
       const polled = page.waitForResponse(r => r.url().startsWith(url + '/api/jobs/') && r.status() === 200);
       const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);
-      await page.click('[data-testid="download-project"]');
+      await page.click('[data-testid="export-bundle-download"]');
       const { jobId } = await (await exported).json() as { jobId: string };
       assert.equal((await polled).url(), `${url}/api/jobs/${jobId}?projectId=${project.id}`);
       const zipPath = path.join(downloadPath, 'router-test-drama.opentv.zip');

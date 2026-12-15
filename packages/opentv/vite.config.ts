@@ -9,7 +9,7 @@ const storeReact = (id: string, importer?: string) =>
 export default defineConfig({
   base: './',
   publicDir: false,
-  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  define: { __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: {
     alias: {
       '@shared': resolve(import.meta.dirname, '../../shared'),
@@ -29,7 +29,7 @@ export default defineConfig({
   build: {
     lib: { entry: 'src/App.tsx', formats: ['es'], fileName: 'App', cssFileName: 'opentv' },
     rolldownOptions: {
-      output: { assetFileNames: '[name]-[hash][extname]' },
+      output: { minify: true, assetFileNames: '[name]-[hash][extname]' },
       external: (id, importer) => peers.some((peer) => peer.test(id)) && !storeReact(id, importer),
     },
   },

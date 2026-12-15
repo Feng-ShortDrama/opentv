@@ -20,10 +20,12 @@ import {
   WorkspaceLayout,
 } from './lazyPages';
 import { buildWorkspacePath } from './paths';
-
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
-const HomeShell = lazyWithRetry(() => import('../components/home/HomeShell').then(m => ({ default: m.HomeShell })), { name: 'HomeShell' });
+const HomeShell = lazyWithRetry(
+  () => import('../components/home/HomeShell').then(m => ({ default: m.HomeShell })),
+  { name: 'HomeShell' },
+);
 
 function ProjectIndexRedirect() {
   const { projectId } = useParams<{ projectId: string }>();

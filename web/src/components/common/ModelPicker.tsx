@@ -1,8 +1,9 @@
-import { Fragment, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, use, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { PortalContainer } from '../../productRoot';
 import { useI18n } from '../../store/useAppStore';
 import type { SelectDropdownOption, SelectDropdownProps } from './SelectDropdown';
 
@@ -25,8 +26,9 @@ export function ModelPicker({
   trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey,
 }: ModelPickerProps) {
   const t = useI18n().home;
+  const portal = use(PortalContainer);
   const input = useRef<HTMLInputElement>(null);
-  const [recent, setRecent] = useState(() => readRecent(historyKey));
+  const [recent, setRecent] = useState<string[]>(() => portal ? [] : readRecent(historyKey));
   const [provider, setProvider] = useState<string>();
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
@@ -66,7 +68,10 @@ export function ModelPicker({
     if (item.value !== defaultId) {
       const next = [item.value, ...recent.filter(id => id !== item.value)].slice(0, 3);
       setRecent(next);
-      try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      // Keep account-specific model history in memory inside the host.
+      if (!portal) {
+        try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      }
     }
     onValueChange(item.value);
   }
@@ -91,7 +96,7 @@ export function ModelPicker({
       onValueChange={select}
     >
       <Combobox.Trigger render={trigger} />
-      <Combobox.Portal>
+      <Combobox.Portal container={portal}>
         <Combobox.Positioner
           className="otv-od-positioner" sideOffset={6} collisionPadding={8}
           align={placement === 'bottom-end' ? 'end' : 'start'}

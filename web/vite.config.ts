@@ -1,12 +1,13 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import { storagePrefix } from './src/store/preferences.ts';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = __dirname;
+const apiDir = normalizePath(path.resolve(rootDir, 'src/api')) + '/';
 const sharedDir = path.resolve(__dirname, '../shared');
 
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
@@ -63,6 +64,9 @@ export default defineConfig({
           // with internal dynamic imports (such as @powerformer/lens) never get eagerly preloaded.
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
+          }
+          if (normalized.startsWith(apiDir)) {
+            return 'opentv-api';
           }
           if (!normalized.includes('/node_modules/')) {
             return undefined;

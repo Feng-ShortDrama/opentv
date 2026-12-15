@@ -80,14 +80,14 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   await page.click('[data-testid="tab-switcher-btn"]');
   await page.waitForSelector('[data-opentv-portals] [role=menuitem]');
   await page.keyboard.press('Escape');
-  for (const [view, trigger, content] of [
-    ['showHome', 'home-agent', 'home-agent-option-opentv-native'],
-    ['showHome', 'home-import-menu', 'home-import-zip'],
-    ['showQuickEdit', 'quick-edit-image', 'quick-target-first'],
+  for (const [view, trigger, item] of [
+    ['showHome', 'home-agent', '[data-testid="home-agent-option-opentv-native"]'],
+    ['showHome', 'home-model', '.otv-model-picker input'],
+    ['showHome', 'home-import-menu', '[data-testid="home-import-zip"]'],
+    ['showQuickEdit', 'quick-edit-image', '[data-testid="quick-target-first"]'],
   ]) {
     await page.evaluate(`window.${view}()`);
     await page.locator(`[data-testid="${trigger}"]`).click();
-    const item = `[data-testid="${content}"]`;
     await page.waitForSelector(`[data-opentv-portals] ${item}`, { visible: true });
     await page.keyboard.press('Escape');
     await page.waitForSelector(item, { hidden: true });

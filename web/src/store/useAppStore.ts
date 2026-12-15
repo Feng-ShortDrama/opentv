@@ -843,7 +843,7 @@ export function initializeStore(preferences: Preferences, host?: ProductHost) {
     dispose() {
       lifetime.abort();
       if (activeStore === store) activeStore = undefined;
-      return saves.flush();
+      return saves.dispose();
     },
   };
 }

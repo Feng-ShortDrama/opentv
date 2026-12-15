@@ -197,7 +197,7 @@ export function ProjectsView() {
                   </div>
                 </Link>
                 <div className="otv-project-actions">
-                  <ProjectDownload projectId={p.id} compact />
+                  <ProjectDownload projectId={p.id} projectLabel={label} />
                   <IconButton
                     type="button"
                     variant="ghost"
