@@ -51,6 +51,7 @@ export interface StitchAudioInput {
   path: string;
   role?: 'voiceover' | 'bgm' | 'sfx';
   startSec?: number;
+  clipIndex?: number;
   volume?: number;
   loop?: boolean;
 }
@@ -637,8 +638,10 @@ export async function alignSequentialAudioTracks(
     }
 
     if (track.role === 'sfx') {
-      const startSec = clipStartTimes[sfxIdx] ?? nextVoiceoverSec;
-      sfxIdx += 1;
+      const mappedStart =
+        track.clipIndex !== undefined ? clipStartTimes[track.clipIndex] : undefined;
+      const startSec = mappedStart ?? clipStartTimes[sfxIdx] ?? nextVoiceoverSec;
+      sfxIdx = track.clipIndex !== undefined ? Math.max(sfxIdx, track.clipIndex + 1) : sfxIdx + 1;
       aligned.push({
         ...track,
         startSec: Number(startSec.toFixed(3)),
@@ -647,7 +650,9 @@ export async function alignSequentialAudioTracks(
       continue;
     }
 
-    const slotStart = clipStartTimes[voiceoverIdx] ?? nextVoiceoverSec;
+    const mappedStart =
+      track.clipIndex !== undefined ? clipStartTimes[track.clipIndex] : undefined;
+    const slotStart = mappedStart ?? clipStartTimes[voiceoverIdx] ?? nextVoiceoverSec;
     const startSec = Math.max(nextVoiceoverSec, slotStart);
     let audioDur = 3;
     try {
@@ -659,7 +664,8 @@ export async function alignSequentialAudioTracks(
       // Keep default duration fallback
     }
     nextVoiceoverSec = startSec + Math.max(0.5, audioDur);
-    voiceoverIdx += 1;
+    voiceoverIdx =
+      track.clipIndex !== undefined ? Math.max(voiceoverIdx, track.clipIndex + 1) : voiceoverIdx + 1;
 
     aligned.push({
       ...track,
