@@ -27,6 +27,9 @@ test('only the current user command grants its targets once on this canvas', () 
   for (const phrase of ['不要删除 one', '删除场景', '删除 one？', '如何删除 one', 'delete one if ready', 'say “delete one”']) {
     assert.equal(turnAuthorization(phrase, ['one'], nodes)('opentv_delete_node', { nodeId: 'one' }), false);
   }
+  for (const name of ['export_project', 'stitch_video', 'cancel_job', 'build_3d_sculta', 'render_3d_views']) {
+    assert.equal(requiresConfirmation('opentv_' + name, {}), false);
+  }
   assert.equal(requiresConfirmation('opentv_batch_build_workflow', {}), false);
   assert.equal(requiresConfirmation('opentv_batch_build_workflow', { replaceExisting: true }), true);
 });

@@ -15,7 +15,7 @@ export interface OpenTvToolContext {
   canvasId?: string;
   mode: AgentMode;
   signal?: AbortSignal;
-  /** 需要用户确认时调用；用户拒绝或超时返回 false */
+  askBeforeExecution?: boolean;
   authorized?(name: string, args: Record<string, unknown>): boolean;
   rememberDeletion?(before: CanvasDocument, nodeId: string): void;
   confirm(request: ToolConfirmRequest): Promise<boolean>;

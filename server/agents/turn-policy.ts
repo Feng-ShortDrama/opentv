@@ -52,11 +52,12 @@ export async function importTurnFiles(store: ProjectStore, projectId: string, te
 export function requiresConfirmation(name: string, args: Record<string, unknown>) {
   switch (name) {
     case 'opentv_batch_build_workflow': return args.replaceExisting === true;
-    case 'opentv_stage_update': return Boolean(args.presetId && !args.glbRelativePath);
-    case 'opentv_export_project':
-    case 'opentv_stitch_video':
-    case 'opentv_cancel_job': return false;
-    default: return true;
+    case 'opentv_run_node':
+    case 'opentv_run_workflow':
+    case 'opentv_delete_node':
+    case 'opentv_disconnect_nodes':
+    case 'opentv_extract_entities': return true;
+    default: return false;
   }
 }
 

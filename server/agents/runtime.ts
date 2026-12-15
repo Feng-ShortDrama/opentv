@@ -1,4 +1,4 @@
-import { importTurnFiles, turnAuthorization } from './turn-policy.ts';
+import { importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { LinkError } from '../providers/link.ts';
 import { spawn } from 'node:child_process';
@@ -554,11 +554,10 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'import_asset',
-      description: 'Import a local file into the project assets/ folder (or reference an existing assetRelativePath) and optionally attach it to a node or create a media node.',
+      description: 'Reference an existing project asset by assetRelativePath and optionally attach it to a node or create a media node.',
       parameters: {
         type: 'object',
         properties: {
-          sourcePath: { type: 'string' },
           assetRelativePath: { type: 'string' },
           category: { type: 'string' },
           role: { type: 'string' },
@@ -1432,7 +1431,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped) return false;
 
-    const approvalId = `apr-${randomUUID().slice(0, 8)}`;
+    const approvalId = `apr-${randomUUID()}`;
     const session = active.session;
 
     const now = Date.now();
@@ -1532,6 +1531,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     this.emitSessionSnapshot(session);
     emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
     return session;
+  }
+
+  private rememberDeletion(session: AgentSession, before: CanvasDocument, nodeId: string) {
+    const node = before.nodes.find(n => n.id === nodeId);
+    if (!node) return;
+    const key = runKey(session.projectId, session.id);
+    const stack = this.removed.get(key) ?? [];
+    stack.push({ canvasId: before.id, node, edges: before.edges.filter(e => e.source === nodeId || e.target === nodeId) });
+    this.removed.set(key, stack.slice(-20));
+    session.canUndoDeletion = true;
   }
 
   async executeNativeTool(
@@ -1727,7 +1736,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const nodeId = String(args.nodeId);
-        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId);
+        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
+        });
         return {
           result: {
             nodeId: node.id,
@@ -1744,6 +1755,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const { job } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           nodeIds: Array.isArray(args.nodeIds) ? (args.nodeIds as string[]) : undefined,
         });
         return { result: job };
@@ -1768,7 +1780,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           typeof args.audioUrlOrPath === 'string' && args.audioUrlOrPath.trim()
             ? [{ path: resolveLocalMedia(args.audioUrlOrPath.trim()), role: 'voiceover' as const }]
             : undefined;
-        const filename = `final-${randomUUID().slice(0, 6)}.mp4`;
+        const { checkProjectPath } = await import('./pi-tools.ts');
+        for (const item of [...clips, ...(audioTracks ?? [])]) {
+          const rel = path.relative(projectDir, item.path).split(path.sep).join('/');
+          if (!rel.startsWith('assets/')) throw Error('请先把文件拖进对话。');
+          await checkProjectPath(projectDir, rel);
+        }
+        await checkProjectPath(projectDir, 'assets/videos');
+        const filename = `final-${randomUUID()}.mp4`;
         const outputPath = path.join(projectDir, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
         await ffmpegMedia.stitchClips({
@@ -1785,22 +1804,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           fileOps: [{ action: 'create', path: `assets/${rel}` }],
         };
       }
-      case 'read_canvas_file': {
-        const rel = String(args.relativePath || '');
-        const resolvedRoot = path.resolve(projectDir);
-        const resolved = path.resolve(resolvedRoot, rel);
-        if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
-          throw new Error('Path traversal denied');
-        }
-        const content = await readFile(resolved, 'utf8');
-        return { result: { relativePath: rel, content } };
-      }
+      case 'read_canvas_file':
       case 'write_canvas_file': {
         const rel = String(args.relativePath || '');
-        const resolvedRoot = path.resolve(projectDir);
-        const resolved = path.resolve(resolvedRoot, rel);
-        if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
-          throw new Error('Path traversal denied');
+        if (!/^assets\/scripts\/[^/]+\.(txt|md|json|srt)$/i.test(rel)) throw Error('Use assets/scripts/');
+        const { checkProjectPath } = await import('./pi-tools.ts');
+        await checkProjectPath(projectDir, rel);
+        const resolved = path.resolve(projectDir, rel);
+        if (name === 'read_canvas_file') {
+          const content = await readFile(resolved, 'utf8');
+          return { result: { relativePath: rel, content } };
         }
         const nextContent = String(args.content || '');
         let prevContent = '';
@@ -1808,20 +1821,22 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         try {
           prevContent = await readFile(resolved, 'utf8');
           existed = true;
-        } catch {
-          existed = false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+        // Only replacing existing user content requires an approval. A new file
+        // is created exclusively so it cannot overwrite a concurrent edit.
+        const tool = 'opentv_write_canvas_file';
+        const key = runKey(projectId, session.id);
+        if ((existed || session.permissionMode === 'on-request') && !this.grants.get(key)?.has(tool) &&
+            !await this.requestApproval(session.id, projectId, 'file', existed ? '确认覆盖已有文件？' : '确认写入文件？', rel, tool)) {
+          throw Error('用户取消了该操作');
+        }
+        this.activeRuns.get(key)?.abortController.signal.throwIfAborted();
+        await checkProjectPath(projectDir, rel);
         await mkdir(path.dirname(resolved), { recursive: true });
         const { addedLines, removedLines, diffPreview } = buildUnifiedDiffPreview(prevContent, nextContent);
-        await writeFile(resolved, nextContent, 'utf8');
-        if (rel.startsWith('canvases/') && rel.endsWith('.canvas.json')) {
-          emitEvent({
-            type: 'canvas:updated',
-            projectId,
-            canvasId: defaultCanvasId,
-            payload: { relativePath: rel },
-          });
-        }
+        await writeFile(resolved, nextContent, { encoding: 'utf8', flag: existed ? 'w' : 'wx' });
         const fileOp: AgentFileOperation = {
           action: existed ? 'edit' : 'create',
           path: rel,
@@ -1921,7 +1936,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (!nodeId) {
           return { result: { error: 'delete_node requires a non-empty nodeId' } };
         }
-        const canvas = await this.projectStore.deleteNode(projectId, defaultCanvasId, nodeId);
+        const before = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        const canvas = await this.projectStore.deleteNode(projectId, defaultCanvasId, nodeId, { expectedRevision: before.revision });
+        this.rememberDeletion(session, before, nodeId);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
         return {
           result: {
@@ -2071,20 +2088,20 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           : allAssets.filter((a) => a.kind === 'audio').map((a) => a.relativePath);
         const resolvedClips = await Promise.all(
           clipPaths.map(async (p) => ({
-            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+            path: await this.projectStore.resolveAssetAbsolutePath(projectId, p),
           })),
         );
         const resolvedAudio = await Promise.all(
           audioPaths.map(async (p) => ({
-            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+            path: await this.projectStore.resolveAssetAbsolutePath(projectId, p),
             role: 'voiceover' as const,
           })),
         );
         const aspect = (typeof args.aspectRatio === 'string' ? args.aspectRatio : project.aspectRatio) as AspectRatio;
         const dims = dimensionsForAspectRatio(aspect);
-        const outName = typeof args.outputFilename === 'string' && args.outputFilename.trim()
-          ? args.outputFilename.trim()
-          : `final-${Date.now()}.mp4`;
+        const { checkProjectPath } = await import('./pi-tools.ts');
+        await checkProjectPath(projectDir, 'assets/videos');
+        const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(project.rootDir, 'assets', 'videos', outName);
         const stitched = await ffmpegMedia.stitchClips({
           clips: resolvedClips,
@@ -2273,11 +2290,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return { result: { error: 'inspect_media requires relativePath or nodeId' } };
       }
       case 'import_asset': {
+        if (!args.assetRelativePath || args.sourcePath) {
+          throw Error('请把文件拖进对话，或在本轮点名要导入的完整文件路径。');
+        }
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,
           projectId,
           canvasId: defaultCanvasId,
-          sourcePath: typeof args.sourcePath === 'string' ? args.sourcePath : undefined,
           assetRelativePath: typeof args.assetRelativePath === 'string' ? args.assetRelativePath : undefined,
           category: typeof args.category === 'string' ? (args.category as AssetCategory) : undefined,
           role: typeof args.role === 'string' ? (args.role as any) : undefined,
@@ -2314,8 +2333,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     systemPrompt: string,
     modelId: string,
     abortSignal: AbortSignal,
+    content: string,
+    selected: string[],
     callbacks: ProviderAdapterCallbacks,
   ): Promise<void> {
+    const canvas = await this.projectStore.getCanvas(session.projectId, session.canvasId);
+    session.canvasId = canvas.id;
+    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id);
     const recentHistory: ChatMessage[] = [];
     if (session.compactedSummary) {
       recentHistory.push({
@@ -2411,20 +2435,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           let finishedNodeId = classified.nodeId;
 
           try {
-            if (
-              session.permissionMode === 'on-request' &&
-              ['write_canvas_file', 'stitch_video_clips', 'run_node', 'run_workflow'].includes(normName)
-            ) {
-              const allowed = await callbacks.onApprovalRequest(
-                normName === 'write_canvas_file' ? 'file' : 'tool',
-                `确认执行: ${classified.label}`,
-                JSON.stringify(parsedArgs, null, 2).slice(0, 600),
-              );
-              if (!allowed) {
-                throw new Error('用户取消了该操作');
-              }
+            const name = 'opentv_' + normName;
+            if ((requiresConfirmation(name, parsedArgs) || (session.permissionMode === 'on-request' && normName === 'stitch_video_clips')) &&
+                !this.grants.get(runKey(session.projectId, session.id))?.has(name) &&
+                (session.permissionMode === 'on-request' || !authorize(name, parsedArgs))) {
+              const allowed = await this.requestApproval(session.id, session.projectId, 'tool',
+                '确认执行「' + classified.label + '」？', classified.summary || normName, name);
+              if (!allowed) throw new Error('用户取消了该操作');
             }
-
+            abortSignal.throwIfAborted();
             const execOut = await this.executeNativeToolInternal(session, normName, parsedArgs, projectDir);
             toolResult = execOut.result;
             if (execOut.fileOps?.length) finishedFileOps = execOut.fileOps;
@@ -3278,7 +3297,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
       if (pi) {
         const { runPiTurn } = await import('./pi-embedded.ts');
-        const { checkProjectPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
+        const { resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
         const sanitize = await resultSanitizer(projectDir);
         const key = runKey(projectId, sessionId);
         const canvas = await this.projectStore.getCanvas(projectId, session.canvasId);
@@ -3292,16 +3311,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           const readOnly = ['get_project_snapshot', 'read_canvas_file', 'list_project_files'].includes(spec.name);
           extraTools.push({
             name: 'opentv_' + spec.name, parameters: spec.parameters, description: spec.description,
-            readOnly, needsConfirm: spec.name === 'write_canvas_file',
+            readOnly, needsConfirm: false,
             execute: async (raw) => {
               const args = raw as Record<string, unknown>;
               const execute = async () => {
                 signal.throwIfAborted();
-                if (spec.name === 'read_canvas_file' || spec.name === 'write_canvas_file') {
-                  const rel = String(args.relativePath);
-                  if (!/^assets\/scripts\/[^/]+\.(txt|md|json|srt)$/i.test(rel)) throw Error('Use assets/scripts/');
-                  await checkProjectPath(projectDir, rel);
-                }
                 const out = await this.executeNativeToolInternal(session, spec.name, args, projectDir);
                 if (out.plan) await callbacks.onPlanUpdate(out.plan);
                 for (const file of out.fileOps ?? []) turnChangedFilesMap.set(file.path, file);
@@ -3322,16 +3336,11 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           },
           context: {
             projectId, canvasId: canvas.id, mode: session.mode, signal,
-            authorized: (name, args) => this.grants.get(key)?.has(name) || authorize(name, args),
+            askBeforeExecution: session.permissionMode === 'on-request',
+            authorized: (name, args) => this.grants.get(key)?.has(name) ||
+              (session.permissionMode !== 'on-request' && authorize(name, args)),
             confirm: req => this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName),
-            rememberDeletion: (before, nodeId) => {
-              const node = before.nodes.find(n => n.id === nodeId);
-              if (!node) return;
-              const stack = this.removed.get(key) ?? [];
-              stack.push({ canvasId: before.id, node, edges: before.edges.filter(e => e.source === nodeId || e.target === nodeId) });
-              this.removed.set(key, stack.slice(-20));
-              session.canUndoDeletion = true;
-            },
+            rememberDeletion: (before, nodeId) => this.rememberDeletion(session, before, nodeId),
           },
         });
       } else if (native) {
@@ -3341,6 +3350,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           systemPrompt,
           chosenModel,
           abortController.signal,
+          input.content,
+          input.selectedNodeIds ?? [],
           callbacks,
         );
       } else {
@@ -3422,7 +3433,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       if (!native) emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId, payload: { error: message } });
       else emitEvent({ projectId, sessionId, canvasId: session.canvasId, type: 'agent:error', payload: {
         messageId, error: session.error, code: aborted ? 'aborted' : billing?.code ?? failure.code,
-        details: billing ?? failure.details,
+        details: session.turnError?.details,
       } });
       throw error;
     } finally {

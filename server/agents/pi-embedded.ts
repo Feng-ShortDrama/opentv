@@ -62,7 +62,8 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
     if (!tool || !modeAllows(ctx.mode, toolName, input) || ctx.signal?.aborted) {
       return { block: true, reason: 'Unavailable tool' };
     }
-    if (!tool.needsConfirm || !requiresConfirmation(toolName, input) || ctx.authorized?.(toolName, input)) return;
+    if (!tool.needsConfirm || (!ctx.askBeforeExecution && !requiresConfirmation(toolName, input)) ||
+        ctx.authorized?.(toolName, input)) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
       toolName, title: '确认执行「' + title + '」？',

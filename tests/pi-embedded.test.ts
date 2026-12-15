@@ -30,9 +30,16 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     messages: { role: string; content: string }[];
   }> = [];
   let pending = Promise.withResolvers<void>();
+  let hostId = '';
   let authorized = true;
   let recharge = 'https://go.open-design.ai/recharge';
   const link = httpServer(async (req, res) => {
+    if (req.url === '/api/v1/media/models?include_audio=true') {
+      authorized &&= req.headers.authorization === 'Bearer fixture-only';
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ models: [] }));
+    }
+    if (!['/v1/models', '/v1/chat/completions'].includes(req.url!)) return res.writeHead(404).end();
     authorized &&= req.headers.authorization === 'Bearer fixture-runtime';
     if (req.url === '/v1/models') {
       res.setHeader('Content-Type', 'application/json');
@@ -66,7 +73,13 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       pending.resolve();
       return;
     }
-    if (input === 'scene preset' || input === 'show preview') {
+    if (input === 'host graph' || input === '生成 Host' || input === 'propose') {
+      const create = input === 'host graph';
+      send({ tool_calls: [{ id: 'host', index: 0, type: 'function', function: {
+        name: create ? 'opentv_create_canvas_node' : 'opentv_run_node',
+        arguments: JSON.stringify(create ? { title: 'Host', type: 'text', prompt: 'mock' } : { nodeId: hostId }),
+      } }] }, 'tool_calls');
+    } else if (input === 'scene preset' || input === 'show preview') {
       const stage = input === 'scene preset';
       send({ tool_calls: [{ id: 'scene', index: 0, type: 'function', function: {
         name: stage ? 'opentv_stage_update' : 'opentv_get_node',
@@ -105,7 +118,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const url = 'http://127.0.0.1:' + address.port + '/v1';
   await mkdir(amr);
   const login = (signedIn: boolean, linkUrl = url) => writeFile(path.join(amr, 'config.json'), JSON.stringify({
-    profiles: { prod: { controlKey: 'fixture-only', runtimeKey: signedIn ? 'fixture-runtime' : undefined, linkUrl } },
+    profiles: { prod: { controlKey: 'fixture-only', runtimeKey: signedIn ? 'fixture-runtime' : undefined, linkUrl, apiUrl: url.slice(0, -3) } },
   }));
   await login(true);
   const handle = await createServer({
@@ -508,6 +521,39 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     const messages = requests.at(-1)!.messages.filter((m) => m.role !== 'system');
     assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant', 'user']);
     assert.match(JSON.stringify(messages[1]), /Tool calls only/);
+  });
+
+  await t.test('host graph, explicit generation, unrequested paid call and named local file', async (t) => {
+    const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
+    const run = t.mock.method(OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!, 'handler', async () => ({ ok: true }));
+    const offset = events.length;
+    const created = await post('messages', { content: 'host graph', mode: 'auto', modelId: 'director' });
+    assert.equal(created.status, 200);
+    const host = (await handle.store.getCanvas(project.id, canvas.id)).nodes.find(n => n.data.label === 'Host');
+    assert.ok(host?.data.model);
+    assert.equal(host.data.providerId, 'opendesign-account');
+    assert.match(host.data.model, /^opendesign:/);
+    hostId = host.id;
+    const explicit = await post('messages', { content: '生成 Host' }, AbortSignal.timeout(8000));
+    assert.equal(explicit.status, 200);
+    assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, 0);
+    assert.equal(run.mock.callCount(), 1);
+    const confirmation = next('agent:confirm');
+    const done = next('agent:done');
+    assert.equal((await post('messages?async=1', { content: 'propose' })).status, 202);
+    const requestId = (await confirmation).payload?.requestId;
+    assert.equal((await post('confirm', { requestId, approved: false })).status, 200);
+    await done;
+    assert.equal(run.mock.callCount(), 1);
+
+    const local = path.join(home, 'story one.txt');
+    await writeFile(local, 'first take');
+    const imported = await post('messages', { content: '导入 "' + local + '"' });
+    assert.equal(imported.status, 200);
+    const ref = (await imported.json()).session.messages.findLast((msg: { role: string }) => msg.role === 'user').content.split('"')[1];
+    assert.match(ref, /^assets\//);
+    assert.equal(await readFile(path.join(project.rootDir, ref), 'utf8'), 'first take');
+    assert.ok(!JSON.stringify(requests.at(-1)?.messages).includes(local));
   });
 
   await t.test('legacy flag and no pi disk state', async () => {
