@@ -19,6 +19,7 @@ import {
   lazyWithRetry,
   loadModuleWithRetry,
   resetChunkRecoveryRuntime,
+  resetFailedLazyModuleForError,
   resetFailedLazyModules,
   runOptionalImport,
   tryRecoverFromChunkError,
@@ -613,6 +614,63 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     assert.ok(thirdRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
   });
 
+  it('poisons interactive CSS preload failures while reload cooldown is active', async () => {
+    const storage = createMemoryStorage();
+    const currentPath = '/settings';
+    let currentTime = 9_000_000;
+    let calls = 0;
+    let reloadCount = 0;
+    const Dummy = () => null;
+    storage.setItem(
+      CHUNK_RELOAD_STORAGE_KEY,
+      JSON.stringify({ path: '/settings', timestamp: currentTime }),
+    );
+
+    const LazyDummy = lazyWithRetry(
+      async () => {
+        calls += 1;
+        throw new Error('Unable to preload CSS for /assets/SettingsCenter-old.css');
+      },
+      {
+        name: 'InteractiveCssPoisonDummy',
+        storage,
+        cooldownMs: 30_000,
+        retryDelaysMs: [100, 200],
+        reloadFallbackMs: 0,
+        delay: async () => undefined,
+        getPath: () => currentPath,
+        now: () => currentTime,
+        reload: () => {
+          reloadCount += 1;
+        },
+      },
+    );
+
+    // Interactive CSS failure during an active reload cooldown must poison the CSS state even
+    // though the guarded reload is suppressed.
+    const firstRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 1);
+    assert.equal(reloadCount, 0, 'Active cooldown must suppress the guarded reload');
+    assert.ok(firstRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+
+    // Retry / automatic failed-loader reset within cooldown must keep CSS poison sticky and
+    // must NOT re-invoke importer() (Vite's `seen[dep]` would skip CSS and render unstyled).
+    currentTime += 5_000;
+    resetFailedLazyModuleForError(firstRender.errors[0]);
+    const secondRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 1, 'Retry after cooldown-blocked CSS failure must not re-invoke importer');
+    assert.equal(reloadCount, 0, 'Cooldown must continue suppressing reload on Retry');
+    assert.ok(secondRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+
+    // Once the cooldown expires, Retry escalates to a single guarded reload without calling importer().
+    currentTime += 31_000;
+    resetFailedLazyModules();
+    const thirdRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 1, 'Poisoned CSS failure must still not re-invoke importer after cooldown');
+    assert.equal(reloadCount, 1, 'Expected exactly one guarded reload after cooldown expiry');
+    assert.ok(thirdRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+  });
+
   it('refreshes the active start path when a silent preload is promoted to interactive on another route', async () => {
     const storage = createMemoryStorage();
     let currentPath = '/featured';
@@ -939,6 +997,98 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         assert.equal(settingsDocLoads, 1, 'Expected exactly one real document reload on Settings CSS 404');
         await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
         assert.equal(cssRequests, 2, 'Expected 1 failed CSS request before reload and 1 successful CSS request after reload');
+        await page.close();
+      }
+
+      // Scenario 3b: Interactive CSS 404 while the reload cooldown is active must poison the lazy
+      // cache so Retry keeps the error card and never silently renders an unstyled Settings view
+      // via Vite's `seen[dep]`.
+      {
+        const page = await browser.newPage();
+        let cssRequests = 0;
+        let settingsJsRequests = 0;
+        let settingsDocLoads = 0;
+
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+          const reqUrl = new URL(req.url());
+          if (req.isNavigationRequest() && reqUrl.pathname.startsWith('/settings')) {
+            settingsDocLoads += 1;
+          }
+          if (reqUrl.pathname.startsWith('/assets/SettingsCenter-') && reqUrl.pathname.endsWith('.css')) {
+            cssRequests += 1;
+            void req
+              .respond({
+                status: 404,
+                contentType: 'text/plain',
+                headers: { 'Cache-Control': 'no-store' },
+                body: 'CSS asset not found',
+              })
+              .catch(() => undefined);
+            return;
+          }
+          if (
+            (reqUrl.pathname.startsWith('/assets/SettingsModal-') ||
+              reqUrl.pathname.startsWith('/assets/SettingsCenter-')) &&
+            reqUrl.pathname.endsWith('.js')
+          ) {
+            settingsJsRequests += 1;
+          }
+          void req.continue().catch(() => undefined);
+        });
+
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+        // Pre-seed reload guard within the 30s cooldown so the interactive CSS failure cannot reload.
+        await page.evaluate(
+          (key) => {
+            sessionStorage.setItem(key, JSON.stringify({ path: '/settings', timestamp: Date.now() }));
+            (window as unknown as { __otvCssCooldownMarker?: string }).__otvCssCooldownMarker =
+              'same-doc';
+          },
+          CHUNK_RELOAD_STORAGE_KEY,
+        );
+
+        await page.click('[data-testid="sidebar-user-btn"]');
+        await page.click('[data-testid="sidebar-settings-btn"]');
+        await page.waitForSelector('[data-testid="route-error-boundary"]', { timeout: 10_000 });
+
+        assert.equal(settingsDocLoads, 0, 'Cooldown must suppress guarded reload for interactive CSS 404');
+        assert.equal(cssRequests, 1, 'Expected one failed CSS preload request before Retry');
+        assert.ok(
+          settingsJsRequests >= 1,
+          'Expected the initial interactive import to request the settings chunk',
+        );
+        assert.equal(await page.$('[data-testid="settings-modal"]'), null);
+
+        const cssRequestsBeforeRetry = cssRequests;
+        const jsRequestsBeforeRetry = settingsJsRequests;
+        await page.click('[data-testid="route-error-retry"]');
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        assert.ok(
+          await page.$('[data-testid="route-error-boundary"]'),
+          'Retry must keep the error card instead of silently rendering an unstyled view',
+        );
+        assert.equal(await page.$('[data-testid="settings-modal"]'), null);
+        assert.equal(
+          cssRequests,
+          cssRequestsBeforeRetry,
+          'Retry must not re-request the broken CSS into Vite seen[dep]',
+        );
+        assert.equal(
+          settingsJsRequests,
+          jsRequestsBeforeRetry,
+          'Retry must not re-invoke the poisoned importer',
+        );
+        assert.equal(settingsDocLoads, 0, 'Retry within cooldown must not reload the document');
+        assert.equal(
+          await page.evaluate(
+            () => (window as unknown as { __otvCssCooldownMarker?: string }).__otvCssCooldownMarker,
+          ),
+          'same-doc',
+          'Retry must not reload the document while cooldown is active',
+        );
         await page.close();
       }
 

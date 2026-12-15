@@ -439,9 +439,9 @@ export function resetChunkRecoveryRuntime(): void {
  *   CSS preload errors directly to loop-guarded reload (avoiding Vite's `seen[dep]` trap).
  * - Never permanently poisons the lazy cache for transient JS chunk failures: failed loaders
  *   reset on boundary epoch change (route switch / Retry click),
- *   `RouteErrorBoundary.componentDidCatch`, or `.reset()`. CSS preload failures from silent
- *   preload stay sticky because Vite's preload helper permanently marks the failed CSS dep in
- *   `seen[dep]` until a full page reload.
+ *   `RouteErrorBoundary.componentDidCatch`, or `.reset()`. CSS preload failures (both silent
+ *   preload and interactive/promoted loads) stay sticky because Vite's preload helper
+ *   permanently marks the failed CSS dep in `seen[dep]` until a full page reload.
  * - Supports silent best-effort `.preload()` (never triggers reload or caches rejections).
  */
 export function lazyWithRetry<T extends ComponentType<any>>(
@@ -536,10 +536,11 @@ export function lazyWithRetry<T extends ComponentType<any>>(
             throw error;
           }
 
+          if (isCssPreloadError(error)) {
+            poisonedCssError = error;
+          }
+
           if (!interactive) {
-            if (isCssPreloadError(error)) {
-              poisonedCssError = error;
-            }
             status = 'idle';
             activeStartPath = null;
             inFlightPromise = null;
