@@ -2,10 +2,11 @@ import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoMode
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWithRetry } from '../rename-with-retry.ts';
 import {
   atlasUpscalerForNode,
   computeEstimatedCostUsd,
@@ -697,8 +698,13 @@ export class ProviderService {
       const next = mutator(current, { unreadable });
       await mkdir(path.dirname(this.configPath), { recursive: true });
       const tmp = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
-      await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-      await rename(tmp, this.configPath);
+      try {
+        await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+        await renameWithRetry(tmp, this.configPath);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
+      }
       return next;
     });
     this.writeQueue = run.then(
