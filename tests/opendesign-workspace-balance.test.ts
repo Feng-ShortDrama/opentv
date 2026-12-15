@@ -12,6 +12,7 @@ import { createServer as createStudio } from '../server/index.ts';
 import {
   clearOpenDesignCaches,
   extractUpstreamCostUsd,
+  generateOpenDesignAudio,
   getAgentLinkProfile,
   normalizeOpenDesignRow,
   parseOpenDesignBillingSnapshot,
@@ -81,6 +82,8 @@ async function createWorkspaceFixture(t: TestContext) {
     imageActualCostUsd?: number;
     videoActualCostUsd?: number;
     audioActualCostUsd?: number;
+    speechVoices: string[];
+    mediaStatus?: number;
     textUsageCostUsd?: number;
   } = {
     workspacesByToken: {
@@ -131,6 +134,7 @@ async function createWorkspaceFixture(t: TestContext) {
       ],
     },
     recordedHeaders: [],
+    speechVoices: [],
     summaryStatus: 200,
     billingSummaryRequests: 0,
     workspacesStatus: 200,
@@ -242,8 +246,13 @@ async function createWorkspaceFixture(t: TestContext) {
       });
     }
 
-    if (url === '/api/v1/media/models?include_audio=true') {
+    if (url === '/api/v1/media/models/byteplus-tts-2/schema') {
+      return json({ properties: { voice: { enum: [`${wsHeader}-fallback`] } } });
+    }
+
+    if (url === '/api/v1/media/models?include_audio=true&expand=schema') {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
+      if (state.mediaStatus) return json({ error: 'media_error' }, state.mediaStatus);
       const baseModels = [
         {
           model: 'nano-banana-3',
@@ -268,6 +277,7 @@ async function createWorkspaceFixture(t: TestContext) {
           kind: 'audio_speech',
           display_name: 'BytePlus Seed Speech',
           description: 'Fast multilingual TTS ($0.03/1K characters).',
+          input_schema: { properties: { voice: { enum: [`${wsHeader}-voice`] } } },
           enabled: true,
         },
       ];
@@ -364,6 +374,9 @@ async function createWorkspaceFixture(t: TestContext) {
 
     if (url === '/api/v1/media/audio/speech') {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      state.speechVoices.push(JSON.parse(raw).voice);
       return json({ task_id: 'aud-task-1' });
     }
     if (url === '/api/v1/media/audio/tasks/aud-task-1') {
@@ -708,6 +721,17 @@ test('browser login poll keeps polling when a concurrent account refresh superse
   });
   assert.equal(stopped, true);
   assert.equal(fetched, false);
+});
+
+test('OPEND-7130: speech catalog and schema fallback both use the selected workspace', async t => {
+  const { state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const request = { model: 'opendesign:byteplus-tts-2', prompt: '你好', workspaceId: 'ws_nexu_team', voice: 'Puck' };
+  await generateOpenDesignAudio(request);
+  clearOpenDesignCaches();
+  state.mediaStatus = 503;
+  await generateOpenDesignAudio(request);
+  assert.deepEqual(state.speechVoices, ['ws_nexu_team-voice', 'ws_nexu_team-fallback']);
 });
 
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {

@@ -6,9 +6,16 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
-import { isModelAvailable, reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
-import { findCuratedModel } from '../../shared/model-presets.ts';
-import type { CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
+import {
+  canonicalizeAudioRequest,
+  getSpeechVoices,
+  inferModeFromModelId,
+  isModelAvailable,
+  openDesignModelSupportsRequest,
+  reconcileNodeParamsForModel,
+} from '../../shared/model-capabilities.ts';
+import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
 import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';
 import type { ProviderService } from '../providers/store.ts';
 
@@ -61,17 +68,20 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
     if (!account) return;
     const modality = accountModality(type, data);
     if (!modality) return;
-    const candidates = accountCandidates(models, modality);
+    const candidates = accountCandidates(models, modality, data);
     const requested = data.model ?? '';
-    const match = matchAccountPreset(requested, modality, candidates);
+    const match = modality === 'audio' && !allowAlternative
+      ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
+      : matchAccountPreset(requested, modality, candidates);
     // Only substitute a different family for new Atlas presets, never an explicit custom model.
     if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
     if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
     const target = match ?? candidates.find(m => m.id === defaults?.[modality])
       ?? candidates.find(m => m.isDefault) ?? candidates[0];
     if (!target) return;
-    Object.assign(data, { model: target.id, providerId: target.providerId },
-      reconcileNodeParamsForModel(type, data, target));
+    Object.assign(data, { model: target.id, providerId: target.providerId });
+    if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
+    Object.assign(data, reconcileNodeParamsForModel(type, data, target));
   }
 
   function report(nodes: CanvasNode[]) {
@@ -98,4 +108,88 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
     return blockedNodes.length ? { blockedNodes } : {};
   }
   return { bind, report, select };
+}
+
+export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
+
+export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
+  const role = data.audioTrackKind;
+  if (role === 'voiceover' || role === 'bgm' || role === 'sfx') return role;
+  if (!data.mode && (data.dialogueText || data.voiceId || data.speakerVoice)) return 'voiceover';
+}
+
+export function modelUpdateModes(
+  node: CanvasNode,
+  patch: Pick<CanvasNodeData, 'model' | 'mode' | 'audioTrackKind'>,
+) {
+  const { mode, audioTrackKind, model } = patch;
+  if (node.type === 'audio' && (mode || audioTrackKind || (model !== undefined && model !== node.data.model))) {
+    return { mode: mode?.trim() || canonicalizeAudioRequest(undefined, audioTrackKind), audioTrackKind };
+  }
+  return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
+}
+
+export async function prepareAudioModelUpdate(
+  service: AudioModelSource,
+  getCanvas: () => Promise<CanvasDocument>,
+  nodeId: string,
+  patch: Partial<CanvasNodeData>,
+): Promise<{ canvasId?: string; models: ModelDescriptor[] }> {
+  if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return { models: [] };
+  const canvas = await getCanvas();
+  const node = canvas.nodes.find(node => node.id === nodeId);
+  const models = node?.type === 'audio' && service.listModels
+    ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => [])
+    : [];
+  return { canvasId: canvas.id, models };
+}
+
+export function reconcileAudioNodeModelUpdate(
+  current: Partial<CanvasNodeData>,
+  patch: Partial<CanvasNodeData>,
+  models: readonly ModelDescriptor[],
+): void {
+  const selected = patch.activeTakeIndex === undefined ? undefined
+    : (patch.takeHistory ?? current.takeHistory)?.[patch.activeTakeIndex];
+  const take = selected && (!selected.modelId || selected.modelId === (patch.model ?? current.model)) &&
+    (!selected.providerId || selected.providerId === (patch.providerId ?? current.providerId)) ? selected : undefined;
+  if (take && patch.model === current.model && !patch.providerId) patch.providerId = current.providerId;
+  const role = take?.outputAssets?.[0]?.role;
+  const requestedMode = canonicalizeAudioRequest(patch.mode, patch.audioTrackKind);
+  const takeMode = role === 'voiceover' || role === 'bgm' || role === 'sfx' ? canonicalizeAudioRequest(undefined, role) : undefined;
+  const voice = patch.voiceId ?? patch.speakerVoice ?? (requestedMode && takeMode && requestedMode !== takeMode ? undefined : take?.voiceId);
+  if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
+  const cleared = Object.hasOwn(patch, 'model') && patch.model === undefined;
+  const modelChanged = patch.model !== undefined && patch.model !== current.model;
+  const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
+  if (!cleared && !modelChanged && !providerChanged && !take && !requestedMode) return;
+
+  const id = resolveModelAlias(patch.model ?? current.model ?? '');
+  const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
+    (model.id === id || model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase())));
+  const target = matches.find(model => model.providerId === current.providerId) ?? matches[0] ??
+    CURATED_MODELS.find(model => model.id === id && (!patch.providerId || model.providerId === patch.providerId));
+  if (modelChanged && patch.providerId === undefined) {
+    patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : current.providerId);
+  }
+  let mode = requestedMode ?? takeMode;
+  if (!mode && (modelChanged || providerChanged)) {
+    const supported = target && ['text-to-music', 'text-to-sfx', 'text-to-speech']
+      .filter(candidate => openDesignModelSupportsRequest(target, 'audio', { mode: candidate }));
+    mode = canonicalizeAudioRequest(supported?.length === 1 ? supported[0] : inferModeFromModelId('audio', id));
+  }
+  if (mode) {
+    patch.mode = mode;
+    patch.audioTrackKind = mode === 'text-to-music' ? 'bgm' : mode === 'text-to-sfx' ? 'sfx' : 'voiceover';
+  }
+  if (cleared || mode === 'text-to-music' || mode === 'text-to-sfx') {
+    patch.voiceId = patch.speakerVoice = undefined;
+    return;
+  }
+  if (!modelChanged && !providerChanged && !take?.voiceId) return;
+  if (target && getSpeechVoices(target).length) {
+    Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));
+  } else if (voice === undefined) {
+    patch.voiceId = patch.speakerVoice = undefined;
+  }
 }

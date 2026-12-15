@@ -6,8 +6,9 @@ import { Slider } from 'open-design-ui/slider';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
+import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
-import { useAppStore } from '@/store/useAppStore';
+import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
@@ -49,24 +50,28 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ? (getUploadPreviewUrl(id) ?? '')
       : '';
 
+  const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
+  const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;
   const modeLabel =
     !nodeData.model && output
       ? isZh
         ? '音频素材'
         : 'Audio'
-      : nodeData.mode === 'text-to-music'
+      : mode === 'text-to-music'
         ? isZh
           ? '背景配乐'
           : 'Music'
-        : nodeData.mode === 'text-to-sfx'
+        : mode === 'text-to-sfx' || mode === 'text-to-sound-effects'
           ? isZh
             ? '环境音效'
             : 'Sound Effect'
           : isZh
             ? '角色配音'
             : 'Voiceover';
-  const voiceDisplay = formatVoiceDisplay(nodeData.voiceId || nodeData.speakerVoice);
-  const eyebrowRight = [modeLabel, voiceDisplay].filter(Boolean).join(' · ');
+  const isTts = Boolean(nodeData.model || !output) && mode !== 'text-to-music' && mode !== 'text-to-sfx' && mode !== 'text-to-sound-effects';
+  const voice = isTts && resolveSpeechVoice(model, nodeData.speakerVoice || nodeData.voiceId);
+  const voiceDisplay = voice ? speechVoiceLabel(voice, isZh) : formatVoiceDisplay(nodeData.voiceId || nodeData.speakerVoice);
+  const eyebrowRight = [modeLabel, isTts ? voiceDisplay : ''].filter(Boolean).join(' · ');
 
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 

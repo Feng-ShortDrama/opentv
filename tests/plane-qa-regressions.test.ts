@@ -608,7 +608,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       const rawBody = Buffer.concat(chunks).toString('utf8');
       const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
 
-      if (req.url === '/api/v1/media/models?include_audio=true') {
+      if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -868,7 +868,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     ];
     let apiUrl = '';
     const httpServer = createHttpServer(async (req, res) => {
-      if (req.url === '/api/v1/media/models?include_audio=true') {
+      if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ models: mediaModels }));
         return;
@@ -1003,6 +1003,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     clearOpenDesignCaches();
 
     const hits: string[] = [];
+    const speechRequests: unknown[] = [];
     const capturedSystemPrompts: string[] = [];
     let nativeTurnStep = 0;
     let mockApiUrl = '';
@@ -1016,7 +1017,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       const body = raw && req.headers['content-type']?.includes('json') ? JSON.parse(raw) : {};
       hits.push(u);
 
-      if (u === '/api/v1/media/models?include_audio=true') {
+      if (u === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -1040,7 +1041,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
                 kind: 'audio_speech',
                 display_name: 'BytePlus Seed Speech',
                 enabled: true,
-                capabilities: {},
+                capabilities: { voices: ['bp1', 'bp2'], default_voice: 'bp2' },
               },
               {
                 model: 'elevenlabs-music',
@@ -1090,7 +1091,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
           nodes: [
             { key: 'img', type: 'image', label: '雨夜镜头图', prompt: 'Rainy cyberpunk street', model: 'google/nano-banana-3/text-to-image' },
             { key: 'vid', type: 'video', label: '雨夜镜头视频', prompt: 'Slow dolly forward', model: 'minimax/h3-developer/image-to-video' },
-            { key: 'tts', type: 'audio', label: '对白 TTS', prompt: '雨停了，故事开始了。', model: 'google/gemini-2.5-flash-tts', audioTrackKind: 'voiceover' },
+            { key: 'tts', type: 'audio', label: '对白 TTS', prompt: '雨停了，故事开始了。', model: 'google/gemini-2.5-flash-tts', audioTrackKind: 'voiceover', voiceId: 'Zephyr' },
             { key: 'sfx', type: 'audio', label: '暴雨环境音 SFX', prompt: 'Heavy neon rain and distant thunder', model: 'elevenlabs/sfx-v3/text-to-sound-effects', audioTrackKind: 'sfx' },
             { key: 'bgm', type: 'audio', label: '悬疑配乐 BGM', prompt: 'Moody synth noir underscore', model: 'minimax/music-3.0', audioTrackKind: 'bgm' },
           ],
@@ -1241,6 +1242,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         return;
       }
       if (u === '/api/v1/media/audio/speech' || u === '/api/v1/media/audio/sound-effects' || u === '/api/v1/media/audio/music') {
+        if (u === '/api/v1/media/audio/speech') speechRequests.push(body);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ task_id: 'aud-1' }));
         return;
@@ -1341,6 +1343,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     assert.equal(vidNode.data.providerId, 'opendesign-account');
     assert.equal(ttsNode.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(ttsNode.data.providerId, 'opendesign-account');
+    assert.deepEqual([ttsNode.data.voiceId, ttsNode.data.speakerVoice], ['bp2', 'bp2']);
     assert.equal(sfxNode.data.model, 'opendesign:elevenlabs-sound-effects');
     assert.equal(sfxNode.data.providerId, 'opendesign-account');
     assert.equal(bgmNode.data.model, 'opendesign:elevenlabs-music');
@@ -1386,6 +1389,9 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     assert.ok(hits.includes('/api/v1/media/images/generations'));
     assert.ok(hits.includes('/api/v1/media/videos/tasks'));
     assert.ok(hits.includes('/api/v1/media/audio/speech'));
+    assert.deepEqual(speechRequests, [
+      { model: 'byteplus-tts-2', voice: 'bp2', parameters: { text: '雨停了，故事开始了。' } },
+    ]);
     assert.ok(hits.includes('/api/v1/media/audio/sound-effects'));
     assert.ok(hits.includes('/api/v1/media/audio/music'));
 

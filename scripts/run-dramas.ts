@@ -452,7 +452,7 @@ async function runCase2CyberChangan(baseUrl: string, examplesDir: string, ffmpeg
       id: string;
       messages: Array<{ role: string; content: string; toolCalls?: unknown[] }>;
     };
-  }>(`${baseUrl}/api/projects/${projId}/agent/sessions/${session.id}/messages`, {
+  }>(`${baseUrl}/api/projects/${projId}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
