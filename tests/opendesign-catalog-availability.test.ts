@@ -917,9 +917,20 @@ test('OpenDesign family matching and capability pools honor requested sub-modali
   const images = models.filter((m) => m.modality === 'image');
   const videos = models.filter((m) => m.modality === 'video');
   const musicOnly = models.filter((m) => m.id === 'opendesign:minimax-music');
+  const ttsOnly = models.filter((m) => m.id === 'opendesign:byteplus-tts-2');
+  const audioAll = models.filter((m) => m.modality === 'audio');
 
   // Strict sub-modality capability pools never fall back to an incompatible model.
   assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-to-image' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'i2i' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-upscale' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('video', videos, { mode: 'lip_sync' }), undefined);
+  assert.equal(
+    pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), { mode: 'flf' }),
+    undefined,
+  );
+  assert.equal(pickPreferredOpenDesignModel('audio', audioAll, { mode: 'bgm' })?.id, 'opendesign:minimax-music');
+  assert.equal(pickPreferredOpenDesignModel('audio', ttsOnly, { mode: 'bgm' }), undefined);
   assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'voiceover' }), undefined);
   assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'text-to-speech' }), undefined);
   assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { audioTrackKind: 'voiceover' }), undefined);

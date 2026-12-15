@@ -682,8 +682,6 @@ export function pickPreferredOpenDesignModel(
   const available = odModels.filter((m) => m.modality === modality && isModelAvailable(m));
   if (available.length === 0) return undefined;
 
-  const modeLower = (opts.mode ?? '').trim().toLowerCase();
-
   if (modality === 'text') {
     return (
       (opts.preferredModelId ? available.find((m) => m.id === opts.preferredModelId) : undefined) ??
@@ -693,7 +691,8 @@ export function pickPreferredOpenDesignModel(
   }
 
   if (modality === 'image') {
-    if (modeLower === 'upscale') {
+    const imageMode = canonicalizeImageMode(opts.mode);
+    if (imageMode === 'upscale') {
       const upscaleCapable = available.filter(
         (m) => m.supportedModes?.includes('upscale') || m.categories.includes('IMAGE-UPSCALE'),
       );
@@ -703,11 +702,7 @@ export function pickPreferredOpenDesignModel(
         upscaleCapable[0]
       );
     }
-    const wantsEdit =
-      modeLower === 'image-to-image' ||
-      modeLower === 'edit' ||
-      modeLower === 'multi_ref_i2i' ||
-      Boolean(opts.hasReferenceImages);
+    const wantsEdit = imageMode === 'image-to-image' || Boolean(opts.hasReferenceImages);
     let pool = available;
     if (wantsEdit) {
       const editCapable = available.filter(
@@ -725,7 +720,8 @@ export function pickPreferredOpenDesignModel(
   }
 
   if (modality === 'video') {
-    if (modeLower === 'lipsync' || modeLower === 'lip-sync') {
+    const videoMode = canonicalizeVideoMode(opts.mode);
+    if (videoMode === 'lipsync') {
       const lipsyncCapable = available.filter(
         (m) => m.supportedModes?.includes('lipsync') || m.categories.includes('LIP-SYNC'),
       );
@@ -735,7 +731,7 @@ export function pickPreferredOpenDesignModel(
         lipsyncCapable[0]
       );
     }
-    if (modeLower === 'upscale') {
+    if (videoMode === 'upscale') {
       const upscaleCapable = available.filter(
         (m) => m.supportedModes?.includes('upscale') || m.categories.includes('VIDEO-UPSCALE'),
       );
@@ -746,21 +742,11 @@ export function pickPreferredOpenDesignModel(
       );
     }
 
-    const explicitFirstLast =
-      modeLower === 'first-last-frame' ||
-      modeLower === 'first_last_frame' ||
-      modeLower === 'first-last-frame-to-video';
-    const explicitV2V =
-      modeLower === 'video-to-video' ||
-      modeLower === 'video-extend' ||
-      modeLower === 'video_extend' ||
-      modeLower === 'extend';
-    const explicitRef2V =
-      modeLower === 'reference-to-video' ||
-      modeLower === 'reference_to_video' ||
-      modeLower === 'ref2v';
-    const explicitI2V = modeLower === 'image-to-video' || modeLower === 'i2v';
-    const explicitT2V = modeLower === 'text-to-video' || modeLower === 't2v';
+    const explicitFirstLast = videoMode === 'first-last-frame';
+    const explicitV2V = videoMode === 'video-to-video' || videoMode === 'video-extend';
+    const explicitRef2V = videoMode === 'reference-to-video';
+    const explicitI2V = videoMode === 'image-to-video';
+    const explicitT2V = videoMode === 'text-to-video';
     const hasExplicitVideoMode =
       explicitFirstLast || explicitV2V || explicitRef2V || explicitI2V || explicitT2V;
 
@@ -815,13 +801,8 @@ export function pickPreferredOpenDesignModel(
   }
 
   // audio
-  const wantsMusic = modeLower.includes('music') || opts.audioTrackKind === 'bgm';
-  const wantsSfx =
-    modeLower.includes('sfx') ||
-    modeLower.includes('sound') ||
-    opts.audioTrackKind === 'sfx';
-
-  if (wantsMusic) {
+  const audioMode = canonicalizeAudioRequest(opts.mode, opts.audioTrackKind);
+  if (audioMode === 'text-to-music') {
     const musicPool = available.filter(
       (m) =>
         m.categories.includes('TEXT-TO-MUSIC') ||
@@ -836,7 +817,7 @@ export function pickPreferredOpenDesignModel(
     );
   }
 
-  if (wantsSfx) {
+  if (audioMode === 'text-to-sfx') {
     const sfxPool = available.filter(
       (m) =>
         m.categories.includes('TEXT-TO-SFX') ||
@@ -852,7 +833,7 @@ export function pickPreferredOpenDesignModel(
     );
   }
 
-  const wantsTts = canonicalizeAudioRequest(opts.mode, opts.audioTrackKind) === 'text-to-speech';
+  const wantsTts = audioMode === 'text-to-speech';
   const ttsPool = available.filter(
     (m) => m.categories.includes('TEXT-TO-SPEECH') || m.supportedModes?.includes('text-to-speech'),
   );
