@@ -28,6 +28,8 @@ import {
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
+import { requiresSpecializedModel } from '../../shared/account-models.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -54,6 +56,7 @@ import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
@@ -206,6 +209,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           y: { type: 'number' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          mode: { type: 'string' },
           model: { type: 'string' },
           aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
@@ -324,6 +328,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 label: { type: 'string' },
                 prompt: { type: 'string' },
                 dialogueText: { type: 'string' },
+                mode: { type: 'string' },
                 model: { type: 'string' },
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
@@ -1278,6 +1283,7 @@ export class AgentRuntime {
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
     const allModels = await this.providers.listModels({}).catch(() => []);
     const modelLines = allModels
+      .filter(isModelAvailable)
       .slice(0, 35)
       .map((m) => `  - ${m.id} (${m.modality}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
       .join('\n');
@@ -1509,31 +1515,40 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
               : type === 'audio'
                 ? 'audio'
                 : 'image';
-        const model =
-          typeof args.model === 'string' && args.model
-            ? resolveModelAlias(args.model)
-            : DEFAULT_MODEL_BY_MODALITY[modality];
+        const mode = typeof args.mode === 'string' ? args.mode : undefined;
+        // A text node needs a model to distinguish inference from plain text.
+        const model = typeof args.model === 'string' && args.model
+          ? resolveModelAlias(args.model)
+          : type === 'text' ? DEFAULT_MODEL_BY_MODALITY.text : undefined;
 
+        const routing = await loadGraphModels(this.providers);
+        const data: Partial<CanvasNode['data']> = {
+          label: String(args.title || `${type.toUpperCase()} 节点`),
+          prompt: typeof args.prompt === 'string' ? args.prompt : '',
+          mode,
+          dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
+          model,
+          aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
+          durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
+          resolution:
+            typeof args.resolution === 'string'
+              ? (args.resolution as CanvasNode['data']['resolution'])
+              : type === 'video'
+                ? '720p'
+                : undefined,
+        };
+        routing?.bind(type, data);
+        // Let account defaults win and leave dedicated modes to the executor.
+        if (!data.model && !requiresSpecializedModel(data)) {
+          data.model = DEFAULT_MODEL_BY_MODALITY[modality];
+        }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type,
           position: {
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
           },
-          data: {
-            label: String(args.title || `${type.toUpperCase()} 节点`),
-            prompt: typeof args.prompt === 'string' ? args.prompt : '',
-            dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
-            model,
-            aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
-            durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
-            resolution:
-              typeof args.resolution === 'string'
-                ? (args.resolution as CanvasNode['data']['resolution'])
-                : type === 'video'
-                  ? '720p'
-                  : undefined,
-          },
+          data,
         });
         emitEvent({
           type: 'canvas:updated',
@@ -1541,7 +1556,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           canvasId: defaultCanvasId,
           payload: { reason: 'agent-create-node', node },
         });
-        return { result: { nodeId: node.id, title: node.data.label, model: node.data.model }, nodeId: node.id };
+        return { result: { ...routing?.report([node]), nodeId: node.id, title: node.data.label, model: node.data.model }, nodeId: node.id };
       }
       case 'update_canvas_node': {
         const nodeId = String(args.nodeId);
@@ -1727,7 +1742,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           query: typeof args.query === 'string' ? args.query : undefined,
         });
         return {
-          result: models.slice(0, 30).map((m) => ({
+          result: models.filter(isModelAvailable).slice(0, 30).map((m) => ({
             id: m.id,
             displayName: m.displayName,
             modality: m.modality,
@@ -1751,22 +1766,26 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'add_node': {
+        const routing = await loadGraphModels(this.providers);
+        const data = {
+          ...(typeof args.label === 'string' ? { label: args.label } : {}),
+          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+          ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+          ...(typeof args.model === 'string' ? { model: args.model } : {}),
+          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
+          ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
+          ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+        };
+        routing?.bind(args.type as NodeType, data);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type: args.type as NodeType,
           position: args.position as { x: number; y: number } | undefined,
-          data: {
-            ...(typeof args.label === 'string' ? { label: args.label } : {}),
-            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-            ...(typeof args.model === 'string' ? { model: args.model } : {}),
-            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
-          },
+          data,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
+        return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
       }
       case 'update_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -1826,6 +1845,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'batch_build_workflow': {
+        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
@@ -1867,6 +1887,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   status: 'idle',
                   ...(item.prompt ? { prompt: item.prompt } : {}),
                   ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
+                  ...(typeof item.mode === 'string' ? { mode: item.mode } : {}),
                   ...(item.model ? { model: item.model } : {}),
                   ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                   ...(item.resolution ? { resolution: item.resolution } : {}),
@@ -1874,6 +1895,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   ...(item.voiceId ? { voiceId: item.voiceId } : {}),
                 },
               };
+              routing?.bind(nodeType, node.data);
               baseNodes.push(node);
               createdIds.push(nodeId);
             }
@@ -1919,6 +1941,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
           result: {
+            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
             createdEdges: meta.createdEdges,
@@ -2050,7 +2073,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           this.projectStore,
           projectId,
           templateId,
-          { name: typeof args.name === 'string' ? args.name : undefined },
+          { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined },
         );
         emitEvent({
           type: 'canvas:updated',
@@ -2060,6 +2083,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         return {
           result: {
+            ...(res.blockedNodes ? { blockedNodes: res.blockedNodes } : {}),
             canvasId: res.canvas.id,
             name: res.canvas.name,
             nodeCount: res.canvas.nodes.length,

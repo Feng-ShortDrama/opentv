@@ -43,6 +43,7 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
+import { loadGraphModels } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -1255,6 +1256,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.autoCreateWorkflow !== undefined ? { autoCreateWorkflow: args.autoCreateWorkflow } : {}),
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
+      const routing = await loadGraphModels(deps.providers);
+      routing?.bind(args.type, dataPatch);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1278,6 +1281,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
+        ...routing?.report([node]),
       };
     },
   },
@@ -1590,6 +1594,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
+      const routing = await loadGraphModels(deps.providers);
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -1650,6 +1655,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 ...(rawNode.presets !== undefined ? { presets: rawNode.presets } : {}),
               },
             };
+            routing?.bind(node.type, node.data);
             baseNodes.push(node);
             addedNodes.push(node);
           }
@@ -1716,6 +1722,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
+        ...routing?.report(meta.addedNodes),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };
@@ -2208,7 +2215,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name },
+          { name: args.name, providers: deps.providers },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -2222,7 +2229,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const res = await tplStore.instantiateProject(
         deps.projectStore,
         templateId,
-        { name: args.name },
+        { name: args.name, providers: deps.providers },
       );
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
