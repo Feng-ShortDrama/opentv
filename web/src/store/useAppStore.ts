@@ -72,7 +72,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
-import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { api, ApiError, JobCancelledError, observeJobs, type HealthResponse, type McpConfigResponse } from '../api/client';
 import type { Locale } from '../i18n';
 import { pricingUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -1286,9 +1286,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
-        }).catch(() => undefined),
-        api.listJobs().then((jobs) => {
-          set({ jobs });
         }).catch(() => undefined),
         api.listTemplates({ locale: get().locale }).then((templates) => {
           set({ templates });
@@ -2643,6 +2640,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
+      if (err instanceof JobCancelledError) {
+        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
+          get().updateNode(nodeId, { status: 'idle', errorMessage: undefined }, false);
+        }
+        return;
+      }
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as { code?: string; modality?: ModelDescriptor['modality'] })
@@ -2737,6 +2740,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : 'Workflow failed';
       if (err instanceof ApiError && err.status === 409) void get().refreshAccount(true);
       const errCode =
@@ -2799,6 +2803,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
       return res.asset;
     } catch (err) {
+      if (err instanceof JobCancelledError) return undefined;
       get().pushToast(err instanceof Error ? err.message : 'FFmpeg stitch failed', 'error');
       return undefined;
     }
@@ -2806,16 +2811,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   cancelJob: async (jobId) => {
     try {
-      const res = await api.cancelJob(jobId);
+      const job = get().jobs.find(j => j.id === jobId);
+      if (!job) return;
+      const res = await api.cancelJob(jobId, job.projectId);
       if (res.job) {
         set((state) => ({
           jobs: state.jobs.map((j) => (j.id === jobId ? res.job! : j)),
         }));
-      } else {
-        set((state) => ({
-          jobs: state.jobs.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)),
-        }));
       }
+      if (!res.ok) return;
       get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
@@ -2870,6 +2874,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return res.entities;
     } catch (err) {
+      if (err instanceof JobCancelledError) return [];
       get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error', linkBilling(err));
       return [];
     }
@@ -4077,7 +4082,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get();
     if (event.type === 'connected') {
       void state.loadAgentTasks();
-      if (state.activeProjectId) void state.loadSessions(state.activeProjectId);
+      if (!state.activeProjectId) return;
+      void state.loadSessions(state.activeProjectId);
+      const projectId = state.activeProjectId;
+      const previous = new Set(state.jobs.filter(job => job.projectId === projectId));
+      void api.listJobs(projectId).then(jobs => {
+        if (get().activeProjectId !== projectId) return;
+        const ids = new Set(jobs.map(job => job.id));
+        set(current => ({ jobs: current.jobs.filter(job => !previous.has(job) || ids.has(job.id)) }));
+        for (const job of jobs.reverse()) updateJob(job);
+      }).catch(() => {});
       return;
     }
     if (event.type === 'project:updated') {
@@ -4123,9 +4137,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (event.type === 'job:progress' && event.payload?.job) {
       const job = event.payload.job as WorkflowJob;
-      set((s) => ({
-        jobs: [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 30),
-      }));
+      updateJob(job);
       if (job.status === 'completed' || job.status === 'error') {
         if (job.status === 'completed' && get().accountStatus?.signedIn) {
           scheduleCloudBalanceRefresh(() => {
@@ -4297,3 +4309,16 @@ export function previewDefaultNodeAspectRatio(
     requestedMode,
   ).aspectRatio;
 }
+
+// Polling also drives the jobs menu when SSE is disconnected. A delayed
+// submission or progress response must never regress a terminal event.
+function updateJob(job: WorkflowJob, expired = false) {
+  useAppStore.setState(state => {
+    if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
+    const previous = state.jobs.find(j => j.id === job.id);
+    if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
+    return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
+  });
+}
+
+observeJobs(updateJob);

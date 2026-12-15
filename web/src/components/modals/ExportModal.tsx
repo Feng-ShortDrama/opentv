@@ -20,6 +20,7 @@ import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from
 import { useI18n } from '../../store/useI18n';
 import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { ProjectDownload } from '../ProjectDownload';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { exportPlan, exportSizes, fileStem } from './exportPlan';
 import './export-modal.css';
@@ -410,29 +411,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <Button type="button" variant="secondary" size="sm" onClick={close}>
                 {t.app.close}
               </Button>
-              {sync === 'synced' ? (
-                <a
-                  className={buttonClasses('primary', buttonSizes.sm)}
-                  data-odui-component="link-button"
-                  data-testid="export-bundle-download"
-                  href={api.getExportProjectUrl(project.id)}
-                  download={bundleFilename}
-                >
-                  <Download size={14} aria-hidden="true" />
-                  <span>{zh ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip'}</span>
-                </a>
-              ) : (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled
-                  data-testid="export-bundle-download"
-                >
-                  <Download size={14} aria-hidden="true" />
-                  <span>{zh ? '下载项目包 (.opentv.zip)' : 'Download .opentv.zip'}</span>
-                </Button>
-              )}
+              <ProjectDownload projectId={project.id} disabled={sync !== 'synced'} />
             </>
           )}
         </div>

@@ -1250,7 +1250,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         for (const { node, expectedReason } of probeCases) {
           // 1. HTTP runNode endpoint
           const httpRes = await handle.app.request(
-            `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
+            `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run?wait=1`,
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
           );
           assert.equal(httpRes.status, 400, `[${envLabel}] HTTP ${node.id} must return 400`);
@@ -1283,7 +1283,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
         // 3. HTTP runWorkflow + MCP opentv_run_workflow on invalid subset
         const wfHttpRes = await handle.app.request(
-          `/api/projects/${project.id}/canvases/${canvas.id}/run`,
+          `/api/projects/${project.id}/canvases/${canvas.id}/run?wait=1`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1340,7 +1340,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       edges: [...latest.edges, { id: 'e-valid-text', source: srcText.id, target: 'TextEmpty' }],
     });
     const okRes = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/TextEmpty/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/TextEmpty/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(okRes.status, 200);
@@ -1350,7 +1350,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     // Overrides with whitespace prompt on an otherwise valid standalone node must be blocked
     const overrideBlockRes = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ValidTextSrc/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ValidTextSrc/run?wait=1`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: '   ' }) },
     );
     assert.equal(overrideBlockRes.status, 400);

@@ -157,7 +157,7 @@ test('legacy references keep their owner while new project copies survive source
   assert.equal(legacy.sourceProjectId, source.id);
   assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
 
-  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+  const response = await app.request(`/api/projects/${project.id}/assets/copy?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
   });
@@ -228,7 +228,7 @@ test('session attachments, camera captures and templates store paths through leg
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });

@@ -31,7 +31,7 @@ import type {
   Stage3DCameraPin,
   Stage3DState,
 } from '@shared/types';
-import { api } from '@/api/client';
+import { api, JobCancelledError } from '@/api/client';
 import {
   GlbViewport,
   type GlbCameraController,
@@ -631,6 +631,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         'success',
       );
     } catch (err) {
+      if (err instanceof JobCancelledError) return;
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setBuilding(false);

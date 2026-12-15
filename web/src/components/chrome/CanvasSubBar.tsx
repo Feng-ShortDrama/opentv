@@ -77,7 +77,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
   const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
-  const jobs = useAppStore((s) => s.jobs);
+  const allJobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
@@ -140,6 +140,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   if (!project) return null;
 
   const canvases = project.canvases ?? [];
+  const jobs = allJobs.filter(job => job.projectId === project.id);
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
   const canvasNameCounts = new Map<string, number>();
   for (const c of canvases) {
@@ -641,7 +642,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     <span style={{ fontWeight: 600, fontSize: 'var(--od-text-sm)' }}>{j.kind.toUpperCase()}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                       <span className="otv-badge">{j.status} · {j.progress}%</span>
-                      {(j.status === 'running' || j.status === 'queued') && (
+                      {j.cancellable !== false && (j.status === 'running' || j.status === 'queued') && (
                         <IconButton
                           type="button"
                           variant="ghost"
