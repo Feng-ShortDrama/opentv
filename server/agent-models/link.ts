@@ -1,6 +1,5 @@
-import { z } from 'zod';
+import { createLinkCatalog } from '../providers/link.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
-import { hash } from './engine/io.ts';
 import { SwitchError } from './error.ts';
 import type { AgentId } from './types.ts';
 
@@ -12,12 +11,8 @@ const recommended: Record<AgentId, string> = {
   hermes: 'gpt-5.4',
 };
 
-const catalog = z.object({
-  data: z.array(z.object({ id: z.string().min(1), name: z.string().optional() })),
-});
-
 export function createLink(profile = getAgentLinkProfile) {
-  let cache: { key: string; expires: number; data: z.infer<typeof catalog>['data'] } | undefined;
+  const loadCatalog = createLinkCatalog();
   return {
     profile,
     async load(agent: AgentId) {
@@ -26,23 +21,8 @@ export function createLink(profile = getAgentLinkProfile) {
       const apiKey = account.runtimeKey;
       if (!apiKey) throw new SwitchError('key_missing');
       try {
-        const url = new URL(account.linkBaseUrl);
-        const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-        if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-            url.username || url.password || url.search || url.hash) throw new SwitchError('link_failed');
-        const linkBaseUrl = url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
-        const key = hash(JSON.stringify([linkBaseUrl, apiKey]));
-        if (cache?.key !== key || cache.expires <= Date.now()) {
-          const response = await fetch(linkBaseUrl + '/v1/models', {
-            headers: { Authorization: 'Bearer ' + apiKey },
-            signal: AbortSignal.timeout(10_000),
-            redirect: 'error',
-          });
-          if (!response.ok) throw new SwitchError('link_failed');
-          const { data } = catalog.parse(await response.json());
-          cache = { key, expires: Date.now() + 60_000, data };
-        }
-        const models = cache.data.map(({ id, name }) => ({
+        const { linkBaseUrl, data } = await loadCatalog(account.linkBaseUrl, apiKey);
+        const models = data.map(({ id, name }) => ({
           id, name: name || id, recommended: recommended[agent] === id,
         }));
         return { linkBaseUrl, apiKey, models };

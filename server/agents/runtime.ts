@@ -771,13 +771,17 @@ export class AgentRuntime {
   ): Promise<AgentSession> {
     const project = await this.projectStore.getProject(projectId);
     const now = new Date().toISOString();
+    const agentId = opts.agentId?.trim() || NATIVE_AGENT_ID;
+    const modelId = opts.modelId?.trim() || (agentId === NATIVE_AGENT_ID
+      ? (await this.providers.getUserSettings()).defaultModels?.text
+      : undefined);
     const session: AgentSession = {
       id: opts.id ? sanitizeId(opts.id) : `sess-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
       canvasId: opts.canvasId ?? project.activeCanvasId,
       title: opts.title?.trim() || '新创作会话',
-      agentId: opts.agentId?.trim() || NATIVE_AGENT_ID,
-      modelId: opts.modelId?.trim() || DEFAULT_MODEL_BY_MODALITY.text,
+      agentId,
+      modelId: modelId || DEFAULT_MODEL_BY_MODALITY.text,
       mode: opts.mode ?? 'auto',
       messages: [],
       createdAt: now,
@@ -1526,8 +1530,7 @@ export class AgentRuntime {
   ): Promise<void> {
     const project = await this.projectStore.getProject(session.projectId);
     const canvas = await this.projectStore.getCanvas(session.projectId, session.canvasId);
-    const targetModel = resolved.textModelOverride || session.modelId || DEFAULT_MODEL_BY_MODALITY.text;
-    assistantMsg.modelId = targetModel;
+    let targetModel = resolved.textModelOverride || session.modelId;
 
     const systemPrompt = [
       'You are OpenTV Studio Agent, an AI film/short-drama/motion-comic director and workflow architect.',
@@ -1573,6 +1576,11 @@ export class AgentRuntime {
           });
         },
       });
+
+      // Keep subsequent tool steps on the model that actually served this turn.
+      targetModel = llmRes.modelId;
+      assistantMsg.modelId = targetModel;
+      if (!resolved.textModelOverride) session.modelId = targetModel;
 
       if (!stepText && llmRes.content) {
         assistantMsg.content += llmRes.content;

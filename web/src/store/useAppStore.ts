@@ -1,3 +1,4 @@
+import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
@@ -119,7 +120,7 @@ export type ModalState =
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
-  message: string;
+  message: ReactNode;
 }
 
 const STORAGE_THEME = 'opentv.theme';
@@ -198,7 +199,8 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: AspectRatio): CanvasNodeData {
+function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+  const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
     ? {
@@ -231,7 +233,9 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    base.model = selectTextModels(
+      models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
+    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
     base.model = DEFAULT_MODEL_BY_MODALITY.image;
     base.mode = 'text-to-image';
@@ -248,6 +252,8 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
 }
 
 let saveCanvasTimer: number | null = null;
+let modelRequest = 0;
+let loginAttempt = 0;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -497,7 +503,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsSection: 'general',
   homeTab: 'home',
   userSettings: {
-    defaultAgent: { agentId: 'builtin' },
+    defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
       text: DEFAULT_MODEL_BY_MODALITY.text,
       image: DEFAULT_MODEL_BY_MODALITY.image,
@@ -607,11 +613,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       void Promise.allSettled([
-        api.listModels().then((models) => {
-          if (Array.isArray(models) && models.length > 0) {
-            set({ models });
-          }
-        }).catch(() => undefined),
+        get().refreshModels(),
         api.listLocalAgents().then((localAgents) => {
           set({ localAgents });
         }).catch(() => undefined),
@@ -1185,7 +1187,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   addNode: (nodeType, opts) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, defaultAspectRatio } = get();
+    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
@@ -1199,7 +1201,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, locale, project?.aspectRatio ?? defaultAspectRatio);
+    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -1819,9 +1821,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshModels: async (opts) => {
+    const request = ++modelRequest;
     try {
       const models = await api.listModels(opts);
-      if (Array.isArray(models) && models.length > 0) {
+      if (request === modelRequest && Array.isArray(models)) {
         set({ models });
       }
     } catch {
@@ -1834,7 +1837,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const accountStatus = await api.getAccountStatus(refresh);
       set({ accountStatus });
       syncTrackingIdentity(accountStatus);
-      await get().refreshModels();
+      await get().refreshModels({ refresh });
     } catch {
       // ignore
     }
@@ -1842,15 +1845,34 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   loginOpenDesign: async () => {
     trackUiClick('account', 'signin_click');
+    const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin();
+    if (attempt !== loginAttempt) return;
     set({ accountStatus });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
-      await get().refreshModels();
+      await get().refreshModels({ refresh: true });
+    } else if (!accountStatus.error && accountStatus.connectorInstalled) {
+      // Browser authorization often finishes after the login endpoint returns.
+      const deadline = Date.now() + 180_000;
+      const checkLogin = async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        const status = await api.getAccountStatus(true).catch(() => null);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        if (status?.signedIn) {
+          set({ accountStatus: status });
+          syncTrackingIdentity(status);
+          await get().refreshModels({ refresh: true });
+        } else if (!status?.error && Date.now() < deadline) {
+          window.setTimeout(checkLogin, 2500);
+        }
+      };
+      window.setTimeout(checkLogin, 2500);
     }
   },
 
   logoutOpenDesign: async () => {
+    ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();
@@ -2191,7 +2213,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, kind = 'info') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message }] }));
+    const billing = kind === 'error' && message.includes('OpenDesign Link HTTP 402');
+    const zh = get().locale === 'zh-CN';
+    const description = billing
+      ? createElement('span', null,
+          zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. ',
+          createElement('a', { href: 'https://go.open-design.ai/', target: '_blank', rel: 'noopener noreferrer' },
+            zh ? '充值或升级套餐' : 'Top up or upgrade'),
+        )
+      : message;
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
+    if (billing) return;
     window.setTimeout(() => {
       get().dismissToast(id);
     }, 4200);
@@ -2343,6 +2375,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+
+export function useAgentTextModels(agentId: string, selected?: string) {
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
+  const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
+  return useMemo(
+    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected),
+    [models, providers, signedIn, preferred, selected, agentId],
+  );
+}
+
+function selectTextModels(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn?: boolean,
+  preferred?: string,
+  selected?: string,
+) {
+  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
+  const account = text.find((m) => m.providerKind === 'opendesign-account');
+  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const textModels = account && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const model = textModels.find((m) => m.id === selected)
+    ?? textModels.find((m) => m.id === preferred)
+    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+    ?? account ?? textModels[0];
+  return { textModels, selectedModelId: model?.id ?? '' };
+}
 
 export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);

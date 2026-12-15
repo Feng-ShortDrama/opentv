@@ -510,7 +510,7 @@ export function SettingsCenter() {
                   size="lg"
                   placement="bottom-end"
                   style={{ minWidth: 200, maxWidth: 260 }}
-                  value={userSettings.defaultAgent?.agentId ?? 'builtin'}
+                  value={userSettings.defaultAgent?.agentId ?? 'opentv-native'}
                   ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
                   onValueChange={async (val) => {
                     await setDefaultAgent(val);
@@ -518,7 +518,7 @@ export function SettingsCenter() {
                   }}
                   options={[
                     {
-                      value: 'builtin',
+                      value: 'opentv-native',
                       label: isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director',
                     },
                     ...localAgents.map((a) => ({

@@ -108,7 +108,7 @@ export async function listCompatibleModels(opts: {
   return [...results.values()];
 }
 
-export async function generateCompatibleText(opts: {
+export interface CompatibleTextOptions {
   baseUrl: string;
   apiKey?: string;
   model: string;
@@ -120,7 +120,11 @@ export async function generateCompatibleText(opts: {
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
-}): Promise<AtlasTextResponse> {
+  redirect?: RequestRedirect;
+  httpError?: (status: number) => Error;
+}
+
+export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const useStream = Boolean(opts.stream || opts.onDelta);
 
@@ -136,10 +140,12 @@ export async function generateCompatibleText(opts: {
       ...(opts.responseFormat ? { response_format: opts.responseFormat } : {}),
       ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
     }),
+    redirect: opts.redirect,
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
 
   if (!response.ok) {
+    if (opts.httpError) throw opts.httpError(response.status);
     const errText = await response.text().catch(() => '');
     throw new Error(`Compatible chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);
   }
