@@ -166,12 +166,23 @@ export interface ToastItem {
   message: ReactNode;
 }
 
-function linkBilling(error: unknown): LinkBilling | undefined {
-  const body = error instanceof ApiError ? error.body : error;
-  const billing = (body as { billing?: LinkBilling } | undefined)?.billing;
-  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
-  return billing;
+function parseLinkBilling(raw: unknown): LinkBilling | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const billing = raw as Partial<LinkBilling>;
+  if (billing.code !== 'insufficient_balance' && billing.code !== 'tier_limit_exceeded') return;
+  return {
+    code: billing.code,
+    ...(typeof billing.resetAt === 'string' && billing.resetAt ? { resetAt: billing.resetAt } : {}),
+    rechargeUrl: safeRechargeUrl(billing.rechargeUrl),
+  };
 }
+
+function linkBilling(error: unknown): LinkBilling | undefined {
+  if (!(error instanceof ApiError)) return;
+  return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
+}
+
+const blockingAgentSessions = new Map<string, number>();
 
 function billingNotice(billing: LinkBilling, zh: boolean) {
   const tier = billing.code === 'tier_limit_exceeded';
@@ -3410,6 +3421,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { sessions: { ...state.sessions, [projectId]: updated } };
     });
 
+    if (delivery === 'message') {
+      blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
+    }
     try {
       if (delivery === 'turn') {
         const res = await api.startAgentTurn(projectId, sessionId, {
@@ -3478,6 +3492,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { sessions: { ...state.sessions, [projectId]: updated } };
       });
       if (rejected) return reject();
+    } finally {
+      if (delivery === 'message') {
+        const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
+        if (remaining <= 0) blockingAgentSessions.delete(sessionId);
+        else blockingAgentSessions.set(sessionId, remaining);
+      }
     }
     return true;
   },
@@ -3622,11 +3642,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
-      if (event.type === 'agent:error') {
-        // /turn acknowledges the request before Link returns a billing failure.
-        const billing = linkBilling(event.payload);
-        if (billing) state.pushToast(errMsg ?? '', 'error', billing);
-      }
+      const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
@@ -3657,6 +3673,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
+
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
+      }
 
       if (event.type === 'agent:done') {
         void state.loadSessions(event.projectId);

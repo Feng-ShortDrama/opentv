@@ -3435,14 +3435,15 @@ ${choiceHint}
         m.status === 'streaming' ? { ...m, status: 'completed', streaming: false } : m,
       );
       session.updatedAt = new Date().toISOString();
+      const billing = error instanceof LinkError ? error.billing : undefined;
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
       emitEvent({
-        type: 'agent:error', projectId, sessionId, canvasId: session.canvasId,
-        payload: {
-          error: message,
-          ...(error instanceof LinkError && error.billing ? { billing: error.billing } : {}),
-        },
+        type: 'agent:error',
+        projectId,
+        sessionId,
+        canvasId: session.canvasId,
+        payload: { error: message, ...(billing ? { billing } : {}) },
       });
       // startTurn observes the promise without blocking. sendMessage must still reject.
       throw error;
