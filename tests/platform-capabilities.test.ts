@@ -155,6 +155,18 @@ async function storeFixture(t: TestContext) {
   return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary };
 }
 
+test('mounted builds start without standalone model presets', async (t) => {
+  const vite = await createServer({
+    configFile: false,
+    define: { __OPENTV_MOUNTED__: 'true' },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(() => vite.close());
+  const { initialModels } = await vite.ssrLoadModule('/web/src/platform/initialModels.ts');
+  assert.deepEqual(initialModels, []);
+});
+
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
   const { store, storage, timers, apiUrl, BillingNotice } = await storeFixture(t);
   assert.equal(apiUrl(), standaloneApiPrefix);
@@ -171,6 +183,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   });
   const { useAppStore } = store;
   const state = useAppStore.getState;
+  assert.deepEqual(state().models, CURATED_MODELS);
   await state().loginOpenDesign();
   assert.ok(storage.get(store.ACCOUNT_CHANGE_KEY));
   assert.equal(state().billing.plan, 'pro');

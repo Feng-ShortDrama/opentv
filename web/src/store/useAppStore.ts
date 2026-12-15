@@ -31,7 +31,8 @@ import {
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
-import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { initialModels } from '../platform/initialModels';
+import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -1194,8 +1195,8 @@ function createAppStore(
       accountStatus: null,
       billing: { available: false },
       modelsLoaded: false,
-      models: local ? CURATED_MODELS : [],
-      modelDefaults: local ? modelDefaults(CURATED_MODELS, store.getState().userSettings.defaultModels) : {},
+      models: local ? initialModels : [],
+      modelDefaults: local ? modelDefaults(initialModels, store.getState().userSettings.defaultModels) : {},
     });
     const listeners = [
       next.session.on?.('accountChanged', (account) => {
@@ -1306,7 +1307,7 @@ function createAppStore(
   userPresets: readStoredPresets(preferences),
 
   providers: [],
-  models: CURATED_MODELS,
+  models: initialModels,
   modelsLoaded: false,
   modelWarnings: [],
   accountStatus: null,
