@@ -116,7 +116,7 @@ export const NodeListDrawer: React.FC = () => {
         <IconButton
           type="button"
           variant="ghost"
-          size="md"
+          size="xs"
           aria-label={isZh ? '关闭抽屉' : 'Close drawer'}
           icon={<X size={15} aria-hidden="true" />}
           onClick={() => setActiveDrawer(null)}
@@ -215,7 +215,7 @@ export const NodeListDrawer: React.FC = () => {
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '运行节点' : 'Run node'}
                       title={isZh ? '运行节点' : 'Run node'}
                       icon={<Play size={12} aria-hidden="true" />}
@@ -224,7 +224,7 @@ export const NodeListDrawer: React.FC = () => {
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '复制节点' : 'Duplicate node'}
                       title={isZh ? '复制节点' : 'Duplicate node'}
                       icon={<Copy size={12} aria-hidden="true" />}
@@ -233,7 +233,7 @@ export const NodeListDrawer: React.FC = () => {
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       aria-label={isZh ? '删除节点' : 'Delete node'}
                       title={isZh ? '删除节点' : 'Delete node'}
                       icon={<Trash2 size={12} aria-hidden="true" />}

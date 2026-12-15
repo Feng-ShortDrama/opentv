@@ -39,7 +39,7 @@ export function AttributedOutboundLink({
   medium,
   campaign,
   variant = 'secondary',
-  size = 'lg',
+  size = 'sm',
   className,
   style,
   testId,

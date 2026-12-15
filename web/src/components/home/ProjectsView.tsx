@@ -58,7 +58,7 @@ export function ProjectsView() {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<FolderOpen size={14} aria-hidden="true" />}
             onClick={() => openModal('link-folder')}
           >
@@ -67,7 +67,7 @@ export function ProjectsView() {
           <Button
             type="button"
             variant="secondary"
-            size="lg"
+            size="sm"
             icon={<Upload size={14} aria-hidden="true" />}
             disabled={!!importing}
             onClick={() => fileRef.current?.click()}
@@ -98,7 +98,7 @@ export function ProjectsView() {
           <Button
             type="button"
             variant="primary"
-            size="lg"
+            size="sm"
             data-testid="projects-new-btn"
             icon={<Plus size={14} aria-hidden="true" />}
             disabled={busy}
@@ -235,7 +235,7 @@ export function ProjectsView() {
                     <IconButton
                       type="button"
                       variant="ghost"
-                      size="md"
+                      size="sm"
                       onClick={() => void deleteProject(p.id)}
                       title={t.app.delete}
                       aria-label={t.app.delete}
