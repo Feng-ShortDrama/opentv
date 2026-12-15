@@ -8,6 +8,8 @@ import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 
 const providerId = 'volcengine-ark';
 const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -47,6 +49,17 @@ test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in 
   assert.ok(models[0].supportedModes?.includes('image-to-video'));
   assert.ok(models[0].supportedModes?.includes('reference-to-video'));
   assert.ok(!models[1].supportedModes?.includes('reference-to-video'));
+  for (const mode of ['text-to-video', 'reference-to-video']) {
+    for (const aspectRatio of ['4:3', '3:4'] as const) {
+      assert.ok(getAllowedAspectRatios('video', models[0], mode).includes(aspectRatio));
+      assert.equal(reconcileNodeParamsForModel('video', { mode, aspectRatio }, models[0]).aspectRatio, undefined);
+    }
+  }
+  const custom = { ...models[0], supportedModes: undefined, capabilities: { aspectRatios: ['1:1'] } };
+  await service.upsertProvider({ id: providerId, customModels: [custom] });
+  const [configured] = await service.listModels({ providerId });
+  assert.deepEqual(getAllowedAspectRatios('video', configured), ['1:1']);
+  assert.deepEqual(configured.supportedModes, models[0].supportedModes);
   await service.upsertProvider({ id: providerId, customModels: [{ ...models[0], modality: 'text' }] });
   assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
 });
@@ -60,7 +73,7 @@ test('canvas passes Seedream output once as first frame, polls one Ark task and 
   const { project, canvas } = await store.createProject({ name: 'Ark', kind: 'short-drama', aspectRatio: '16:9' });
   const source = await store.addNode(project.id, canvas.id, { type: 'image', data: { ...request, model: image } });
   const target = await store.addNode(project.id, canvas.id, {
-    type: 'video', data: { ...request, mode: 'image-to-video', durationSec: 4, resolution: '480p', seed: 0 },
+    type: 'video', data: { ...request, mode: 'image-to-video', aspectRatio: '16:9', durationSec: 4, resolution: '480p', seed: 0 },
   });
   await store.connectNodes(project.id, canvas.id, {
     source: source.node.id, target: target.node.id, sourceHandle: 'out_image', targetHandle: 'first_frame',
@@ -73,33 +86,99 @@ test('canvas passes Seedream output once as first frame, polls one Ark task and 
     ['GET', `${tasks}/cgt-1`, `Bearer ${key}`], ['GET', clip, null],
   ]);
   assert.deepEqual(calls[1].body, {
-    model, duration: 4, ratio: '16:9', resolution: '480p', generate_audio: false, seed: 0,
+    model, duration: 4, ratio: 'adaptive', resolution: '480p', generate_audio: false, seed: 0,
     content: [{ type: 'text', text: 'roll' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,cG5n' }, role: 'first_frame' }],
   });
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(node => node.id === target.node.id)!;
   assert.equal(saved.data.status, 'completed');
+  assert.equal(saved.data.aspectRatio, '16:9');
   const asset = saved.data.outputAssets![0];
   assert.equal(asset.kind, 'video');
   assert.deepEqual(await readFile(await store.resolveAssetAbsolutePath(project.id, asset.relativePath)), mp4);
 });
 
-test('Ark separates text, ordered frame pairs and multi-reference inputs', async context => {
+test('Ark follows the first frame and preserves explicit text and reference ratios', async context => {
   const frames = ['https://example.org/start.png', 'https://example.org/end.png'];
-  const { service, calls } = await setup(context, Array.from({ length: 3 }, () => [
+  const { service, calls } = await setup(context, Array.from({ length: 5 }, () => [
     Response.json({ id: 'cgt-2' }), Response.json(success), new Response(mp4),
   ]).flat());
   const result = await service.generateVideo({ ...request, aspectRatio: 'auto' });
   assert.equal(result.predictionId, 'cgt-2');
   assert.deepEqual(calls[0].body, { model, content: [{ type: 'text', text: 'roll' }], ratio: 'adaptive' });
-  await service.generateVideo({ ...request, mode: 'first-last-frame', image: frames[0], lastImage: frames[1], referenceImages: frames });
-  await service.generateVideo({ ...request, mode: 'reference-to-video', referenceImages: frames });
-  for (const [index, roles] of [[3, ['first_frame', 'last_frame']], [6, ['reference_image', 'reference_image']]] as const) {
-    assert.deepEqual((calls[index].body as { content: unknown[] }).content.slice(1),
+  await service.generateVideo({ ...request, mode: 'text-to-video', aspectRatio: '16:9' });
+  await service.generateVideo({ ...request, image: frames[0], aspectRatio: '9:16' });
+  await service.generateVideo({ ...request, mode: 'first-last-frame', image: frames[0], lastImage: frames[1], referenceImages: frames, aspectRatio: '16:9' });
+  await service.generateVideo({ ...request, mode: 'reference-to-video', referenceImages: frames, aspectRatio: '9:16' });
+  const submissions = calls.filter(call => call.method === 'POST').map(call => call.body as { ratio: string; content: unknown[] });
+  assert.deepEqual(submissions.map(body => body.ratio), ['adaptive', '16:9', 'adaptive', 'adaptive', '9:16']);
+  for (const [index, roles] of [[3, ['first_frame', 'last_frame']], [4, ['reference_image', 'reference_image']]] as const) {
+    assert.deepEqual(submissions[index].content.slice(1),
       frames.map((url, pos) => ({ type: 'image_url', role: roles[pos], image_url: { url } })));
   }
   await assert.rejects(service.generateVideo({ ...request, image: frames[0], referenceImages: frames }), /reference images/);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 15);
+});
+
+for (const type of ['image', 'stage3d'] as const) {
+  test(`legacy Seedance nodes with an empty ${type} first frame cannot submit a text task`, async context => {
+    const { service, root, calls } = await setup(context);
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'Missing frame' });
+    const source = await store.addNode(project.id, canvas.id, { type });
+    const target = await store.addNode(project.id, canvas.id, { type: 'video', data: request });
+    const connected = await store.connectNodes(project.id, canvas.id, {
+      source: source.node.id, target: target.node.id, sourceHandle: 'out_image', targetHandle: 'first_frame',
+    });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    await assert.rejects(executor.runNode(project.id, canvas.id, target.node.id), { code: 'video_i2v_missing_first_frame' });
+    assert.equal(validateCanvasNodeInputs(connected.canvas, target.node)?.code, 'video_i2v_missing_first_frame');
+    const [video] = await service.listModels({ providerId });
+    await service.upsertProvider({ id: providerId, customModels: [{ ...video, aliases: ['studio-video'] }] });
+    const alias = await store.updateNode(project.id, canvas.id, target.node.id, { data: { model: 'studio-video' } });
+    assert.equal(validateCanvasNodeInputs(alias.canvas, alias.node)?.code, 'video_i2v_missing_first_frame');
+    await assert.rejects(executor.runNode(project.id, canvas.id, target.node.id), { code: 'video_i2v_missing_first_frame' });
+    assert.equal(calls.length, 0);
+  });
+}
+
+test('a rendered 3D stage supplies an actual first frame to a legacy Seedance node', async context => {
+  const { service, root, calls } = await setup(context, [
+    Response.json({ id: 'cgt-stage' }), Response.json(success), new Response(mp4),
+  ]);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Stage' });
+  const frame = await store.saveAssetBuffer(project.id, { filename: 'stage.png', buffer: Buffer.from('png') });
+  const source = await store.addNode(project.id, canvas.id, {
+    type: 'stage3d', data: { stage3d: { actors: [], activeCameraId: 'camera', cameras: [
+      { id: 'other', label: 'Other', position: [1, 0, 0], target: [0, 0, 0] },
+      { id: 'camera', label: 'Frame', position: [0, 1, 0], target: [0, 0, 0], lastCapturePath: frame.relativePath },
+    ] } },
+  });
+  const target = await store.addNode(project.id, canvas.id, { type: 'video', data: request });
+  const connected = await store.connectNodes(project.id, canvas.id, {
+    source: source.node.id, target: target.node.id, sourceHandle: 'out_image', targetHandle: 'first_frame',
+  });
+  assert.equal(validateCanvasNodeInputs(connected.canvas, target.node), null);
+  await new WorkflowExecutor(store, createWorkflowProviderAdapter(service)).runNode(project.id, canvas.id, target.node.id);
+  assert.equal((calls[0].body as { ratio: string }).ratio, 'adaptive');
+  assert.equal((calls[0].body as { content: { role?: string }[] }).content[1].role, 'first_frame');
+});
+
+test('a Seedream reference cannot replace its missing output on the first frame port', async context => {
+  const { service, root, calls } = await setup(context);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'No output' });
+  const ref = await store.saveAssetBuffer(project.id, { filename: 'ref.png', role: 'reference', buffer: Buffer.from('ref') });
+  const source = await store.addNode(project.id, canvas.id, { type: 'image', data: { model: image, inputAssets: [ref] } });
+  const target = await store.addNode(project.id, canvas.id, { type: 'video', data: request });
+  const connected = await store.connectNodes(project.id, canvas.id, {
+    source: source.node.id, target: target.node.id, sourceHandle: 'out_image', targetHandle: 'first_frame',
+  });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  assert.equal(validateCanvasNodeInputs(connected.canvas, target.node)?.code, 'video_i2v_missing_first_frame');
+  await assert.rejects(executor.runNode(project.id, canvas.id, target.node.id), { code: 'video_i2v_missing_first_frame' });
+  assert.equal(calls.length, 0);
 });
 
 test('Ark reports permission and terminal errors without resubmitting or leaking credentials', async context => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readErrorBody } from './error-body.ts';
+import { isArkVideoModel } from '../../shared/compatible-provider.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
@@ -72,13 +73,6 @@ export async function testCompatibleConnection(opts: {
   }
 }
 
-export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  if (!/^(?:doubao-)?seedance(?:[-.]|$)/i.test(model)) return false;
-  const endpoint = URL.parse(baseUrl);
-  return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
-    Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));
-}
-
 function arkVideoModes(model: string): string[] {
   if (/-t2v-/i.test(model)) return ['text-to-video'];
   const modes = ['image-to-video'];
@@ -86,6 +80,21 @@ function arkVideoModes(model: string): string[] {
   if (!/-1-0-pro/i.test(model)) modes.push('first-last-frame');
   if (!/-1-[05]-/.test(model) || /-1-0-lite-i2v-/i.test(model)) modes.push('reference-to-video');
   return modes;
+}
+
+function arkVideoFeatures(model: string, custom?: ModelDescriptor) {
+  const modes = custom?.supportedModes?.length ? custom.supportedModes : arkVideoModes(model);
+  return {
+    supportedModes: modes,
+    supportsFirstLastFrame: custom?.supportsFirstLastFrame ?? modes.includes('first-last-frame'),
+    supportsReferenceImages: custom?.supportsReferenceImages ?? modes.includes('reference-to-video'),
+    supportsAudioOutput: custom?.supportsAudioOutput ?? !model.includes('-1-0-'),
+    capabilities: {
+      aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'],
+      ...(/-(flash|fast|mini)-/i.test(model) && { resolutions: ['480p', '720p'] }),
+      ...custom?.capabilities,
+    },
+  };
 }
 
 export async function listCompatibleModels(opts: {
@@ -99,6 +108,8 @@ export async function listCompatibleModels(opts: {
   for (const custom of opts.customModels ?? []) {
     results.set(custom.id, {
       ...custom,
+      ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
+        arkVideoFeatures(custom.id, custom)),
       providerId: opts.providerId,
       providerKind: 'openai-compatible',
     });
@@ -113,8 +124,8 @@ export async function listCompatibleModels(opts: {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
-      const modes = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoModes(id) : undefined;
-      const modality = modes ? 'video' : /tts|speech|whisper|audio/.test(lower)
+      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
+      const modality = video ? 'video' : /tts|speech|whisper|audio/.test(lower)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|^(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
           ? 'image'
@@ -126,15 +137,9 @@ export async function listCompatibleModels(opts: {
         providerId: opts.providerId,
         providerKind: 'openai-compatible',
         modality,
-        categories: modes?.map(mode => mode.toUpperCase()) ??
+        categories: video?.supportedModes.map(mode => mode.toUpperCase()) ??
           [modality === 'audio' ? 'TEXT-TO-SPEECH' : modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
-        ...(modes && {
-          supportedModes: modes,
-          supportsFirstLastFrame: modes.includes('first-last-frame'),
-          supportsReferenceImages: modes.includes('reference-to-video'),
-          supportsAudioOutput: !lower.includes('-1-0-'),
-          capabilities: /-(flash|fast|mini)-/.test(lower) ? { resolutions: ['480p', '720p'] } : undefined,
-        }),
+        ...video,
         costTier: 'standard',
       });
     }
@@ -204,7 +209,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
     method: 'POST',
     headers: compatHeaders(opts.apiKey, {
       'Content-Type': 'application/json',
-      ...(opts.headers ?? {}),
+      ...opts.headers,
     }),
     body: JSON.stringify({
       model: opts.model,
@@ -420,7 +425,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     content: await arkVideoContent(opts),
     duration: opts.duration,
     resolution: opts.resolution,
-    ratio: opts.aspectRatio === 'auto' ? 'adaptive' : opts.aspectRatio,
+    ratio: opts.image || opts.aspectRatio === 'auto' ? 'adaptive' : opts.aspectRatio,
     generate_audio: opts.model.includes('-1-0-') ? undefined : opts.generateAudio,
     seed: opts.extraParams?.seed,
   };

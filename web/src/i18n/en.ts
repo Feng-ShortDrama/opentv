@@ -111,6 +111,8 @@ export const en = {
     },
   },
   workspace: {
+    matchFirstFrame: 'Match first frame',
+    firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     synced: 'Synced',
     syncing: 'Syncing',
     syncFailed: 'Sync failed',

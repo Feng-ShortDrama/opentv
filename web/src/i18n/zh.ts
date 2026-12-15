@@ -111,6 +111,8 @@ export const zh = {
     },
   },
   workspace: {
+    matchFirstFrame: '跟随首帧',
+    firstFrameRatioHint: '输出比例跟随首帧图片。',
     synced: '已同步',
     syncing: '同步中',
     syncFailed: '同步失败',

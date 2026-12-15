@@ -1,4 +1,4 @@
-import { compatibleMediaFallback } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { missingAccountModelMessage } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -42,7 +42,6 @@ import {
   generateCompatibleImage,
   generateCompatibleSpeech,
   generateCompatibleText,
-  isArkVideoModel,
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
