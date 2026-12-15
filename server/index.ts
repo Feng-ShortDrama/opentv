@@ -88,6 +88,7 @@ import {
   mimeTypeFromFilename,
   ProjectStore,
 } from './projects/store.ts';
+import { normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
@@ -755,6 +756,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const rawCanvas = await store.getCanvas(projectId, canvasId);
     const canvas = await executor.reconcileCanvasExecutionState(rawCanvas);
+    await normalizeCanvasMedia(providers, canvas.nodes);
     return c.json({ canvas });
   });
 
