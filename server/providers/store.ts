@@ -973,12 +973,15 @@ export class ProviderService {
           return annotateProviderModels(p, models);
         }
         if (p.kind === 'fal' && p.apiKey?.trim()) {
+          if (opts.modality === 'text') return [];
           return listFalModels({ apiKey: p.apiKey, forceRefresh: opts.refresh });
         }
         if (p.kind === 'wavespeed' && p.apiKey?.trim()) {
+          if (opts.modality === 'text') return [];
           return listWaveSpeedModels({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
         }
         if (p.kind === 'local-video') {
+          if (opts.modality === 'text' || opts.modality === 'audio') return [];
           return listLocalVideoModels(p);
         }
         return [];
@@ -1403,22 +1406,16 @@ export class ProviderService {
     }
 
     if (atlas) {
-      return {
-        model: curated ?? {
-          id: resolvedId,
-          name: resolvedId,
-          displayName: resolvedId,
-          providerId: atlas.id,
-          providerKind: 'atlascloud',
-          modality: fallbackModality,
-          categories: [],
-          costTier: 'standard',
-        },
-        provider: atlas,
-      };
+      const modalityZh = MODALITY_ZH[fallbackModality];
+      throw new MissingProviderCredentialsError(
+        `AtlasCloud API key is missing. 缺少${modalityZh}模型供应商密钥（如 AtlasCloud / Fal / WaveSpeed）或请先登录 OpenDesign。`,
+      );
     }
 
-    throw new MissingProviderCredentialsError(`No enabled provider available for model "${rawId || fallbackModality}". Configure AtlasCloud API key or sign in to OpenDesign in Settings.`);
+    const modalityZh = MODALITY_ZH[fallbackModality];
+    throw new MissingProviderCredentialsError(
+      `No enabled provider available for model "${rawId || fallbackModality}". 缺少${modalityZh}模型供应商密钥（如 AtlasCloud / Fal / WaveSpeed）或请先登录 OpenDesign。`,
+    );
   }
 
   /**

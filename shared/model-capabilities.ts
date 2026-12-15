@@ -359,24 +359,38 @@ export function matchOpenDesignModel(
   // 4. Audio sub-modality mapping (SFX / Music / default generic TTS).
   if (modality === 'audio') {
     const joined = queries.join(' ').toLowerCase();
-    if (joined.includes('sfx') || joined.includes('sound-effects') || joined.includes('sound_effects')) {
+    if (
+      joined.includes('sfx') ||
+      joined.includes('sound-effect') ||
+      joined.includes('sound_effect') ||
+      joined.includes('sound-generation') ||
+      joined.includes('foley')
+    ) {
       return candidates.find((m) => m.categories.includes('TEXT-TO-SFX') || m.id.includes('sound'));
     }
-    if (joined.includes('music')) {
+    if (joined.includes('music') || joined.includes('bgm')) {
       return candidates.find((m) => m.categories.includes('TEXT-TO-MUSIC') || m.id.includes('music'));
     }
     if (
-      joined.includes('elevenlabs') ||
-      joined.includes('byteplus') ||
       joined.includes('gemini-2.5-flash-tts') ||
       joined.includes('text-to-speech') ||
-      joined.includes('-tts')
+      joined.includes('-tts') ||
+      joined.includes('speech') ||
+      joined.includes('elevenlabs/v') ||
+      joined.includes('elevenlabs-v') ||
+      (joined.includes('byteplus') && !joined.includes('isolation'))
     ) {
       if (joined.includes('elevenlabs')) {
-        return candidates.find((m) => m.id.includes('elevenlabs') && m.categories.includes('TEXT-TO-SPEECH'));
+        return (
+          candidates.find((m) => m.id.includes('elevenlabs') && m.categories.includes('TEXT-TO-SPEECH')) ??
+          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'))
+        );
       }
       if (joined.includes('byteplus')) {
-        return candidates.find((m) => m.id.includes('byteplus'));
+        return (
+          candidates.find((m) => m.id.includes('byteplus') && m.categories.includes('TEXT-TO-SPEECH')) ??
+          candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'))
+        );
       }
       return candidates.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
     }

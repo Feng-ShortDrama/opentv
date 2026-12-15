@@ -14,6 +14,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeType } from '@shared/types';
 import { useAppStore, useI18n } from '../../store/useAppStore';
+import { isOpenDesignAccountEnabled } from '../../utils/providerReadiness';
 
 export type ProviderSetupPendingAction =
   | {
@@ -22,10 +23,12 @@ export type ProviderSetupPendingAction =
       overrides?: Record<string, unknown>;
       nodeType?: NodeType;
       nodeTitle?: string;
+      forceSetup?: boolean;
     }
   | {
       kind: 'run-workflow';
       nodeIds?: string[];
+      forceSetup?: boolean;
     };
 
 interface ProviderSetupModalProps {
@@ -37,6 +40,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -48,7 +52,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
 
-  const isSignedIn = Boolean(accountStatus?.signedIn);
+  const isSignedIn =
+    !pendingAction?.forceSetup && isOpenDesignAccountEnabled(accountStatus, providers);
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||

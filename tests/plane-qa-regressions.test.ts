@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
+import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { ffmpegMedia } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
@@ -14,7 +17,12 @@ import {
   generateOpenDesignVideo,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
-import { createWorkflowProviderAdapter, ModelUnavailableError, ProviderService } from '../server/providers/store.ts';
+import {
+  createWorkflowProviderAdapter,
+  MissingProviderCredentialsError,
+  ModelUnavailableError,
+  ProviderService,
+} from '../server/providers/store.ts';
 import {
   NodeValidationError,
   WorkflowExecutor,
@@ -940,5 +948,508 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         /OpenDesign/.test(err.message) &&
         !/AtlasCloud API key is missing/i.test(err.message),
     );
+  });
+
+  it('#7127, #7129 & #7131: OpenDesign-only Agent/MCP multimodal workflow (Image/Video/TTS/BGM/SFX), text-only BYOK video MissingProviderCredentialsError, and live headless Chrome UI E2E', async (t) => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-e2e-7127-7131-'));
+    const amrDir = path.join(tmpRoot, '.amr');
+    const projectsDir = path.join(tmpRoot, 'projects');
+    const cfgDir = path.join(tmpRoot, 'cfg');
+    await mkdir(amrDir, { recursive: true });
+    await mkdir(projectsDir, { recursive: true });
+    await mkdir(cfgDir, { recursive: true });
+
+    const prevEnv = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      AMR_HOME: process.env.AMR_HOME,
+      OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
+      ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
+      FAL_API_KEY: process.env.FAL_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+    };
+    t.after(async () => {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      clearOpenDesignCaches();
+      await rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    process.env.HOME = tmpRoot;
+    process.env.USERPROFILE = tmpRoot;
+    process.env.AMR_HOME = amrDir;
+    process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
+    delete process.env.ATLASCLOUD_API_KEY;
+    delete process.env.FAL_API_KEY;
+    delete process.env.WAVESPEED_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    delete process.env.OPENAI_COMPATIBLE_API_KEY;
+    clearOpenDesignCaches();
+
+    const hits: string[] = [];
+    const capturedSystemPrompts: string[] = [];
+    let nativeTurnStep = 0;
+    let mockApiUrl = '';
+
+    const mockServer = createHttpServer(async (req, res) => {
+      try {
+      const u = req.url ?? '';
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw && req.headers['content-type']?.includes('json') ? JSON.parse(raw) : {};
+      hits.push(u);
+
+      if (u === '/api/v1/media/models?include_audio=true') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            models: [
+              {
+                model: 'nano-banana-3',
+                kind: 'image',
+                display_name: 'Nano Banana 3',
+                enabled: true,
+                capabilities: { edits: true, sizes: { values: ['1K', '2K'], default: '1K' } },
+              },
+              {
+                model: 'happywan',
+                kind: 'video',
+                display_name: 'HappyWan',
+                enabled: true,
+                capabilities: { durations: { values: [5], default: 5 }, resolutions: { values: ['720p'], default: '720p' } },
+              },
+              {
+                model: 'byteplus-tts-2',
+                kind: 'audio_speech',
+                display_name: 'BytePlus Seed Speech',
+                enabled: true,
+                capabilities: {},
+              },
+              {
+                model: 'elevenlabs-music',
+                kind: 'audio_music',
+                display_name: 'ElevenLabs Music',
+                enabled: true,
+                capabilities: {},
+              },
+              {
+                model: 'elevenlabs-sound-effects',
+                kind: 'audio_sound_effects',
+                display_name: 'ElevenLabs Sound Effects',
+                enabled: true,
+                capabilities: {},
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (u === '/link/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'deepseek-v4.1-flash',
+                name: 'DeepSeek V4.1 Flash',
+                default: true,
+                enabled: true,
+                architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (u === '/link/v1/chat/completions') {
+        const sysMsg = Array.isArray(body.messages)
+          ? (body.messages.find((m: any) => m.role === 'system')?.content as string) ?? ''
+          : '';
+        capturedSystemPrompts.push(sysMsg);
+
+        nativeTurnStep += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (nativeTurnStep === 1) {
+          // Simulate LLM still attempting to pass keyless AtlasCloud IDs to batch_build_workflow
+          res.end(
+            JSON.stringify({
+              id: 'cmpl-1',
+              model: 'deepseek-v4.1-flash',
+              choices: [
+                {
+                  index: 0,
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'tc-build-1',
+                        type: 'function',
+                        function: {
+                          name: 'batch_build_workflow',
+                          arguments: JSON.stringify({
+                            replaceExisting: true,
+                            nodes: [
+                              { key: 'img', type: 'image', label: '雨夜镜头图', prompt: 'Rainy cyberpunk street', model: 'google/nano-banana-3/text-to-image' },
+                              { key: 'vid', type: 'video', label: '雨夜镜头视频', prompt: 'Slow dolly forward', model: 'minimax/h3-developer/image-to-video' },
+                              { key: 'tts', type: 'audio', label: '对白 TTS', prompt: '雨停了，故事开始了。', model: 'google/gemini-2.5-flash-tts', audioTrackKind: 'voiceover' },
+                              { key: 'sfx', type: 'audio', label: '暴雨环境音 SFX', prompt: 'Heavy neon rain and distant thunder', model: 'elevenlabs/sfx-v3/text-to-sound-effects', audioTrackKind: 'sfx' },
+                              { key: 'bgm', type: 'audio', label: '悬疑配乐 BGM', prompt: 'Moody synth noir underscore', model: 'minimax/music-3.0', audioTrackKind: 'bgm' },
+                            ],
+                            edges: [{ sourceKey: 'img', targetKey: 'vid' }],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            id: 'cmpl-2',
+            model: 'deepseek-v4.1-flash',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: '已搭建完成 OpenDesign 全模态工作流。' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (u === '/api/v1/media/uploads') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ asset_id: 'up-1', upload_url: `${mockApiUrl}/upload-put` }));
+        return;
+      }
+      if (u === '/upload-put') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (u === '/api/v1/media/uploads/up-1/commit') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (u === '/api/v1/media/images/generations' || u === '/api/v1/media/images/edits') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'img-1' }));
+        return;
+      }
+      if (u === '/api/v1/media/images/tasks/img-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: `${mockApiUrl}/files/out.png` }] }));
+        return;
+      }
+      if (u === '/api/v1/media/videos/tasks') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'vid-1' }));
+        return;
+      }
+      if (u === '/api/v1/media/videos/tasks/vid-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded' }));
+        return;
+      }
+      if (u === '/api/v1/media/videos/tasks/vid-1/content') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('fake-mp4'));
+        return;
+      }
+      if (u === '/api/v1/media/audio/speech' || u === '/api/v1/media/audio/sound-effects' || u === '/api/v1/media/audio/music') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ task_id: 'aud-1' }));
+        return;
+      }
+      if (u === '/api/v1/media/audio/tasks/aud-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: `${mockApiUrl}/files/out.mp3` }] }));
+        return;
+      }
+      if (u === '/files/out.png') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64'));
+        return;
+      }
+      if (u === '/files/out.mp3') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        res.end(Buffer.from('ID3fake-mp3'));
+        return;
+      }
+      if (u === '/byok/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'my-text-llm' }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      mockServer.closeAllConnections();
+      return new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    });
+    const addr = mockServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    mockApiUrl = `http://127.0.0.1:${addr.port}`;
+
+    await writeFile(
+      path.join(amrDir, 'config.json'),
+      JSON.stringify({
+        profiles: {
+          prod: {
+            apiUrl: mockApiUrl,
+            controlKey: 'od-ctrl-key',
+            runtimeKey: 'od-rt-key',
+            linkBaseUrl: `${mockApiUrl}/link`,
+            user: { id: 'u-e2e', email: 'e2e@example.com' },
+          },
+        },
+      }),
+    );
+    clearOpenDesignCaches();
+
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir,
+      configPath: path.join(cfgDir, 'config.json'),
+      templatesPath: path.join(cfgDir, 'templates.json'),
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+    t.after(async () => {
+      (handle.server as { closeAllConnections?: () => void } | null)?.closeAllConnections?.();
+      await handle.close();
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+
+    // === Part A: OPEND-7129 + OPEND-7127 built-in opentv-native Agent creates full multimodal workflow & runs on OpenDesign ===
+    const { project, canvas } = await handle.store.createProject({ name: 'Zero BYOK E2E' });
+    const session = await handle.agentRuntime.createSession(project.id, {
+      canvasId: canvas.id,
+      agentId: 'opentv-native',
+      mode: 'canvas-only',
+    });
+    await handle.agentRuntime.sendMessage(project.id, session.id, {
+      content: '搭建 1 镜雨夜短剧全模态工作流（图、视频、TTS、SFX、BGM），只建图不运行',
+      canvasId: canvas.id,
+    });
+
+    assert.ok(capturedSystemPrompts.length >= 1, 'Expected at least 1 opentv-native LLM request');
+    assert.match(capturedSystemPrompts[0]!, /opendesign:happywan/);
+    assert.doesNotMatch(capturedSystemPrompts[0]!, /minimax\/h3-developer/);
+
+    const builtCanvas = await handle.store.getCanvas(project.id, canvas.id);
+    const imgNode = builtCanvas.nodes.find((n) => n.data.label === '雨夜镜头图')!;
+    const vidNode = builtCanvas.nodes.find((n) => n.data.label === '雨夜镜头视频')!;
+    const ttsNode = builtCanvas.nodes.find((n) => n.data.label === '对白 TTS')!;
+    const sfxNode = builtCanvas.nodes.find((n) => n.data.label === '暴雨环境音 SFX')!;
+    const bgmNode = builtCanvas.nodes.find((n) => n.data.label === '悬疑配乐 BGM')!;
+    assert.equal(imgNode.data.model, 'opendesign:nano-banana-3');
+    assert.equal(imgNode.data.providerId, 'opendesign-account');
+    assert.equal(vidNode.data.model, 'opendesign:happywan');
+    assert.equal(vidNode.data.providerId, 'opendesign-account');
+    assert.equal(ttsNode.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(ttsNode.data.providerId, 'opendesign-account');
+    assert.equal(sfxNode.data.model, 'opendesign:elevenlabs-sound-effects');
+    assert.equal(sfxNode.data.providerId, 'opendesign-account');
+    assert.equal(bgmNode.data.model, 'opendesign:elevenlabs-music');
+    assert.equal(bgmNode.data.providerId, 'opendesign-account');
+
+    // Also verify MCP elevenlabs TTS maps cleanly to available OpenDesign TTS even when only byteplus-tts-2 exists
+    const mcpRes = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: randomUUID(),
+        method: 'tools/call',
+        params: {
+          name: 'opentv_add_node',
+          arguments: {
+            projectId: project.id,
+            canvasId: canvas.id,
+            type: 'audio',
+            label: 'ElevenLabs TTS Fallback',
+            prompt: '测试对白',
+            model: 'elevenlabs/v3/text-to-speech',
+          },
+        },
+      }),
+    });
+    const mcpBody = (await mcpRes.json()) as { result: { structuredContent: { node: CanvasNode } } };
+    assert.equal(mcpBody.result.structuredContent.node.data.model, 'opendesign:byteplus-tts-2');
+    assert.equal(mcpBody.result.structuredContent.node.data.providerId, 'opendesign-account');
+
+    // Run full multimodal workflow via HTTP API (image -> video + TTS + SFX + BGM) with ZERO AtlasCloud errors
+    const runWfRes = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: [imgNode.id, vidNode.id, ttsNode.id, sfxNode.id, bgmNode.id] }),
+    });
+    assert.equal(runWfRes.status, 200);
+    const runWfJson = (await runWfRes.json()) as { canvas: { nodes: CanvasNode[] } };
+    for (const id of [imgNode.id, vidNode.id, ttsNode.id, sfxNode.id, bgmNode.id]) {
+      const n = runWfJson.canvas.nodes.find((x) => x.id === id)!;
+      assert.equal(n.data.status, 'completed', `Expected node ${n.data.label} completed, got ${n.data.status} (${n.data.errorMessage})`);
+    }
+    assert.ok(hits.includes('/api/v1/media/images/generations'));
+    assert.ok(hits.includes('/api/v1/media/videos/tasks'));
+    assert.ok(hits.includes('/api/v1/media/audio/speech'));
+    assert.ok(hits.includes('/api/v1/media/audio/sound-effects'));
+    assert.ok(hits.includes('/api/v1/media/audio/music'));
+
+    // === Part B: OPEND-7131 (TV-96 & TV-95) text-only openai-compatible BYOK without video key ===
+    await rm(path.join(amrDir, 'config.json'), { force: true });
+    clearOpenDesignCaches();
+    await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
+    await handle.providers.upsertProvider({
+      id: 'text-byok',
+      kind: 'openai-compatible',
+      name: 'Text BYOK',
+      baseUrl: `${mockApiUrl}/byok/v1`,
+      apiKey: 'text-byok-secret',
+      enabled: true,
+    });
+
+    const tv96Canvas = await handle.store.createCanvas(project.id, { name: 'TV-96 Text BYOK Only' });
+    const { node: tv96Vid } = await handle.store.addNode(project.id, tv96Canvas.id, {
+      type: 'video',
+      data: { label: 'TV-96 Video', prompt: 'A red lantern swaying in rain', model: 'minimax/h3-developer/text-to-video' },
+    });
+
+    // Direct resolveModel & HTTP /run MUST throw MissingProviderCredentialsError (HTTP 400 missing_provider_credentials), NOT "Provider text-byok does not support video generation"
+    await assert.rejects(
+      () => handle.providers.resolveModel('minimax/h3-developer/text-to-video', 'video'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError &&
+        /视频/.test(err.message) &&
+        !/does not support video generation/i.test(err.message),
+    );
+    const tv96RunRes = await fetch(
+      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(tv96RunRes.status, 400);
+    const tv96RunBody = (await tv96RunRes.json()) as { error?: string; code?: string };
+    assert.equal(tv96RunBody.code, 'missing_provider_credentials');
+    assert.doesNotMatch(tv96RunBody.error ?? '', /does not support video generation/i);
+    assert.match(tv96RunBody.error ?? '', /视频|AtlasCloud/);
+
+    // TV-95: media-only fal BYOK without text key rejects text with MissingProviderCredentialsError
+    await handle.providers.upsertProvider({ id: 'text-byok', kind: 'openai-compatible', enabled: false, apiKey: '' });
+    await handle.providers.upsertProvider({ id: 'fal', kind: 'fal', enabled: true, apiKey: 'fal-media-only-key' });
+    await assert.rejects(
+      () => handle.providers.resolveModel(undefined, 'text'),
+      MissingProviderCredentialsError,
+    );
+    await handle.providers.upsertProvider({ id: 'fal', kind: 'fal', enabled: false, apiKey: '' });
+    await handle.providers.upsertProvider({ id: 'text-byok', kind: 'openai-compatible', enabled: true, apiKey: 'text-byok-secret' });
+
+    // === Part C: Real Headless Chrome E2E verification (when Chrome & web/dist exist) ===
+    const chromeCandidates = [
+      process.env.CHROME_PATH,
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+    ].filter((p): p is string => Boolean(p && existsSync(p)));
+    if (chromeCandidates.length > 0 && existsSync(path.resolve('web', 'dist', 'index.html'))) {
+      const browser = await puppeteer.launch({
+        executablePath: chromeCandidates[0],
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      });
+      try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+
+      const selectCanvasNode = async (id: string) => {
+        await page.waitForSelector(`[data-id="${id}"]`, { timeout: 10000 });
+        await page.evaluate((nid) => {
+          const el = document.querySelector<HTMLElement>(`[data-id="${nid}"]`);
+          el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        }, id);
+      };
+
+      // C1 (OPEND-7131): Open TV-96 canvas in real UI (text-byok only, signed out), select video node, click Run -> ProviderSetupModal opens!
+      await page.goto(`${url}/projects/${project.id}/canvas/${tv96Canvas.id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(`[data-id="${tv96Vid.id}"]`, { timeout: 10000 });
+      await new Promise((r) => setTimeout(r, 400));
+      await selectCanvasNode(tv96Vid.id);
+      await page.waitForSelector('[data-testid="dock-run-btn"]', { timeout: 10000 });
+      await page.click('[data-testid="dock-run-btn"]');
+      await page.waitForSelector('[data-testid="provider-setup-modal"]', { timeout: 10000 });
+      const modalText = await page.$eval('[data-testid="provider-setup-modal"]', (el) => el.textContent ?? '');
+      assert.ok(modalText.length > 0, 'ProviderSetupModal must render setup guidance for OPEND-7131');
+
+      // C2 (OPEND-7116/7127/7129): Re-enable OpenDesign signed-in state, open Zero-BYOK canvas, verify video & SFX nodes display OpenDesign models directly in NodeParamDock with zero unavailable banner!
+      await writeFile(
+        path.join(amrDir, 'config.json'),
+        JSON.stringify({
+          profiles: {
+            prod: {
+              apiUrl: mockApiUrl,
+              controlKey: 'od-ctrl-key',
+              runtimeKey: 'od-rt-key',
+              linkBaseUrl: `${mockApiUrl}/link`,
+              user: { id: 'u-e2e', email: 'e2e@example.com' },
+            },
+          },
+        }),
+      );
+      await handle.providers.upsertProvider({ id: 'text-byok', kind: 'openai-compatible', enabled: false, apiKey: '' });
+      await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
+      clearOpenDesignCaches();
+
+      await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(`[data-id="${vidNode.id}"]`, { timeout: 10000 });
+      await new Promise((r) => setTimeout(r, 400));
+      await selectCanvasNode(vidNode.id);
+      await page.waitForSelector('[data-testid="dock-models-btn"]', { timeout: 10000 });
+      const vidDockModel = await page.$eval('[data-testid="dock-models-btn"]', (el) => el.textContent ?? '');
+      assert.match(vidDockModel, /HappyWan/i);
+      const vidUnavailableBanner = await page.$('[data-testid="dock-model-unavailable-banner"]');
+      assert.equal(vidUnavailableBanner, null, 'OpenDesign video node must not show unavailable banner');
+
+      await selectCanvasNode(sfxNode.id);
+      await page.waitForFunction(
+        () => /Sound Effects/i.test(document.querySelector('[data-testid="dock-models-btn"]')?.textContent ?? ''),
+        { timeout: 10000 },
+      );
+      const sfxUnavailableBanner = await page.$('[data-testid="dock-model-unavailable-banner"]');
+      assert.equal(sfxUnavailableBanner, null, 'OpenDesign SFX node must not show unavailable banner');
+      await page.close();
+      } finally {
+        await browser.close().catch(() => undefined);
+      }
+    }
   });
 });

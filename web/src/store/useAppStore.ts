@@ -2199,12 +2199,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjects();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Node execution failed';
-      const isValidationError =
-        err instanceof ApiError &&
-        typeof err.body === 'object' &&
-        err.body !== null &&
-        (err.body as { code?: unknown }).code === 'node_validation_error';
-      if (isValidationError) {
+      const errCode =
+        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
+          ? (err.body as { code?: unknown }).code
+          : undefined;
+      if (errCode === 'node_validation_error') {
         get().updateNode(
           nodeId,
           {
@@ -2216,6 +2215,28 @@ export const useAppStore = create<AppState>((set, get) => ({
           },
           false,
         );
+        get().pushToast(msg, 'warning');
+        return;
+      }
+      if (errCode === 'missing_provider_credentials') {
+        get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
+        trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
+        set({
+          modal: {
+            kind: 'provider-setup',
+            pendingAction: {
+              kind: 'run-node',
+              nodeId,
+              overrides,
+              nodeType: targetNode?.type,
+              nodeTitle:
+                typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
+                  ? targetNode.data.title
+                  : targetNode?.data.label,
+              forceSetup: true,
+            },
+          },
+        });
         get().pushToast(msg, 'warning');
         return;
       }
@@ -2267,7 +2288,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
+      const msg = err instanceof Error ? err.message : 'Workflow failed';
+      const errCode =
+        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
+          ? (err.body as { code?: unknown }).code
+          : undefined;
+      if (errCode === 'missing_provider_credentials') {
+        trackUiClick('overlay', 'open_modal', {
+          modal_kind: 'provider-setup',
+          trigger: 'run_workflow',
+        });
+        set({
+          modal: {
+            kind: 'provider-setup',
+            pendingAction: {
+              kind: 'run-workflow',
+              nodeIds,
+              forceSetup: true,
+            },
+          },
+        });
+        get().pushToast(msg, 'warning');
+        return;
+      }
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
