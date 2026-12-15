@@ -12,7 +12,9 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
+  mapPrismPublicationToTemplates,
   OPENTV_PRISM_PAGE_ID,
+  sanitizeExternalHttpUrl,
 } from '../shared/prism-templates.ts';
 import { checkRepositoryStorage } from '../scripts/check-repository-storage.ts';
 import {
@@ -21,7 +23,7 @@ import {
   stageTemplatesCatalog,
 } from '../scripts/template-publication.ts';
 import { exportProjectZip } from '../server/projects/archive.ts';
-import { PrismTemplateCatalog } from '../server/projects/prism-templates.ts';
+import { loadRepositoryTemplates, PrismTemplateCatalog } from '../server/projects/prism-templates.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
 
@@ -413,7 +415,7 @@ manifest = {
   "withdrawn": [],
   "templates": [
     {"id": "tpl-a", "card": {"id": "tpl-a", "name": "Git Title", "description": "Git Desc", "category": "short-drama", "aspectRatio": "9:16", "nodes": [{"id": "n1"}], "edges": []}},
-    {"id": "tpl-b", "card": {"id": "tpl-b", "name": "Brand New", "description": "New Desc", "category": "comic-drama", "aspectRatio": "16:9", "nodes": [], "edges": []}}
+    {"id": "tpl-b", "card": {"id": "tpl-b", "name": "Brand New", "description": "New Desc", "category": "comic-drama", "aspectRatio": "16:9", "durationLabel": "01:30", "episodesLabel": "EP01", "sourceUrl": "https://example.com/tpl-b", "models": ["Nano Banana 3", " "], "beats": [{"time": "00:00", "title": "Hook", "description": "Open"}], "workflowMode": "agent-remix", "featured": True, "nodes": [], "edges": []}}
   ]
 }
 merged, summary = mod.merge_editorial_content(current, manifest)
@@ -424,6 +426,13 @@ assert zh[1]["name"] == "Edited Title"
 assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
 assert zh[1]["nodeCount"] == 1
 assert zh[2]["isVisible"] is False
+assert zh[2]["durationLabel"] == "01:30"
+assert zh[2]["episodesLabel"] == "EP01"
+assert zh[2]["sourceUrl"] == "https://example.com/tpl-b"
+assert zh[2]["models"] == ["Nano Banana 3"]
+assert zh[2]["beats"] == [{"time": "00:00", "title": "Hook", "description": "Open"}]
+assert zh[2]["workflowMode"] == "agent-remix"
+assert zh[2]["featured"] is True
 
 # Verify required configuration, fail-closed whoami scopes, and readback verification
 import os
@@ -484,5 +493,110 @@ print("OK")
 `;
     const { stdout } = await execFileAsync('python3', ['-c', pyTest], { cwd: REPO_ROOT });
     assert.equal(stdout.trim(), 'OK');
+  });
+
+  it('maps extended categories and detail metadata while sanitizing sourceUrl', () => {
+    assert.equal(sanitizeExternalHttpUrl('https://example.com/watch?v=1'), 'https://example.com/watch?v=1');
+    assert.equal(sanitizeExternalHttpUrl('http://example.com/a'), 'http://example.com/a');
+    assert.equal(sanitizeExternalHttpUrl('javascript:alert(1)'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('data:text/html,hi'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('https://user:pass@example.com/x'), undefined);
+    assert.equal(sanitizeExternalHttpUrl('not-a-url'), undefined);
+
+    const mapped = mapPrismPublicationToTemplates(
+      {
+        resourceId: DEFAULT_PRISM_OPENTV_RESOURCE_ID,
+        environment: 'dev',
+        channel: 'default',
+        publicationId: 'pub-meta-1',
+        defaultLocale: 'zh-CN',
+        content: {
+          'zh-CN': {
+            pageId: OPENTV_PRISM_PAGE_ID,
+            templates: [
+              {
+                id: 'tpl-pet-demo',
+                name: '萌宠日更',
+                summary: '固定动物 IP 示例',
+                category: 'pet-ip',
+                aspectRatio: '9:16',
+                durationLabel: '00:45',
+                episodesLabel: 'EP01',
+                sourceUrl: 'https://example.com/series/pet-demo',
+                previewVideoUrl: 'http://127.0.0.1:41735/sample.mp4',
+                models: ['Nano Banana 3', 'MiniMax H3', 'Nano Banana 3'],
+                beats: [
+                  { time: '00:00', title: '开场', description: '正脸特写' },
+                  { title: '', description: '无效节点应被过滤' },
+                ],
+                workflowMode: 'agent-remix',
+                featured: true,
+              },
+              {
+                id: 'tpl-game-xss',
+                name: '游戏买量',
+                summary: '非法链接应被丢弃',
+                category: 'game-ad',
+                aspectRatio: '16:9',
+                sourceUrl: 'javascript:alert(1)',
+                previewVideoUrl: 'https://untrusted.example.invalid/video.mp4',
+                workflowMode: 'canvas',
+                nodeCount: 12,
+              },
+            ],
+          },
+        },
+      },
+      'zh-CN',
+      ['http://127.0.0.1:41735'],
+    );
+
+    assert.equal(mapped.length, 2);
+    assert.equal(mapped[0].category, 'pet-ip');
+    assert.equal(mapped[0].durationLabel, '00:45');
+    assert.equal(mapped[0].episodesLabel, 'EP01');
+    assert.equal(mapped[0].sourceUrl, 'https://example.com/series/pet-demo');
+    assert.equal(mapped[0].previewVideoUrl, 'http://127.0.0.1:41735/sample.mp4');
+    assert.deepEqual(mapped[0].models, ['Nano Banana 3', 'MiniMax H3']);
+    assert.deepEqual(mapped[0].beats, [{ time: '00:00', title: '开场', description: '正脸特写' }]);
+    assert.equal(mapped[0].workflowMode, 'agent-remix');
+    assert.equal(mapped[0].featured, true);
+
+    assert.equal(mapped[1].category, 'game-ad');
+    assert.equal(mapped[1].sourceUrl, undefined);
+    assert.equal(mapped[1].previewVideoUrl, undefined);
+    assert.equal(mapped[1].workflowMode, 'canvas');
+    assert.equal(mapped[1].nodeCount, 12);
+    assert.equal(mapped[1].featured, undefined);
+  });
+
+  it('sanitizes previewVideoUrl, coverImageUrl, and beats when loading repository templates', async () => {
+    const repo = await makeTempDir('opentv-repo-sanitize-');
+    const tplDir = path.join(repo, 'templates', 'workflows', 'tpl-sanitize-case');
+    await mkdir(tplDir, { recursive: true });
+    await writeFile(
+      path.join(tplDir, 'template.json'),
+      JSON.stringify({
+        id: 'tpl-sanitize-case',
+        name: 'Sanitize Case',
+        description: 'Repository metadata check',
+        category: 'short-drama',
+        aspectRatio: '9:16',
+        coverImageUrl: '/covers/neon-rain.jpg',
+        previewVideoUrl: 'https://untrusted.example.invalid/evil.mp4',
+        sourceUrl: 'javascript:alert(1)',
+        models: ['Nano Banana 3', '', 'Nano Banana 3'],
+        beats: [null, { title: '', description: 'bad' }, { time: '00:00', title: 'Hook', description: 'Valid beat' }],
+        nodes: [],
+        edges: [],
+      }),
+    );
+    const loaded = await loadRepositoryTemplates(repo);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].coverImageUrl, '/covers/neon-rain.jpg');
+    assert.equal(loaded[0].previewVideoUrl, undefined);
+    assert.equal(loaded[0].sourceUrl, undefined);
+    assert.deepEqual(loaded[0].models, ['Nano Banana 3']);
+    assert.deepEqual(loaded[0].beats, [{ time: '00:00', title: 'Hook', description: 'Valid beat' }]);
   });
 });

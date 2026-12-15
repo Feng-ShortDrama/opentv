@@ -90,6 +90,20 @@ def _build_git_card_for_locale(
         merged["posterTag"] = loc.get("posterTag") or raw.get("posterTag")
     if raw.get("creationPrompt"):
         merged["creationPrompt"] = raw["creationPrompt"]
+    set_if_missing_or_empty("durationLabel", raw.get("durationLabel"))
+    set_if_missing_or_empty("episodesLabel", raw.get("episodesLabel"))
+    set_if_missing_or_empty("sourceUrl", raw.get("sourceUrl"))
+    if isinstance(raw.get("models"), list):
+        models = [str(m).strip() for m in raw["models"] if isinstance(m, str) and m.strip()]
+        if models:
+            merged["models"] = models
+    if isinstance(raw.get("beats"), list) and raw["beats"]:
+        if is_new or not merged.get("beats"):
+            merged["beats"] = copy.deepcopy(raw["beats"])
+    if raw.get("workflowMode") in ("canvas", "agent-remix"):
+        merged["workflowMode"] = raw["workflowMode"]
+    if isinstance(raw.get("featured"), bool) and (is_new or "featured" not in merged):
+        merged["featured"] = raw["featured"]
 
     if bundle.get("sha256"):
         merged["bundleUrl"] = bundle["url"]

@@ -275,6 +275,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
       templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR,
       enableWatcher: false,
       writeRuntimeState: false,
@@ -307,22 +308,25 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.ok(projects.includes(asset.url!));
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
-      const featured = await covers('.otv-featured-card img', 8);
+      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 8);
       assert.equal(new Set(featured).size, featured.length);
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
       const captions = await page.$$eval('.otv-featured-copy', (cards) =>
-        cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
+        cards.map((card) => ({
+          title: card.querySelector('h3')?.textContent,
+          details: card.querySelector('.otv-featured-meta-text')?.textContent,
+        })),
       );
       assert.equal(captions.length, featured.length);
       for (const { title, details } of captions) {
         assert.ok(title?.trim());
-        assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
+        assert.match(details ?? '', /^(含画布|Canvas) · \d+ (节点|nodes) · .+/);
       }
       await page.click('.otv-featured-tab:last-child');
-      assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
+      assert.equal((await covers('.otv-featured-card img:not(.otv-cover-blur)', 1)).length, 1);
       await page.click('.otv-featured-header > button');
       await page.waitForSelector('[data-testid="remix-template-saved"]');
-      const library = await covers('.otv-featured-card img', featured.length);
+      const library = await covers('.otv-featured-card img:not(.otv-cover-blur)', featured.length);
       assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);

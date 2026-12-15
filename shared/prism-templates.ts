@@ -3,6 +3,7 @@ import type {
   CanvasEdge,
   CanvasNode,
   ProjectMetadata,
+  TemplateBeat,
   WorkflowTemplate,
   WorkflowTemplateCategory,
   WorkflowTemplateLocalization,
@@ -61,6 +62,13 @@ export interface PrismTemplateRawCard {
   bundleSha256?: string;
   bundleBytes?: number;
   creationPrompt?: string;
+  durationLabel?: string;
+  episodesLabel?: string;
+  sourceUrl?: string;
+  models?: string[];
+  beats?: TemplateBeat[];
+  workflowMode?: 'canvas' | 'agent-remix';
+  featured?: boolean;
   workflow?: {
     nodes?: CanvasNode[];
     edges?: CanvasEdge[];
@@ -145,9 +153,64 @@ export function isTrustedHttpsUrl(rawUrl: unknown, allowedOrigins: Set<string>):
   return allowedOrigins.has(parsed.origin);
 }
 
+export function sanitizeExternalHttpUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    // fail-open: invalid external URL is discarded as undefined
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  return parsed.href;
+}
+
+export function sanitizeShortText(raw: unknown, maxLen = 120): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+export function sanitizeStringList(raw: unknown, maxItems = 16, maxLen = 80): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = sanitizeShortText(item, maxLen);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sanitizeBeats(raw: unknown): TemplateBeat[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TemplateBeat[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Partial<TemplateBeat>;
+    const title = sanitizeShortText(obj.title, 80);
+    const description = sanitizeShortText(obj.description, 320);
+    if (!title || !description) continue;
+    const time = sanitizeShortText(obj.time, 32);
+    out.push(time ? { time, title, description } : { title, description });
+    if (out.length >= 12) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 const VALID_CATEGORIES = new Set<WorkflowTemplateCategory>([
   'short-drama',
   'comic-drama',
+  'pet-ip',
+  'game-ad',
   'lipsync',
   'commercial',
   '3d-stage',
@@ -280,6 +343,16 @@ export function mapPrismPublicationToTemplates(
     const previewVideoUrl = isTrustedHttpsUrl(primary.previewVideoUrl, trustedOrigins)
       ? primary.previewVideoUrl
       : undefined;
+    const sourceUrl = sanitizeExternalHttpUrl(primary.sourceUrl);
+    const durationLabel = sanitizeShortText(primary.durationLabel, 48);
+    const episodesLabel = sanitizeShortText(primary.episodesLabel, 64);
+    const models = sanitizeStringList(primary.models, 16, 80);
+    const beats = sanitizeBeats(primary.beats);
+    const workflowMode =
+      primary.workflowMode === 'canvas' || primary.workflowMode === 'agent-remix'
+        ? primary.workflowMode
+        : undefined;
+    const featured = primary.featured === true ? true : undefined;
 
     results.push({
       id,
@@ -304,6 +377,13 @@ export function mapPrismPublicationToTemplates(
       posterAccent: primary.posterAccent,
       posterTag: primary.posterTag,
       creationPrompt: primary.creationPrompt,
+      ...(durationLabel ? { durationLabel } : {}),
+      ...(episodesLabel ? { episodesLabel } : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(models ? { models } : {}),
+      ...(beats ? { beats } : {}),
+      ...(workflowMode ? { workflowMode } : {}),
+      ...(featured ? { featured } : {}),
       bundleUrl,
       bundleSha256,
       bundleBytes,

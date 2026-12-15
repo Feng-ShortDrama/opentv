@@ -282,11 +282,19 @@ export interface CanvasDocument {
 export type WorkflowTemplateCategory =
   | 'short-drama'
   | 'comic-drama'
+  | 'pet-ip'
+  | 'game-ad'
   | 'lipsync'
   | 'commercial'
   | '3d-stage'
   | 'mv'
   | 'custom';
+
+export interface TemplateBeat {
+  time?: string;
+  title: string;
+  description: string;
+}
 
 export interface WorkflowTemplateLocalization {
   name?: string;
@@ -317,6 +325,13 @@ export interface WorkflowTemplate {
   posterAccent?: string;
   posterTag?: string;
   creationPrompt?: string;
+  durationLabel?: string;
+  episodesLabel?: string;
+  sourceUrl?: string;
+  models?: string[];
+  beats?: TemplateBeat[];
+  workflowMode?: 'canvas' | 'agent-remix';
+  featured?: boolean;
   bundleUrl?: string;
   bundleSha256?: string;
   bundleBytes?: number;

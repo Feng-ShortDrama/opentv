@@ -1,6 +1,14 @@
-import type { AspectRatio, CanvasEdge, CanvasNode, ProjectMetadata } from '@shared/types';
+import type { AspectRatio, CanvasEdge, CanvasNode, ProjectMetadata, TemplateBeat } from '@shared/types';
 
-export type FeaturedCategory = 'recommended' | 'short-drama' | 'comic-drama' | 'workflow';
+export type FeaturedCategory =
+  | 'recommended'
+  | 'short-drama'
+  | 'comic-drama'
+  | 'pet-ip'
+  | 'game-ad'
+  | 'commercial'
+  | 'mv'
+  | 'workflow';
 
 export interface FeaturedCanvasCase {
   id: string;
@@ -23,6 +31,19 @@ export interface FeaturedCanvasCase {
   posterTagEn: string;
   coverImage?: string;
   coverPosition?: string;
+  durationLabel?: string;
+  episodesLabel?: string;
+  sourceUrl?: string;
+  creationPrompt?: string;
+  models?: string[];
+  beats?: TemplateBeat[];
+  workflowMode?: 'canvas' | 'agent-remix';
+  nodes?: CanvasNode[];
+  hasBundle?: boolean;
+  tags?: string[];
+  author?: string;
+  featured?: boolean;
+  isOfficial?: boolean;
   buildGraph?: () => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
 
@@ -45,6 +66,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     badgeEn: 'Popular',
     nodeCount: 6,
     estCost: '~$0.21',
+    durationLabel: '00:10',
     posterGradient: 'linear-gradient(135deg, #09131f 0%, #122a40 48%, #3c1238 100%)',
     posterAccent: '#38bdf8',
     posterTagZh: '悬疑短剧',
@@ -70,6 +92,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
     badgeEn: 'Comic',
     nodeCount: 7,
     estCost: '~$0.34',
+    durationLabel: '00:10',
     posterGradient: 'linear-gradient(135deg, #12101a 0%, #271b3d 52%, #592616 100%)',
     posterAccent: '#f0b429',
     posterTagZh: '国风赛博',
@@ -373,7 +396,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
   {
     id: 'case-ab-compare',
     serverTemplateId: 'tpl-ab-compare-h3-happywan',
-    category: 'workflow',
+    category: 'commercial',
     kind: 'video',
     aspectRatio: '9:16',
     titleZh: 'H3 vs HappyWan 同镜 A/B 盲测',
