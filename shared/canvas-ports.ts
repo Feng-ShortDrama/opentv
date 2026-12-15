@@ -1,8 +1,16 @@
 import type { CanvasEdge, CanvasNode, NodeType } from './types.ts';
+import { inferModeFromModelId } from './model-capabilities.ts';
 import { getNodeInputPorts, getNodeOutputPorts, type PortChannel, type PortSpec } from './canvas-port-specs.ts';
 
 export { getNodeInputPorts, getNodeOutputPorts, type PortChannel, type PortSpec } from './canvas-port-specs.ts';
 export { getQuickSpawnOptions, type QuickSpawnOption } from './canvas-quick-spawn.ts';
+
+export function canvasPortMode(node: Pick<CanvasNode, 'type' | 'data'>) {
+  const { mode, model } = node.data;
+  if (node.type === 'video' && (inferModeFromModelId('video', model) === 'lipsync' ||
+    ['lipsync', 'lip-sync', 'lip_sync'].includes(mode?.trim().toLowerCase() ?? ''))) return 'lipsync';
+  return mode;
+}
 
 export interface ConnectionCheckResult {
   valid: boolean;
@@ -116,7 +124,7 @@ export function getEdgeSemanticBadge(
       edge.sourceHandle,
       targetNode.type,
       edge.targetHandle,
-      targetNode.data.mode,
+      canvasPortMode(targetNode),
     );
     if (check.valid && check.channel) {
       return {
@@ -157,7 +165,9 @@ export function reconcileEdgesForNodeMode(
   edges: CanvasEdge[],
   nodesById: Map<string, CanvasNode>,
 ): ReconcileModeEdgesResult {
-  const inputPorts = getNodeInputPorts(targetNode.type, targetNode.data.mode);
+  const mode = canvasPortMode(targetNode);
+  const inputPorts = getNodeInputPorts(targetNode.type, mode);
+  const preserveSources = targetNode.type === 'video' && mode === 'lipsync';
   const inputPortById = new Map(inputPorts.map((p) => [p.id, p]));
   const occupiedSingleSlots = new Set<string>();
   let remappedCount = 0;
@@ -188,7 +198,7 @@ export function reconcileEdgesForNodeMode(
 
     const existingPort = edge.targetHandle ? inputPortById.get(edge.targetHandle) : undefined;
     if (existingPort && existingPort.channel === srcPort.channel) {
-      if (!existingPort.multiple) {
+      if (!existingPort.multiple && !preserveSources) {
         if (occupiedSingleSlots.has(existingPort.id)) {
           removedCount += 1;
           continue;
@@ -201,7 +211,7 @@ export function reconcileEdgesForNodeMode(
 
     const candidate =
       inputPorts.find(
-        (p) => p.channel === srcPort.channel && (p.multiple || !occupiedSingleSlots.has(p.id)),
+        (p) => p.channel === srcPort.channel && (preserveSources || p.multiple || !occupiedSingleSlots.has(p.id)),
       ) ?? null;
 
     if (!candidate) {
@@ -276,7 +286,7 @@ export function resolveConnectionPlan(
     sourceHandle,
     tgtNode.type,
     targetHandle,
-    tgtNode.data.mode,
+    canvasPortMode(tgtNode),
   );
   if (!check.valid) {
     return { status: 'invalid', check };
@@ -284,7 +294,7 @@ export function resolveConnectionPlan(
 
   const resolvedSourceHandle = check.resolvedSourceHandle ?? sourceHandle ?? null;
   let resolvedTargetHandle = check.resolvedTargetHandle ?? targetHandle ?? null;
-  const tgtInputPorts = getNodeInputPorts(tgtNode.type, tgtNode.data.mode);
+  const tgtInputPorts = getNodeInputPorts(tgtNode.type, canvasPortMode(tgtNode));
   const hasExplicitTargetHandle = Boolean(targetHandle?.trim() && targetHandle.trim() !== 'in');
 
   const effectiveTargetHandleForEdge = (edge: CanvasEdge): string | null => {

@@ -39,6 +39,7 @@ import {
 } from '@shared/model-presets';
 import {
   connectedImageAssets,
+  lipsyncInputConflict,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -521,7 +522,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       isZh,
     ],
   );
-  const isRunBlocked = !nodeModelCheck.ready;
+  const conflict = lipsyncInputConflict(canvas, node, locale);
+  const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
+    ? (isZh ? '请选择模型' : 'Choose model')
+    : (isZh ? '请选择输入' : 'Choose inputs');
+  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -1668,6 +1673,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
           />
         )}
 
+        {conflict && (
+          <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
+            {conflict.message}
+          </div>
+        )}
         {!nodeModelCheck.ready && (
           <div
             data-testid="dock-model-unavailable-banner"
@@ -2350,7 +2360,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               isRunning && 'is-running',
               isRunBlocked && 'is-disabled',
             )}
-            title={isRunBlocked ? nodeModelCheck.reason : undefined}
+            title={conflict?.message ?? (!nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
           >
             <Button
               type="button"
@@ -2371,7 +2381,9 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
               onClick={handleRun}
             >
               <span>
-                {isRunBlocked
+                {conflict
+                  ? conflictAction
+                  : !nodeModelCheck.ready
                   ? nodeModelCheck.requiresSignIn
                     ? isZh
                       ? '请先登录'

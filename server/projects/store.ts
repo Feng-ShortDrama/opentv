@@ -17,7 +17,9 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
+import { canvasPortMode } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
+import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -45,6 +47,29 @@ import {
 } from './schema.ts';
 
 export { buildAssetUrl };
+
+function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: CanvasEdge[] = []) {
+  const nodes = new Map(next.nodes.map(node => [node.id, node]));
+  const existing = new Map(previousEdges.map(edge => [edge.id, edge]));
+  const inputs = new Map<string, { source: string; added: boolean }>();
+  for (const edge of next.edges) {
+    const target = nodes.get(edge.target);
+    const source = nodes.get(edge.source);
+    if (target?.type !== 'video' || !source) continue;
+    const channel = source.type === 'editor' ? 'video' : source.type;
+    if (channel !== 'video' && channel !== 'audio') continue;
+    if (canvasPortMode(target) !== 'lipsync') continue;
+    const original = existing.get(edge.id);
+    const added = original?.source !== edge.source || original.target !== edge.target;
+    const key = `${target.id}:${channel}`;
+    const prior = inputs.get(key);
+    if (prior && prior.source !== edge.source && (added || prior.added)) {
+      const issue = lipsyncConflictIssue(target);
+      throw new NodeValidationError(issue.message, issue.code);
+    }
+    inputs.set(key, { source: edge.source, added: added || Boolean(prior?.added) });
+  }
+}
 
 const ASSET_SUBDIRS = [
   'characters',
@@ -261,6 +286,7 @@ export class CanvasRevisionConflictError extends Error {
 
 export interface CanvasWriteOptions {
   expectedRevision?: string;
+  preserveLipsyncConflicts?: boolean;
 }
 
 // Hash the same relative references on read, save and optimistic revision checks.
@@ -725,6 +751,7 @@ export class ProjectStore {
       edges?: CanvasEdge[];
       viewport?: CanvasViewport;
       activate?: boolean;
+      preserveLipsyncConflicts?: boolean;
     } = {},
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
@@ -755,6 +782,7 @@ export class ProjectStore {
         updatedAt: now,
       });
 
+      if (!input.preserveLipsyncConflicts) validateNewLipsyncConnections(doc);
       const nextCanvases: CanvasRef[] = [
         ...project.canvases,
         {
@@ -826,6 +854,7 @@ export class ProjectStore {
       projectId: project.id,
       updatedAt: now,
     });
+    if (patch.edges && !options?.preserveLipsyncConflicts) validateNewLipsyncConnections(updated, existing.edges);
 
     const nextCanvases = project.canvases.map((item) =>
       item.id === canvasId
@@ -923,6 +952,7 @@ export class ProjectStore {
       edges: structuredClone(source.edges),
       viewport: source.viewport ? { ...source.viewport } : undefined,
       activate: true,
+      preserveLipsyncConflicts: true,
     });
   }
 

@@ -28,6 +28,7 @@ import {
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canvasPortMode,
   getNodeInputPorts,
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
@@ -2111,7 +2112,7 @@ function createAppStore(
             opts.sourceHandle,
             newNode.type,
             opts.targetHandle,
-            newNode.data.mode,
+            canvasPortMode(newNode),
           )
         : null;
       nextEdges.push({
@@ -2124,27 +2125,32 @@ function createAppStore(
     }
     if (opts?.connectToId) {
       const targetNode = current.nodes.find((n) => n.id === opts.connectToId);
+      const targetMode = targetNode && canvasPortMode(targetNode);
       const check = targetNode
         ? canConnectPorts(
             newNode.type,
             opts.sourceHandle,
             targetNode.type,
             opts.targetHandle,
-            targetNode.data.mode,
+            targetMode,
           )
         : null;
       const resolvedTargetHandle = check?.resolvedTargetHandle ?? opts.targetHandle ?? null;
       if (targetNode && resolvedTargetHandle) {
-        const tgtPort = getNodeInputPorts(targetNode.type, targetNode.data.mode).find(
+        const tgtPort = getNodeInputPorts(targetNode.type, targetMode).find(
           (p) => p.id === resolvedTargetHandle,
         );
         if (tgtPort && !tgtPort.multiple) {
-          for (let i = nextEdges.length - 1; i >= 0; i--) {
-            if (
-              nextEdges[i].target === opts.connectToId &&
-              (nextEdges[i].targetHandle ?? null) === resolvedTargetHandle
-            ) {
-              nextEdges.splice(i, 1);
+          const plan = targetMode === 'lipsync'
+            ? resolveConnectionPlan(nextEdges, newNode, targetNode, opts.sourceHandle, resolvedTargetHandle,
+                new Map(nextNodes.map(node => [node.id, node])))
+            : undefined;
+          for (let index = nextEdges.length - 1; index >= 0; index--) {
+            const edge = nextEdges[index];
+            if (plan?.status === 'connect'
+              ? plan.replaceEdgeIds.includes(edge.id)
+              : edge.target === opts.connectToId && edge.targetHandle === resolvedTargetHandle) {
+              nextEdges.splice(index, 1);
             }
           }
         }

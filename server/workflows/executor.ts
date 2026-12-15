@@ -10,12 +10,13 @@ import {
   applyNodeOverrides,
   connectedImageAssets,
   formatWorkflowValidationIssue,
+  lipsyncInputConflict,
+  NodeValidationError,
   normalizeAudioMode,
   normalizeImageMode,
   resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
   validateResolvedNodeInputs,
-  type NodeValidationReasonCode,
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
@@ -328,16 +329,7 @@ function parseShotsFromLlm(raw: string): {
   };
 }
 
-export class NodeValidationError extends Error {
-  readonly statusCode = 400;
-  readonly code?: NodeValidationReasonCode;
-
-  constructor(message: string, code?: NodeValidationReasonCode) {
-    super(message);
-    this.name = 'NodeValidationError';
-    this.code = code;
-  }
-}
+export { NodeValidationError };
 
 export interface JobRetention {
   ttlMs?: number;
@@ -1133,6 +1125,8 @@ export class WorkflowExecutor {
     effectiveNode: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
   ) {
+    const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
+    if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const upstream = await this.collectUpstreamInputs(
       project,
       canvas,

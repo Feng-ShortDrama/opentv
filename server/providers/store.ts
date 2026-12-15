@@ -368,6 +368,12 @@ export class ModelUnavailableError extends Error {
   }
 }
 
+function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
+  if (provider.kind !== 'atlascloud') {
+    throw new ModelUnavailableError(model.id, '当前视频通道无法提交唇形同步配音，请切换到支持音频输入的 AtlasCloud 模型。');
+  }
+}
+
 function buildUnavailableModelError(model: ModelDescriptor, suggestions?: string): ModelUnavailableError {
   const label = model.displayName && model.displayName !== model.id
     ? `${model.displayName} (${model.id})`
@@ -2345,7 +2351,9 @@ export class ProviderService {
       hasVideoInput: Boolean(req.video),
       hasAudioInput: Boolean(req.audio),
     });
-    const referenceOnly = normalizeVideoMode(req.mode, model.id) === 'reference-to-video';
+    const videoMode = normalizeVideoMode(req.mode, model.id);
+    if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
+    const referenceOnly = videoMode === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
     const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
     if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
@@ -2686,6 +2694,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {
+          const binding = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
+          assertLipsyncAudioSupport(binding.model, binding.provider);
+          continue;
+        }
         if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
             (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
               imageProviders.some(provider => provider.id === data.providerId))) {

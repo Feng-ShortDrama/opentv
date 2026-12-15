@@ -765,7 +765,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string };
+    > & { expectedRevision?: string; preserveLipsyncConflicts?: boolean };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -790,7 +790,7 @@ export async function createServer(
         },
         meta: undefined,
       }),
-      expectedRevision ? { expectedRevision } : undefined,
+      { expectedRevision, preserveLipsyncConflicts: body.preserveLipsyncConflicts === true },
     );
     emitEvent({
       type: 'canvas:updated',

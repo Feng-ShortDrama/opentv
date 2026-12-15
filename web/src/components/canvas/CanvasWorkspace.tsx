@@ -35,6 +35,7 @@ import {
 } from '@shared/canvas-graph';
 import {
   canConnectPorts,
+  canvasPortMode,
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
@@ -331,11 +332,11 @@ const CanvasInner: React.FC = () => {
               e.sourceHandle,
               tgtNode.type,
               e.targetHandle,
-              tgtNode.data.mode,
+              canvasPortMode(tgtNode),
             )
           : null;
       const srcPorts = srcNode ? getNodeOutputPorts(srcNode.type) : [];
-      const tgtPorts = tgtNode ? getNodeInputPorts(tgtNode.type, tgtNode.data.mode) : [];
+      const tgtPorts = tgtNode ? getNodeInputPorts(tgtNode.type, canvasPortMode(tgtNode)) : [];
       const safeSourceHandle =
         resolved?.resolvedSourceHandle ??
         (e.sourceHandle && srcPorts.some((p) => p.id === e.sourceHandle)
@@ -514,7 +515,7 @@ const CanvasInner: React.FC = () => {
         connection.sourceHandle,
         tgt.type,
         connection.targetHandle,
-        tgt.data.mode,
+        canvasPortMode(tgt),
       ).valid;
     },
     [nodesById],
@@ -546,13 +547,13 @@ const CanvasInner: React.FC = () => {
       const ports =
         params.handleType === 'source'
           ? getNodeOutputPorts(anchor.type)
-          : getNodeInputPorts(anchor.type, anchor.data.mode);
+          : getNodeInputPorts(anchor.type, canvasPortMode(anchor));
       const matched = ports.find((p) => p.id === params.handleId) ?? ports[0];
       if (!matched) return;
       setActiveConnect({
         nodeId: anchor.id,
         nodeType: anchor.type,
-        nodeMode: anchor.data.mode,
+        nodeMode: canvasPortMode(anchor),
         handleId: matched.id,
         handleType: params.handleType,
         channel: matched.channel,
@@ -596,7 +597,7 @@ const CanvasInner: React.FC = () => {
         anchorNodeId: anchor.id,
         anchorType: anchor.type,
         anchorLabel: anchor.data.label,
-        anchorMode: anchor.data.mode,
+        anchorMode: canvasPortMode(anchor),
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
         origin: 'drag-blank',
