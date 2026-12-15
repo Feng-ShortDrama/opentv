@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
-import type { AccountStatus, CanvasNode, ProviderConfig } from '../shared/types.ts';
+import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import {
   hasConfiguredRemoteProvider,
   needsProviderSetupForAgent,
@@ -204,6 +204,48 @@ test('OPEND-7131: text-only openai-compatible BYOK blocks video nodes and media-
     { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
   ];
   assertGate(videoNode, disabledOd, true, SIGNED_IN);
+
+  // Ark Seedance via openai-compatible provider remains video-ready when keyed (OPEND-7156),
+  // while keyless Ark and non-Ark text-only compatible endpoints stay blocked.
+  const arkReady: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+    {
+      id: 'volcengine-ark',
+      kind: 'openai-compatible',
+      name: 'Volcengine Ark',
+      enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      hasApiKey: true,
+    },
+  ];
+  const arkKeyless: ProviderConfig[] = arkReady.map((p) =>
+    p.id === 'volcengine-ark' ? { ...p, hasApiKey: false } : p,
+  );
+  const seedanceVideoNode = makeNode('vid-ark', 'video', {
+    model: 'doubao-seedance-2-5-flash-261115',
+    providerId: 'volcengine-ark',
+  });
+  const modelLessVideoNode = makeNode('vid-ark-default', 'video', { prompt: 'Ocean sunset' });
+  const arkCatalog: ModelDescriptor[] = [
+    {
+      id: 'doubao-seedance-2-5-260628',
+      name: 'Doubao Seedance 2.5',
+      displayName: 'Doubao Seedance 2.5',
+      providerId: 'volcengine-ark',
+      providerKind: 'openai-compatible',
+      modality: 'video',
+      categories: ['IMAGE-TO-VIDEO'],
+      costTier: 'standard',
+      available: true,
+    },
+  ];
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForWorkflow([seedanceVideoNode], undefined, SIGNED_OUT, arkReady, true), false);
+  assert.equal(needsProviderSetupForNode(modelLessVideoNode, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForWorkflow([modelLessVideoNode], undefined, SIGNED_OUT, arkReady, true, arkCatalog), false);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, arkKeyless, true, arkCatalog), true);
+  assert.equal(needsProviderSetupForNode(seedanceVideoNode, SIGNED_OUT, textByokOnly, true), true);
 });
 
 test('needsProviderSetupForAgent gates unconfigured built-in agent and never blocks local CLI agents', () => {

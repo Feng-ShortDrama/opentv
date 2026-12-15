@@ -14,6 +14,9 @@ import {
   resolveModelAlias,
 } from '../../shared/model-presets.ts';
 import {
+  canonicalizeAudioRequest,
+  canonicalizeImageMode,
+  canonicalizeVideoMode,
   inferModeFromModelId,
   isModelAvailable,
   matchOpenDesignModel,
@@ -274,54 +277,45 @@ function annotateProviderModels(provider: ProviderConfig, models: ModelDescripto
 }
 
 function resolveDefaultAtlasModel(modality: ModelModality, context?: ResolveModelContext): string {
-  const modeLower = (context?.mode ?? '').trim().toLowerCase();
   if (modality === 'image') {
-    if (modeLower === 'upscale') return 'atlascloud/image-upscaler';
-    if (
-      (modeLower === 'multi_ref_i2i' || modeLower === 'edit' || modeLower === 'image-to-image') &&
-      context?.hasReferenceImages
-    ) {
+    const imageMode = canonicalizeImageMode(context?.mode);
+    if (imageMode === 'upscale') return 'atlascloud/image-upscaler';
+    if (imageMode === 'image-to-image' && context?.hasReferenceImages) {
       return 'google/nano-banana-3/edit';
     }
     return DEFAULT_MODEL_BY_MODALITY.image;
   }
   if (modality === 'video') {
-    if (modeLower === 'lipsync' || modeLower === 'lip-sync') return 'veed/lipsync';
-    if (modeLower === 'upscale') return 'atlascloud/video-upscaler';
-    if (modeLower === 'extend' || modeLower === 'video-extend' || modeLower === 'video_extend') {
+    const videoMode = canonicalizeVideoMode(context?.mode);
+    if (videoMode === 'lipsync') return 'veed/lipsync';
+    if (videoMode === 'upscale') return 'atlascloud/video-upscaler';
+    if (
+      videoMode === 'video-extend' ||
+      videoMode === 'video-to-video' ||
+      (!videoMode && context?.hasVideoInput)
+    ) {
       return 'alibaba/happywan/video-extend';
     }
-    if (
-      modeLower === 'first-last-frame' ||
-      modeLower === 'first_last_frame' ||
-      modeLower === 'first-last-frame-to-video'
-    ) {
+    if (videoMode === 'first-last-frame' || (!videoMode && context?.hasLastFrame)) {
       return 'black-forest-labs/flux-3/first-last-frame-to-video';
     }
-    if (
-      modeLower === 'reference-to-video' ||
-      modeLower === 'reference_to_video' ||
-      modeLower === 'ref2v'
-    ) {
+    if (videoMode === 'reference-to-video') {
       return 'minimax/h3-fast/reference-to-video';
     }
-    if (modeLower === 'text-to-video' || modeLower === 't2v') {
+    if (videoMode === 'text-to-video') {
       return 'minimax/h3-developer/text-to-video';
     }
-    if (modeLower === 'image-to-video' || modeLower === 'i2v' || context?.hasFirstFrame) {
+    if (videoMode === 'image-to-video' || (!videoMode && context?.hasFirstFrame)) {
       return DEFAULT_MODEL_BY_MODALITY.video;
     }
     return context ? 'minimax/h3-developer/text-to-video' : DEFAULT_MODEL_BY_MODALITY.video;
   }
   if (modality === 'audio') {
-    if (modeLower.includes('music') || context?.audioTrackKind === 'bgm') {
+    const audioMode = canonicalizeAudioRequest(context?.mode, context?.audioTrackKind);
+    if (audioMode === 'text-to-music') {
       return 'minimax/music-3.0';
     }
-    if (
-      modeLower.includes('sfx') ||
-      modeLower.includes('sound') ||
-      context?.audioTrackKind === 'sfx'
-    ) {
+    if (audioMode === 'text-to-sfx') {
       return 'elevenlabs/sfx-v3/text-to-sound-effects';
     }
     return DEFAULT_MODEL_BY_MODALITY.audio;
@@ -1400,7 +1394,8 @@ export class ProviderService {
       }
     }
 
-    // Explicit provider fallback if requested (but never force a keyless AtlasCloud provider ahead of OpenDesign fallback).
+    // Explicit provider fallback if requested (but never force a keyless AtlasCloud provider ahead of OpenDesign fallback,
+    // and never route an incompatible modality to a text-only or media-only explicit BYOK provider).
     if (explicitProviderId) {
       const customProvider = pickProvider(explicitProviderId);
       if (
@@ -1408,11 +1403,67 @@ export class ProviderService {
         customProvider.kind !== 'opendesign-account' &&
         (customProvider.kind !== 'atlascloud' || !providerNeedsApiKey(customProvider))
       ) {
+        const supportsModality = (() => {
+          if (customProvider.kind === 'atlascloud') return true;
+          if (customProvider.kind === 'fal' || customProvider.kind === 'wavespeed') {
+            return fallbackModality !== 'text';
+          }
+          if (customProvider.kind === 'local-video') {
+            return fallbackModality === 'video' || fallbackModality === 'image';
+          }
+          if (customProvider.kind === 'openai-compatible') {
+            const baseUrl = customProvider.baseUrl?.trim() ?? '';
+            if (!baseUrl) return false;
+            if (fallbackModality === 'text') return true;
+            if (fallbackModality === 'video') {
+              return (
+                Boolean(customProvider.apiKey?.trim()) &&
+                isArkVideoModel(customProvider.id, baseUrl, resolvedId)
+              );
+            }
+            const hasExplicitModalityDefault =
+              fallbackModality === 'image'
+                ? Boolean(customProvider.defaultImageModel?.trim())
+                : Boolean(customProvider.defaultAudioModel?.trim());
+            if (hasExplicitModalityDefault) return true;
+            if (
+              allModels.some(
+                (m) =>
+                  m.providerId === customProvider.id &&
+                  m.modality === fallbackModality &&
+                  isModelAvailable(m),
+              )
+            ) {
+              return true;
+            }
+            return Boolean(rawId) && !findCuratedModel(rawId);
+          }
+          return false;
+        })();
+
+        if (!supportsModality) {
+          throw new MissingProviderCredentialsError(
+            `Provider "${customProvider.id}" does not support ${fallbackModality} generation. 请前往「设置 → 模型供应商」配置支持该模态的渠道或登录 OpenDesign。`,
+          );
+        }
+
+        const fallbackModelId =
+          customProvider.kind === 'openai-compatible'
+            ? rawId ||
+              (fallbackModality === 'text'
+                ? customProvider.defaultTextModel?.trim() || resolvedId
+                : fallbackModality === 'image'
+                  ? customProvider.defaultImageModel?.trim() || resolvedId
+                  : fallbackModality === 'audio'
+                    ? customProvider.defaultAudioModel?.trim() || resolvedId
+                    : resolvedId)
+            : resolvedId;
+
         return {
           model: {
-            id: resolvedId,
-            name: resolvedId,
-            displayName: resolvedId,
+            id: fallbackModelId,
+            name: fallbackModelId,
+            displayName: fallbackModelId,
             providerId: customProvider.id,
             providerKind: customProvider.kind,
             modality: fallbackModality,

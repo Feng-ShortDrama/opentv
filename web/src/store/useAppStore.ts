@@ -2347,7 +2347,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -2368,7 +2368,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
-    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped)) {
+    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_node' });
       set({
         modal: {
@@ -2478,7 +2478,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   runWorkflow: async (nodeIds) => {
-    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const activeCanvas = get().getActiveCanvas();
     const activeEntities = get().getActiveProject()?.entities;
@@ -2488,7 +2488,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     const activeNodes = activeCanvas?.nodes ?? [];
-    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped)) {
+    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models)) {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({
         modal: {

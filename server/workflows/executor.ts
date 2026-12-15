@@ -4,7 +4,6 @@ import path from 'node:path';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
   computeEstimatedCostUsd,
-  resolveModelAlias,
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
@@ -1115,7 +1114,7 @@ export class WorkflowExecutor {
 
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1140,7 +1139,7 @@ export class WorkflowExecutor {
           updatePatch.outputText =
             effectiveNode.data.outputText || combinedPrompt;
         } else {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1164,7 +1163,7 @@ export class WorkflowExecutor {
           costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         }
       } else if (effectiveNode.type === 'director') {
-        const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+        const model = effectiveNode.data.model?.trim() || undefined;
         const res = await this.providers.generateText({
           model,
           conversationKey: options.conversationKey,
@@ -1200,9 +1199,7 @@ export class WorkflowExecutor {
           effectiveNode.data.mode,
           effectiveNode.data.model,
         );
-        const requestedModel = effectiveNode.data.model
-          ? resolveModelAlias(effectiveNode.data.model)
-          : undefined;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         const imagePrompt =
@@ -1268,9 +1265,7 @@ export class WorkflowExecutor {
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
 
-        const requestedModel = effectiveNode.data.model
-          ? resolveModelAlias(effectiveNode.data.model)
-          : undefined;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
@@ -1361,9 +1356,7 @@ export class WorkflowExecutor {
           effectiveNode.data.audioTrackKind,
           effectiveNode.data.model,
         );
-        const requestedModel = effectiveNode.data.model
-          ? resolveModelAlias(effectiveNode.data.model)
-          : undefined;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const textOrPrompt =
           audioMode === 'text-to-speech'

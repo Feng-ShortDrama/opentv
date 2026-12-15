@@ -1,5 +1,5 @@
-import type { AccountStatus, CanvasNode, ProviderConfig } from '../../../shared/types.ts';
-import { KEY_REQUIRED_PRESETS } from '../../../shared/compatible-provider.ts';
+import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
+import { isArkVideoModel, KEY_REQUIRED_PRESETS } from '../../../shared/compatible-provider.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -44,13 +44,48 @@ function isRemoteByokReady(provider: ProviderConfig): boolean {
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
+function isArkCompatibleVideoReady(
+  provider: ProviderConfig,
+  node?: CanvasNode,
+  models?: readonly ModelDescriptor[],
+): boolean {
+  const baseUrl = provider.baseUrl?.trim();
+  if (!baseUrl) return false;
+  if (!provider.hasApiKey && !provider.apiKey?.trim()) return false;
+  const nodeModel = node?.data.model?.trim();
+  if (nodeModel && isArkVideoModel(provider.id, baseUrl, nodeModel)) return true;
+  if (
+    provider.customModels?.some(
+      (model) => model.modality === 'video' && isArkVideoModel(provider.id, baseUrl, model.id),
+    )
+  ) {
+    return true;
+  }
+  if (
+    models?.some(
+      (model) =>
+        model.providerId === provider.id &&
+        model.modality === 'video' &&
+        model.available !== false &&
+        isArkVideoModel(provider.id, baseUrl, model.id),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function providerCoversNodeType(
   nodeType: CanvasNode['type'],
   provider: ProviderConfig,
+  node?: CanvasNode,
+  models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
-  // OpenAI-compatible endpoints never support video generation (OPEND-7131).
-  if (nodeType === 'video' && provider.kind === 'openai-compatible') return false;
+  // OpenAI-compatible endpoints only support video generation for Ark Seedance endpoints (OPEND-7131 / OPEND-7156).
+  if (nodeType === 'video' && provider.kind === 'openai-compatible') {
+    return isArkCompatibleVideoReady(provider, node, models);
+  }
   // Media-only providers (fal / wavespeed) do not support text/script/director LLM runs.
   if (
     (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') &&
@@ -73,9 +108,10 @@ function isCoveredByRemoteProviderForNode(
   node: CanvasNode,
   accountStatus: AccountStatus | null | undefined,
   providers: readonly ProviderConfig[],
+  models?: readonly ModelDescriptor[],
 ): boolean {
   if (isOpenDesignAccountEnabled(accountStatus, providers)) return true;
-  return providers.some((provider) => providerCoversNodeType(node.type, provider));
+  return providers.some((provider) => providerCoversNodeType(node.type, provider, node, models));
 }
 
 function isCoveredByLocalVideoProvider(
@@ -104,11 +140,12 @@ export function needsProviderSetupForNode(
   accountStatus: AccountStatus | null | undefined,
   providers: readonly ProviderConfig[],
   bootstrapped: boolean,
+  models?: readonly ModelDescriptor[],
 ): boolean {
   if (!bootstrapped || !node) return false;
   if (isLocalOnlyNode(node)) return false;
   if (providers.length === 0 || !accountStatus) return false;
-  if (isCoveredByRemoteProviderForNode(node, accountStatus, providers)) return false;
+  if (isCoveredByRemoteProviderForNode(node, accountStatus, providers, models)) return false;
   if (isCoveredByLocalVideoProvider(node, providers)) return false;
   return true;
 }
@@ -119,6 +156,7 @@ export function needsProviderSetupForWorkflow(
   accountStatus: AccountStatus | null | undefined,
   providers: readonly ProviderConfig[],
   bootstrapped: boolean,
+  models?: readonly ModelDescriptor[],
 ): boolean {
   if (!bootstrapped) return false;
   if (providers.length === 0 || !accountStatus) return false;
@@ -130,7 +168,7 @@ export function needsProviderSetupForWorkflow(
 
   return aiNodes.some(
     (node) =>
-      !isCoveredByRemoteProviderForNode(node, accountStatus, providers) &&
+      !isCoveredByRemoteProviderForNode(node, accountStatus, providers, models) &&
       !isCoveredByLocalVideoProvider(node, providers),
   );
 }

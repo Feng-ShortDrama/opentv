@@ -34,6 +34,7 @@ import {
   getAllowedDurations,
   getAllowedResolutions,
   matchOpenDesignModel,
+  pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../shared/model-capabilities.ts';
 import type { CanvasNode } from '../shared/types.ts';
@@ -1415,6 +1416,93 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
         /视频/.test(err.message) &&
         !/does not support video generation/i.test(err.message),
     );
+    // Explicit providerId pointing to a text-only openai-compatible BYOK on video/image also throws MissingProviderCredentialsError (HTTP 400), never HTTP 500
+    await assert.rejects(
+      () => handle.providers.resolveModel('minimax/h3-developer/text-to-video', 'video', 'text-byok'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError &&
+        /does not support video/i.test(err.message),
+    );
+    await assert.rejects(
+      () => handle.providers.resolveModel('google/nano-banana-3/text-to-image', 'image', 'text-byok'),
+      (err: unknown) =>
+        err instanceof MissingProviderCredentialsError &&
+        /does not support image/i.test(err.message),
+    );
+    const { node: tv96PinnedVid } = await handle.store.addNode(project.id, tv96Canvas.id, {
+      type: 'video',
+      data: {
+        label: 'TV-96 Pinned Text BYOK Video',
+        prompt: 'A red lantern swaying in rain',
+        model: 'minimax/h3-developer/text-to-video',
+        providerId: 'text-byok',
+      },
+    });
+    const tv96PinnedRunRes = await fetch(
+      `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96PinnedVid.id}/run`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(tv96PinnedRunRes.status, 400);
+    const tv96PinnedRunBody = (await tv96PinnedRunRes.json()) as { code?: string };
+    assert.equal(tv96PinnedRunBody.code, 'missing_provider_credentials');
+
+    // Verify normalized OpenDesign capability pools (id-inferred & underscore categories)
+    const inferredLipsync = normalizeOpenDesignRow({ model: 'lipsync-v3', kind: 'video' });
+    const inferredEdit = normalizeOpenDesignRow({ model: 'studio/edit', kind: 'image' });
+    const inferredUpscale = normalizeOpenDesignRow({ model: 'super-upscale', kind: 'image' });
+    assert.ok(inferredLipsync && inferredEdit && inferredUpscale);
+    assert.equal(
+      pickPreferredOpenDesignModel('video', [inferredLipsync], { mode: 'lipsync' })?.id,
+      'opendesign:lipsync-v3',
+    );
+    assert.equal(
+      pickPreferredOpenDesignModel('image', [inferredEdit], { mode: 'image-to-image' })?.id,
+      'opendesign:studio/edit',
+    );
+    assert.equal(
+      pickPreferredOpenDesignModel('image', [inferredUpscale], { mode: 'image-upscale' })?.id,
+      'opendesign:super-upscale',
+    );
+    assert.equal(
+      pickPreferredOpenDesignModel(
+        'video',
+        [
+          {
+            id: 'opendesign:vid-up',
+            name: 'Vid Up',
+            displayName: 'Vid Up',
+            providerId: 'opendesign-account',
+            providerKind: 'opendesign-account',
+            modality: 'video',
+            categories: ['VIDEO_UPSCALE'],
+            costTier: 'standard',
+            available: true,
+          },
+        ],
+        { mode: 'upscale' },
+      )?.id,
+      'opendesign:vid-up',
+    );
+
+    // Verify resolveDefaultAtlasModel canonicalizes aliases (image-upscale, bgm, video-to-video/v2v, hasVideoInput)
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'atlas-alias-test-key' });
+    assert.equal(
+      (await handle.providers.resolveModel(undefined, 'image', undefined, undefined, { mode: 'image-upscale' })).model.id,
+      'atlascloud/image-upscaler',
+    );
+    assert.equal(
+      (await handle.providers.resolveModel(undefined, 'audio', undefined, undefined, { mode: 'bgm' })).model.id,
+      'minimax/music-3.0',
+    );
+    assert.equal(
+      (await handle.providers.resolveModel(undefined, 'video', undefined, undefined, { mode: 'video-to-video' })).model.id,
+      'alibaba/happywan/video-extend',
+    );
+    assert.equal(
+      (await handle.providers.resolveModel(undefined, 'video', undefined, undefined, { hasVideoInput: true })).model.id,
+      'alibaba/happywan/video-extend',
+    );
+    await handle.providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
     const tv96RunRes = await fetch(
       `${url}/api/projects/${project.id}/canvases/${tv96Canvas.id}/nodes/${tv96Vid.id}/run`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },

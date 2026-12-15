@@ -340,7 +340,7 @@ type CanonicalOpenDesignMode =
   | 'text-to-sfx'
   | 'text-to-music';
 
-function canonicalizeImageMode(mode?: string): CanonicalOpenDesignMode | undefined {
+export function canonicalizeImageMode(mode?: string): CanonicalOpenDesignMode | undefined {
   const lower = (mode ?? '').trim().toLowerCase();
   if (!lower) return undefined;
   if (lower === 'upscale' || lower === 'image-upscale' || lower === 'image_upscale') return 'upscale';
@@ -358,7 +358,7 @@ function canonicalizeImageMode(mode?: string): CanonicalOpenDesignMode | undefin
   return undefined;
 }
 
-function canonicalizeVideoMode(mode?: string): CanonicalOpenDesignMode | undefined {
+export function canonicalizeVideoMode(mode?: string): CanonicalOpenDesignMode | undefined {
   const lower = (mode ?? '').trim().toLowerCase();
   if (!lower) return undefined;
   if (lower === 'lipsync' || lower === 'lip-sync' || lower === 'lip_sync') return 'lipsync';
@@ -386,7 +386,7 @@ function canonicalizeVideoMode(mode?: string): CanonicalOpenDesignMode | undefin
   return undefined;
 }
 
-function canonicalizeAudioRequest(
+export function canonicalizeAudioRequest(
   mode?: string,
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx',
 ): CanonicalOpenDesignMode | undefined {
@@ -437,7 +437,7 @@ function openDesignSupportedModes(model: ModelDescriptor, modality: ModelModalit
     else if (modality === 'video') add(canonicalizeVideoMode(raw));
     else if (modality === 'audio') add(canonicalizeAudioRequest(raw));
   }
-  const categories = new Set(model.categories.map((c) => c.toUpperCase()));
+  const categories = new Set(model.categories.map((c) => c.toUpperCase().replace(/_/g, '-')));
   if (modality === 'image') {
     if (categories.has('IMAGE-UPSCALE') || categories.has('UPSCALE')) supported.add('upscale');
     if (categories.has('IMAGE-TO-IMAGE') || categories.has('IMAGE-EDIT') || categories.has('EDIT')) {
@@ -663,7 +663,13 @@ export function inferModeFromModelId(modality: ModelModality, modelId?: string):
   }
   if (modality === 'audio') {
     if (lower.includes('music')) return 'text-to-music';
-    if (lower.includes('sfx') || lower.includes('sound-effects') || lower.includes('sound_effects')) {
+    if (
+      lower.includes('sfx') ||
+      lower.includes('sound-effects') ||
+      lower.includes('sound_effects') ||
+      lower.includes('sound-generation') ||
+      (lower.includes('sound') && !lower.includes('soundtrack'))
+    ) {
       return 'text-to-sound-effects';
     }
     if (lower.includes('tts') || lower.includes('speech')) return 'text-to-speech';
@@ -696,8 +702,8 @@ export function pickPreferredOpenDesignModel(
   if (modality === 'image') {
     const imageMode = canonicalizeImageMode(opts.mode);
     if (imageMode === 'upscale') {
-      const upscaleCapable = available.filter(
-        (m) => m.supportedModes?.includes('upscale') || m.categories.includes('IMAGE-UPSCALE'),
+      const upscaleCapable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'image', { mode: 'upscale' }),
       );
       if (upscaleCapable.length === 0) return undefined;
       return (
@@ -708,8 +714,8 @@ export function pickPreferredOpenDesignModel(
     const wantsEdit = imageMode === 'image-to-image' || Boolean(opts.hasReferenceImages);
     let pool = available;
     if (wantsEdit) {
-      const editCapable = available.filter(
-        (m) => m.supportsReferenceImages || m.supportedModes?.includes('image-to-image'),
+      const editCapable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'image', { mode: 'image-to-image' }),
       );
       if (editCapable.length === 0) return undefined;
       pool = editCapable;
@@ -725,8 +731,8 @@ export function pickPreferredOpenDesignModel(
   if (modality === 'video') {
     const videoMode = canonicalizeVideoMode(opts.mode);
     if (videoMode === 'lipsync') {
-      const lipsyncCapable = available.filter(
-        (m) => m.supportedModes?.includes('lipsync') || m.categories.includes('LIP-SYNC'),
+      const lipsyncCapable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'lipsync' }),
       );
       if (lipsyncCapable.length === 0) return undefined;
       return (
@@ -735,8 +741,8 @@ export function pickPreferredOpenDesignModel(
       );
     }
     if (videoMode === 'upscale') {
-      const upscaleCapable = available.filter(
-        (m) => m.supportedModes?.includes('upscale') || m.categories.includes('VIDEO-UPSCALE'),
+      const upscaleCapable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'upscale' }),
       );
       if (upscaleCapable.length === 0) return undefined;
       return (
@@ -761,17 +767,14 @@ export function pickPreferredOpenDesignModel(
 
     let pool = available;
     if (wantsFirstLast) {
-      const capable = available.filter(
-        (m) =>
-          m.supportsFirstLastFrame ||
-          m.supportedModes?.includes('first-last-frame-to-video') ||
-          m.supportedModes?.includes('first-last-frame'),
+      const capable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'first-last-frame' }),
       );
       if (capable.length === 0) return undefined;
       pool = capable;
     } else if (wantsV2V) {
-      const capable = available.filter(
-        (m) => m.supportedModes?.includes('video-to-video') || m.supportedModes?.includes('video-extend'),
+      const capable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: videoMode ?? 'video-extend' }),
       );
       if (capable.length === 0) {
         if (explicitV2V) return undefined;
@@ -779,18 +782,20 @@ export function pickPreferredOpenDesignModel(
         pool = capable;
       }
     } else if (wantsRef2V) {
-      const capable = available.filter(
-        (m) => m.supportedModes?.includes('reference-to-video') || m.supportsReferenceImages,
+      const capable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'reference-to-video' }),
       );
       if (capable.length === 0) return undefined;
       pool = capable;
     } else if (wantsI2V) {
-      const capable = available.filter(
-        (m) => m.supportedModes?.includes('image-to-video') || m.supportsReferenceImages,
+      const capable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'image-to-video' }),
       );
       if (capable.length > 0) pool = capable;
     } else if (wantsT2V) {
-      const capable = available.filter((m) => m.supportedModes?.includes('text-to-video'));
+      const capable = available.filter((m) =>
+        openDesignModelSupportsRequest(m, 'video', { mode: 'text-to-video' }),
+      );
       if (capable.length > 0) pool = capable;
     }
 
@@ -806,11 +811,8 @@ export function pickPreferredOpenDesignModel(
   // audio
   const audioMode = canonicalizeAudioRequest(opts.mode, opts.audioTrackKind);
   if (audioMode === 'text-to-music') {
-    const musicPool = available.filter(
-      (m) =>
-        m.categories.includes('TEXT-TO-MUSIC') ||
-        m.supportedModes?.includes('text-to-music') ||
-        m.id.toLowerCase().includes('music'),
+    const musicPool = available.filter((m) =>
+      openDesignModelSupportsRequest(m, 'audio', { mode: 'text-to-music' }),
     );
     if (musicPool.length === 0) return undefined;
     return (
@@ -821,12 +823,8 @@ export function pickPreferredOpenDesignModel(
   }
 
   if (audioMode === 'text-to-sfx') {
-    const sfxPool = available.filter(
-      (m) =>
-        m.categories.includes('TEXT-TO-SFX') ||
-        m.supportedModes?.includes('text-to-sound-effects') ||
-        m.supportedModes?.includes('text-to-sfx') ||
-        m.id.toLowerCase().includes('sound'),
+    const sfxPool = available.filter((m) =>
+      openDesignModelSupportsRequest(m, 'audio', { mode: 'text-to-sfx' }),
     );
     if (sfxPool.length === 0) return undefined;
     return (
@@ -837,8 +835,8 @@ export function pickPreferredOpenDesignModel(
   }
 
   const wantsTts = audioMode === 'text-to-speech';
-  const ttsPool = available.filter(
-    (m) => m.categories.includes('TEXT-TO-SPEECH') || m.supportedModes?.includes('text-to-speech'),
+  const ttsPool = available.filter((m) =>
+    openDesignModelSupportsRequest(m, 'audio', { mode: 'text-to-speech' }),
   );
   if (wantsTts && ttsPool.length === 0) return undefined;
   const pool = ttsPool.length > 0 ? ttsPool : available;
