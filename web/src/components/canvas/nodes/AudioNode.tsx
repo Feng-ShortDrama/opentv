@@ -80,7 +80,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             variant="plain"
             className="otv-audio-play-btn"
             onClick={togglePlay}
-            aria-label={playing ? 'Pause audio' : 'Play audio'}
+            aria-label={playing ? (isZh ? '暂停音频' : 'Pause audio') : (isZh ? '播放音频' : 'Play audio')}
           >
             {playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
           </Button>

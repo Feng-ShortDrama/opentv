@@ -25,18 +25,20 @@ When adding, modifying, or reviewing any analytics / telemetry event in OpenTV, 
 
 ### Entry Points
 
-- Config & sanitization: [`shared/tracking-config.json`](shared/tracking-config.json), [`shared/tracking-config.ts`](shared/tracking-config.ts)
-- Server & MCP (`@powerformer/tracert/node`): [`server/tracking.ts`](server/tracking.ts) (`OpenTvTracker`, `extractRequestTrackingContext`)
-- Web & Electron Renderer (`@powerformer/tracert`): [`web/src/tracking/tracert.ts`](web/src/tracking/tracert.ts) (`trackUiClick`, `trackEvent`; lazily loaded as `vendor-tracking`)
+- Config, UTM & sanitization: [`shared/tracking-config.json`](shared/tracking-config.json), [`shared/tracking-config.ts`](shared/tracking-config.ts)
+- Server & MCP (`@powerformer/lens/plugins/tracert/node`): [`server/tracking.ts`](server/tracking.ts) (`OpenTvTracker`, `extractRequestTrackingContext`, `saveInstallationAttribution`)
+- Web & Electron Renderer (`@powerformer/lens/web`): [`web/src/tracking/tracert.ts`](web/src/tracking/tracert.ts) (`trackUiClick`, `trackEvent`, `buildAttributedOutboundUrl`, `trackOutboundClick`; lazily loaded as `vendor-tracking`)
+- Attributed outbound CTA component: [`web/src/components/common/AttributedOutboundLink.tsx`](web/src/components/common/AttributedOutboundLink.tsx)
 - Regression & E2E tests: [`tests/tracert-tracking.test.ts`](tests/tracert-tracking.test.ts)
 
 ### Mandatory Rules for New Events
 
-1. **Never import `@powerformer/tracert` directly in pages, components, or route handlers.** Always emit through `web/src/tracking/tracert.ts` (browser/desktop) or `OpenTvTracker` (server/MCP) so consent revocation, `DNT`/`Sec-GPC`, `X-Tracert-*` cross-end session propagation, `product: 'opentv'` stamping, and property sanitization stay enforced.
+1. **Never import `@powerformer/lens` or `@powerformer/tracert` directly in pages, components, or route handlers.** Always emit through `web/src/tracking/tracert.ts` (browser/desktop) or `OpenTvTracker` (server/MCP) so consent revocation, `DNT`/`Sec-GPC`, `X-Tracert-*` cross-end session propagation, `product: 'opentv'` stamping, and property sanitization stay enforced.
 2. **Choose the single authoritative emitter (no double-counting).**
    - Put UI intent events (`element_clicked`) at shared action choke points (e.g. `web/src/store/useAppStore.ts`) rather than duplicating across individual buttons.
    - Put terminal business facts (`work_created`, `*_finished`, `tool_call_finished`) on the Node server / MCP choke points (`server/index.ts`, `server/mcp/tools.ts`).
    - Do not manually emit `page_view` / `page_engagement` / `page_performance` — they are collected automatically by `pageViews({ mode: 'history' })` and `webPerformance({ softNavigation: true })`.
 3. **Zero PII or user content.** Never include prompts, scripts, dialogue, API keys, tokens, emails, local absolute paths, or raw stderr/exception text. Use `classifyTrackingError()` for bounded `error_category` values and rely on `sanitizeTrackingProperties()` as defense-in-depth.
-4. **Preserve fail-closed & test isolation.** Unconfigured `spmA`, `OPENTV_TELEMETRY=0`, `DO_NOT_TRACK=1`, corrupt `config.json`, failed `/api/settings` bootstrap, CI, and `node --test` child processes must never send network requests or write `tracking-identity.json`. Never send test traffic to `prod`; test against a local mock collector in `tests/tracert-tracking.test.ts` or run manual checks with `OPENTV_TRACERT_ENV=test`.
-5. **Update docs and tests in the same PR.** Whenever you add or change an event, `area`/`element`, or property, update [`docs/TRACKING.md`](docs/TRACKING.md) and add/update assertions in [`tests/tracert-tracking.test.ts`](tests/tracert-tracking.test.ts).
+4. **Preserve fail-closed & test isolation.** Unconfigured `spmA`, `OPENTV_TELEMETRY=0`, `DO_NOT_TRACK=1`, corrupt `config.json`, failed `/api/settings` bootstrap, CI, and `node --test` child processes must never send network requests or write `tracking-identity.json` / `localStorage` / `sessionStorage` UTM keys. Never send test traffic to `prod`; test against a local mock collector in `tests/tracert-tracking.test.ts` or run manual checks with `OPENTV_TRACERT_ENV=test`.
+5. **Use shared UTM & outbound conversion helpers.** Never hand-build raw `open-design.ai` / `go.open-design.ai` CTA URLs in `web/src` — always use `AttributedOutboundLink` or `buildOpenDesignOutboundUrl` with a whitelisted `OpenTvHookId` so `od_entry_id` joins with `element_clicked.entry_id` and degrades cleanly on opt-out/DNT. Never overwrite an existing `first_touch` `utm_source` in `tracking-identity.json` on ordinary startup.
+6. **Update docs and tests in the same PR.** Whenever you add or change an event, `area`/`element`, `hook_id`, or property, update [`docs/TRACKING.md`](docs/TRACKING.md) and add/update assertions in [`tests/tracert-tracking.test.ts`](tests/tracert-tracking.test.ts).

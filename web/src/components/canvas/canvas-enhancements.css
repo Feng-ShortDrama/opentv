@@ -1,0 +1,834 @@
+/* Scoped styles for OpenTV Canvas Enhancements:
+ * Semantic ports & edges, QuickConnectMenu, MultiSelectBar, CanvasContextMenu,
+ * Stale node indicators, and MiniMap theme integration.
+ * Uses strictly --otv-* and --od-* tokens (zero literal colors, zero backdrop-filter).
+ */
+
+/* ==================== Semantic Port Channel Colors ==================== */
+.otv-port-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--otv-radius-pill);
+  flex-shrink: 0;
+  background: var(--otv-text-2);
+}
+
+.otv-port-ch-text {
+  color: var(--otv-text-2);
+  border-color: var(--otv-border);
+}
+
+.otv-port-ch-image {
+  color: var(--otv-accent);
+  border-color: var(--otv-accent);
+}
+
+.otv-port-ch-video {
+  color: var(--otv-cyan);
+  border-color: var(--otv-cyan);
+}
+
+.otv-port-ch-audio {
+  color: var(--otv-gold);
+  border-color: var(--otv-gold);
+}
+
+.otv-port-dot.otv-port-ch-text {
+  background: var(--otv-text-2);
+}
+
+.otv-port-dot.otv-port-ch-image {
+  background: var(--otv-accent);
+}
+
+.otv-port-dot.otv-port-ch-video {
+  background: var(--otv-cyan);
+}
+
+.otv-port-dot.otv-port-ch-audio {
+  background: var(--otv-gold);
+}
+
+/* ==================== Multi-Port Handles Inside .otv-node ==================== */
+@keyframes otv-port-pulse {
+  0%,
+  100% {
+    scale: 1.22;
+  }
+  50% {
+    scale: 1.34;
+  }
+}
+
+.otv-node .otv-handle-port.react-flow__handle {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-elevated);
+  border: 2px solid var(--otv-border);
+  color: var(--otv-text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--od-text-xs);
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: var(--otv-shadow-sm);
+  transition:
+    scale 140ms ease,
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    opacity 140ms ease;
+}
+
+.otv-node .otv-handle-port.otv-port-ch-text.react-flow__handle {
+  border-color: var(--otv-border);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-2);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-image.react-flow__handle {
+  border-color: var(--otv-accent);
+  background: var(--otv-accent-soft);
+  color: var(--otv-accent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-video.react-flow__handle {
+  border-color: var(--otv-cyan);
+  background: var(--otv-cyan-soft);
+  color: var(--otv-cyan);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-audio.react-flow__handle {
+  border-color: var(--otv-gold);
+  background: var(--otv-gold-soft);
+  color: var(--otv-gold);
+}
+
+.otv-node .otv-handle-port.react-flow__handle:hover {
+  scale: 1.24;
+  z-index: 6;
+}
+
+.otv-node .otv-handle-port.otv-port-ch-text.react-flow__handle:hover {
+  background: var(--otv-cta-bg);
+  border-color: var(--otv-cta-bg);
+  color: var(--otv-cta-text);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-image.react-flow__handle:hover {
+  background: var(--otv-accent);
+  border-color: var(--otv-accent);
+  color: var(--otv-text-on-accent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-video.react-flow__handle:hover {
+  background: var(--otv-cyan);
+  border-color: var(--otv-cyan);
+  color: var(--otv-text-on-accent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-audio.react-flow__handle:hover {
+  background: var(--otv-gold);
+  border-color: var(--otv-gold);
+  color: var(--otv-text-inverse);
+}
+
+.otv-node .otv-handle-port.compatible.react-flow__handle {
+  opacity: 1;
+  z-index: 5;
+  animation: otv-port-pulse 1.1s ease-in-out infinite;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-accent) 20%, transparent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-text.compatible.react-flow__handle {
+  border-color: var(--otv-focus);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-focus) 20%, transparent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-image.compatible.react-flow__handle {
+  border-color: var(--otv-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-accent) 20%, transparent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-video.compatible.react-flow__handle {
+  border-color: var(--otv-cyan);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-cyan) 20%, transparent);
+}
+
+.otv-node .otv-handle-port.otv-port-ch-audio.compatible.react-flow__handle {
+  border-color: var(--otv-gold);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-gold) 20%, transparent);
+}
+
+.otv-node .otv-handle-port.incompatible.react-flow__handle {
+  opacity: 0.3;
+}
+
+.otv-handle-tooltip {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: var(--od-space-2) var(--od-space-8);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: var(--otv-shadow-sm);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 12;
+  transition: opacity 120ms ease;
+}
+
+.otv-handle-left .otv-handle-tooltip {
+  right: calc(100% + 8px);
+}
+
+.otv-handle-right .otv-handle-tooltip {
+  left: calc(100% + 8px);
+}
+
+.otv-handle-port:hover .otv-handle-tooltip,
+.otv-handle-port.compatible .otv-handle-tooltip {
+  opacity: 1;
+}
+
+/* ==================== Stale Node Visual State & Eyebrow Helpers ==================== */
+.otv-node.stale .otv-node-surface {
+  border-color: var(--otv-warning);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--otv-warning) 15%, transparent),
+    var(--otv-shadow-sm);
+}
+
+.otv-node.stale.selected .otv-node-surface {
+  border-color: var(--otv-warning);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--otv-warning) 20%, transparent),
+    var(--otv-shadow-md);
+}
+
+.otv-badge-stale {
+  background: var(--otv-warning-soft);
+  color: var(--otv-warning);
+}
+
+.otv-node-eyebrow-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-5);
+  flex-shrink: 0;
+}
+
+.otv-node-stale-pill {
+  height: 18px;
+  padding: 0 var(--od-space-6);
+  font-size: var(--od-text-xs);
+  cursor: pointer;
+}
+
+.otv-node-error-icon {
+  flex-shrink: 0;
+  margin-top: var(--od-space-2);
+}
+
+/* ==================== Param Dock Popover Direction & CTA Parity ==================== */
+.otv-param-dock-wrap .otv-dock-popover {
+  max-height: min(var(--otv-dock-popover-max-h, 280px), 46vh);
+}
+
+.otv-param-dock-wrap[data-popover-direction="down"] .otv-dock-popover {
+  top: calc(100% + var(--od-space-8));
+  bottom: auto;
+}
+
+.otv-param-dock-wrap .otv-dock-run-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* ==================== LibTV-Style Inline @ Mention Prompt Chips ==================== */
+.otv-dock-prompt-rich {
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+  cursor: text;
+}
+
+.otv-dock-prompt-rich[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: var(--otv-text-3);
+  pointer-events: none;
+}
+
+.otv-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  height: 22px;
+  max-width: 180px;
+  padding: 0 var(--od-space-6) 0 var(--od-space-2);
+  margin: 0 var(--od-space-2);
+  vertical-align: -4px;
+  border-radius: var(--otv-radius-xs);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  cursor: default;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.otv-mention-chip:hover {
+  border-color: var(--otv-text-3);
+  background: var(--otv-hover);
+}
+
+.otv-mention-chip-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--od-radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+}
+
+.otv-mention-chip-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--od-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--otv-inset);
+  color: var(--otv-text-2);
+}
+
+.otv-mention-chip-image .otv-mention-chip-icon {
+  color: var(--otv-accent);
+  background: var(--otv-accent-soft);
+}
+
+.otv-mention-chip-video .otv-mention-chip-icon,
+.otv-mention-chip-editor .otv-mention-chip-icon {
+  color: var(--otv-cyan);
+  background: var(--otv-cyan-soft);
+}
+
+.otv-mention-chip-audio .otv-mention-chip-icon {
+  color: var(--otv-gold);
+  background: var(--otv-gold-soft);
+}
+
+.otv-mention-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-dock-ref-thumb-clickable {
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.otv-dock-ref-thumb-clickable:hover {
+  border-color: var(--otv-accent);
+}
+
+.otv-mention-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.otv-mention-option-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--otv-radius-xs);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--otv-border-subtle);
+}
+
+.otv-mention-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  min-width: 0;
+}
+
+.otv-mention-option-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.otv-mention-option-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-mention-section-label {
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-3);
+  padding: var(--od-space-4) var(--od-space-6) var(--od-space-2);
+}
+
+/* ==================== Semantic Edges & Label Pills ==================== */
+.otv-flow-wrap .react-flow__edge-path.otv-semantic-edge-path {
+  stroke-width: 1.75;
+  transition: stroke 140ms ease, stroke-width 140ms ease, opacity 140ms ease;
+}
+
+.otv-flow-wrap .react-flow__edge-path.otv-edge-ch-text {
+  stroke: var(--otv-edge-stroke);
+}
+
+.otv-flow-wrap .react-flow__edge-path.otv-edge-ch-image {
+  stroke: var(--otv-accent);
+  opacity: 0.78;
+}
+
+.otv-flow-wrap .react-flow__edge-path.otv-edge-ch-video {
+  stroke: var(--otv-cyan);
+  opacity: 0.82;
+}
+
+.otv-flow-wrap .react-flow__edge-path.otv-edge-ch-audio {
+  stroke: var(--otv-gold);
+  opacity: 0.85;
+}
+
+.otv-flow-wrap .react-flow__edge:hover .react-flow__edge-path.otv-semantic-edge-path,
+.otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path.otv-semantic-edge-path,
+.otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path.otv-semantic-edge-path {
+  stroke-width: 2.25;
+  opacity: 1;
+}
+
+.otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path.otv-edge-ch-text,
+.otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path.otv-edge-ch-text {
+  stroke: var(--otv-accent);
+}
+
+.otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path.otv-edge-ch-image,
+.otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path.otv-edge-ch-image {
+  stroke: var(--otv-accent);
+}
+
+.otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path.otv-edge-ch-video,
+.otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path.otv-edge-ch-video {
+  stroke: var(--otv-cyan);
+}
+
+.otv-flow-wrap .react-flow__edge.selected .react-flow__edge-path.otv-edge-ch-audio,
+.otv-flow-wrap .react-flow__edge.animated .react-flow__edge-path.otv-edge-ch-audio {
+  stroke: var(--otv-gold);
+}
+
+.otv-edge-label-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-2);
+  height: 22px;
+  padding: 0 var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: var(--otv-shadow-sm);
+  pointer-events: all;
+  z-index: 4;
+  transition:
+    opacity 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    box-shadow 130ms ease;
+}
+
+.otv-edge-label-pill.otv-edge-pill-empty {
+  opacity: 0;
+  pointer-events: none;
+  padding: 0 var(--od-space-4);
+}
+
+.otv-edge-label-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  padding: 0 var(--od-space-2);
+}
+
+.otv-edge-delete-btn {
+  display: none;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  border-radius: var(--otv-radius-pill);
+  color: var(--otv-text-3);
+}
+
+.otv-edge-delete-btn:hover {
+  background: var(--otv-danger-soft);
+  color: var(--otv-danger);
+}
+
+.react-flow__edge:hover .otv-edge-label-pill,
+.otv-edge-label-pill:hover,
+.otv-edge-label-pill.hovered,
+.otv-edge-label-pill.selected {
+  opacity: 1;
+  pointer-events: all;
+  color: var(--otv-text-1);
+  border-color: var(--otv-border);
+  box-shadow: var(--otv-shadow-md);
+  z-index: 10;
+}
+
+.otv-edge-label-pill.otv-edge-pill-ch-image.selected,
+.otv-edge-label-pill.otv-edge-pill-ch-image.hovered,
+.otv-edge-label-pill.otv-edge-pill-ch-image:hover {
+  border-color: var(--otv-accent);
+}
+
+.otv-edge-label-pill.otv-edge-pill-ch-video.selected,
+.otv-edge-label-pill.otv-edge-pill-ch-video.hovered,
+.otv-edge-label-pill.otv-edge-pill-ch-video:hover {
+  border-color: var(--otv-cyan);
+}
+
+.otv-edge-label-pill.otv-edge-pill-ch-audio.selected,
+.otv-edge-label-pill.otv-edge-pill-ch-audio.hovered,
+.otv-edge-label-pill.otv-edge-pill-ch-audio:hover {
+  border-color: var(--otv-gold);
+}
+
+.react-flow__edge:hover .otv-edge-label-pill .otv-edge-delete-btn,
+.otv-edge-label-pill:hover .otv-edge-delete-btn,
+.otv-edge-label-pill.hovered .otv-edge-delete-btn,
+.otv-edge-label-pill.selected .otv-edge-delete-btn {
+  display: inline-flex;
+}
+
+/* ==================== QuickConnectMenu ==================== */
+.otv-quick-connect-menu {
+  position: absolute;
+  width: 256px;
+  max-height: 328px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  box-shadow: var(--otv-shadow-lg);
+  z-index: 65;
+}
+
+.otv-quick-connect-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  padding: var(--od-space-8) var(--od-space-10) var(--od-space-6);
+  border-bottom: 1px solid var(--otv-border-subtle);
+  flex-shrink: 0;
+}
+
+.otv-quick-connect-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-5);
+  min-width: 0;
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-2);
+}
+
+.otv-quick-connect-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-quick-connect-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  padding: var(--od-space-6);
+  overflow-y: auto;
+}
+
+.otv-quick-connect-empty {
+  padding: var(--od-space-14) var(--od-space-10);
+  text-align: center;
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-quick-connect-item {
+  width: 100%;
+  height: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--od-space-8);
+  padding: var(--od-space-6) var(--od-space-8);
+  border-radius: var(--otv-radius-sm);
+  background: transparent;
+  color: var(--otv-text-1);
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.otv-quick-connect-item:hover,
+.otv-quick-connect-item.active,
+.otv-quick-connect-item:focus-visible {
+  background: var(--otv-hover);
+}
+
+.otv-quick-connect-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.otv-quick-connect-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-6);
+}
+
+.otv-quick-connect-label {
+  font-size: var(--od-text-sm);
+  font-weight: 600;
+  color: var(--otv-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-quick-connect-desc {
+  font-size: var(--od-text-xs);
+  line-height: 1.35;
+  color: var(--otv-text-3);
+}
+
+/* ==================== MultiSelectBar ==================== */
+.otv-multiselect-bar {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  padding: var(--od-space-4) var(--od-space-8);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  box-shadow: var(--otv-shadow-md);
+}
+
+.otv-multiselect-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-accent-soft);
+  color: var(--otv-accent-text);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.otv-multiselect-danger:hover {
+  color: var(--otv-danger);
+  background: var(--otv-danger-soft);
+}
+
+/* ==================== CanvasContextMenu ==================== */
+.otv-ctx-menu {
+  position: absolute;
+  width: 228px;
+  max-height: 420px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  padding: var(--od-space-6);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  box-shadow: var(--otv-shadow-lg);
+  z-index: 65;
+}
+
+.otv-ctx-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-6);
+  padding: var(--od-space-4) var(--od-space-8) var(--od-space-5);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-3);
+}
+
+.otv-ctx-header-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.otv-ctx-stale-pill {
+  height: 18px;
+  padding: 0 var(--od-space-6);
+  font-size: var(--od-text-xs);
+}
+
+.otv-ctx-divider {
+  margin: var(--od-space-2) var(--od-space-2);
+}
+
+.otv-ctx-item {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-xs);
+  background: transparent;
+  color: var(--otv-text-1);
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.otv-ctx-item:hover,
+.otv-ctx-item:focus-visible {
+  background: var(--otv-hover);
+}
+
+.otv-ctx-item.danger {
+  color: var(--otv-danger);
+}
+
+.otv-ctx-item.danger:hover,
+.otv-ctx-item.danger:focus-visible {
+  background: var(--otv-danger-soft);
+  color: var(--otv-danger);
+}
+
+.otv-ctx-item.warning {
+  color: var(--otv-warning);
+}
+
+.otv-ctx-item.warning:hover,
+.otv-ctx-item.warning:focus-visible {
+  background: var(--otv-warning-soft);
+  color: var(--otv-warning);
+}
+
+.otv-ctx-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-8);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-ctx-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--otv-text-2);
+}
+
+.otv-ctx-item.danger .otv-ctx-item-icon {
+  color: var(--otv-danger);
+}
+
+.otv-ctx-item.warning .otv-ctx-item-icon {
+  color: var(--otv-warning);
+}
+
+.otv-ctx-shortcut {
+  font-family: var(--otv-font-mono);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  flex-shrink: 0;
+}
+
+/* ==================== MiniMap Theme Overrides ==================== */
+.otv-minimap.react-flow__minimap {
+  background: var(--otv-elevated);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--otv-radius-md);
+  box-shadow: var(--otv-shadow-sm);
+  overflow: hidden;
+  right: 16px;
+  bottom: 18px;
+  margin: 0;
+  z-index: 22;
+}
+
+.otv-minimap .react-flow__minimap-mask {
+  fill: var(--otv-overlay);
+}
+
+.otv-minimap .react-flow__minimap-node {
+  fill: var(--otv-surface-2);
+  stroke: var(--otv-border);
+  stroke-width: 1.5;
+}
+
+.otv-minimap .react-flow__minimap-node.selected {
+  fill: var(--otv-accent);
+  stroke: var(--otv-accent);
+}

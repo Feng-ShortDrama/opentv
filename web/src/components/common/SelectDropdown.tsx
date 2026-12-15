@@ -1,6 +1,7 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { Button, type ButtonSize } from 'open-design-ui/button';
+import { ModelPicker } from './ModelPicker';
 import { cn } from 'open-design-ui/cn';
 import {
   Dropdown,
@@ -13,14 +14,18 @@ import {
 export interface SelectDropdownOption {
   value: string;
   label: string;
+  shortLabel?: string;
   disabled?: boolean;
 }
 
 export interface SelectDropdownProps {
+  searchableModel?: boolean;
+  onOpen?: () => void;
   value: string;
   options: ReadonlyArray<SelectDropdownOption>;
   onValueChange: (value: string) => void;
   placeholder?: string;
+  icon?: ReactNode;
   disabled?: boolean;
   size?: ButtonSize;
   variant?: 'secondary' | 'ghost';
@@ -32,51 +37,56 @@ export interface SelectDropdownProps {
   testId?: string;
 }
 
-export function SelectDropdown({
-  value,
-  options,
-  onValueChange,
-  placeholder,
-  disabled,
-  size = 'lg',
-  variant = 'secondary',
-  placement = 'bottom-start',
-  className,
-  style,
-  menuStyle,
-  ariaLabel,
-  testId,
-}: SelectDropdownProps) {
+export function SelectDropdown(props: SelectDropdownProps) {
+  const {
+    value,
+    options,
+    onValueChange,
+    placeholder,
+    icon,
+    disabled,
+    size = 'lg',
+    variant = 'secondary',
+    placement = 'bottom-start',
+    className,
+    style,
+    menuStyle,
+    ariaLabel,
+    testId,
+  } = props;
   const selected = options.find((opt) => opt.value === value);
   const displayLabel = selected?.label ?? placeholder ?? (value || '—');
 
+  const trigger = (
+    <Button
+      type="button"
+      icon={icon}
+      variant={variant}
+      size={size}
+      disabled={disabled}
+      className={cn('otv-select-trigger', className)}
+      style={style}
+      aria-label={ariaLabel}
+      title={displayLabel}
+      data-testid={testId}
+      data-value={value}
+    >
+      <span className="otv-select-trigger-label">{selected?.shortLabel ?? displayLabel}</span>
+      <ChevronDown size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
+    </Button>
+  );
+
+  if (props.searchableModel) return <ModelPicker {...props} trigger={trigger} />;
+
   return (
-    <Dropdown>
-      <DropdownTrigger
-        render={
-          <Button
-            type="button"
-            variant={variant}
-            size={size}
-            disabled={disabled}
-            className={cn('otv-select-trigger', className)}
-            style={style}
-            aria-label={ariaLabel}
-            title={displayLabel}
-            data-testid={testId}
-            data-value={value}
-          >
-            <span className="otv-select-trigger-label">{displayLabel}</span>
-            <ChevronDown size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
-          </Button>
-        }
-      />
+    <Dropdown onOpenChange={open => { if (open) props.onOpen?.(); }}>
+      <DropdownTrigger render={trigger} />
       <DropdownContent
         placement={placement}
         sideOffset={4}
         positionerClassName="otv-od-positioner"
         className="otv-select-menu"
-        style={menuStyle}
+        style={{ maxHeight: 320, overflowY: 'auto', ...menuStyle }}
       >
         {options.map((opt) => {
           const isSelected = opt.value === value;
@@ -89,6 +99,7 @@ export function SelectDropdown({
               data-testid={testId ? `${testId}-option-${opt.value}` : undefined}
               title={opt.label}
               onClick={() => {
+                if (opt.disabled) return;
                 if (opt.value !== value) {
                   onValueChange(opt.value);
                 }

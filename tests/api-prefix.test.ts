@@ -135,6 +135,8 @@ test('standalone and mounted clients share routes and receive their own asset UR
 
   for (prefix of prefixes) {
     const unmount = prefix === '/api' ? undefined : mountApi({ manifest, sdk: { session } });
+    assert.ok(Array.isArray(await api.listAgentTasks()));
+    assert.equal(api.getAgentSessionExportUrl("p", "a b"), prefix + "/projects/p/agent/sessions/a%20b/export");
     for (const base of prefixes) {
       for (const suffix of ['', '/health', '?x=1', '#fragment']) {
         assert.equal(apiUrl(base + suffix), prefix + suffix);

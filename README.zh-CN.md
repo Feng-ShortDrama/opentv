@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenTV"></p>
 
-<p align="center"><strong>Higgsfield &amp; LibTV 开源替代 —— 成本直降 10 倍，打造百万播放爆款与 10 万美金 AI 短剧</strong></p>
+<p align="center"><strong>开源版 LibTV &amp; Higgsfield 替代品 — 1/10 成本直出短剧、漫剧与 AI 电影</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV 开源替代。用 22 个本地 AI Agent 与 1/10 成本多模态模型，在无限画布上一站式创作 9:16 短剧、漫剧与商业大片。">
@@ -94,9 +94,7 @@ bash scripts/local-h3/setup-h3.sh   # Windows：scripts/local-h3/setup-h3.ps1
 node --experimental-strip-types integrations/dsh/start.ts
 ```
 
-> **实验性 Agent 模型一键切换（`OPENTV_AGENT_MODELS=1`）：** 将本地 Agent（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）切换到 OpenDesign Go 默认关闭；启动服务端时设置 `OPENTV_AGENT_MODELS=1` 即可体验。已生效的切换不受影响，随时可在 **设置 → 本地 Agent** 中还原原配置。
-
-将本机 Agent 切换到 OpenDesign GO 是实验功能，默认关闭。试用时请在启动服务前设置环境变量 `OPENTV_AGENT_MODELS=1`。关闭开关后，已有切换仍然生效，可随时在「设置 → 本机 Agent」中恢复原配置。使用 `npm run dev` 开发时，请通过本机 Vite 地址访问。
+> **实验性 Agent 模型一键切换（`OPENTV_AGENT_MODELS=1`）：** 将本地 Agent（`Codex`、`Claude Code`、`Antigravity`、`Hermes`、`OpenCode`）切换到 OpenDesign Go 默认关闭；启动服务端时设置 `OPENTV_AGENT_MODELS=1` 即可体验。已生效的切换不受影响，随时可在 **设置 → 本地 Agent** 中还原原配置。使用 `npm run dev` 开发时，请通过本机 Vite 地址访问。
 
 <a id="agent-wall"></a>
 
@@ -106,11 +104,11 @@ node --experimental-strip-types integrations/dsh/start.ts
 
 <a id="showcase"></a>
 
-## 🎬 短剧与漫剧模板、真机案例与工作台预览
+## 🎬 真机成片案例、8 大内置模板与全量开箱资源
 
-OpenTV 内置**完整真机跑通的成片样例**（`examples/`）与**一键复用工作流模板**（`server/projects/templates.ts`），全部包含可编辑画布 DAG、角色实体锁定、逐镜成本账单与本地 FFmpeg 合成的 `final.mp4`。
+OpenTV 开箱即内置 **2 套完整真机跑通的成片工程**（`examples/`）、**8 套一键复刻爆款工作流模板**（`web/src/data/featuredCases.ts` + `templates/workflows/`）、**纯 Rust Sculta 3D 白模分镜**与 **4 套工业级导演 Skill** —— 全部纯本地可读可编辑，clone 即可直接拍片。
 
-### 真机成片案例与一键复刻模板
+### 1. 真机端到端成片（动态预览、可播 MP4 与逐镜账单）
 
 <table width="100%">
 <tr>
@@ -118,32 +116,99 @@ OpenTV 内置**完整真机跑通的成片样例**（`examples/`）与**一键�
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="霓虹雨夜 Neon Rain — 9:16 赛博短剧真机实拍成片动图 $0.3383"></picture><br>
 <strong>《霓虹雨夜 · Neon Rain》</strong> · <code>9:16 竖屏短剧 · 总价 $0.338 · 省 76%</code><br>
 真机双镜成片动态预览：<code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg 字幕成片。<br>
-<a href="examples/short-drama-neon-rain/final.mp4">观看 final.mp4</a> · <a href="docs/assets/readme/showcase/neon-rain-cover.png">成本海报</a> · <a href="examples/short-drama-neon-rain/cost-report.json">逐镜账单 →</a>
+<a href="examples/short-drama-neon-rain/final.mp4">观看 final.mp4</a> · <a href="examples/short-drama-neon-rain/canvases/canvas-1.canvas.json">画布 DAG</a> · <a href="examples/short-drama-neon-rain/cost-report.json">逐镜账单 →</a>
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="赛博长安 Cyber Chang'an — Codex CLI 端到端执导 16:9 国风漫剧成片动图"></picture><br>
 <strong>《赛博长安 · Cyber Chang’an》</strong> · <code>16:9 国风漫剧 · 总价 $0.614 · Codex CLI</code><br>
 由本地 <strong>Codex CLI</strong> 读取故事原文自动执导：<code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → <code>Gemini TTS</code> → FFmpeg。<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="docs/assets/readme/showcase/cyber-changan-cover.png">海报封面</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/lipsync-ad-cover.png" width="100%" alt="数字人口型同步与 UGC 广告模板"><br>
-<strong>数字人口型同步与 UGC 广告模板</strong> · <code>9:16 · VEED Lip-Sync ($0.013) · 一键复用</code><br>
-一张人物形象照 + 口播脚本即可批量生成带精准口型同步、多语种配音与字幕的爆款带货/投放视频。<br>
-<a href="server/projects/templates.ts">查看模板工作流定义 →</a>
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/showcase/video-arena-cover.png" width="100%" alt="1/10 成本 Video Arena 同镜双模型盲测模板"><br>
-<strong>1/10 成本 Video Arena 同镜盲测</strong> · <code>MiniMax H3 vs HappyWan · 实时账单</code><br>
-单张关键帧一键分叉对比不同视频模型的动态表现与单秒花费，实时量化对比旗舰基准节省比例。<br>
-<a href="server/projects/templates.ts">查看模板工作流定义 →</a>
+<a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="examples/comic-drama-cyber-changan/canvases/canvas-1.canvas.json">画布 DAG</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
 </td>
 </tr>
 </table>
 
-### Studio 工作台核心界面
+### 2. 纯 Rust Sculta 3D 白模 → 实景成片 & 首页 8 大模板墙
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<img src="docs/assets/readme/showcase/sculta-3d-to-cinema.webp" width="100%" alt="纯 Rust Sculta 3D 白模 1:1 机位还原赛博雨夜实景成片"><br>
+<strong>纯 Rust Sculta 3D 白模 → 1:1 机位实景成片</strong> · <code>38ms 零 GPU · stage3d</code><br>
+在零 GPU 环境下毫秒级生成精准焦段与空间结构的 <code>.glb</code> 3D 白模，直连 <code>Nano Banana 3</code> 风格化关键帧与 <code>HappyWan</code> / <code>MiniMax H3</code> 运镜视频。<br>
+<a href="skills/opentv-3d-sculta/SKILL.md">查看 Sculta 3D 导演手册 →</a>
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/home-flow-featured.png" width="100%" alt="OpenTV 首页内置 8 大短剧、漫剧、数字人与模型盲测模板墙"><br>
+<strong>内置 8 大精选模板墙</strong> · <code>一键本地 Remix · Prism CMS + R2</code><br>
+覆盖竖屏短剧、国风仙侠漫剧、废土机甲、心理惊悚、数字人口播与双模型盲测，在首页直接预览成片或一键克隆完整多节点画布。<br>
+<a href="templates/README.md">查看模板发布与管理管线 →</a>
+</td>
+</tr>
+</table>
+
+### 3. 更多开箱即用一键复刻模板（6 大高热题材）
+
+<table width="100%">
+<tr>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="青锋破云 — 9:16 仙侠动态漫剧模板"><br>
+<strong>《青锋破云 · Cloudbreaker》</strong><br>
+<code>9:16 仙侠漫剧 · 7 节点 · ~$0.26</code><br>
+悬崖御剑 + 万剑归宗双镜动态漫（<code>NB3</code> + <code>GPT Image 2.5</code> → <code>H3</code> + <code>MAGI-2</code> + 配音）。<br>
+<a href="web/src/data/featuredCases.ts">查看工作流定义 →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/twist-revenge.jpg" width="100%" alt="黑卡归来 — 9:16 都市反转爽剧模板"><br>
+<strong>《黑卡归来 · Black Card Reveal》</strong><br>
+<code>9:16 反转爽剧 · 7 节点 · ~$0.24</code><br>
+黄金 3 秒宴会厅钩子 + 亮牌反转特写（<code>NB3</code> → <code>H3</code> + <code>HappyWan</code> + 强冲突对白）。<br>
+<a href="web/src/data/featuredCases.ts">查看工作流定义 →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="铁穹纪元 — 16:9 废土机甲科幻漫剧模板"><br>
+<strong>《铁穹纪元 · Iron Dome》</strong><br>
+<code>16:9 废土机甲 · 5 节点 · ~$0.20</code><br>
+宽银幕重型机甲定妆 + 沙暴低角度推镜 + <code>ElevenLabs SFX</code> 机甲轰鸣混音。<br>
+<a href="web/src/data/featuredCases.ts">查看工作流定义 →</a>
+</td>
+</tr>
+<tr>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/midnight-call.jpg" width="100%" alt="午夜来电 — 9:16 心理惊悚微短剧模板"><br>
+<strong>《午夜来电 · Midnight Call》</strong><br>
+<code>9:16 心理惊悚 · 5 节点 · ~$0.14</code><br>
+末班地铁冷光闪烁推镜 + 倒影悬疑低语配音 + 竖屏 1080p 成片合成。<br>
+<a href="web/src/data/featuredCases.ts">查看工作流定义 →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="数字人口型同步与带货播报模板"><br>
+<strong>数字人口型同步播报</strong><br>
+<code>9:16 主播口播 · 5 节点 · ~$0.18</code><br>
+单张形象照 + 脚本 → 自然动态底片 + <code>Gemini TTS</code> + <code>VEED Lip-Sync</code> 精准对口型。<br>
+<a href="templates/workflows/tpl-digital-human-lipsync/template.json">模板 JSON →</a>
+</td>
+<td width="33.3%" valign="top">
+<img src="web/public/covers/ab-compare.jpg" width="100%" alt="MiniMax H3 vs HappyWan 同镜双模型 A/B 盲测模板"><br>
+<strong>H3 vs HappyWan 同镜盲测</strong><br>
+<code>1/10 成本对照 · 4 节点 · ~$0.31</code><br>
+单张首帧并行分叉跑 <code>MiniMax H3</code> 与 <code>HappyWan</code>，同镜量化动态质量与单秒成本。<br>
+<a href="templates/workflows/tpl-ab-compare-h3-happywan/template.json">模板 JSON →</a>
+</td>
+</tr>
+</table>
+
+### 4. 仓库内置全量资源清单（Clone 即得）
+
+| 内置资源包 | 数量 | 目录位置 | 开箱可用内容 |
+| --- | --- | --- | --- |
+| **真机端到端成片工程** | **2 套完整工程** | [`examples/`](examples/) | 完整 `canvas-1.canvas.json`、关键帧、分镜视频、TTS 配音、`final.mp4`、`final.srt` 与逐镜 `cost-report.json` |
+| **一键复刻工作流模板** | **8 套多题材模板** | [`featuredCases.ts`](web/src/data/featuredCases.ts) · [`templates/`](templates/) | 4 套服务端/R2 标准工作流 + 4 套热门题材（都市悬疑、国风漫剧、仙侠、反转爽剧、机甲、惊悚、数字人、A/B 盲测） |
+| **导演与 3D 专项 Skill** | **4 套 `SKILL.md`** | [`skills/`](skills/) | `opentv-director`、`opentv-short-drama`、`opentv-comic-drama`、`opentv-3d-sculta`（同步暴露为 MCP 资源） |
+| **Headless MCP 接口面** | **32 工具 + 5 资源** | [`server/mcp/tools.ts`](server/mcp/tools.ts) | 覆盖项目管理、角色实体锁、Sculta 3D、画布 DAG、异步生图/视频、FFmpeg 导出与本地 H3 状态监控 |
+| **Agent 与 IDE 集成** | **22 Agent + DSH 插件** | [`scripts/setup-mcp.ts`](scripts/setup-mcp.ts) · [`integrations/dsh/`](integrations/dsh/) | 一行命令写入 22 个 CLI Agent、实验性 `cc-switch` 模型同步、DeepSeek Harness 原生双屏插件 |
+| **视频与多模态模型网关** | **本地 H3（`$0/s`）+ 631+ 云端** | [`scripts/local-h3/`](scripts/local-h3/README.md) · [`server/providers/`](server/providers/) | 一键部署本地 MiniMax H3（`FreeVideo`/`h3.c`/`ComfyUI`）+ 免登录 BYOK（AtlasCloud/Fal/WaveSpeed）或 OpenDesign Go |
+
+### 5. Studio 工作台核心界面
 
 <table width="100%">
 <tr>
@@ -160,26 +225,26 @@ OpenTV 内置**完整真机跑通的成片样例**（`examples/`）与**一键�
 </tr>
 <tr>
 <td width="50%" valign="top">
+<img src="docs/assets/export-video.png" width="100%" alt="OpenTV 本地 FFmpeg 成片导出弹窗"><br>
+<strong>本地 FFmpeg 一键导出成片</strong> · <code>1080p H.264 + AAC · 音轨混音 · .opentv.zip</code><br>
+行内预览全部串联分镜并直接导出 1080p 成片或发回剪辑节点，全程本地零算力费。
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/changan-quick-edit.png" width="100%" alt="OpenTV 模板复用后快捷改剧本、角色与运镜浮条"><br>
+<strong>模板复用快捷微调</strong> · <code>改故事 · 换角色与画面 · 调运镜</code><br>
+一键复刻模板后直接通过悬浮快捷栏改写剧情、替换角色与运镜参数，几分钟出二创成片。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 <img src="docs/assets/agent-mentions.png" width="100%" alt="OpenTV BYOA Agent 侧边栏与 @ 引用"><br>
 <strong>BYOA Agent 协作栏</strong> · <code>@模型 · @节点 · @素材 精准引用</code><br>
 用自然语言直接操控整张画布并实时流式查看工具调用，支持停靠侧边栏或拖拽悬浮窗。
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenTV 悬浮节点参数控制坞"><br>
-<strong>悬浮参数控制坞</strong> · <code>口型同步 · Ref2V · 首尾帧 · 1/10 价模型切换</code><br>
-选中任意节点即刻精调模型、画幅比例、时长、镜头控制与实时预估费用。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
 <img src="docs/assets/usage-analytics.png" width="100%" alt="OpenTV 10 倍降本与消耗统计面板"><br>
 <strong>10 倍降本与用量统计</strong> · <code>真实账单 vs 旗舰基准</code><br>
 按项目与按模型实时汇总生图、视频、音频和文本消耗，直观展示省下的每一笔制作预算。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/home-dashboard.png" width="100%" alt="OpenTV 首页工作台与本地项目库"><br>
-<strong>首页与本地资产库</strong> · <code>本地目录挂载 · .opentv.zip · 模板广场</code><br>
-一句话发起创作、直接打开本地项目文件夹，或一键复刻短剧与漫剧精选模板。
 </td>
 </tr>
 </table>
@@ -496,11 +561,13 @@ OpenTV 的诞生离不开开源 AI 创作工具、影视管线与编程 Agent �
 
 ## 贡献者
 
-感谢每一位贡献代码、短剧模板、导演 Skill、反馈与建议的社区伙伴。
+感谢每一位贡献代码、短剧模板、导演 Skill、反馈与建议的社区伙伴，完整名单见 [GitHub 贡献者列表](https://github.com/nexu-io/opentv/graphs/contributors)。
 
+<!-- 仓库转为 Public 公开后可取消注释恢复 contrib.rocks 头像墙：
 <a href="https://github.com/nexu-io/opentv/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV 贡献者" />
 </a>
+-->
 
 ## Star 趋势
 

@@ -2,8 +2,13 @@ import { apiFetch, apiUrl } from './transport';
 import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   AccountStatus,
+  AgentChoiceCardResponse,
   AgentExecutionMode,
+  AgentFollowUpMode,
+  AgentPermissionMode,
   AgentSession,
+  AgentTaskSummary,
+  AgentTurnFeedback,
   AspectRatio,
   AssetItem,
   AssetRef,
@@ -13,6 +18,7 @@ import type {
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
+  ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProjectMetadata,
@@ -26,6 +32,7 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
+import type { OpenTvHookId } from '@shared/tracking-config';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -33,7 +40,11 @@ import type {
   PreviewResult,
   RestoreResult,
 } from '@shared/agent-models';
-import { detectClientSurface, isBrowserDntEnabled } from '../tracking/tracert';
+import {
+  detectClientSurface,
+  getTrackingAttributionHeaders,
+  isBrowserDntEnabled,
+} from '../tracking/tracert';
 
 export interface AgentModel {
   id: string;
@@ -49,6 +60,34 @@ export interface HealthResponse {
   ffprobeAvailable?: boolean;
 }
 
+export type McpHostConnectionStatus =
+  | 'connected'
+  | 'outdated'
+  | 'not_installed'
+  | 'external_conflict'
+  | 'handoff_ready';
+
+export interface McpHostStatusSummary {
+  host: string;
+  status: McpHostConnectionStatus;
+  transport?: 'stdio' | 'http';
+  configFile?: string;
+  configExists: boolean;
+  skillsDirectory?: string;
+  installedSkills: string[];
+  availableSkills: string[];
+  skillsUpToDate: boolean;
+  launcherUpToDate: boolean;
+  updatedAt?: string;
+  reason?: string;
+}
+
+export interface McpClientNativePlugin {
+  pathHint: string;
+  startCommand: string;
+  configText: string;
+}
+
 export interface McpClientConfig {
   id: string;
   hostId?: string;
@@ -61,7 +100,13 @@ export interface McpClientConfig {
   setupCommand?: string;
   stdioSetupCommand?: string;
   httpSetupCommand?: string;
+  deeplinkUrl?: string;
+  stdioDeeplinkUrl?: string;
+  httpDeeplinkUrl?: string;
+  pluginInstallCommand?: string;
   supportsOneClickSetup?: boolean;
+  nativePlugin?: McpClientNativePlugin;
+  connection?: McpHostStatusSummary;
 }
 
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
@@ -89,6 +134,11 @@ export interface McpConfigResponse {
   stdioCommand: string;
   managedLauncherPath?: string;
   recommendedTimeoutSec?: number;
+  translocated?: boolean;
+  appVersion?: string;
+  availableSkills?: string[];
+  lastSyncedAt?: string;
+  hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];
   resources?: McpResourceCatalogItem[];
@@ -136,6 +186,32 @@ export interface McpSetupResponse {
   verification: McpProbeResult | null;
 }
 
+export interface McpUninstallResponse {
+  ok: boolean;
+  uninstall: {
+    ok: boolean;
+    host: string;
+    configFile?: string;
+    removedConfig: boolean;
+    removedSkills: string[];
+    keptSharedSkills: boolean;
+    removedLauncher: boolean;
+  };
+}
+
+export interface McpSyncResponse {
+  ok: boolean;
+  sync: {
+    synced: boolean;
+    skippedTranslocated?: boolean;
+    reason?: string;
+    launcherUpdated: boolean;
+    updatedHosts: string[];
+    updatedSkills: string[];
+    skippedSkills: string[];
+  };
+}
+
 export class ApiError extends Error {
   status: number;
   body?: unknown;
@@ -151,12 +227,14 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const dnt = isBrowserDntEnabled();
+  const utmHeaders = dnt ? {} : getTrackingAttributionHeaders();
   const res = await apiFetch(path, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
       ...(dnt ? { 'X-OpenTV-DNT': '1' } : {}),
+      ...utmHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -319,12 +397,13 @@ export const api = {
   async uploadAsset(
     projectId: string,
     file: File,
-    opts?: { category?: AssetRef['category']; role?: AssetRef['role'] },
+    opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
   ): Promise<AssetItem> {
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
     if (opts?.role) form.append('role', opts.role);
+    if (opts?.transcodeToMp4) form.append('transcodeToMp4', '1');
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/assets`, {
       method: 'POST',
       body: form,
@@ -506,7 +585,12 @@ export const api = {
     });
   },
 
-  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+  async listModelsWithWarnings(opts?: {
+    modality?: ModelModality;
+    providerId?: string;
+    q?: string;
+    refresh?: boolean;
+  }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
     if (opts?.providerId) params.set('providerId', opts.providerId);
@@ -514,7 +598,17 @@ export const api = {
     if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
     const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`);
-    return unwrap<ModelDescriptor[]>(data, 'models');
+    const models = unwrap<ModelDescriptor[]>(data, 'models');
+    const rawWarnings =
+      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
+        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
+        : [];
+    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+  },
+
+  async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
+    const { models } = await this.listModelsWithWarnings(opts);
+    return models;
   },
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
@@ -522,10 +616,14 @@ export const api = {
     return unwrap<AccountStatus>(data, 'account');
   },
 
-  async startAccountLogin(): Promise<AccountStatus> {
+  async startAccountLogin(attribution?: {
+    hookId?: OpenTvHookId;
+    entryId?: string;
+    entryOccurredAt?: string;
+  }): Promise<AccountStatus> {
     const data = await request<unknown>('/account/login', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(attribution ?? {}),
     });
     return unwrap<AccountStatus>(data, 'account');
   },
@@ -584,6 +682,27 @@ export const api = {
     await request(`/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
+  async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
+    const data = await request<unknown>(`/agents/${encodeURIComponent(agentId)}/inspect`, {
+      method: 'POST',
+    });
+    return unwrap<LocalAgentInfo>(data, 'agent');
+  },
+
+  async listAgentTasks(): Promise<AgentTaskSummary[]> {
+    const data = await request<unknown>('/agent/tasks');
+    return unwrap<AgentTaskSummary[]>(data, 'tasks');
+  },
+
+  async readProjectFileContent(
+    projectId: string,
+    relativePath: string,
+  ): Promise<{ path: string; content: string; size: number; truncated: boolean }> {
+    return request(
+      `/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(relativePath)}`,
+    );
+  },
+
   async getSettings(): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings');
     return unwrap<UserSettingsConfig>(data, 'settings');
@@ -608,12 +727,201 @@ export const api = {
 
   async createAgentSession(
     projectId: string,
-    opts?: { title?: string; agentId?: string; modelId?: string; mode?: AgentExecutionMode; canvasId?: string },
+    opts?: {
+      title?: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      canvasId?: string;
+    },
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     });
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async updateAgentSession(
+    projectId: string,
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+    },
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {
+    await request(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async startAgentTurn(
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
+      canvasId?: string;
+    },
+  ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
+    return request(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async stopAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/stop`,
+      { method: 'POST' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async approveAgentAction(
+    projectId: string,
+    sessionId: string,
+    approvalId: string,
+    decision: 'approve' | 'deny',
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approvalId, decision }),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async enqueueAgentMessage(
+    projectId: string,
+    sessionId: string,
+    payload: {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+    },
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async updateQueuedAgentMessage(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+    content: string,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ content }),
+      },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async deleteQueuedAgentMessage(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      { method: 'DELETE' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  async sendQueuedAgentMessageNow(
+    projectId: string,
+    sessionId: string,
+    queueId: string,
+  ): Promise<{ session: AgentSession; queued: boolean }> {
+    return request(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}/send`,
+      { method: 'POST' },
+    );
+  },
+
+  async compactAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
+      { method: 'POST' },
+    );
+    return unwrap<AgentSession>(data, 'session');
+  },
+
+  getAgentSessionExportUrl(projectId: string, sessionId: string): string {
+    return apiUrl(`/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`);
+  },
+
+  async exportAgentSession(projectId: string, sessionId: string): Promise<string> {
+    const res = await apiFetch(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/export`,
+    );
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    return res.text();
+  },
+
+  async rateAgentTurn(
+    projectId: string,
+    sessionId: string,
+    messageId: string,
+    feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
+  ): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messageId, ...feedback }),
+      },
+    );
     return unwrap<AgentSession>(data, 'session');
   },
 
@@ -624,10 +932,14 @@ export const api = {
       content: string;
       agentId?: string;
       modelId?: string;
+      reasoning?: string;
       mode?: AgentExecutionMode;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
       mentions?: MentionItem[];
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     },
   ): Promise<{ session: AgentSession }> {
@@ -759,11 +1071,30 @@ export const api = {
     transport?: 'stdio' | 'http';
     installSkills?: boolean;
     force?: boolean;
+    launcherOnly?: boolean;
     verify?: boolean;
   }): Promise<McpSetupResponse> {
     return request<McpSetupResponse>('/mcp/setup', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async uninstallMcpHost(input: {
+    host: string;
+    removeSkills?: boolean;
+    force?: boolean;
+  }): Promise<McpUninstallResponse> {
+    return request<McpUninstallResponse>('/mcp/uninstall', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async syncMcpHosts(): Promise<McpSyncResponse> {
+    return request<McpSyncResponse>('/mcp/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
 };

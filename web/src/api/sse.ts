@@ -86,6 +86,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void): () => void 
       'agent:tool',
       'agent:done',
       'agent:error',
+      'agent:session',
     ];
 
     for (const type of eventTypes) {

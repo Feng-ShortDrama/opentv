@@ -9,6 +9,102 @@ export const TRACKING_RUNTIME_CONFIG_ELEMENT_ID = 'opentv-tracking-config' as co
 export const TRACERT_SESSION_HEADER = 'x-tracert-session-id' as const;
 export const TRACERT_ANON_HEADER = 'x-tracert-anonymous-id' as const;
 
+export const UTM_PARAM_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'ref',
+] as const;
+export type UtmParamKey = (typeof UTM_PARAM_KEYS)[number];
+
+export const OPENTV_UTM_HEADERS = {
+  utm_source: 'x-opentv-utm-source',
+  utm_medium: 'x-opentv-utm-medium',
+  utm_campaign: 'x-opentv-utm-campaign',
+  utm_content: 'x-opentv-utm-content',
+  utm_term: 'x-opentv-utm-term',
+  ref: 'x-opentv-ref',
+} as const satisfies Record<UtmParamKey, string>;
+export const OPENTV_REFERRING_DOMAIN_HEADER = 'x-opentv-referring-domain' as const;
+export const OPENTV_FIRST_UTM_HEADERS = {
+  utm_source: 'x-opentv-first-utm-source',
+  utm_medium: 'x-opentv-first-utm-medium',
+  utm_campaign: 'x-opentv-first-utm-campaign',
+  utm_content: 'x-opentv-first-utm-content',
+  utm_term: 'x-opentv-first-utm-term',
+  ref: 'x-opentv-first-ref',
+} as const satisfies Record<UtmParamKey, string>;
+export const OPENTV_FIRST_REFERRING_DOMAIN_HEADER = 'x-opentv-first-referring-domain' as const;
+export const OPENTV_UTM_SCOPE_HEADER = 'x-opentv-utm-scope' as const;
+export type UtmHeaderScope = 'session' | 'first_touch';
+
+export const OPENTV_HOOK_IDS = [
+  'home_banner_pricing',
+  'sidebar_pricing',
+  'canvas_header_pricing',
+  'settings_usage_pricing',
+  'pricing_modal_plans',
+  'pricing_modal_upgrade',
+  'pricing_modal_recharge',
+  'pricing_modal_signin',
+  'settings_account_signin',
+  'settings_account_console',
+  'settings_subscription_manage',
+  'settings_subscription_recharge',
+  'sidebar_signin',
+  'canvas_avatar_signin',
+  'model_manager_signin',
+] as const;
+export type OpenTvHookId = (typeof OPENTV_HOOK_IDS)[number];
+
+export type OutboundConversionTarget =
+  | 'pricing'
+  | 'go'
+  | 'billing_plan'
+  | 'billing_recharge';
+
+export interface UtmTouch {
+  readonly utm_source?: string;
+  readonly utm_medium?: string;
+  readonly utm_campaign?: string;
+  readonly utm_content?: string;
+  readonly utm_term?: string;
+  readonly ref?: string;
+  readonly referring_domain?: string;
+  readonly captured_at?: string;
+}
+
+export interface UtmAttributionSnapshot {
+  readonly firstTouch: UtmTouch | null;
+  readonly sessionUtm: UtmTouch | null;
+}
+
+export interface OutboundAttributionInput {
+  readonly target: OutboundConversionTarget;
+  readonly hookId: OpenTvHookId;
+  readonly entryId?: string;
+  readonly locale?: string;
+  readonly medium?: string;
+  readonly campaign?: string;
+  readonly occurredAt?: Date | string;
+  readonly telemetryEnabled?: boolean;
+}
+
+export interface BuiltOutboundLink {
+  readonly url: string;
+  readonly cleanUrl: string;
+  readonly attributed: boolean;
+  readonly entryId: string;
+  readonly entryAt: string;
+  readonly hookId: OpenTvHookId;
+  readonly entrySource: string;
+  readonly utmSource: typeof OPENTV_PRODUCT;
+  readonly utmMedium: string;
+  readonly utmCampaign: string;
+}
+
 export type TracertEnvironment = 'prod' | 'test';
 export type TrackingLockReason = 'environment' | 'unconfigured' | null;
 export type TrackingSurface = 'web' | 'desktop' | 'external_mcp' | 'server';
@@ -25,6 +121,7 @@ export interface BrowserTrackingRuntimeConfig {
   readonly locked: boolean;
   readonly reason: TrackingLockReason;
   readonly tracert: BrowserTracertConfig | null;
+  readonly installUtm?: UtmTouch | null;
 }
 
 export interface TrackingConfigFile {
@@ -35,6 +132,12 @@ export interface TrackingConfigFile {
 
 const INTEGER_STRING_RE = /^-?\d+$/;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
+const UTM_SOURCE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const UTM_VALUE_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+const OPENTV_HOOK_ID_SET = new Set<string>(OPENTV_HOOK_IDS);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_SPM_A_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
@@ -218,6 +321,9 @@ export function sanitizeTrackingProperties(
 }
 
 export function classifyTrackingError(error: unknown): string {
+  if (error instanceof Error && error.name === 'NodeValidationError') {
+    return 'validation';
+  }
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
   if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
@@ -302,6 +408,7 @@ export function parseBrowserTrackingRuntimeConfig(
     });
   }
 
+  const installUtm = sanitizeUtmTouch(record.installUtm);
   return Object.freeze({
     enabled: true,
     locked,
@@ -312,6 +419,365 @@ export function parseBrowserTrackingRuntimeConfig(
       environment,
       appVersion,
     }),
+    ...(installUtm ? { installUtm } : {}),
+  });
+}
+
+export function generateTrackingUuid(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  // Last-resort deterministic-format fallback when Web Crypto is unavailable.
+  const part = (len: number) =>
+    Array.from({ length: len }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  return `${part(8)}-${part(4)}-4${part(3)}-a${part(3)}-${part(12)}`;
+}
+
+export function parseTrackingUuid(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+export function parseOpenTvHookId(raw: unknown): OpenTvHookId | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return OPENTV_HOOK_ID_SET.has(trimmed) ? (trimmed as OpenTvHookId) : null;
+}
+
+export function parseUtmSource(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return UTM_SOURCE_RE.test(trimmed) ? trimmed : null;
+}
+
+export function parseUtmParamValue(key: UtmParamKey, raw: unknown): string | null {
+  if (key === 'utm_source') return parseUtmSource(raw);
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return UTM_VALUE_RE.test(trimmed) ? trimmed : null;
+}
+
+export function parseReferringDomain(
+  rawReferrer: unknown,
+  currentHost?: string | null,
+): string | null {
+  if (typeof rawReferrer !== 'string') return null;
+  const trimmed = rawReferrer.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!REFERRING_DOMAIN_RE.test(host)) return null;
+    if (currentHost && host === currentHost.trim().toLowerCase()) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+export function hasUtmParams(touch: UtmTouch | null | undefined): boolean {
+  if (!touch) return false;
+  return Boolean(
+    touch.utm_source ||
+      touch.utm_medium ||
+      touch.utm_campaign ||
+      touch.utm_content ||
+      touch.utm_term ||
+      touch.ref,
+  );
+}
+
+export function sanitizeUtmTouch(raw: unknown): UtmTouch | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  for (const key of UTM_PARAM_KEYS) {
+    const value = parseUtmParamValue(key, record[key]);
+    if (value) out[key] = value;
+  }
+  if (typeof record.referring_domain === 'string') {
+    const domain = record.referring_domain.trim().toLowerCase();
+    if (REFERRING_DOMAIN_RE.test(domain)) {
+      out.referring_domain = domain;
+    }
+  }
+  if (Object.keys(out).length === 0) return null;
+  if (typeof record.captured_at === 'string' && Number.isFinite(Date.parse(record.captured_at))) {
+    out.captured_at = new Date(record.captured_at).toISOString();
+  }
+  return Object.freeze(out as UtmTouch);
+}
+
+export function parseUtmFromSearchParams(
+  input: string | URLSearchParams | URL,
+  options: { referrer?: string | null; currentHost?: string | null; capturedAt?: string } = {},
+): UtmTouch | null {
+  let params: URLSearchParams;
+  if (input instanceof URL) {
+    params = input.searchParams;
+  } else if (input instanceof URLSearchParams) {
+    params = input;
+  } else {
+    const query = input.startsWith('?') ? input.slice(1) : input;
+    params = new URLSearchParams(query);
+  }
+
+  const out: Record<string, string> = {};
+  for (const key of UTM_PARAM_KEYS) {
+    const value = parseUtmParamValue(key, params.get(key));
+    if (value) out[key] = value;
+  }
+  const referringDomain = parseReferringDomain(options.referrer, options.currentHost);
+  if (referringDomain) {
+    out.referring_domain = referringDomain;
+  }
+  if (Object.keys(out).length === 0) return null;
+  if (options.capturedAt && Number.isFinite(Date.parse(options.capturedAt))) {
+    out.captured_at = new Date(options.capturedAt).toISOString();
+  }
+  return Object.freeze(out as UtmTouch);
+}
+
+export function resolveEffectiveUtmTouch(
+  snapshot: UtmAttributionSnapshot | null | undefined,
+): UtmTouch | null {
+  if (!snapshot) return null;
+  // A partial explicit session touch starts a distinct campaign — never mix
+  // missing campaign dimensions from an older first-touch acquisition link.
+  if (hasUtmParams(snapshot.sessionUtm)) return snapshot.sessionUtm;
+  if (hasUtmParams(snapshot.firstTouch)) return snapshot.firstTouch;
+  return snapshot.sessionUtm ?? snapshot.firstTouch ?? null;
+}
+
+export function buildUtmEventProperties(
+  snapshot: UtmAttributionSnapshot | null | undefined,
+): Record<string, string> {
+  if (!snapshot) return {};
+  const first = sanitizeUtmTouch(snapshot.firstTouch);
+  const session = sanitizeUtmTouch(snapshot.sessionUtm);
+  if (!first && !session) return {};
+
+  const effective = resolveEffectiveUtmTouch({ firstTouch: first, sessionUtm: session });
+  const props: Record<string, string> = {};
+
+  if (effective?.utm_source) {
+    props.utm_source = effective.utm_source;
+    props.od_utm_source = effective.utm_source;
+  }
+  if (effective?.utm_medium) props.utm_medium = effective.utm_medium;
+  if (effective?.utm_campaign) props.utm_campaign = effective.utm_campaign;
+  if (effective?.utm_content) props.utm_content = effective.utm_content;
+  if (effective?.utm_term) props.utm_term = effective.utm_term;
+  if (effective?.ref) props.utm_ref = effective.ref;
+
+  if (first) {
+    const firstSource = first.utm_source ?? first.ref ?? first.referring_domain;
+    if (firstSource) props.first_touch_source = firstSource;
+    if (first.utm_source) props.first_utm_source = first.utm_source;
+    if (first.utm_medium) props.first_utm_medium = first.utm_medium;
+    if (first.utm_campaign) props.first_utm_campaign = first.utm_campaign;
+    if (first.utm_content) props.first_utm_content = first.utm_content;
+    if (first.utm_term) props.first_utm_term = first.utm_term;
+    if (first.ref) props.first_utm_ref = first.ref;
+  }
+
+  if (session) {
+    const sessionSource = session.utm_source ?? session.ref ?? session.referring_domain;
+    if (sessionSource) props.session_source = sessionSource;
+    if (session.utm_source) props.session_utm_source = session.utm_source;
+    if (session.utm_medium) props.session_utm_medium = session.utm_medium;
+    if (session.utm_campaign) props.session_utm_campaign = session.utm_campaign;
+    if (session.utm_content) props.session_utm_content = session.utm_content;
+    if (session.utm_term) props.session_utm_term = session.utm_term;
+    if (session.ref) props.session_utm_ref = session.ref;
+  }
+
+  return props;
+}
+
+export function buildUtmContextAttribution(
+  snapshot: UtmAttributionSnapshot | null | undefined,
+): Record<string, unknown> | undefined {
+  if (!snapshot) return undefined;
+  const first = sanitizeUtmTouch(snapshot.firstTouch);
+  const session = sanitizeUtmTouch(snapshot.sessionUtm);
+  if (!first && !session) return undefined;
+
+  const effective = resolveEffectiveUtmTouch({ firstTouch: first, sessionUtm: session });
+  const out: Record<string, unknown> = {};
+  if (effective?.utm_source) {
+    out.utm_source = effective.utm_source;
+    out.od_utm_source = effective.utm_source;
+  }
+  if (effective?.utm_medium) out.utm_medium = effective.utm_medium;
+  if (effective?.utm_campaign) out.utm_campaign = effective.utm_campaign;
+  if (effective?.utm_content) out.utm_content = effective.utm_content;
+  if (effective?.utm_term) out.utm_term = effective.utm_term;
+  if (effective?.ref) out.utm_ref = effective.ref;
+  if (effective?.referring_domain) out.referring_domain = effective.referring_domain;
+  if (first) out.first_touch = { ...first };
+  if (session) out.session = { ...session };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function buildUtmHeaders(
+  touch: UtmTouch | null | undefined,
+  scope?: UtmHeaderScope,
+): Record<string, string> {
+  const safe = sanitizeUtmTouch(touch);
+  if (!safe) return {};
+  const headers: Record<string, string> = {};
+  for (const key of UTM_PARAM_KEYS) {
+    const val = safe[key];
+    if (val) {
+      headers[OPENTV_UTM_HEADERS[key]] = val;
+    }
+  }
+  if (safe.referring_domain) {
+    headers[OPENTV_REFERRING_DOMAIN_HEADER] = safe.referring_domain;
+  }
+  if (Object.keys(headers).length > 0 && scope) {
+    headers[OPENTV_UTM_SCOPE_HEADER] = scope;
+  }
+  return headers;
+}
+
+export function buildUtmSnapshotHeaders(
+  snapshot: UtmAttributionSnapshot | null | undefined,
+): Record<string, string> {
+  if (!snapshot) return {};
+  const headers: Record<string, string> = {};
+  const safeFirst = sanitizeUtmTouch(snapshot.firstTouch);
+  if (safeFirst) {
+    for (const key of UTM_PARAM_KEYS) {
+      const val = safeFirst[key];
+      if (val) {
+        headers[OPENTV_FIRST_UTM_HEADERS[key]] = val;
+      }
+    }
+    if (safeFirst.referring_domain) {
+      headers[OPENTV_FIRST_REFERRING_DOMAIN_HEADER] = safeFirst.referring_domain;
+    }
+  }
+  const safeSession = sanitizeUtmTouch(snapshot.sessionUtm);
+  if (safeSession) {
+    Object.assign(headers, buildUtmHeaders(safeSession, 'session'));
+  }
+  return headers;
+}
+
+export function cleanOpenDesignOutboundUrl(
+  target: OutboundConversionTarget,
+  locale?: string,
+): string {
+  if (target === 'pricing') {
+    return locale?.toLowerCase().startsWith('zh')
+      ? 'https://open-design.ai/zh/pricing/'
+      : 'https://open-design.ai/pricing/';
+  }
+  if (target === 'go') {
+    return 'https://go.open-design.ai/';
+  }
+  if (target === 'billing_recharge') {
+    return 'https://open-design.ai/cloud/dashboard?billing=recharge';
+  }
+  return 'https://open-design.ai/cloud/dashboard?billing=plan';
+}
+
+function defaultOutboundMedium(hookId: OpenTvHookId): string {
+  if (hookId.startsWith('pricing_modal_')) return 'pricing_modal';
+  if (hookId.startsWith('settings_account_')) return 'settings_account';
+  if (hookId.startsWith('settings_subscription_') || hookId.startsWith('settings_usage_')) {
+    return 'settings_usage';
+  }
+  if (hookId.startsWith('home_banner_')) return 'banner';
+  if (hookId.startsWith('sidebar_')) return 'sidebar';
+  if (hookId.startsWith('canvas_')) return 'header';
+  return 'in_app';
+}
+
+function defaultOutboundCampaign(target: OutboundConversionTarget): string {
+  switch (target) {
+    case 'billing_plan':
+      return 'billing_upgrade';
+    case 'billing_recharge':
+      return 'billing_recharge';
+    case 'pricing':
+      return 'pricing';
+    case 'go':
+    default:
+      return 'opendesign_go';
+  }
+}
+
+function sanitizeSafeSegment(raw: string | undefined, fallback: string): string {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  return SAFE_SEGMENT_RE.test(normalized) ? normalized : fallback;
+}
+
+export function buildOpenDesignOutboundUrl(
+  input: OutboundAttributionInput,
+): BuiltOutboundLink {
+  const cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
+  const entryId = parseTrackingUuid(input.entryId) ?? generateTrackingUuid();
+  const entryAt =
+    input.occurredAt instanceof Date && Number.isFinite(input.occurredAt.getTime())
+      ? input.occurredAt.toISOString()
+      : typeof input.occurredAt === 'string' && Number.isFinite(Date.parse(input.occurredAt))
+        ? new Date(input.occurredAt).toISOString()
+        : new Date().toISOString();
+  const entrySource = `opentv_${input.hookId}`;
+  const utmMedium = sanitizeSafeSegment(input.medium, defaultOutboundMedium(input.hookId));
+  const utmCampaign = sanitizeSafeSegment(input.campaign, defaultOutboundCampaign(input.target));
+
+  if (input.telemetryEnabled === false) {
+    return Object.freeze({
+      url: cleanUrl,
+      cleanUrl,
+      attributed: false,
+      entryId,
+      entryAt,
+      hookId: input.hookId,
+      entrySource,
+      utmSource: OPENTV_PRODUCT,
+      utmMedium,
+      utmCampaign,
+    });
+  }
+
+  const parsed = new URL(cleanUrl);
+  parsed.searchParams.set('od_origin', OPENTV_PRODUCT);
+  parsed.searchParams.set('od_entry_source', entrySource);
+  parsed.searchParams.set('od_entry_id', entryId);
+  parsed.searchParams.set('od_entry_at', entryAt);
+  parsed.searchParams.set('hook_id', input.hookId);
+  parsed.searchParams.set('utm_source', OPENTV_PRODUCT);
+  parsed.searchParams.set('utm_medium', utmMedium);
+  parsed.searchParams.set('utm_campaign', utmCampaign);
+  parsed.searchParams.set('utm_content', input.hookId);
+
+  return Object.freeze({
+    url: parsed.toString(),
+    cleanUrl,
+    attributed: true,
+    entryId,
+    entryAt,
+    hookId: input.hookId,
+    entrySource,
+    utmSource: OPENTV_PRODUCT,
+    utmMedium,
+    utmCampaign,
   });
 }
 

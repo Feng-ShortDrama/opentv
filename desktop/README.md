@@ -1,7 +1,7 @@
 # Desktop candidates
 
 From the repository root on Linux x64 with Node 24, npm, Bash, GNU make,
-a C/C++ toolchain, pkg-config, curl, tar, gzip and xz, run
+a C/C++ toolchain, patch, pkg-config, curl, tar, gzip and xz, run
 
 ```sh
 npm ci
@@ -48,6 +48,8 @@ extracting FFmpeg 8.1.4, OpenH264 2.7.0 and zlib 1.4. It builds standalone
 LGPL 2.1+ FFmpeg programs with GPL, nonfree, version3, network protocols
 and external library autodetection disabled. OpenH264 replaces x264
 for H.264 output. The MP4 pipeline also uses native AAC and mov_text.
+On x86-64, install `patch` for the [FFmpeg vertical scaling fix](https://github.com/FFmpeg/FFmpeg/commit/62285be0096319310d7012bbab1739db79926c4d).
+The build script verifies the patched file and ships the patch with the sources.
 Set MEDIA_JOBS for compiler parallelism (default 4). Build macOS with
 Xcode command-line tools and pkg-config. Both Mac builds set
 `MACOSX_DEPLOYMENT_TARGET=12.0` for all media dependencies, ffmpeg and
@@ -105,6 +107,12 @@ On an isolated test machine that disallows unprivileged user namespaces,
 append `-- --no-sandbox` to the default test or `--no-sandbox` after
 `--media`. This flag applies only to the test launch. Keep sandboxing on
 for distribution. The test does not interact with a native file dialog.
+
+The packaging hook on every platform checks that the sidecar uses the
+bundled FFmpeg and ffprobe, then sends a black 320×180 clip through the
+packaged stitch endpoint. It decodes the first 1080×1920 frame and checks
+every Y, U and V sample against limited-range black (16, 128, 128) with
+a tolerance of four levels for H.264 compression.
 
 ## Other platforms still to verify
 
