@@ -96,7 +96,7 @@ export function PricingModal() {
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 与本地 BYOK 模型混合工作流编排</div>
                 <div style={{ display: 'flex', gap: 6 }}><Check size={14} /> 随时切回本地密钥模式</div>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
                 {accountStatus?.signedIn ? (
                   <>
                     <AttributedOutboundLink
