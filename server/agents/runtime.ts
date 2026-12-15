@@ -59,7 +59,14 @@ import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
-import { loadGraphModels, normalizeCanvasMedia } from '../projects/account-models.ts';
+import {
+  audioTrackForBinding,
+  loadGraphModels,
+  modelUpdateModes,
+  normalizeCanvasMedia,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
@@ -249,6 +256,8 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           y: { type: 'number' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model, or omit for its default.' },
+          speakerVoice: { type: 'string' },
           model: { type: 'string' },
           providerId: { type: 'string' },
           mode: { type: 'string' },
@@ -274,6 +283,8 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           title: { type: 'string' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model.' },
+          speakerVoice: { type: 'string' },
           model: { type: 'string' },
           providerId: { type: 'string' },
           mode: { type: 'string' },
@@ -380,7 +391,8 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
-                voiceId: { type: 'string' },
+                voiceId: { type: 'string', description: 'Use a voice ID listed for this speech model or omit to use its default.' },
+                speakerVoice: { type: 'string' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
               },
             },
@@ -649,6 +661,11 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
+  const voice = args.voiceId ?? args.speakerVoice;
+  return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
 }
 
 function summarizeNode(node: CanvasNode): Record<string, unknown> {
@@ -1411,6 +1428,10 @@ export class AgentRuntime {
       this.buildChannelModelGuidance(toolMode),
     ]);
     const availableModels = allModels.filter(isModelAvailable);
+    const voiceLines = availableModels
+      .flatMap(model => model.capabilities?.voices?.length
+        ? [`${model.id} → ${model.capabilities.voices.join(', ')}`] : [])
+      .join('\n');
     const modelLines = availableModels.length > 0
       ? availableModels
           .slice(0, 35)
@@ -1465,6 +1486,7 @@ ${(canvas?.nodes || []).map((n) => `  - [${n.id}] (${n.type}) "${n.data.label}" 
 ${entitiesSummary ? `项目角色/场景设定库 (Story Entities):\n${entitiesSummary}\n` : ''}
 可用精选模型目录 (available: true):
 ${modelLines}
+${voiceLines ? `配音节点的 voiceId 只能从对应模型的音色中选择，省略时使用默认音色。同一角色保持一致。\n${voiceLines}` : ''}
 
 模型渠道路由规范:
 ${channelModelGuidance}
@@ -1675,10 +1697,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           model: requestedModel,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
           mode: typeof args.mode === 'string' ? args.mode : undefined,
-          audioTrackKind:
-            typeof args.audioTrackKind === 'string'
-              ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
-              : undefined,
+          audioTrackKind: audioTrackForBinding(args),
           aspectRatio: requestedAspectRatio,
           resolution: requestedResolution,
           durationSec: requestedDurationSec,
@@ -1687,6 +1706,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           label: String(args.title || `${type.toUpperCase()} 节点`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
+          ...(type === 'audio' ? voiceFields(args) : {}),
           ...(requestedModel ? { model: requestedModel } : {}),
           ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
           ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
@@ -1705,6 +1725,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
           if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
         }
+        if (type === 'audio' && binding.model) routing?.bind(type, nodeData, false);
         const modeLower = (typeof nodeData.mode === 'string' ? nodeData.mode : '').trim().toLowerCase();
         const hasNonDefaultSubMode =
           nodeData.audioTrackKind === 'bgm' ||
@@ -1750,79 +1771,73 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           nodeId: node.id,
         };
       }
+      case 'update_node':
       case 'update_canvas_node': {
-        const nodeId = String(args.nodeId);
-        const patch: Partial<CanvasNode['data']> = {};
-        if (typeof args.title === 'string') patch.label = args.title;
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { result: { error: `${name} requires a non-empty nodeId` } };
+        const nested = args.data && typeof args.data === 'object' ? args.data as Record<string, unknown> : {};
+        const patch = { ...voiceFields(nested), ...voiceFields(args) };
+        const label = name === 'update_node' ? args.label : args.title;
+        if (typeof label === 'string') patch.label = label;
         if (typeof args.prompt === 'string') patch.prompt = args.prompt;
         if (typeof args.dialogueText === 'string') patch.dialogueText = args.dialogueText;
-        if (typeof args.model === 'string') patch.model = resolveModelAlias(args.model);
-        if (typeof args.providerId === 'string') patch.providerId = args.providerId;
-        if (typeof args.mode === 'string') patch.mode = args.mode as any;
-        if (typeof args.audioTrackKind === 'string') {
-          patch.audioTrackKind = args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx';
-        }
+        const model = args.model ?? nested.model;
+        const providerId = args.providerId ?? nested.providerId;
+        const mode = args.mode ?? nested.mode;
+        const role = args.audioTrackKind ?? nested.audioTrackKind;
+        if (typeof model === 'string') patch.model = model;
+        if (typeof providerId === 'string') patch.providerId = providerId;
+        if (typeof mode === 'string') patch.mode = mode;
+        if (role === 'voiceover' || role === 'bgm' || role === 'sfx') patch.audioTrackKind = role;
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
-        const hasExplicitModel = args.model !== undefined;
-        const hasExplicitProviderId = args.providerId !== undefined;
-        const hasExplicitMode = args.mode !== undefined;
-        const hasExplicitAudioTrackKind = args.audioTrackKind !== undefined;
-        if (hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind) {
-          const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
-          const target = currentCanvas.nodes.find((n) => n.id === nodeId);
-          if (target) {
-            const binding = await this.providers.resolveNodeModelBinding({
-              nodeType: target.type,
-              previousProviderId: target.data.providerId,
-              model: typeof args.model === 'string' ? args.model : target.data.model,
-              providerId: hasExplicitProviderId
-                ? typeof args.providerId === 'string'
-                  ? args.providerId
-                  : undefined
-                : hasExplicitModel
-                  ? undefined
-                  : target.data.providerId,
-              mode: typeof args.mode === 'string' ? args.mode : target.data.mode,
-              audioTrackKind:
-                typeof args.audioTrackKind === 'string'
-                  ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
-                  : target.data.audioTrackKind,
-              aspectRatio:
-                typeof args.aspectRatio === 'string'
-                  ? (args.aspectRatio as AspectRatio)
-                  : target.data.aspectRatio,
-              resolution:
-                typeof args.resolution === 'string'
-                  ? args.resolution
-                  : target.data.resolution,
-              durationSec:
-                typeof args.durationSec === 'number'
-                  ? args.durationSec
-                  : target.data.durationSec,
-            });
-            if (binding.clearModel) {
-              patch.model = undefined;
-              patch.providerId = undefined;
-            } else {
-              if (binding.model !== undefined) patch.model = binding.model;
-              if (binding.providerId !== undefined) {
-                patch.providerId = binding.providerId;
-              } else if (hasExplicitModel && !hasExplicitProviderId) {
-                patch.providerId = undefined;
-              }
-              if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
-            }
+        const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        const target = currentCanvas.nodes.find(item => item.id === nodeId);
+        if (!target) throw new Error(`Node not found: ${nodeId}`);
+        if (patch.model !== undefined || patch.providerId !== undefined || patch.mode !== undefined || patch.audioTrackKind !== undefined) {
+          const binding = await this.providers.resolveNodeModelBinding({
+            nodeType: target.type,
+            previousProviderId: target.data.providerId,
+            model: patch.model ?? target.data.model,
+            providerId: patch.providerId ?? (patch.model === undefined ? target.data.providerId : undefined),
+            ...modelUpdateModes(target, patch),
+            aspectRatio: patch.aspectRatio ?? target.data.aspectRatio,
+            resolution: patch.resolution ?? target.data.resolution,
+            durationSec: patch.durationSec ?? target.data.durationSec,
+          });
+          if (binding.clearModel) {
+            patch.model = undefined;
+            patch.providerId = undefined;
+          } else {
+            if (binding.model !== undefined) patch.model = binding.model;
+            if (binding.providerId !== undefined || model !== undefined) patch.providerId = binding.providerId;
+            if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
           }
         }
-        const { node } = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, { data: patch });
+        const { models } = await prepareAudioModelUpdate(this.providers, async () => currentCanvas, nodeId, patch);
+        const { canvas: updatedCanvas, meta: node } = await this.projectStore.mutateCanvas<CanvasNode>(
+          projectId, currentCanvas.id, (canvas) => {
+            const existing = canvas.nodes.find(item => item.id === nodeId);
+            if (!existing) throw new Error(`Node not found: ${nodeId}`);
+            if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, patch, models);
+            const nextNode = { ...existing, data: { ...existing.data, ...patch } };
+            return {
+              patch: { nodes: canvas.nodes.map(item => item.id === nodeId ? nextNode : item) },
+              meta: nextNode,
+            };
+          },
+        );
+        if (name === 'update_node') {
+          emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
+          return { result: { updatedNode: summarizeNode(node) }, nodeId: node.id };
+        }
         emitEvent({
           type: 'canvas:updated',
           projectId,
-          canvasId: defaultCanvasId,
+          canvasId: updatedCanvas.id,
           nodeId: node.id,
           payload: { reason: 'agent-update-node', node },
         });
@@ -2007,6 +2022,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             costTier: m.costTier,
             priceLabel: m.priceLabel,
             categories: m.categories,
+            ...(m.capabilities?.voices?.length ? { capabilities: m.capabilities } : {}),
           })),
         };
       }
@@ -2032,10 +2048,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           model: typeof args.model === 'string' ? args.model : undefined,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
           mode: typeof args.mode === 'string' ? args.mode : undefined,
-          audioTrackKind:
-            typeof args.audioTrackKind === 'string'
-              ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
-              : undefined,
+          audioTrackKind: audioTrackForBinding(args),
           aspectRatio: typeof args.aspectRatio === 'string' ? (args.aspectRatio as AspectRatio) : undefined,
           resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
           durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
@@ -2053,7 +2066,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+          ...(nodeType === 'audio' ? voiceFields(args) : {}),
         };
         if (binding.clearModel) {
           nodeData.model = undefined;
@@ -2063,6 +2076,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
           if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
         }
+        if (nodeType === 'audio' && binding.model) routing?.bind(nodeType, nodeData, false);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
@@ -2070,83 +2084,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
-      }
-      case 'update_node': {
-        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
-        if (!nodeId) {
-          return { result: { error: 'update_node requires a non-empty nodeId' } };
-        }
-        const patchData: Partial<CanvasNode['data']> = {
-          ...(typeof args.label === 'string' ? { label: args.label } : {}),
-          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-          ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-          ...(typeof args.model === 'string' ? { model: args.model } : {}),
-          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
-          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
-          ...(typeof args.audioTrackKind === 'string'
-            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
-            : {}),
-          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-          ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-          ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
-        };
-        const hasExplicitModel = args.model !== undefined;
-        const hasExplicitProviderId = args.providerId !== undefined;
-        const hasExplicitMode = args.mode !== undefined;
-        const hasExplicitAudioTrackKind = args.audioTrackKind !== undefined;
-        if (hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind) {
-          const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
-          const target = currentCanvas.nodes.find((n) => n.id === nodeId);
-          if (target) {
-            const binding = await this.providers.resolveNodeModelBinding({
-              nodeType: target.type,
-              previousProviderId: target.data.providerId,
-              model: typeof args.model === 'string' ? args.model : target.data.model,
-              providerId: hasExplicitProviderId
-                ? typeof args.providerId === 'string'
-                  ? args.providerId
-                  : undefined
-                : hasExplicitModel
-                  ? undefined
-                  : target.data.providerId,
-              mode: typeof args.mode === 'string' ? args.mode : target.data.mode,
-              audioTrackKind:
-                typeof args.audioTrackKind === 'string'
-                  ? (args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
-                  : target.data.audioTrackKind,
-              aspectRatio:
-                typeof args.aspectRatio === 'string'
-                  ? (args.aspectRatio as AspectRatio)
-                  : target.data.aspectRatio,
-              resolution:
-                typeof args.resolution === 'string'
-                  ? args.resolution
-                  : target.data.resolution,
-              durationSec:
-                typeof args.durationSec === 'number'
-                  ? args.durationSec
-                  : target.data.durationSec,
-            });
-            if (binding.clearModel) {
-              patchData.model = undefined;
-              patchData.providerId = undefined;
-            } else {
-              if (binding.model !== undefined) patchData.model = binding.model;
-              if (binding.providerId !== undefined) {
-                patchData.providerId = binding.providerId;
-              } else if (hasExplicitModel && !hasExplicitProviderId) {
-                patchData.providerId = undefined;
-              }
-              if (binding.reconciledParams) Object.assign(patchData, binding.reconciledParams);
-            }
-          }
-        }
-        const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
-          data: patchData,
-        });
-        emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { updatedNode: summarizeNode(res.node) }, nodeId: res.node.id };
       }
       case 'delete_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -2252,10 +2189,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
               model: typeof item.model === 'string' ? item.model : undefined,
               providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
               mode: typeof item.mode === 'string' ? item.mode : undefined,
-              audioTrackKind:
-                typeof item.audioTrackKind === 'string'
-                  ? (item.audioTrackKind as 'voiceover' | 'bgm' | 'sfx')
-                  : undefined,
+              audioTrackKind: audioTrackForBinding(item),
               hasFirstFrame: hasFirst,
               hasLastFrame: hasLast,
               hasReferenceImages: hasRef,
@@ -2305,7 +2239,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                 ...(item.resolution ? { resolution: item.resolution } : {}),
                 ...(item.durationSec ? { durationSec: item.durationSec } : {}),
-                ...(item.voiceId ? { voiceId: item.voiceId } : {}),
+                ...(nodeType === 'audio' ? voiceFields(item) : {}),
               };
               if (binding?.clearModel) {
                 nodeData.model = undefined;
@@ -2315,6 +2249,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
                 if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               }
+              if (nodeType === 'audio' && binding?.model) routing?.bind(nodeType, nodeData, false);
               const node: CanvasNode = {
                 id: nodeId,
                 type: nodeType,

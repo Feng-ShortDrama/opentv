@@ -116,6 +116,7 @@ export interface NodeTake {
   createdAt: string;
   modelId?: string;
   providerId?: string;
+  voiceId?: string;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
@@ -403,6 +404,10 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  voices?: string[];
+  defaultVoice?: string;
+  voiceRequired?: boolean;
+  maxTextLength?: number;
   maxInputImages?: number;
   durations?: number[];
   defaultDuration?: number;

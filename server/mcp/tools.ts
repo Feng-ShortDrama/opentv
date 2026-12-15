@@ -43,7 +43,14 @@ import {
   sanitizeFilename,
   sanitizeId,
 } from '../projects/store.ts';
-import { loadGraphModels, normalizeCanvasMedia } from '../projects/account-models.ts';
+import {
+  audioTrackForBinding,
+  loadGraphModels,
+  modelUpdateModes,
+  normalizeCanvasMedia,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import {
   getLocalH3LaunchStatus,
@@ -1303,7 +1310,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
         providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
         mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
-        audioTrackKind: dataPatch.audioTrackKind,
+        audioTrackKind: audioTrackForBinding(dataPatch),
         aspectRatio: dataPatch.aspectRatio,
         resolution: dataPatch.resolution,
         durationSec: dataPatch.durationSec,
@@ -1316,6 +1323,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
         if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
       }
+      if (nodeType === 'audio' && binding.model) routing?.bind(nodeType, dataPatch, false);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -1389,8 +1397,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       let resolvedBinding:
         | Awaited<ReturnType<ProviderService['resolveNodeModelBinding']>>
         | undefined;
-      if (hasModelUpdate) {
-        const currentCanvas = await deps.projectStore.getCanvas(projectId, args.canvasId);
+      const currentCanvas = hasModelUpdate ? await deps.projectStore.getCanvas(projectId, args.canvasId) : undefined;
+      if (currentCanvas) {
         const target = currentCanvas.nodes.find((n) => n.id === nodeId);
         if (target) {
           const nextModel =
@@ -1413,18 +1421,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               ? String(args.mode)
               : typeof rawDataObj?.mode === 'string'
                 ? rawDataObj.mode
-                : target.data.mode;
+                : undefined;
           resolvedBinding = await deps.providers.resolveNodeModelBinding({
             nodeType: target.type,
             previousProviderId: target.data.providerId,
             model: nextModel,
             providerId: nextProviderId,
-            mode: nextMode,
-            audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind ?? target.data.audioTrackKind) as
-              | 'voiceover'
-              | 'bgm'
-              | 'sfx'
-              | undefined,
+            ...modelUpdateModes(target, {
+              model: nextModel,
+              mode: nextMode,
+              audioTrackKind: (args.audioTrackKind ?? rawDataObj?.audioTrackKind) as CanvasNodeData['audioTrackKind'],
+            }),
             aspectRatio: (args.aspectRatio ?? rawDataObj?.aspectRatio ?? target.data.aspectRatio) as
               | AspectRatio
               | undefined,
@@ -1439,9 +1446,15 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           });
         }
       }
+      const { canvasId, models } = await prepareAudioModelUpdate(
+        deps.providers,
+        async () => currentCanvas ?? deps.projectStore.getCanvas(projectId, args.canvasId),
+        nodeId,
+        { ...rawDataObj, ...args, ...resolvedBinding },
+      );
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
-        args.canvasId,
+        canvasId ?? currentCanvas?.id ?? args.canvasId,
         (current) => {
           const idx = current.nodes.findIndex((n) => n.id === nodeId);
           if (idx < 0) {
@@ -1522,6 +1535,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               }
               if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
             }
+          }
+          if (existing.type === 'audio') {
+            if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
+            reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
           }
           const nextNode: CanvasNode = {
             ...existing,
@@ -1812,11 +1829,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 : typeof mergedData.mode === 'string'
                   ? mergedData.mode
                   : undefined,
-            audioTrackKind: (rawNode.audioTrackKind ?? mergedData.audioTrackKind) as
-              | 'voiceover'
-              | 'bgm'
-              | 'sfx'
-              | undefined,
+            audioTrackKind: audioTrackForBinding({ ...mergedData, ...rawNode }),
             hasFirstFrame: hasFirst,
             hasLastFrame: hasLast,
             hasReferenceImages: hasRef,
@@ -1900,6 +1913,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                 if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
               }
             }
+            if (nodeType === 'audio' && binding?.model) routing?.bind(nodeType, nodeData, false);
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,

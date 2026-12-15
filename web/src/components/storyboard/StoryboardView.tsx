@@ -23,10 +23,11 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
+import { getSpeechVoices, resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
 import type { AssetItem, AssetRef, CanvasNode, ScriptShot } from '@shared/types';
 import { api } from '@/api/client';
 import { buildWorkspacePath } from '@/router/paths';
-import { useAppStore } from '@/store/useAppStore';
+import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
@@ -51,8 +52,6 @@ type AssetTab = 'image' | 'video' | 'audio';
 type ImageSubFilter = 'all' | 'character' | 'scene' | 'item';
 type VideoSubFilter = 'all' | 'clip' | 'final';
 
-const SPEAKER_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'] as const;
-
 export const StoryboardView: React.FC = () => {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
@@ -62,6 +61,13 @@ export const StoryboardView: React.FC = () => {
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const projectAssets = useAppStore((s) => s.projectAssets);
   const userPresets = useAppStore((s) => s.userPresets);
+  const models = useAppStore(state => state.models);
+  const providers = useAppStore(state => state.providers);
+  const accountStatus = useAppStore(state => state.accountStatus);
+  const speechModel = (node?: CanvasNode) =>
+    node && selectAudioNodeModel({ models, providers, accountStatus }, node.data.model, node.data.providerId);
+  const speechVoice = (node?: CanvasNode) =>
+    resolveSpeechVoice(speechModel(node), node?.data.speakerVoice || node?.data.voiceId);
   const setViewMode = useAppStore((s) => s.setViewMode);
 
   const returnToCanvas = () => {
@@ -655,7 +661,7 @@ export const StoryboardView: React.FC = () => {
                     style={{ flex: `${Math.max(1, s.durationSec)} 1 0`, opacity: s.dialogue || s.audioAsset ? 1 : 0.35 }}
                     title={s.dialogue || s.title}
                   >
-                    <span>{s.audioNode?.data.voiceId ?? s.audioNode?.data.speakerVoice ?? 'TTS'}</span>
+                    <span>{speechVoiceLabel(speechVoice(s.audioNode) ?? 'TTS', isZh)}</span>
                     <span>{s.dialogue ? s.dialogue.slice(0, 12) : '—'}</span>
                   </div>
                 ))}
@@ -737,6 +743,7 @@ export const StoryboardView: React.FC = () => {
               const imgUrl = resolveUrl(shot.imageAsset);
               const vidUrl = resolveUrl(shot.videoAsset);
               const audUrl = resolveUrl(shot.audioAsset);
+              const voices = getSpeechVoices(speechModel(shot.audioNode));
               const imgTakes = shot.imageNode?.data.takeHistory ?? [];
               const vidTakes = shot.videoNode?.data.takeHistory ?? [];
               return (
@@ -875,12 +882,14 @@ export const StoryboardView: React.FC = () => {
                           size="sm"
                           placement="bottom-end"
                           style={{ minWidth: 112 }}
-                          value={shot.audioNode.data.voiceId ?? shot.audioNode.data.speakerVoice ?? 'Zephyr'}
+                          value={speechVoice(shot.audioNode) ?? ''}
+                          disabled={!voices.length}
+                          placeholder={isZh ? '模型默认' : 'Model default'}
                           onValueChange={(val) =>
                             updateNode(shot.audioNode!.id, { voiceId: val, speakerVoice: val })
                           }
                           ariaLabel={isZh ? '选择音色' : 'Speaker Voice'}
-                          options={SPEAKER_VOICES.map((v) => ({ value: v, label: v }))}
+                          options={voices.map(id => ({ value: id, label: id, shortLabel: speechVoiceLabel(id, isZh) }))}
                         />
                       )}
                     </div>

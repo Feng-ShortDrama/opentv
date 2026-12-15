@@ -44,10 +44,14 @@ import {
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
+  getSpeechVoices,
   isModelAvailable,
   matchOpenDesignModel,
+  modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  resolveSpeechVoice,
+  speechVoiceLabel,
 } from '@shared/model-capabilities';
 import {
   computeVisiblePromptLength,
@@ -70,7 +74,7 @@ import type {
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { planLabel, showPricing, useAppStore } from '@/store/useAppStore';
+import { planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { formatShortModelName } from '@/utils/nodeVisuals';
@@ -405,11 +409,14 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const nodeModality = getModalityForNode(node.type);
   const modelId = nodeModelId(nodeModality, node.data.model, selectedModelId);
   const currentModel = useMemo(() => {
+    if (nodeModality === 'audio') {
+      return selectAudioNodeModel({ models, providers, accountStatus }, modelId, node.data.providerId);
+    }
     const candidates = models.filter(model => model.modality === nodeModality &&
       (!node.data.providerId || model.providerId === node.data.providerId));
     return candidates.find(model => model.id === modelId) ??
       candidates.find(model => model.aliases?.some(alias => alias.toLowerCase() === modelId?.toLowerCase()));
-  }, [models, modelId, nodeModality, node.data.providerId]);
+  }, [models, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
   const atlasHasApiKey = useMemo(
     () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
     [providers],
@@ -424,6 +431,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const mappedOpenDesignModel = useMemo(() => {
     if (!accountStatus?.signedIn || atlasHasApiKey || !modelId || nodeModality === 'text') return undefined;
     if (currentModel?.providerKind === 'openai-compatible') return undefined;
+    if (nodeModality === 'audio') return currentModel?.providerKind === 'opendesign-account' ? currentModel : undefined;
     if (modelId.startsWith('opendesign:')) return currentModel;
     return matchOpenDesignModel(modelId, modelId, nodeModality, odModelsForModality);
   }, [accountStatus?.signedIn, atlasHasApiKey, modelId, nodeModality, currentModel, odModelsForModality]);
@@ -610,27 +618,33 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     ];
   }, [node.type, isZh]);
 
+  const audioModesFor = (model: ModelDescriptor) => model.supportedModes?.length
+    ? model.supportedModes.map(mode => normalizeAudioMode(mode))
+    : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
+
   const handleSelectMode = (modeId: string) => {
     const patch: Partial<CanvasNode['data']> = { mode: modeId };
-    if (modeId === 'text-to-sfx') patch.audioTrackKind = 'sfx';
-    else if (modeId === 'text-to-music') patch.audioTrackKind = 'bgm';
-    else if (modeId === 'text-to-speech') patch.audioTrackKind = 'voiceover';
-
-    const normalizedSupported = (currentModel?.supportedModes ?? []).map((m) =>
-      node.type === 'image'
-        ? normalizeImageMode(m)
-        : node.type === 'video'
-          ? normalizeVideoMode(m)
-          : node.type === 'audio'
-            ? normalizeAudioMode(m)
-            : m,
-    );
-    const supportsMode = normalizedSupported.includes(modeId);
-    if (!supportsMode) {
+    if (node.type === 'audio') {
+      if (modeId === normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)) {
+        setOpenPop(null);
+        return;
+      }
+      patch.audioTrackKind = modeId === 'text-to-sfx' ? 'sfx' : modeId === 'text-to-music' ? 'bgm' : 'voiceover';
+      if (!currentModel || !audioModesFor(currentModel).includes(modeId)) {
+        const picked = selectDefaultAudioModel(useAppStore.getState(), modeId);
+        patch.model = picked?.id;
+        patch.providerId = picked?.providerId;
+        if (!picked) {
+          patch.voiceId = undefined;
+          patch.speakerVoice = undefined;
+        }
+      }
+    } else if (!currentModel?.supportedModes?.some(mode =>
+      (node.type === 'image' ? normalizeImageMode(mode) : node.type === 'video' ? normalizeVideoMode(mode) : mode) === modeId,
+    )) {
       if (accountStatus?.signedIn && !atlasHasApiKey && odModelsForModality.length > 0) {
         const odPicked = pickPreferredOpenDesignModel(nodeModality, odModelsForModality, {
           mode: modeId,
-          audioTrackKind: patch.audioTrackKind,
         });
         if (odPicked) {
           patch.model = odPicked.id;
@@ -660,12 +674,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
       else if (modeId === 'image-to-image') patch.model = 'google/nano-banana-3/edit';
       else if (modeId === 'upscale') {
         patch.model = node.type === 'image' ? 'atlascloud/image-upscaler' : 'atlascloud/video-upscaler';
-      } else if (modeId === 'text-to-sfx') {
-        patch.model = 'elevenlabs/sfx-v3/text-to-sound-effects';
-      } else if (modeId === 'text-to-music') {
-        patch.model = 'minimax/music-3.0';
-      } else if (modeId === 'text-to-speech') {
-        patch.model = 'google/gemini-2.5-flash-tts';
       }
       if (patch.model) {
         patch.providerId = 'atlascloud';
@@ -845,8 +853,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const supportsTtsVoice =
     isAudioNode &&
     audioMode === 'text-to-speech' &&
-    (!currentModel?.supportedModes?.length ||
-      currentModel.supportedModes.includes('text-to-speech'));
+    (!effectiveModel?.supportedModes?.length ||
+      effectiveModel.supportedModes.includes('text-to-speech'));
+  const voices = getSpeechVoices(effectiveModel);
+  const voice = resolveSpeechVoice(effectiveModel, node.data.speakerVoice || node.data.voiceId);
+  const voiceLabel = voice ? speechVoiceLabel(voice, isZh) : (isZh ? '模型默认' : 'Model default');
   const audioTrackRoleLabel =
     (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
     'bgm'
@@ -1917,12 +1928,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                                 model: m.id,
                                 providerId: m.providerId,
                               };
-                              if (node.type === 'audio' && m.supportedModes?.length) {
-                                const normalizedModes = m.supportedModes.map((sm) => normalizeAudioMode(sm));
+                              if (node.type === 'audio') {
+                                const normalizedModes = audioModesFor(m);
                                 const currentAudioMode = node.data.mode
                                   ? normalizeAudioMode(node.data.mode, node.data.audioTrackKind)
                                   : undefined;
-                                if (normalizedModes.length === 1 || !currentAudioMode || !normalizedModes.includes(currentAudioMode)) {
+                                if (normalizedModes.length && (!currentAudioMode || !normalizedModes.includes(currentAudioMode))) {
                                   const nextMode = normalizedModes[0];
                                   nextPatch.mode = nextMode;
                                   if (nextMode === 'text-to-speech') nextPatch.audioTrackKind = 'voiceover';
@@ -2094,7 +2105,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <span>
                   {isAudioNode
                     ? supportsTtsVoice
-                      ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
+                      ? `${voiceLabel} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
                     : `${aspectLabel}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
                 </span>
@@ -2250,15 +2261,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                               {isZh ? '配音音色' : 'Speaker Voice'}
                             </div>
                             <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                              {['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'].map((v) => (
+                              {!voices.length && <span className="otv-muted">{voiceLabel}</span>}
+                              {voices.map((id) => (
                                 <Button
-                                  key={v}
+                                  key={id}
                                   type="button"
                                   variant="plain"
-                                  className={cn('otv-chip', (node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v && 'active')}
-                                  onClick={() => updateNode(node.id, { voiceId: v, speakerVoice: v })}
+                                  title={id}
+                                  className={cn('otv-chip', voice === id && 'active')}
+                                  onClick={() => updateNode(node.id, { voiceId: id, speakerVoice: id })}
                                 >
-                                  {v}
+                                  {speechVoiceLabel(id, isZh)}
                                 </Button>
                               ))}
                             </div>

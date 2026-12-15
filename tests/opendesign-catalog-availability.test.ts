@@ -2,19 +2,23 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
+import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
   pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
 } from '../shared/model-capabilities.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
@@ -40,6 +44,8 @@ interface MockMediaRow {
   status?: string;
   disabled_reason?: string;
   capabilities?: Record<string, unknown>;
+  input_schema?: Record<string, unknown>;
+  limits?: Record<string, number>;
 }
 
 interface MockLinkRow {
@@ -166,6 +172,7 @@ async function createCatalogFixture(t: TestContext) {
     videoTasks: [],
   };
 
+  const audio: Array<{ path: string; key: string; payload: unknown }> = [];
   const upstream = createServer(async (req, res) => {
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -195,10 +202,25 @@ async function createCatalogFixture(t: TestContext) {
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
-    if (req.url === '/api/v1/media/models?include_audio=true') {
+    if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
       if (bearer !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       if (state.mediaStatus !== 200) return json({ error: 'upstream_media_error' }, state.mediaStatus);
       return json({ models: state.mediaModels });
+    }
+    if (req.url === '/api/v1/media/models/elevenlabs-v3/schema' && bearer === `Bearer ${controlKey}`) {
+      return json(speechRows[0].input_schema);
+    }
+    if (req.url === '/api/v1/media/models/unlisted-tts/schema' && bearer === `Bearer ${controlKey}`) {
+      return json({ properties: { voice: { type: 'string' } } });
+    }
+    if (req.url?.startsWith('/api/v1/media/audio/')) {
+      if (req.method === 'GET') return json({ status: 'succeeded', assets: [{ url: 'https://example.org/test.mp3' }] });
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const payload = JSON.parse(raw);
+      audio.push({ path: req.url, key: String(req.headers['idempotency-key']), payload });
+      if (payload.parameters.text === 'reject') return json({ error: 'invalid_request' }, 400);
+      return json({ task_id: `task-${audio.length}` }, 202);
     }
     if (req.url === '/link/v1/models') {
       if (bearer !== `Bearer ${runtimeKey}`) return json({ error: 'unauthorized' }, 401);
@@ -259,8 +281,499 @@ async function createCatalogFixture(t: TestContext) {
     await rm(home, { recursive: true, force: true });
   });
 
-  return { home, apiUrl, state, providers, signIn, signOut };
+  return { home, apiUrl, state, providers, signIn, signOut, audio };
 }
+
+const speechRows = [
+  {
+    model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: {},
+    input_schema: { required: ['model', 'voice', 'parameters'], properties: { voice: { enum: ['el1', 'el2'] } } },
+    limits: { max_prompt_length: 5000 },
+  },
+  {
+    model: 'byteplus-tts-2', kind: 'audio_speech',
+    capabilities: { voices: ['bp1', { id: ' bp2 ' }, 'bp1', '', null], default_voice: 'bp2' },
+    limits: { max_prompt_length: 1024 },
+  },
+];
+
+test('OPEND-7130: model picker reconciles both voice fields using speech schemas and catalog defaults', () => {
+  const [eleven, byteplus] = speechRows.map(row => normalizeOpenDesignRow(row)!);
+  assert.deepEqual(eleven.capabilities?.voices, ['el1', 'el2']);
+  assert.equal(eleven.defaultParams?.voice, 'el1');
+  assert.deepEqual(byteplus.paramSpecs?.find(spec => spec.key === 'voice')?.options, ['bp1', 'bp2']);
+  const old = { voiceId: 'Puck', speakerVoice: 'Zephyr' };
+  const first = reconcileNodeParamsForModel('audio', old, eleven);
+  assert.deepEqual(first, { voiceId: 'el1', speakerVoice: 'el1' });
+  const second = reconcileNodeParamsForModel('audio', first, byteplus);
+  assert.deepEqual(second, { voiceId: 'bp2', speakerVoice: 'bp2' });
+  assert.deepEqual(reconcileNodeParamsForModel('audio', second, byteplus), {});
+  assert.deepEqual(reconcileNodeParamsForModel('audio', second, findCuratedModel('gemini-tts')), {
+    voiceId: 'Zephyr', speakerVoice: 'Zephyr',
+  });
+});
+
+test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and model-specific voices', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = speechRows;
+  await signIn();
+  const lines = ['列车即将进站', '芯片绝不能出港。告诉他们，三分钟足够我赶到。', '小心，码头已经布满暗哨，交易就在集装箱后！', '东西留下。今晚，谁也别想带走这枚芯片。'];
+  const voices = [undefined, 'Zephyr', 'zhiyu-calm-female', ' el2 '];
+  await Promise.all([
+    ...lines.map((text, index) => generateOpenDesignAudio({
+      model: `opendesign:${speechRows[1 - index % 2].model}`, prompt: ` ${text}\n`, voice: voices[index],
+      idempotencyKey: `workflow:dialogue-${index}`,
+    })),
+    generateOpenDesignAudio({ model: 'elevenlabs-music-v2', prompt: '配乐', duration: 10, voice: 'Puck' }),
+    generateOpenDesignAudio({ model: 'elevenlabs-sound-v3', categories: ['TEXT-TO-SFX'], prompt: '雨声', voice: 'Kore' }),
+  ]);
+  assert.equal(audio.length, 6);
+  assert.equal(new Set(audio.map(call => call.key)).size, 6);
+  lines.forEach((text, index) => {
+    const call = audio.find(item => item.key === `workflow:dialogue-${index}`);
+    assert.equal(call?.path, '/api/v1/media/audio/speech');
+    assert.deepEqual(call?.payload, {
+      model: speechRows[1 - index % 2].model, voice: ['bp2', 'el1', 'bp2', 'el2'][index], parameters: { text },
+    });
+  });
+  assert.deepEqual(audio.find(call => call.path.endsWith('/music'))?.payload,
+    { model: 'elevenlabs-music-v2', parameters: { prompt: '配乐', music_length_ms: 10000 } });
+  assert.deepEqual(audio.find(call => call.path.endsWith('/sound-effects'))?.payload,
+    { model: 'elevenlabs-sound-v3', parameters: { text: '雨声' } });
+});
+
+test('OPEND-7130: incomplete speech rows use the individual schema and preserve catalog text limits', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'elevenlabs-v3', kind: 'audio_speech', limits: { max_prompt_length: 2 } },
+    { model: 'unlisted-tts', kind: 'audio_speech' },
+    { model: 'byteplus-tts-2', kind: 'audio_speech' },
+  ];
+  await signIn();
+  const speak = (voice?: string, model = 'elevenlabs-v3', prompt = '对白') =>
+    generateOpenDesignAudio({ model, prompt, voice });
+  await speak(' el2 ');
+  await speak('Zephyr');
+  await speak();
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2', 'el1', 'el1']);
+  await assert.rejects(speak('el2', 'elevenlabs-v3', '超长了'), /parameters.text.*2/);
+  await assert.rejects(speak('Puck', 'unlisted-tts'), /no supported voice/);
+  await assert.rejects(speak('bp1', 'byteplus-tts-2'), /voice schema unavailable/);
+  assert.equal(audio.length, 3);
+});
+
+test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  const model = 'elevenlabs-v3';
+  state.mediaModels = [{ model, kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
+  await signIn();
+  await generateOpenDesignAudio({ model, prompt: '对白', voice: ' el1 ' });
+  await generateOpenDesignAudio({ model, prompt: '对白' });
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el1', 'el2']);
+  assert.ok(state.requests.includes(`GET /api/v1/media/models/${model}/schema`));
+});
+
+test('OPEND-7130: a disabled or removed audio provider cannot redirect dialogue to a second provider', async t => {
+  const { providers, apiUrl, state } = await createCatalogFixture(t);
+  for (const id of ['private-a', 'private-b']) {
+    await providers.upsertProvider({
+      id, kind: 'openai-compatible', enabled: id === 'private-b', baseUrl: `${apiUrl}/${id}`, defaultAudioModel: 'custom-tts',
+      customModels: [{
+        id: 'custom-tts', name: 'Custom TTS', displayName: 'Custom TTS', providerId: id,
+        providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+      }],
+    });
+  }
+  await providers.upsertProvider({
+    id: 'openai', kind: 'openai-compatible', enabled: true, apiKey: '', baseUrl: `${apiUrl}/openai`,
+  });
+  for (const providerId of ['private-a', 'removed', 'openai']) {
+    const request = { model: 'custom-tts', providerId };
+    const graphMedia = await providers.mediaCatalog([request]);
+    const binding = await providers.resolveNodeModelBinding({ nodeType: 'audio', ...request, graphMedia });
+    assert.deepEqual(binding, { model: 'custom-tts', providerId });
+    if (providerId !== 'removed') {
+      await assert.rejects(providers.resolveNodeModelBinding({ nodeType: 'audio', ...request }), MissingProviderCredentialsError);
+    }
+    await assert.rejects(providers.generateAudio({ ...binding, prompt: '对白' }),
+      MissingProviderCredentialsError);
+  }
+  assert.ok(!state.requests.some(request => request.startsWith('POST /private-b/')));
+  assert.equal((await providers.resolveModel('custom-tts', 'audio', 'private-b')).provider.id, 'private-b');
+});
+
+test('OPEND-7130: a catalog outage uses the individual schema without trusting unknown voices or retrying auth errors', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaStatus = 503;
+  await signIn();
+  const speak = (voice: string, model = 'elevenlabs-v3') => generateOpenDesignAudio({ model, prompt: '对白', voice });
+  await speak(' el2 ');
+  await speak('Fenrir');
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2', 'el1']);
+  await assert.rejects(speak('Zephyr', 'byteplus-tts-2'), /voice schema unavailable/);
+  state.mediaStatus = 403;
+  await assert.rejects(speak('el2'), /403/);
+  assert.equal(audio.length, 2);
+});
+
+test('OPEND-7130: expired voice catalogs cannot override a permission error or the current schema', async t => {
+  const { state, signIn, providers, audio } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { voices: ['el1'] } }];
+  await signIn();
+  await providers.listModels({ providerId: 'opendesign-account', modality: 'audio' });
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  const speak = () => generateOpenDesignAudio({ model: 'elevenlabs-v3', prompt: '对白', voice: 'el2' });
+  state.mediaStatus = 403;
+  await assert.rejects(speak(), /403/);
+  assert.equal(audio.length, 0);
+  state.mediaStatus = 503;
+  await speak();
+  assert.equal((audio[0].payload as { voice: string }).voice, 'el2');
+});
+
+test('OPEND-7124: invalid text fails locally and bare 400 is actionable without resubmitting', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = speechRows;
+  await signIn();
+  const speak = (prompt: string) => generateOpenDesignAudio({ model: 'byteplus-tts-2', prompt });
+  await assert.rejects(speak('  '), /parameters.text/);
+  await assert.rejects(speak('文'.repeat(1025)), /parameters.text.*1024/);
+  assert.equal(audio.length, 0);
+  await assert.rejects(speak('reject'), /400.*byteplus-tts-2.*voice.*parameters.text/);
+  assert.equal(audio.length, 1);
+});
+
+test('OPEND-7130: editing either voice field via MCP replaces the previous picker selection', async t => {
+  const { home, providers } = await createCatalogFixture(t);
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Voice edit' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'opendesign:byteplus-tts-2', voiceId: 'bp1', speakerVoice: 'bp1' },
+  });
+  const ids = { projectId: project.id, canvasId: canvas.id, nodeId: node.id };
+  for (const [patch, expected] of [[{ voiceId: 'bp2' }, 'bp2'], [{ data: { speakerVoice: 'bp1' } }, 'bp1']] as const) {
+    const result = await callOpenTvMcpTool('opentv_update_node', { ...ids, ...patch }, deps);
+    assert.ok(!result.isError);
+    const updated = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+    assert.deepEqual([updated.voiceId, updated.speakerVoice], [expected, expected]);
+  }
+});
+
+test('OPEND-7130: registered native canvas tools create and replace a speech voice', async t => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { project, canvas } = await studio.store.createProject({ name: 'Agent voice' });
+  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
+  await run('create_canvas_node', { type: 'audio', title: 'VO', model: 'opendesign:elevenlabs-v3', voiceId: 'el1' });
+  const [created] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  await run('update_canvas_node', { nodeId: created.id, voiceId: 'el2' });
+  const [updated] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  assert.deepEqual([created.data.voiceId, updated.data.voiceId, updated.data.speakerVoice], ['el1', 'el2', 'el2']);
+  for (const name of ['create_canvas_node', 'update_canvas_node']) {
+    const params = NATIVE_AGENT_TOOLS.find(tool => tool.function.name === name)?.function.parameters;
+    assert.ok(Object.hasOwn(params?.properties ?? {}, 'voiceId'));
+  }
+});
+
+test('OPEND-7130: native and MCP model updates reconcile speech voices across models and providers', async t => {
+  const { home, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
+  state.mediaModels = [
+    ...speechRows,
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' },
+    { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
+  ];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
+    customModels: ['custom-voice', 'private-voice'].map(id => ({
+      id, name: id, displayName: id, providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    })),
+  });
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { project, canvas } = await studio.store.createProject({ name: 'Voice switch' });
+  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
+  const deps = { projectStore: studio.store, providers, executor: studio.executor };
+  const byteplus = 'opendesign:byteplus-tts-2';
+  const eleven = 'opendesign:elevenlabs-v3';
+  const gemini = 'google/gemini-2.5-flash-tts';
+  const account = 'opendesign-account';
+  for (const tool of ['update_canvas_node', 'update_node', 'opentv_update_node']) {
+    const { nodeId } = await run('create_canvas_node', {
+      type: 'audio', title: tool, model: byteplus, voiceId: 'bp1',
+    }) as { nodeId: string };
+    const check = async (patch: Record<string, unknown>, model: string, provider: string, voice?: string) => {
+      if (tool === 'opentv_update_node') {
+        const result = await callOpenTvMcpTool(tool, { projectId: project.id, canvasId: canvas.id, nodeId, ...patch }, deps);
+        assert.ok(!result.isError);
+      } else {
+        await run(tool, { nodeId, ...patch });
+      }
+      const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+      const data = nodes.find(node => node.id === nodeId)!.data;
+      assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice],
+        [model, provider, voice, voice], `${tool} → ${model}`);
+      return data;
+    };
+    await check({ model: eleven }, eleven, account, 'el1');
+    await check({ data: { model: byteplus } }, byteplus, account, 'bp2');
+    await check({ data: { model: eleven, speakerVoice: 'el2' } }, eleven, account, 'el2');
+    await check({ mode: 'text-to-music', audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    const score = await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    assert.deepEqual([score.mode, score.audioTrackKind], ['text-to-music', 'bgm']);
+    const fromMusic = await check({ audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    assert.deepEqual([fromMusic.mode, fromMusic.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    const effect = await check({ audioTrackKind: 'sfx' }, 'opendesign:elevenlabs-sound-v3', account);
+    assert.deepEqual([effect.mode, effect.audioTrackKind], ['text-to-sfx', 'sfx']);
+    const fromEffect = await check({ data: { audioTrackKind: 'voiceover' } }, eleven, account, 'el1');
+    assert.deepEqual([fromEffect.mode, fromEffect.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
+    const spoken = await check({ model: byteplus, mode: 'text-to-speech', dialogueText: '你好！' }, byteplus, account, 'bp2');
+    assert.deepEqual([spoken.mode, spoken.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await check({ model: 'opendesign:elevenlabs-music-v2' }, 'opendesign:elevenlabs-music-v2', account);
+    const dialogue = await check({ data: { model: eleven } }, eleven, account, 'el1');
+    assert.deepEqual([dialogue.mode, dialogue.audioTrackKind], ['text-to-speech', 'voiceover']);
+    await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: randomUUID() });
+    await check({ model: gemini }, gemini, 'atlascloud', 'Zephyr');
+    await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
+    await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok');
+    await check({ model: byteplus, voiceId: 'bp1' }, byteplus, account, 'bp1');
+    await check({ model: 'custom-voice', providerId: 'byok', voiceId: 'custom-nova' }, 'custom-voice', 'byok', 'custom-nova');
+    await check({ model: 'private-voice' }, 'private-voice', 'byok');
+    if (tool === 'opentv_update_node') {
+      const takeHistory = [{ modelId: eleven }, { modelId: 'private-voice', providerId: 'byok' }];
+      await check({ activeTakeIndex: 0, data: { takeHistory } }, eleven, account, 'el1');
+      await check({ activeTakeIndex: 1 }, 'private-voice', 'byok');
+    }
+  }
+});
+
+test('OPEND-7130: MCP take metadata cannot override a different target model or provider', async t => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech' }, speechRows[1],
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Take overrides' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'opendesign:byteplus-tts-2', providerId: 'opendesign-account' },
+  });
+  const update = async (args: Record<string, unknown>) => {
+    const result = await callOpenTvMcpTool('opentv_update_node', {
+      projectId: project.id, canvasId: canvas.id, nodeId: node.id, ...args,
+    }, deps);
+    assert.ok(!result.isError);
+    return (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+  };
+  const takeHistory = [
+    { modelId: 'google/gemini-2.5-flash-tts', providerId: 'atlascloud', voiceId: 'Kore' },
+    { modelId: 'opendesign:elevenlabs-music-v2', providerId: 'opendesign-account', outputAssets: [{ role: 'bgm' }] },
+    { modelId: 'custom', providerId: 'byok-a', voiceId: 'private' },
+  ];
+  const eleven = await update({ activeTakeIndex: 0, data: { takeHistory, model: 'opendesign:elevenlabs-v3' } });
+  assert.deepEqual([eleven.model, eleven.voiceId, eleven.speakerVoice], ['opendesign:elevenlabs-v3', undefined, undefined]);
+  const custom = await update({ activeTakeIndex: 2, model: 'custom', providerId: 'byok-b' });
+  assert.deepEqual([custom.providerId, custom.voiceId, custom.speakerVoice], ['byok-b', undefined, undefined]);
+  const music = await update({ activeTakeIndex: 1 });
+  assert.deepEqual([music.mode, music.audioTrackKind], ['text-to-music', 'bgm']);
+  const dialogue = await update({ model: 'opendesign:byteplus-tts-2', mode: 'text-to-speech', dialogueText: '你好！' });
+  assert.deepEqual([dialogue.model, dialogue.audioTrackKind, dialogue.voiceId], ['opendesign:byteplus-tts-2', 'voiceover', 'bp2']);
+});
+
+test('OPEND-7130: catalog failure during a canvas switch keeps the original canvas and custom provider', async t => {
+  const { home, providers, apiUrl } = await createCatalogFixture(t);
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`,
+    customModels: [{
+      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Voice edit' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'private-a', providerId: 'byok', voiceId: 'old', speakerVoice: 'old' },
+  });
+  t.mock.method(deps.providers, 'listModels', async () => {
+    await deps.projectStore.duplicateCanvas(project.id, canvas.id);
+    throw new Error('catalog unavailable');
+  });
+  const result = await callOpenTvMcpTool('opentv_update_node', {
+    projectId: project.id, nodeId: node.id, model: 'byteplus-tts-2',
+  }, deps);
+  assert.ok(!result.isError);
+  const original = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+  const copy = (await deps.projectStore.getCanvas(project.id)).nodes[0].data;
+  assert.deepEqual([original.model, original.providerId, original.voiceId, original.speakerVoice],
+    ['byteplus-tts-2', 'byok', undefined, undefined]);
+  assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
+});
+
+async function startAudioCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  const { project, canvas } = await studio.store.createProject({ name: 'Audio tracks' });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(async () => {
+    await browser.close();
+    await studio.close();
+  });
+  const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on('request', request => new URL(request.url()).pathname === '/api/agents'
+    ? request.respond({ contentType: 'application/json', body: '{"agents":[]}' })
+    : request.continue());
+  await page.setViewport({ width: 1440, height: 900 });
+  page.setDefaultTimeout(8000);
+  const choose = async (selector: string, match: string) => {
+    await page.waitForSelector(selector);
+    await page.$$eval(selector, (items, text) => {
+      const item = items.find(element => element.textContent?.includes(text));
+      if (!(item instanceof HTMLElement)) throw new Error(`Missing ${text}`);
+      item.click();
+    }, match);
+  };
+  return { studio, project, canvas, page, choose, canvasUrl: `${url}/projects/${project.id}/canvas/${canvas.id}` };
+}
+
+test('OPEND-7130: quick-connect persists a speech voice only for the voiceover input', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [
+    { model: 'elevenlabs-music-v2', kind: 'audio_music' },
+    { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
+    speechRows[1],
+  ];
+  await signIn();
+  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
+    await page.click('.otv-handle-left.otv-port-ch-audio');
+    await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.request().postData()?.includes(`"audioTrackKind":"${role}"`) === true),
+      choose('.otv-quick-connect-item', label),
+    ]);
+    const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+    const track = nodes.at(-1)?.data;
+    assert.equal(track?.audioTrackKind, role);
+    assert.deepEqual([track?.model, track?.providerId, track?.voiceId, track?.speakerVoice],
+      [model && `opendesign:${model}`, model && 'opendesign-account', voice, voice], label);
+  };
+  await checkTrack('TTS', 'voiceover', 'byteplus-tts-2', 'bp2');
+  await checkTrack('BGM', 'bgm', 'elevenlabs-music-v2');
+  await checkTrack('SFX', 'sfx', 'elevenlabs-sound-v3');
+  state.mediaModels = [speechRows[1]];
+  await signIn();
+  await page.reload({ waitUntil: 'networkidle2' });
+  await checkTrack('BGM', 'bgm');
+});
+
+test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
+  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  await providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: `${apiUrl}/byok`, apiKey: randomUUID(),
+    customModels: [{
+      id: 'byteplus-tts-2', name: 'Private TTS', displayName: 'Private TTS', providerId: 'byok',
+      providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard',
+    }],
+  });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startAudioCanvas(t, home, providers, executablePath);
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  await choose('.otv-rail-btn', '全部功能');
+  await choose('.otv-menu-node-item', 'Lip-Sync');
+  await choose('.otv-rail-btn', '全部功能');
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-params-btn"]');
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /el1/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:byteplus-tts-2');
+  await page.click('[data-testid="dock-params-btn"]');
+  await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
+  assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
+    items.map(item => item.getAttribute('title'))), ['bp1', 'bp2']);
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:elevenlabs-music-v2');
+  assert.match(await page.$eval('[data-testid="dock-modes-btn"]', button => button.textContent), /背景音乐/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"providerId":"byok"') === true),
+    choose('.otv-dock-popover-models .otv-mention-item', 'Private TTS'),
+  ]);
+  const track = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(item => item.type === 'audio')!;
+  assert.deepEqual([track.data.model, track.data.providerId, track.data.mode, track.data.voiceId, track.data.speakerVoice],
+    ['byteplus-tts-2', 'byok', 'text-to-speech', undefined, undefined]);
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /模型默认/);
+  const chooseMode = async (label: string) => {
+    await page.click('[data-testid="dock-modes-btn"]');
+    await choose('.otv-dock-popover-modes .otv-mention-item', label);
+  };
+  await chooseMode('语音配音');
+  await page.click('[data-testid="dock-models-btn"]');
+  const activeModel = '.otv-dock-popover-models .otv-mention-item.active';
+  await page.waitForSelector(activeModel);
+  assert.match(await page.$eval(activeModel, item => item.textContent), /Private TTS/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await providers.upsertProvider({ id: 'byok', enabled: false });
+  await page.reload({ waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-modes-btn"]');
+  await chooseMode('语音配音');
+  await page.click('[data-testid="dock-models-btn"]');
+  await page.waitForSelector('.otv-dock-popover-models .otv-mention-item');
+  assert.equal(await page.$(activeModel), null);
+  await page.click('[data-testid="dock-models-btn"]');
+  const checkMode = async (label: string, mode: string, model?: string, voice?: string) => {
+    await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.request().postData()?.includes(`"mode":"${mode}"`) === true),
+      chooseMode(label),
+    ]);
+    const { nodes } = await studio.store.getCanvas(project.id, canvas.id);
+    const data = nodes.find(item => item.id === track.id)!.data;
+    assert.deepEqual([data.mode, data.model, data.providerId, data.voiceId, data.speakerVoice],
+      [mode, model && `opendesign:${model}`, model && 'opendesign-account', voice, voice], label);
+  };
+  await checkMode('背景音乐', 'text-to-music', 'elevenlabs-music-v2');
+  await checkMode('场景音效', 'text-to-sfx');
+  await checkMode('语音配音', 'text-to-speech', 'elevenlabs-v3', 'el1');
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  await page.reload({ waitUntil: 'networkidle2' });
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-models-btn"]');
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'google/gemini-2.5-flash-tts');
+  await page.click('[data-testid="dock-params-btn"]');
+  await page.waitForSelector('.otv-dock-popover-params .active[title="Zephyr"]');
+  assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
+    items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
+});
 
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
   const { home, providers, state, signIn } = await createCatalogFixture(t);
@@ -901,6 +1414,90 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   await capture('03-providers-missing-runtime-key-warning');
 });
 
+test('OPEND-7130: REST take switch restores the audio provider and reconciles both voices on disk', async t => {
+  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [...speechRows, { model: 'minimax-music', kind: 'audio_music' }];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'),
+    configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const { project, canvas } = await studio.store.createProject({ name: 'REST take switch' });
+
+  const eleven = 'opendesign:elevenlabs-v3';
+  const byteplus = 'opendesign:byteplus-tts-2';
+  const gemini = 'google/gemini-2.5-flash-tts';
+  const { node: audioNode } = await studio.store.addNode(project.id, canvas.id, {
+    type: 'audio',
+    data: {
+      label: 'VO',
+      model: gemini,
+      providerId: 'atlascloud',
+      voiceId: 'Zephyr',
+      speakerVoice: 'Zephyr',
+      activeTakeIndex: 1,
+      takeHistory: [
+        { id: 'take-el', createdAt: '2026-01-01T00:00:00.000Z', modelId: eleven, providerId: 'opendesign-account', prompt: 'el' },
+        { id: 'take-gemini', createdAt: '2026-01-01T00:00:01.000Z', modelId: gemini, providerId: 'atlascloud', prompt: 'gemini' },
+        { id: 'take-bp', createdAt: '2026-01-01T00:00:02.000Z', modelId: byteplus, providerId: 'opendesign-account', prompt: 'bp' },
+        { id: 'take-private', createdAt: '2026-01-01T00:00:03.000Z', modelId: gemini, providerId: 'byok', prompt: 'private' },
+        { id: 'legacy-private', createdAt: '2026-01-01T00:00:04.000Z', modelId: gemini, prompt: 'private' },
+        { id: 'music', createdAt: '2026-01-01T00:00:05.000Z', modelId: 'opendesign:minimax-music', providerId: 'opendesign-account', prompt: 'music',
+          outputAssets: [{ id: 'score', name: 'score', relativePath: 'score.mp3', kind: 'audio', role: 'bgm', createdAt: new Date().toISOString() }] },
+        { id: 'dialogue', createdAt: '2026-01-01T00:00:06.000Z', modelId: eleven, providerId: 'opendesign-account', prompt: 'el', voiceId: 'el2',
+          outputAssets: [{ id: 'voice', name: 'voice', relativePath: 'voice.mp3', kind: 'audio', role: 'voiceover', createdAt: new Date().toISOString() }] },
+      ],
+    },
+  });
+  const { node: imageNode } = await studio.store.addNode(project.id, canvas.id, {
+    type: 'image',
+    data: {
+      label: 'Shot',
+      model: 'google/nano-banana-3/text-to-image',
+      providerId: 'atlascloud',
+      activeTakeIndex: 0,
+      takeHistory: [
+        { id: 'img-1', createdAt: new Date().toISOString(), prompt: 'one', modelId: 'google/nano-banana-3-lite/text-to-image', providerId: 'byok' },
+      ],
+    },
+  });
+
+  const canvasPath = path.join(project.rootDir, project.canvases.find(item => item.id === canvas.id)!.file);
+  const postTake = async (nodeId: string, index: number) => {
+    const res = await fetch(`${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${nodeId}/takes/${index}`, {
+      method: 'POST',
+    });
+    assert.equal(res.status, 200);
+    const result = await res.json() as { node: CanvasNode; canvas: { nodes: CanvasNode[] } };
+    const disk = JSON.parse(await readFile(canvasPath, 'utf8')) as { nodes: CanvasNode[] };
+    assert.equal(result.node.data.activeTakeIndex, index);
+    assert.deepEqual(result.canvas.nodes.find(node => node.id === nodeId), result.node);
+    assert.deepEqual(disk.nodes.find(node => node.id === nodeId), result.node);
+    return result.node.data;
+  };
+  const assertAudio = async (index: number, model: string, provider: string, voice?: string) => {
+    const data = await postTake(audioNode.id, index);
+    assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice], [model, provider, voice, voice]);
+  };
+  await assertAudio(0, eleven, 'opendesign-account', 'el1');
+  await assertAudio(1, gemini, 'atlascloud', 'Zephyr');
+  await assertAudio(3, gemini, 'byok');
+  await assertAudio(4, gemini, 'byok');
+  const score = await postTake(audioNode.id, 5);
+  assert.deepEqual([score.mode, score.audioTrackKind, score.voiceId, score.speakerVoice], ['text-to-music', 'bgm', undefined, undefined]);
+  const dialogue = await postTake(audioNode.id, 6);
+  assert.deepEqual([dialogue.mode, dialogue.audioTrackKind, dialogue.voiceId, dialogue.speakerVoice], ['text-to-speech', 'voiceover', 'el2', 'el2']);
+  await assertAudio(2, byteplus, 'opendesign-account', 'bp2');
+  await assertAudio(0, eleven, 'opendesign-account', 'el1');
+  const imageData = await postTake(imageNode.id, 0);
+  assert.equal(imageData.model, 'google/nano-banana-3-lite/text-to-image');
+  assert.equal(imageData.providerId, 'byok');
+});
 
 test('OpenDesign family matching and capability pools honor requested sub-modality modes', async (t) => {
   const { providers, state, signIn } = await createCatalogFixture(t);

@@ -1240,6 +1240,9 @@ export class ProviderService {
     if (!text && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
       throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
     }
+    if (fallbackModality === 'audio' && pinned && pinned.kind !== 'atlascloud' && providerNeedsApiKey(pinned)) {
+      throw new MissingProviderCredentialsError(`${pinned.name} API key is missing.`);
+    }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
@@ -1832,6 +1835,9 @@ export class ProviderService {
     // Preserve explicit pinning to any enabled, credential-ready non-OpenDesign BYOK provider.
     if (rawProviderId) {
       const explicit = enabled.find((p) => p.id === rawProviderId);
+      if (modality === 'audio' && rawProviderId !== 'atlascloud' && rawProviderId !== 'opendesign-account') {
+        return { ...(rawModel ? { model: rawModel } : {}), providerId: rawProviderId };
+      }
       if (explicit && isByokProviderReady(explicit)) {
         return { ...(rawModel ? { model: rawModel } : {}), providerId: explicit.id };
       }
@@ -2510,6 +2516,7 @@ export function getProviderService(): ProviderService {
  */
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
   return {
+    listModels: service.listModels.bind(service),
     resolveNodeModelBinding(input: NodeModelBindingInput) {
       return service.resolveNodeModelBinding(input);
     },
