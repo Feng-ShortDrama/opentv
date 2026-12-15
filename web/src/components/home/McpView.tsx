@@ -437,6 +437,7 @@ export function McpView() {
     syncingAll;
 
   const tools = mcpConfig?.tools ?? [];
+  const toolTotal = mcpConfig?.tools?.length ?? '—';
   const resources = mcpConfig?.resources?.length ? mcpConfig.resources : FALLBACK_RESOURCES;
 
   const categoryCounts = useMemo(() => {
@@ -633,7 +634,7 @@ export function McpView() {
             <Wrench size={13} />
             <span>{isZh ? 'Headless 工具覆盖' : 'Headless Tool Surface'}</span>
           </div>
-          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{mcpConfig?.tools?.length ?? '—'} Tools</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{toolTotal} Tools</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '项目 · 节点 · 资源导入 · 任务 · FFmpeg 导出' : 'Projects · Nodes · Assets · Jobs · FFmpeg'}
           </div>
@@ -643,7 +644,7 @@ export function McpView() {
             <Layers size={13} />
             <span>{isZh ? '兼容外部 Agent 宿主' : 'Supported Agent Hosts'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{clients.length}+ Hosts</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{clients.length}+ Hosts</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             Codex · Claude · Agy · Cursor · WorkBuddy · DeepSeek
           </div>
@@ -653,7 +654,7 @@ export function McpView() {
             <Clock size={13} />
             <span>{isZh ? '长视频超时 & 并发保护' : 'Long Render & Safety'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '零扫码 · 本地无并发限制 · SHA-256 乐观锁' : 'Zero OAuth · Local concurrency · SHA-256 CAS'}
           </div>
@@ -663,7 +664,7 @@ export function McpView() {
             <BookOpen size={13} />
             <span>{isZh ? '内置 MCP 资源' : 'Built-In MCP Resources'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{resources.length} Resources</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{resources.length} Resources</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '导演 / 短剧 / 漫剧剧本与实时画布快照' : 'Director / Drama / Comic playbooks + live canvas'}
           </div>
@@ -1153,8 +1154,8 @@ export function McpView() {
           <div>
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
               {isZh
-                ? `Headless MCP 能力全景（${tools.length} Tools · ${resources.length} Resources）`
-                : `Headless MCP Tool & Resource Catalog (${tools.length} Tools · ${resources.length} Resources)`}
+                ? `Headless MCP 能力全景（${toolTotal} Tools · ${resources.length} Resources）`
+                : `Headless MCP Tool & Resource Catalog (${toolTotal} Tools · ${resources.length} Resources)`}
             </h2>
             <div className="otv-subtle" style={{ fontSize: 12, marginTop: 2 }}>
               {isZh
@@ -1196,7 +1197,7 @@ export function McpView() {
           <TabsList aria-label="MCP Tool Categories">
             {(Object.keys(CATEGORY_LABELS) as ToolFilterCategory[]).map((cat) => (
               <TabsTrigger key={cat} value={cat}>
-                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({categoryCounts[cat]})
+                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({mcpConfig?.tools ? categoryCounts[cat] : '—'})
               </TabsTrigger>
             ))}
           </TabsList>

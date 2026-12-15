@@ -74,7 +74,7 @@ export function useDocumentMeta(): void {
         home: 'OpenTV — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV',
         projects: '全部本地项目 · OpenTV 无限画布视频工作站',
         assets: '生成历史与素材库 · OpenTV 无限画布视频工作站',
-        mcp: 'Headless MCP 工具 与外部 Agent 接入 · OpenTV',
+        mcp: 'Headless MCP 工具与外部 Agent 接入 · OpenTV',
         plugins: '插件扩展与内置创作技能 · OpenTV',
         usage: '积分、消耗与 1/10 成本对比统计 · OpenTV',
         academy: '短剧与漫剧实战学院 · OpenTV',

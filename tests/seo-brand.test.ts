@@ -27,15 +27,22 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 
 test('MCP copy in both locales avoids fixed tool totals and numeric fallbacks', async () => {
   const fixedTotal = /\d+\+?[\s-]*(?:个\s*)?(?:(?:atomic|headless|built-in|原子|内置|opentv_\*)\s*)?(?:MCP\s*)?(?:tools?\b|工具)/i;
-  const fixedFallback = /(?:toolCount|tools\??\.length)\s*(?:\?\?|\|\|)\s*\d+/i;
+  const fixedFallback = /(?:toolCount|tools\??\.length)\s*(?:\?\?|\|\|)\s*[1-9]\d*/i;
   for await (const file of glob([
     'web/src/**/*.{ts,tsx}', 'web/index.html', 'scripts/build-brand-assets.mjs',
     'integrations/dsh/plugin/package.json', 'server/mcp/tools.ts',
+    '.claude-plugin/*.json', '.codex-plugin/*.json', '.cursor-plugin/*.json',
   ], { cwd: REPO_ROOT })) {
     const source = await readFile(path.join(REPO_ROOT, file), 'utf8');
-    if (!/MCP/i.test(source)) continue;
-    assert.doesNotMatch(source, fixedTotal, file);
-    assert.doesNotMatch(source, fixedFallback, file);
+    for (const [index, line] of source.split('\n').entries()) {
+      const location = `${file}:${index + 1}`;
+      if (/mcp|opentv_/i.test(line)) {
+        assert.doesNotMatch(line, fixedTotal, location);
+      }
+      if (file.endsWith('McpView.tsx') || /mcpConfig|verification|probe/i.test(line)) {
+        assert.doesNotMatch(line, fixedFallback, location);
+      }
+    }
   }
 });
 

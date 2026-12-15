@@ -2,7 +2,7 @@
   "name": "opentv",
   "displayName": "OpenTV",
   "version": "0.1.0",
-  "description": "Local-first infinite-canvas AI video, 9:16 short drama, and motion comic studio with 32 headless MCP tools and 4 production skills.",
+  "description": "Local-first infinite-canvas AI video, 9:16 short drama, and motion comic studio with headless MCP tools and 4 production skills.",
   "skills": [
     "./skills/"
   ],
