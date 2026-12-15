@@ -1,0 +1,20 @@
+title = "OpenTV secret scanning policy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic secret-redaction test fixture in tests/mcp-agent.test.ts"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)tests/mcp-agent\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^apikey-1234567890abcdef$''']
+
+[[allowlists]]
+description = "Split denylist entry in scripts/verify-all.ts used to detect previously revoked key leaks"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)scripts/verify-all\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*\['apikey',\s*'[0-9a-f]{32}'\]\.join\('-'\),$''']
