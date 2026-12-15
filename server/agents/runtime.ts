@@ -2310,13 +2310,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           : '';
     const effectivePrompt = `${digestPrefix}${prompt}`;
 
+    const effectiveCliModel =
+      modelId && modelId !== 'default' && !modelId.includes('/') ? modelId : undefined;
+
     if (canonicalAgentId === 'codex') {
       await runCodexTurnAdapter({
         bin,
         cwd: projectDir,
         prompt: effectivePrompt,
         instructions,
-        model: modelId,
+        model: effectiveCliModel,
         reasoning,
         threadId: session.threadId,
         permissionMode,
@@ -2333,7 +2336,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         cwd: projectDir,
         prompt: effectivePrompt,
         instructions,
-        model: modelId,
+        model: effectiveCliModel,
         reasoning,
         threadId: session.threadId,
         permissionMode,
@@ -2366,7 +2369,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           cwd: projectDir,
           prompt: effectivePrompt,
           instructions,
-          model: modelId,
+          model: canonicalAgentId === 'agy' ? effectiveCliModel : modelId === DEFAULT_MODEL_BY_MODALITY.text ? undefined : modelId,
           reasoning,
           threadId: session.threadId,
           permissionMode,
@@ -2382,7 +2385,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             cwd: projectDir,
             prompt: effectivePrompt,
             instructions,
-            model: modelId,
+            model: effectiveCliModel,
             threadId: session.threadId,
             permissionMode,
             signal: abortSignal,
@@ -2400,7 +2403,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         cwd: projectDir,
         prompt: effectivePrompt,
         instructions,
-        model: modelId,
+        model: effectiveCliModel,
         threadId: session.threadId,
         permissionMode,
         signal: abortSignal,
@@ -2417,7 +2420,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       cwd: projectDir,
       prompt: effectivePrompt,
       instructions,
-      model: modelId,
+      model: modelId === DEFAULT_MODEL_BY_MODALITY.text ? undefined : modelId,
       customStartArgs: customInfo?.argsTemplate,
       signal: abortSignal,
       callbacks,
