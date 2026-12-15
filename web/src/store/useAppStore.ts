@@ -1,6 +1,7 @@
 import type { BillingSummary } from '@opendesignai/contracts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../platform/capabilities';
-import { modelDefaults, rememberProvider } from '../platform/models';
+import { modelDefaults, rememberProvider, selectTextModels } from '../platform/models';
+import { createElement, type ReactNode, useMemo } from 'react';
 import { create } from 'zustand';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import type {
@@ -30,7 +31,8 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { api, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -121,7 +123,28 @@ export type ModalState =
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
-  message: string;
+  message: ReactNode;
+}
+
+function linkBilling(error: unknown): LinkBilling | undefined {
+  if (!(error instanceof ApiError)) return;
+  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
+  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
+  return billing;
+}
+
+function billingNotice(billing: LinkBilling, zh: boolean) {
+  const tier = billing.code === 'tier_limit_exceeded';
+  const reset = billing.resetAt && new Date(billing.resetAt);
+  const resetLabel = reset && Number.isFinite(reset.getTime())
+    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
+  return createElement('span', null,
+    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
+      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
+    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
+    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
+      zh ? '充值或升级套餐' : 'Top up or upgrade'),
+  );
 }
 
 const STORAGE_THEME = 'opentv.theme';
@@ -200,7 +223,8 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: AspectRatio): CanvasNodeData {
+function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+  const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
     ? {
@@ -233,7 +257,9 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
   };
 
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    base.model = selectTextModels(
+      models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
+    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
   } else if (nodeType === 'image') {
     base.model = DEFAULT_MODEL_BY_MODALITY.image;
     base.mode = 'text-to-image';
@@ -251,6 +277,7 @@ function makeDefaultNodeData(nodeType: NodeType, locale: Locale, aspectRatio: As
 
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
+let loginAttempt = 0;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -283,7 +310,6 @@ export interface AppState {
   accountStatus: AccountStatus | null;
   billing: BillingSummary;
   modelDefaults: Record<string, string>;
-  catalogLoaded: boolean;
   localAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
   activeSessionId: Record<string, string>;
@@ -483,7 +509,7 @@ export interface AppState {
   openModal: (kind: NonNullable<ModalState>['kind'], section?: string) => void;
   closeModal: () => void;
 
-  pushToast: (message: string, kind?: ToastItem['kind']) => void;
+  pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
   dismissToast: (id: string) => void;
 
   handleAppEvent: (event: AppEvent) => void;
@@ -509,7 +535,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsSection: 'general',
   homeTab: 'home',
   userSettings: {
-    defaultAgent: { agentId: 'builtin' },
+    defaultAgent: { agentId: 'opentv-native' },
     defaultModels: {
       text: DEFAULT_MODEL_BY_MODALITY.text,
       image: DEFAULT_MODEL_BY_MODALITY.image,
@@ -538,7 +564,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   providers: [],
   models: CURATED_MODELS,
-  catalogLoaded: false,
   accountStatus: null,
   billing: { available: false },
   modelDefaults: modelDefaults(CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY),
@@ -1197,7 +1222,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   addNode: (nodeType, opts) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, defaultAspectRatio } = get();
+    const { activeProjectId, activeCanvasId, canvases, defaultAspectRatio } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     const key = canvasKey(activeProjectId, activeCanvasId);
     const current = canvases[key];
@@ -1211,7 +1236,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, locale, project?.aspectRatio ?? defaultAspectRatio);
+    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -1470,7 +1495,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Node execution failed';
       get().updateNode(nodeId, { status: 'error', errorMessage: msg }, false);
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -1495,7 +1520,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Workflow failed', 'error', linkBilling(err));
     }
   },
 
@@ -1595,7 +1620,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
       return res.entities;
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error');
+      get().pushToast(err instanceof Error ? err.message : 'Entity extraction failed', 'error', linkBilling(err));
       return [];
     }
   },
@@ -1836,11 +1861,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { modality: kind, ...filters } = opts ?? {};
       const catalog = await capabilities.models.listModels({ kind, ...filters });
       if (request !== modelRequest || catalog.status === 'unavailable') return;
-      // Keep the offline presets on first boot, but never retain a previous
-      // account's live catalog after sign-out returns an empty list.
-      if (!get().catalogLoaded && catalog.status === 'empty') return;
       set({
-        catalogLoaded: true,
         models: catalog.models.filter((m) => m.enabled).map((m) => m.descriptor),
         modelDefaults: catalog.defaults,
       });
@@ -1855,7 +1876,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { accountStatus, billing } = await accountSnapshot(capabilities, account);
       set({ accountStatus, billing });
       syncTrackingIdentity(accountStatus);
-      await get().refreshModels();
+      await get().refreshModels({ refresh });
     } catch {
       // ignore
     }
@@ -1863,15 +1884,34 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   loginOpenDesign: async () => {
     trackUiClick('account', 'signin_click');
+    const attempt = ++loginAttempt;
     const { accountStatus, billing } = await accountSnapshot(capabilities, capabilities.session.login());
+    if (attempt !== loginAttempt) return;
     set({ accountStatus, billing });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
-      await get().refreshModels();
+      await get().refreshModels({ refresh: true });
+    } else if (!accountStatus.error && accountStatus.connectorInstalled) {
+      // Browser authorization often finishes after the login endpoint returns.
+      const deadline = Date.now() + 180_000;
+      const checkLogin = async () => {
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        const snapshot = await accountSnapshot(capabilities, capabilities.session.refresh()).catch(() => null);
+        if (attempt !== loginAttempt || get().accountStatus?.signedIn) return;
+        if (snapshot?.accountStatus.signedIn) {
+          set(snapshot);
+          syncTrackingIdentity(snapshot.accountStatus);
+          await get().refreshModels({ refresh: true });
+        } else if (!snapshot?.accountStatus.error && Date.now() < deadline) {
+          window.setTimeout(checkLogin, 2500);
+        }
+      };
+      window.setTimeout(checkLogin, 2500);
     }
   },
 
   logoutOpenDesign: async () => {
+    ++loginAttempt;
     trackUiClick('account', 'signout_click');
     try {
       const { accountStatus, billing } = await accountSnapshot(capabilities, capabilities.session.logout());
@@ -2161,7 +2201,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshProjectAssets(projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
@@ -2221,9 +2261,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeModal: () => set({ modal: null }),
 
-  pushToast: (message, kind = 'info') => {
+  pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message }] }));
+    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
+    if (billing) return;
     window.setTimeout(() => {
       get().dismissToast(id);
     }, 4200);
@@ -2375,6 +2417,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }));
+
+export function useAgentTextModels(agentId: string, selected?: string, choice?: string) {
+  const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
+  const preferred = useAppStore((s) => s.userSettings.defaultModels?.text);
+  const selection = useMemo(
+    () => selectTextModels(models, providers, signedIn && agentId === 'opentv-native', preferred, selected, choice),
+    [models, providers, signedIn, preferred, selected, choice, agentId],
+  );
+
+  function canUseModel() {
+    if (!selection.unavailable) return true;
+    const { pushToast, locale } = useAppStore.getState();
+    pushToast(locale === 'zh-CN'
+      ? '该模型不可用，或多个服务商使用了相同的模型 ID。请选择其他模型。'
+      : 'This model is unavailable or has multiple providers. Choose another model.', 'error');
+    return false;
+  }
+  return { ...selection, canUseModel };
+}
 
 export function useI18n(): TranslationDict {
   const locale = useAppStore((s) => s.locale);

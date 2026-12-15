@@ -21,8 +21,7 @@ import { api } from '../../api/client';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { modelKey } from '../../platform/models';
-import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 
 export function HomeView() {
@@ -44,8 +43,12 @@ export function HomeView() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [prompt, setPrompt] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const { textModels, selectedModelId, selectedKey, setModelChoice, canUseModel } = useAgentTextModels();
+  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
+  const [agentChoice, setSelectedAgentId] = useState<string>();
+  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
+  const [modelChoice, setModelChoice] = useState<string>();
+  const { textModels, selectedModelId, selectedKey, canUseModel } =
+    useAgentTextModels(selectedAgentId, undefined, modelChoice);
   const [searchQuery, setSearchQuery] = useState('');
   const [featuredCategory, setFeaturedCategory] = useState<FeaturedCategory>('all');
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);

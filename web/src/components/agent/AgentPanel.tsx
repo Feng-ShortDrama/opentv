@@ -22,8 +22,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { modelKey } from '../../platform/models';
-import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
@@ -92,9 +91,13 @@ export const AgentPanel: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [input, setInput] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState('opentv-native');
-  const { textModels, selectedModelId, selectedKey, setModelChoice, restoreSessionModel, canUseModel } =
-    useAgentTextModels('openai/gpt-6.3-astra-codex');
+  const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
+  const [agentChoice, setSelectedAgentId] = useState<string>();
+  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
+  const [sessionModel, setSessionModel] = useState<string>();
+  const [modelChoice, setModelChoice] = useState<string>();
+  const { textModels, selectedModelId, selectedKey, canUseModel } =
+    useAgentTextModels(selectedAgentId, sessionModel, modelChoice);
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [attachments, setAttachments] = useState<AssetRef[]>([]);
@@ -123,9 +126,10 @@ export const AgentPanel: React.FC = () => {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   useEffect(() => {
-    restoreSessionModel(activeSession?.modelId);
+    setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
+    setSessionModel(activeSession?.modelId);
+    setModelChoice(undefined);
     if (activeSession) {
-      if (activeSession.agentId) setSelectedAgentId(activeSession.agentId);
       if (activeSession.mode) setExecMode(activeSession.mode);
     }
   }, [activeSession?.id]);
@@ -344,7 +348,7 @@ export const AgentPanel: React.FC = () => {
         : 'Native Agent'
       : localAgents.find((a) => a.id === selectedAgentId)?.label ?? selectedAgentId;
   const activeModelLabel =
-    textModels.find((m) => m.id === selectedModelId)?.displayName ?? selectedModelId;
+    textModels.find((m) => modelKey(m) === selectedKey)?.displayName ?? selectedModelId;
 
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const panelStyle: React.CSSProperties | undefined =
@@ -478,7 +482,7 @@ export const AgentPanel: React.FC = () => {
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
               options={textModels.map((m) => ({
                 value: modelKey(m),
-                label: m.displayName,
+                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
               }))}
             />
           </div>

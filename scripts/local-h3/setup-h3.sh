@@ -185,13 +185,19 @@ if [[ "$ENGINE" == "h3c" ]]; then
 
   if [[ -n "$OFFLINE_DIR" ]]; then
     link_offline_weights "$MODEL_DIR"
+    if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+      touch "${MODEL_DIR}/.fl2va-complete" 2>/dev/null || true
+    fi
   else
     mkdir -p "$MODEL_DIR"
-    if [[ ! -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+    if [[ ! -f "${MODEL_DIR}/.fl2va-complete" ]]; then
+      # Account for already-downloaded resumable bytes so retries don't trip the 140 GB preflight guard
+      EXISTING_GB="$(du -sk "$MODEL_DIR" 2>/dev/null | awk '{print int($1 / 1024 / 1024)}' || echo 0)"
       FREE_GB="$(node -e 'const fs = require("node:fs"); const s = fs.statfsSync(process.argv[1]); process.stdout.write(String(Math.floor((s.bavail * s.bsize) / 1024 / 1024 / 1024)));' "$INSTALL_DIR" 2>/dev/null || echo 0)"
-      if [[ "$FREE_GB" -lt 140 ]]; then
+      EFFECTIVE_GB=$((FREE_GB + EXISTING_GB))
+      if [[ "$EFFECTIVE_GB" -lt 140 ]]; then
         log "h3.c Metal binary compiled cleanly at ${H3C_BIN} (zero external client needed)."
-        log "Skipping automatic weight download: MiniMaxAI/MiniMax-H3 FL2VA weights require ~135 GB SSD, but only ${FREE_GB} GB is free."
+        log "Skipping automatic weight download: MiniMaxAI/MiniMax-H3 FL2VA weights require ~135 GB SSD, but only ${FREE_GB} GB is free (${EXISTING_GB} GB already cached)."
         log "To use local weights on an external SSD, run:"
         log "  bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/<YourSSD>/MiniMax-H3"
         log "Or connect any remote/LAN ComfyUI or SGLang GPU server (e.g. via SSH tunnel to 127.0.0.1:8188)."
@@ -206,7 +212,24 @@ if [[ "$ENGINE" == "h3c" ]]; then
         fi
         if [[ ${#HF_CMD[@]} -gt 0 ]]; then
           log "Downloading MiniMaxAI/MiniMax-H3 FL2VA weights (~134 GB, resumable, HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
-          "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR" || log "Weight download interrupted — re-run to resume."
+          DL_OK=0
+          if "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
+            DL_OK=1
+          elif [[ "${HF_ENDPOINT:-}" == *"hf-mirror.com"* ]]; then
+            log "hf-mirror.com returned an error; automatically falling back to https://huggingface.co..."
+            if HF_ENDPOINT="https://huggingface.co" "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR"; then
+              DL_OK=1
+            fi
+          fi
+          if [[ "$DL_OK" -eq 1 ]]; then
+            if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+              touch "${MODEL_DIR}/.fl2va-complete"
+              log "Verified MiniMax-H3 FL2VA weights complete in ${MODEL_DIR}!"
+            fi
+          else
+            log "Weight download interrupted — re-run setup-h3.sh / click Retry to resume from downloaded shards."
+            exit 1
+          fi
         else
           log "Neither hf, huggingface-cli, nor uvx was found. Install uv or huggingface_hub and run:"
           if [[ "$MIRROR" == "cn" ]]; then

@@ -1,3 +1,4 @@
+import { readErrorBody } from './error-body.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput } from './atlascloud.ts';
@@ -108,7 +109,7 @@ export async function listCompatibleModels(opts: {
   return [...results.values()];
 }
 
-export async function generateCompatibleText(opts: {
+export interface CompatibleTextOptions {
   baseUrl: string;
   apiKey?: string;
   model: string;
@@ -120,7 +121,11 @@ export async function generateCompatibleText(opts: {
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
-}): Promise<AtlasTextResponse> {
+  redirect?: RequestRedirect;
+  httpError?: (status: number | undefined, body: unknown) => Error;
+}
+
+export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const useStream = Boolean(opts.stream || opts.onDelta);
 
@@ -136,16 +141,19 @@ export async function generateCompatibleText(opts: {
       ...(opts.responseFormat ? { response_format: opts.responseFormat } : {}),
       ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
     }),
+    redirect: opts.redirect,
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
 
   if (!response.ok) {
+    if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
     const errText = await response.text().catch(() => '');
     throw new Error(`Compatible chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);
   }
 
   if (!useStream) {
     const json = (await response.json()) as any;
+    if (json?.error != null && opts.httpError) throw opts.httpError(undefined, json);
     const choice = json?.choices?.[0];
     return {
       content: choice?.message?.content ?? '',
@@ -164,8 +172,8 @@ export async function generateCompatibleText(opts: {
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
+    if (done && buffer) buffer += '\n';
     let nl: number;
     while ((nl = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nl).trim();
@@ -178,6 +186,10 @@ export async function generateCompatibleText(opts: {
         chunk = JSON.parse(raw);
       } catch {
         continue;
+      }
+      if (chunk?.error != null && opts.httpError) {
+        void reader.cancel().catch(() => {});
+        throw opts.httpError(undefined, chunk);
       }
       const choice = chunk?.choices?.[0];
       if (!choice) continue;
@@ -203,6 +215,7 @@ export async function generateCompatibleText(opts: {
         }
       }
     }
+    if (done) break;
   }
 
   return {

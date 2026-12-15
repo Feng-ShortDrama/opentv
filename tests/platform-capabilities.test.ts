@@ -5,7 +5,7 @@ import { createServer } from 'vite';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities } from '../web/src/platform/capabilities.ts';
-import { agentSelection, modelDefaults, modelKey, rememberProvider } from '../web/src/platform/models.ts';
+import { agentSelection, modelDefaults, modelKey, rememberProvider, selectTextModels } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
   mode: 'byok', signedIn: false, connectorInstalled: true, checkedAt: '2026-01-01',
@@ -14,7 +14,7 @@ const signedIn: AccountStatus = {
   ...signedOut, mode: 'hybrid', signedIn: true, userId: 'fixture', plan: 'Pro',
 };
 const byok: ModelDescriptor = {
-  ...CURATED_MODELS[0], modality: 'text', providerId: 'custom', id: 'shared:model',
+  ...CURATED_MODELS[0], modality: 'text', providerId: 'custom', providerKind: 'openai-compatible', id: 'shared:model',
 };
 const cloud: ModelDescriptor = {
   ...byok, providerId: 'opendesign-account', providerKind: 'opendesign-account', id: 'opendesign:shared:model',
@@ -45,6 +45,23 @@ test('standalone maps the v1 actions without a second account probe or a fabrica
   assert.equal((await adapter.models.listModels({ kind: 'embedding' })).status, 'empty');
 });
 
+test('native account text keeps the Link default, explicit choices and configured AtlasCloud priority', () => {
+  const linkDefault = { ...cloud, id: 'opendesign:default', isDefault: true };
+  const atlas = { ...byok, id: 'atlas-model', providerId: 'atlascloud', providerKind: 'atlascloud' } as const;
+  const provider = { id: 'atlascloud', kind: 'atlascloud', enabled: true, hasApiKey: true, name: 'AtlasCloud' } as const;
+  const models = [atlas, cloud, linkDefault, byok];
+  const native = selectTextModels(models, [], true, atlas.id);
+  assert.deepEqual(native.textModels, [cloud, linkDefault, byok]);
+  assert.equal(native.selectedModelId, linkDefault.id);
+  assert.equal(native.selectedKey, modelKey(linkDefault));
+  assert.equal(modelDefaults([cloud, linkDefault], {}).text, modelKey(linkDefault));
+  assert.equal(selectTextModels(models, [provider], true).selectedModelId, atlas.id);
+  assert.equal(selectTextModels(models, [provider], true, cloud.id).selectedModelId, cloud.id);
+  assert.equal(selectTextModels(models, [], true, cloud.id, byok.id).selectedModelId, byok.id);
+  assert.equal(selectTextModels(models, [], true, cloud.id, byok.id, modelKey(linkDefault)).selectedModelId, linkDefault.id);
+  assert.deepEqual(selectTextModels(models, [], false).textModels, [atlas, byok]);
+});
+
 test('provider selections survive reordering, missing providers and same-id collisions', () => {
   const duplicate = { ...byok, providerId: 'other' };
   const preferred = { text: byok.id };
@@ -69,9 +86,13 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   });
   t.after(() => vite.close());
   const storage = new Map<string, string>();
+  const timers: Array<() => Promise<void>> = [];
   const stubs = {
     document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { location: { origin: 'http://localhost' } },
+    window: {
+      location: { origin: 'http://localhost' },
+      setTimeout(callback: () => Promise<void>) { timers.push(callback); },
+    },
     localStorage: { getItem: (k: string) => storage.get(k), setItem: (k: string, v: string) => storage.set(k, v) },
   };
   for (const [key, value] of Object.entries(stubs)) {
@@ -84,10 +105,12 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   }
   const calls: string[] = [];
   let models = [byok, cloud];
+  let login = signedIn;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url);
     if (url === '/api/settings') return Response.json({ settings: JSON.parse(String(init.body)) });
     if (url.startsWith('/api/models')) return Response.json({ models });
+    if (url === '/api/account/login') return Response.json({ account: login });
     if (url.startsWith('/api/account/')) return Response.json({ account: url.endsWith('logout') ? signedOut : signedIn });
     throw new Error('Unexpected request');
   });
@@ -111,9 +134,37 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   state().openModal('pricing');
   assert.equal(state().modal.kind, 'pricing');
   assert.deepEqual(calls, [
-    '/api/account/login', '/api/models', '/api/settings',
-    '/api/account/status?refresh=true', '/api/models', '/api/account/logout', '/api/models',
+    '/api/account/login', '/api/models?refresh=true', '/api/settings',
+    '/api/account/status?refresh=true', '/api/models?refresh=true', '/api/account/logout', '/api/models',
   ]);
+
+  login = signedOut;
+  models = [cloud];
+  await state().loginOpenDesign();
+  assert.equal(timers.length, 1);
+  await timers.shift()!();
+  assert.deepEqual(calls.slice(-2), ['/api/account/status?refresh=true', '/api/models?refresh=true']);
+  assert.equal(state().billing.plan, 'pro');
+  assert.equal(state().models[0].id, cloud.id);
+
+  await state().loginOpenDesign();
+  await state().logoutOpenDesign();
+  const count = calls.length;
+  await timers.shift()!();
+  assert.equal(calls.length, count);
+  assert.equal(state().accountStatus.signedIn, false);
+
+  useAppStore.setState({ locale: 'en-US' });
+  for (const [code, destination, expected, label] of [
+    ['tier_limit_exceeded', 'https://go.open-design.ai/plans', 'https://go.open-design.ai/plans', /plan limit reached/],
+    ['insufficient_balance', 'https://example.org/', 'https://go.open-design.ai/', /Insufficient OpenDesign credits/],
+  ] as const) {
+    state().pushToast('request failed', 'error', { code, rechargeUrl: destination });
+    const [description, , link] = state().toasts.at(-1).message.props.children;
+    assert.match(description, label);
+    assert.equal(link.props.href, expected);
+  }
+  assert.equal(timers.length, 0, 'billing notices persist');
 });
 
 test('home, agent and settings keep catalog keys separate from wire ids', async () => {

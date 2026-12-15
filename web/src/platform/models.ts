@@ -1,5 +1,5 @@
 import type { ModelCatalog } from '@opendesignai/contracts';
-import type { ModelDescriptor, ModelModality, UserSettingsConfig } from '../../../shared/types.ts';
+import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
 type ModelRef = Pick<ModelDescriptor, 'id' | 'providerId'>;
 type Defaults = UserSettingsConfig['defaultModels'];
@@ -45,10 +45,34 @@ export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): M
     const key = pinnedKey(kind, id);
     const candidates = models.filter((m) => m.modality === kind);
     const matches = candidates.filter((m) => key ? modelKey(m) === key : m.id === id);
-    const selected = id ? (matches.length === 1 ? matches[0] : undefined) : candidates[0];
+    if (matches.length > 1 || (key && !matches.length)) continue;
+    const selected = matches[0] ?? candidates.find((m) => m.isDefault) ?? (!id ? candidates[0] : undefined);
     if (selected) defaults[kind] = modelKey(selected);
   }
   return defaults;
+}
+
+export function selectTextModels(
+  models: ModelDescriptor[],
+  providers: ProviderConfig[],
+  signedIn?: boolean,
+  preferred?: string,
+  selected?: string,
+  choice?: string,
+) {
+  const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
+  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? text.find((m) => m.providerKind === 'opendesign-account');
+  const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
+  const pin = pinnedKey('text', preferred);
+  const model = textModels.find((m) => m.id === selected)
+    ?? textModels.find((m) => pin ? modelKey(m) === pin : m.id === preferred)
+    ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
+    ?? account ?? textModels[0];
+  // A saved pin must not bind to the same wire id at a different provider.
+  const key = choice ?? (model?.id === preferred ? pin : undefined);
+  return agentSelection(textModels, key, model?.id ?? '');
 }
 
 // The agent endpoint accepts only a wire id. Never dispatch an ambiguous
@@ -58,12 +82,12 @@ export function agentSelection(models: ModelDescriptor[], choice: string | undef
   const selected = choice
     ? textModels.find((m) => modelKey(m) === choice)
     : textModels.find((m) => m.id === fallback);
-  const selectedModelId = selected?.id ?? choice ?? fallback;
+  const selectedModelId = selected?.id ?? fallback;
   const ambiguous = textModels.filter((m) => m.id === selectedModelId).length > 1;
   return {
     textModels,
     selectedModelId,
-    selectedKey: selected ? modelKey(selected) : selectedModelId,
+    selectedKey: choice ?? (selected ? modelKey(selected) : selectedModelId),
     unavailable: ambiguous || Boolean(choice && !selected),
   };
 }
