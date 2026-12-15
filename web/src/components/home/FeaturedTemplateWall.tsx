@@ -1,37 +1,68 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { GitBranch, Loader2 } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, Play, X } from 'lucide-react';
+import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
-import {
-  FEATURED_CANVAS_CASES,
-  type FeaturedCanvasCase,
-  type FeaturedCategory,
-} from '../../data/featuredCases';
+import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, useI18n } from '../../store/useAppStore';
 
 interface FeaturedTemplateWallProps {
   variant?: 'home' | 'page';
-  title?: string;
-  subtitle?: string;
   headerRight?: ReactNode;
-  testId?: string;
+  busy: boolean;
+  openingCaseId: string | null;
+  onOpeningChange: (id: string | null) => void;
 }
 
-const CATEGORY_TABS = [
-  { id: 'all', zh: '全部 (8)', en: 'All (8)' },
+const categories = [
+  { id: 'recommended', zh: '推荐', en: 'Recommended' },
   { id: 'short-drama', zh: '竖屏短剧', en: 'Short Drama' },
   { id: 'comic-drama', zh: '国风漫剧', en: 'Motion Comic' },
   { id: 'workflow', zh: '进阶工作流', en: 'Workflows' },
 ] as const;
 
+function SamplePlayer({ video, poster }: NonNullable<FeaturedCanvasCase['sample']>) {
+  const zh = useAppStore(s => s.locale === 'zh-CN');
+  const [src, setSrc] = useState<string>();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    // The local static server returns whole files with no range support. Give
+    // the player a seekable MP4 only while this preview is open.
+    const controller = new AbortController();
+    let url: string | undefined;
+    async function load() {
+      try {
+        const response = await fetch(video, { signal: controller.signal });
+        if (!response.ok) throw new Error(response.statusText);
+        const file = await response.blob();
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(file.slice(0, file.size, 'video/mp4'));
+        setSrc(url);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [video]);
+
+  if (failed) return <p role="alert">{zh ? '样片暂时无法播放，仍可使用模板。' : 'Preview unavailable. You can still use this template.'}</p>;
+  return <video src={src} poster={poster} autoPlay controls playsInline onError={() => setFailed(true)} />;
+}
+
 export function FeaturedTemplateWall({
   variant = 'home',
-  title,
-  subtitle,
   headerRight,
-  testId,
+  busy,
+  openingCaseId,
+  onOpeningChange,
 }: FeaturedTemplateWallProps) {
+  const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const templates = useAppStore((s) => s.templates);
@@ -41,15 +72,17 @@ export function FeaturedTemplateWall({
   const setEdges = useAppStore((s) => s.setEdges);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [featuredCategory, setFeaturedCategory] = useState<FeaturedCategory>('all');
-  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
-
+  const zh = locale === 'zh-CN';
+  const [category, setCategory] = useState<FeaturedCategory>('recommended');
+  const [preview, setPreview] = useState<FeaturedCanvasCase | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const featuredItems = useMemo<FeaturedCanvasCase[]>(() => {
     const serverById = new Map(templates.map((tpl) => [tpl.id, tpl]));
     const mappedPrism: FeaturedCanvasCase[] = templates
       .filter((tpl) => tpl.source === 'prism')
       .map((tpl) => {
-        const category: Exclude<FeaturedCategory, 'all'> =
+        const local = FEATURED_CANVAS_CASES.find(item => item.serverTemplateId === tpl.id);
+        const category: FeaturedCanvasCase['category'] =
           tpl.category === 'short-drama' || tpl.category === 'comic-drama'
             ? tpl.category
             : 'workflow';
@@ -61,7 +94,8 @@ export function FeaturedTemplateWall({
               ? 'short-drama'
               : 'video');
         return {
-          id: tpl.id,
+          id: local?.id ?? tpl.id,
+          sample: local?.sample,
           serverTemplateId: tpl.id,
           category,
           kind,
@@ -78,7 +112,8 @@ export function FeaturedTemplateWall({
           posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
           posterTagZh: tpl.posterTag ?? tpl.tags[0] ?? '模板',
           posterTagEn: tpl.i18n?.['en-US']?.posterTag ?? tpl.posterTag ?? 'TEMPLATE',
-          coverImage: tpl.coverImageUrl,
+          coverImage: tpl.coverImageUrl ?? local?.coverImage,
+          coverPosition: tpl.coverImageUrl ? undefined : local?.coverPosition,
         };
       });
 
@@ -97,24 +132,24 @@ export function FeaturedTemplateWall({
     return [...mappedPrism, ...fallbackItems];
   }, [templates]);
 
-  const visibleFeaturedCases = featuredItems.filter(
-    (c) => featuredCategory === 'all' || c.category === featuredCategory,
-  );
+  const items = category === 'recommended'
+    ? featuredItems
+    : featuredItems.filter(item => item.category === category);
 
-  const handleOpenFeaturedCase = async (item: FeaturedCanvasCase) => {
-    if (openingCaseId) return;
-    setOpeningCaseId(item.id);
+  const onUse = async (item: FeaturedCanvasCase) => {
+    if (busy) return;
+    onOpeningChange(item.id);
     try {
-      const caseTitle = locale === 'zh-CN' ? item.titleZh : item.titleEn;
+      const title = zh ? item.titleZh : item.titleEn;
       let created;
       if (item.serverTemplateId) {
-        created = await createProjectFromTemplate(item.serverTemplateId, caseTitle);
+        created = await createProjectFromTemplate(item.serverTemplateId, title);
       } else {
         created = await createProject({
-          name: caseTitle,
+          name: title,
           kind: item.kind,
           aspectRatio: item.aspectRatio,
-          description: locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn,
+          description: zh ? item.subtitleZh : item.subtitleEn,
         });
         if (item.buildGraph) {
           const graph = item.buildGraph();
@@ -122,154 +157,119 @@ export function FeaturedTemplateWall({
           setEdges(graph.edges, true);
         }
       }
-      const cid =
-        useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(created.id, 'canvas', cid), {
+        state: { remixedTemplateId: item.serverTemplateId },
+      });
       pushToast(
-        locale === 'zh-CN'
-          ? `已打开「${caseTitle}」，可直接微调或运行`
-          : `Opened "${caseTitle}" in canvas`,
+        zh ? `已打开「${title}」，可直接微调或运行` : `Opened "${title}" in canvas`,
         'success',
       );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to open template', 'error');
     } finally {
-      setOpeningCaseId(null);
+      onOpeningChange(null);
     }
   };
 
-  const resolvedTitle =
-    title ??
-    (locale === 'zh-CN'
-      ? '创作精选 · 一键试跑短漫剧画布'
-      : 'Featured · One-Click Short Drama & Comic Canvases');
-
-  const categoryTabs = (
-    <div className="otv-featured-tabs">
-      {CATEGORY_TABS.map((tab) => (
-        <Button
-          key={tab.id}
-          type="button"
-          variant="plain"
-          className={`otv-featured-tab ${featuredCategory === tab.id ? 'active' : ''}`}
-          onClick={() => setFeaturedCategory(tab.id)}
-        >
-          {tab.id === 'all'
-            ? locale === 'zh-CN'
-              ? `全部 (${featuredItems.length})`
-              : `All (${featuredItems.length})`
-            : locale === 'zh-CN'
-              ? tab.zh
-              : tab.en}
-        </Button>
-      ))}
-    </div>
-  );
-
   return (
-    <section className="otv-featured-section" data-testid={testId}>
+    <section className={variant === 'home' ? 'otv-home-templates' : 'otv-featured-section'}
+      data-testid={variant === 'home' ? 'home-featured-wall' : 'featured-wall'}>
       {variant === 'page' ? (
-        <>
-          <div className="otv-featured-page-header">
-            <div>
-              <h1 className="otv-featured-page-title">{resolvedTitle}</h1>
-              {subtitle && (
-                <div className="otv-muted otv-featured-page-subtitle">{subtitle}</div>
-              )}
-            </div>
-            {headerRight}
-          </div>
-          {categoryTabs}
-        </>
-      ) : (
-        <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-          <div className="otv-featured-home-header-left">
-            <h2 className="otv-featured-home-heading">{resolvedTitle}</h2>
-            {categoryTabs}
+        <div className="otv-featured-page-header">
+          <div>
+            <h1 className="otv-featured-page-title">{t.community.featuredTitle}</h1>
+            <div className="otv-muted otv-featured-page-subtitle">{t.community.featuredSubtitle}</div>
           </div>
           {headerRight}
         </div>
+      ) : (
+        <div className="otv-featured-header">
+          <h2>{t.home.featuredTemplates}</h2>
+          <Button type="button" variant="ghost" size="md" onClick={() => void navigate('/featured')}>
+            {zh ? '全部模板' : 'All templates'} <ArrowRight size={13} aria-hidden="true" />
+          </Button>
+        </div>
       )}
-
-      <div className="otv-grid-4">
-        {visibleFeaturedCases.map((item) => {
-          const isOpening = openingCaseId === item.id;
-          const cardTitle = locale === 'zh-CN' ? item.titleZh : item.titleEn;
-          const cardSubtitle = locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn;
+      <div className="otv-featured-tabs">
+        {categories.map(tab => (
+          <Button key={tab.id} type="button" variant="plain"
+            className={`otv-featured-tab ${category === tab.id ? 'active' : ''}`}
+            aria-pressed={category === tab.id} onClick={() => setCategory(tab.id)}>
+            {zh ? tab.zh : tab.en}
+          </Button>
+        ))}
+      </div>
+      <div className="otv-featured-grid" data-category={category}>
+        {items.map(item => {
+          const title = zh ? item.titleZh : item.titleEn;
+          const subtitle = zh ? item.subtitleZh : item.subtitleEn;
+          const sample = item.sample;
           return (
-            <Button
-              key={item.id}
-              type="button"
-              variant="plain"
-              className="otv-featured-card"
-              disabled={Boolean(openingCaseId)}
-              onClick={() => void handleOpenFeaturedCase(item)}
-              data-testid={
-                variant === 'page' && item.serverTemplateId
-                  ? `remix-template-${item.serverTemplateId}`
-                  : `featured-case-${item.id}`
-              }
-            >
-              <div className="otv-featured-poster" style={{ background: item.posterGradient }}>
+            <article key={item.id} className="otv-featured-card" data-has-sample={!!sample}>
+              <div className="otv-featured-cover" style={{ background: item.posterGradient }}>
                 {item.coverImage ? (
-                  <>
-                    <img
-                      src={item.coverImage}
-                      alt={cardTitle}
-                      className="otv-featured-poster-img"
-                      style={item.coverPosition ? { objectPosition: item.coverPosition } : undefined}
-                      loading="lazy"
-                    />
-                    <div className="otv-featured-poster-scrim" aria-hidden="true" />
-                  </>
+                  <img src={item.coverImage} style={{ objectPosition: item.coverPosition }} alt="" loading="lazy" />
                 ) : (
-                  <div
-                    className="otv-featured-poster-glow"
-                    style={{ background: `radial-gradient(circle at 78% 28%, ${item.posterAccent}55 0%, transparent 62%)` }}
-                  />
+                  <span className="otv-featured-fallback" aria-hidden="true">
+                    {title}
+                  </span>
                 )}
-                <div className="otv-featured-poster-top">
-                  <span className="otv-featured-pill-dark">{item.aspectRatio}</span>
-                  <span className="otv-featured-pill-dark">
-                    {locale === 'zh-CN' ? item.badgeZh : item.badgeEn}
-                  </span>
-                </div>
-                <div className="otv-featured-poster-center">
-                  <span className="otv-featured-poster-kicker" style={{ color: item.posterAccent }}>
-                    {locale === 'zh-CN' ? item.posterTagZh : item.posterTagEn}
-                  </span>
-                  <span className="otv-featured-poster-title">{cardTitle.split('·')[0].trim()}</span>
-                </div>
-                <div className="otv-featured-poster-cta">
-                  {isOpening ? <Loader2 size={13} className="otv-spin" /> : <GitBranch size={13} />}
-                  <span>
-                    {isOpening
-                      ? locale === 'zh-CN'
-                        ? '创建中…'
-                        : 'Opening…'
-                      : locale === 'zh-CN'
-                        ? '打开画布'
-                        : 'Open Canvas'}
-                  </span>
-                </div>
+                {sample && (
+                  <Button type="button" variant="plain" className="otv-featured-poster"
+                    data-testid={`home-poster-${item.id}`}
+                    aria-label={`${t.home.previewSample} ${title}`}
+                    onClick={() => {
+                      setPreview(item);
+                      dialog.current?.showModal();
+                    }}>
+                    <span className="otv-featured-play" aria-hidden="true">
+                      <Play size={18} fill="currentColor" />
+                    </span>
+                  </Button>
+                )}
+                <Button type="button" variant="plain" className="otv-featured-use"
+                  data-testid={variant === 'page' && item.serverTemplateId
+                    ? `remix-template-${item.serverTemplateId}`
+                    : `featured-case-${item.id}`}
+                  aria-label={`${t.home.useTemplate} ${title}`}
+                  disabled={busy} loading={openingCaseId === item.id}
+                  onClick={() => onUse(item)}>
+                  <span className={buttonClasses('primary', buttonSizes.lg)}>{t.home.useTemplate}</span>
+                </Button>
               </div>
-
-              <div className="otv-featured-meta">
-                <div className="otv-featured-title">{cardTitle}</div>
-                <div className="otv-featured-sub" title={cardSubtitle}>
-                  <span>
-                    {item.nodeCount} {locale === 'zh-CN' ? '节点' : 'nodes'}
-                  </span>
-                  <span>·</span>
-                  <span>{item.estCost}</span>
-                  <span>·</span>
-                  <span className="otv-featured-sub-desc">{cardSubtitle}</span>
-                </div>
+              <div className="otv-featured-copy">
+                <h3 title={title}>{title}</h3>
+                <span title={subtitle}>{item.nodeCount} {zh ? '节点' : 'nodes'} · {item.estCost} · {subtitle}</span>
               </div>
-            </Button>
+            </article>
           );
         })}
       </div>
+      <dialog ref={dialog} className="otv-sample-dialog" aria-labelledby="sample-title"
+        onClose={() => setPreview(null)}
+        onClick={e => { if (e.target === e.currentTarget) dialog.current?.close(); }}>
+        {preview?.sample && (
+          <div>
+            <div className="otv-modal-header">
+              <h2 className="otv-modal-title" id="sample-title">{zh ? preview.titleZh : preview.titleEn}</h2>
+              <IconButton type="button" variant="ghost" size="md" aria-label={t.app.close}
+                icon={<X size={16} />} onClick={() => dialog.current?.close()} />
+            </div>
+            <SamplePlayer key={preview.id} {...preview.sample} />
+            <div className="otv-modal-footer">
+              <span className="otv-muted">{zh ? '使用模板会创建可编辑的画布，不会自动生成视频。' : 'Opens an editable canvas without generating video.'}</span>
+              <Button type="button" variant="primary" size="lg" disabled={busy} data-testid="use-preview-template"
+                onClick={() => {
+                  dialog.current?.close();
+                  onUse(preview);
+                }}>
+                {t.home.useTemplate}
+              </Button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

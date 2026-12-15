@@ -352,7 +352,9 @@ for (const runtime of ['pi', 'legacy']) test(`browser login selects Link for ${r
     login?.click();
     return !!login;
   });
-  await page.waitForFunction(() => document.querySelector('.otv-composer-select-model')?.textContent?.includes('Model One'));
+  await page.click('[data-testid="home-settings"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="home-model"]')?.textContent?.includes('Model One'));
+  await page.keyboard.press('Escape');
   state.status = 402;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
   await page.type('[data-testid="home-composer-input"]', 'Hello');

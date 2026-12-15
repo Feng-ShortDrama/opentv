@@ -63,6 +63,10 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
   const models = useAppStore((s) => s.models);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
+  const selectNodeTake = useAppStore((s) => s.selectNodeTake);
+  const takes = node.data.takeHistory ?? [];
+  const currentTake = node.data.activeTakeIndex ?? takes.length - 1;
+  const cost = takes[currentTake]?.costUsd ?? node.data.lastCostUsd;
   const updateNode = useAppStore((s) => s.updateNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
   const runNode = useAppStore((s) => s.runNode);
@@ -879,6 +883,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
                 type="button"
                 variant="plain"
                 className="otv-dock-inline-btn"
+                aria-expanded={openPop?.kind === 'params'}
                 onClick={() => setOpenPop(openPop?.kind === 'params' ? null : { kind: 'params' })}
                 data-testid="dock-params-btn"
               >
@@ -895,6 +900,32 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({ node, anchorStyle 
               {openPop?.kind === 'params' && (
                 <div className="otv-popover otv-dock-popover otv-dock-popover-right" style={{ width: 280, padding: 'var(--od-space-12)' }}>
                   <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
+                    {takes.length > 1 && (
+                      <div className="otv-form-row">
+                        <span>{isZh ? '生成版本' : 'Takes'}</span>
+                        <div className="otv-node-takes">
+                          {takes.map((take, index) => (
+                            <Button
+                              key={take.id}
+                              type="button"
+                              variant="plain"
+                              className={cn('otv-chip', currentTake === index && 'active')}
+                              aria-pressed={currentTake === index}
+                              disabled={isRunning}
+                              onClick={() => void selectNodeTake(node.id, index)}
+                            >
+                              v{index + 1}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {cost != null && cost > 0 && (
+                      <div className="otv-form-row">
+                        <span>{isZh ? '当前版本费用' : 'Current take cost'}</span>
+                        <span>${cost.toFixed(4)}</span>
+                      </div>
+                    )}
                     {!isAudioNode && (
                       <div>
                         <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>

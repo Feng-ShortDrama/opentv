@@ -150,10 +150,12 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   };
 
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[aria-label="Select Model"][data-value="opendesign:Second"]');
+  await page.click('[data-testid="home-settings"]');
+  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:Second"]');
   await visible('Second · Default');
-  await page.click('[aria-label="Select Model"]');
+  await page.click('[data-testid="home-model"]');
   await page.locator('.otv-select-menu ::-p-text(First)').click();
+  await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'Create shots');
   await page.keyboard.press('Enter');
   await until(() => accepts === 1 && !!stream);
