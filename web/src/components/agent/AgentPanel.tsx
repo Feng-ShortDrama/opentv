@@ -82,6 +82,9 @@ export const AgentPanel: React.FC = () => {
   const activeSessionMap = useAppStore((s) => s.activeSessionId);
   const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const openSettings = useAppStore((s) => s.openSettings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const selectNode = useAppStore((s) => s.selectNode);
@@ -191,6 +194,67 @@ export const AgentPanel: React.FC = () => {
     };
   }, []);
 
+  const nativeModelCheck = useMemo(() => {
+    if (selectedAgentId !== 'opentv-native') {
+      return { ready: true as const };
+    }
+    const effectiveModelId = selectedModelId || textModels[0]?.id || '';
+    const modelObj =
+      textModels.find((m) => m.id === effectiveModelId) ??
+      models.find((m) => m.id === effectiveModelId);
+    if (modelObj?.providerKind === 'opendesign-account') {
+      if (accountStatus?.signedIn) return { ready: true as const };
+      return {
+        ready: false as const,
+        modelName: modelObj.displayName,
+        providerName: 'OpenDesign',
+        reason: isZh
+          ? `当前文本模型「${modelObj.displayName}」（OpenDesign）需要登录 OpenDesign 账号后才能使用。`
+          : `Text model "${modelObj.displayName}" (OpenDesign) requires signing in to OpenDesign first.`,
+      };
+    }
+    const providerId = modelObj?.providerId ?? 'atlascloud';
+    const provider = providers.find((p) => p.id === providerId);
+    const providerName = provider?.name ?? providerId;
+    const modelName = modelObj?.displayName ?? effectiveModelId;
+
+    if (!provider) {
+      return { ready: true as const };
+    }
+    if (provider.kind === 'opendesign-account') {
+      if (accountStatus?.signedIn) return { ready: true as const };
+      return {
+        ready: false as const,
+        modelName,
+        providerName,
+        reason: isZh
+          ? `当前文本模型「${modelName}」（供应商：${providerName}）需要登录 OpenDesign 账号后才能使用。`
+          : `Text model "${modelName}" (${providerName}) requires signing in to OpenDesign first.`,
+      };
+    }
+    if (provider.kind === 'local-video') {
+      return { ready: true as const };
+    }
+    if (!provider.enabled || !provider.hasApiKey) {
+      return {
+        ready: false as const,
+        modelName,
+        providerName,
+        reason: isZh
+          ? `当前文本模型「${modelName}」（供应商：${providerName}）尚未配置 API Key，请先配置密钥或切换其他可用模型。`
+          : `Text model "${modelName}" (${providerName}) has no API key configured. Configure credentials or switch models before sending.`,
+      };
+    }
+    return { ready: true as const };
+  }, [
+    selectedAgentId,
+    selectedModelId,
+    textModels,
+    models,
+    providers,
+    accountStatus?.signedIn,
+    isZh,
+  ]);
   const canvasNodes = canvas?.nodes ?? [];
   const selectedNodes = useMemo(
     () => canvasNodes.filter((n) => selectedNodeIds.includes(n.id)),
@@ -319,6 +383,10 @@ export const AgentPanel: React.FC = () => {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || !activeProjectId || sending || streaming) return;
+    if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
+      pushToast(nativeModelCheck.reason, 'warning');
+      return;
+    }
     const prevInput = input;
     const currentMentions = mentions;
     const currentAttachments = attachments;
@@ -359,7 +427,7 @@ export const AgentPanel: React.FC = () => {
     await createSession(activeProjectId, {
       title: isZh ? `新对话 ${sessions.length + 1}` : `Session ${sessions.length + 1}`,
       agentId: selectedAgentId,
-      modelId: selectedModelId,
+      modelId: selectedModelId || undefined,
       mode: execMode,
     });
   };
@@ -714,6 +782,44 @@ export const AgentPanel: React.FC = () => {
                 </Button>
               </span>
             ))}
+          </div>
+        )}
+
+        {selectedAgentId === 'opentv-native' && !nativeModelCheck.ready && (
+          <div
+            data-testid="agent-provider-missing-banner"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--od-space-6)',
+              padding: 'var(--od-space-8) var(--od-space-10)',
+              marginBottom: 'var(--od-space-6)',
+              borderRadius: 'var(--od-radius-md)',
+              background: 'var(--otv-surface-2)',
+              border: '1px solid var(--otv-border)',
+              fontSize: 'var(--od-text-xs)',
+              lineHeight: 1.45,
+            }}
+          >
+            <div className="otv-muted">{nativeModelCheck.reason}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexWrap: 'wrap' }}>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => openSettings('providers')}
+              >
+                {isZh ? '配置供应商密钥' : 'Configure API Key'}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setConfigOpen(true)}
+              >
+                {isZh ? '切换文本模型' : 'Switch Model'}
+              </Button>
+            </div>
           </div>
         )}
 

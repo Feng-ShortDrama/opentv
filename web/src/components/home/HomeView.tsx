@@ -6,8 +6,6 @@ import {
   Clapperboard,
   Clock,
   FolderOpen,
-  GitBranch,
-  Loader2,
   Plus,
   Search,
   Trash2,
@@ -18,10 +16,10 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
-import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
 export function HomeView() {
   const t = useI18n();
@@ -33,9 +31,6 @@ export function HomeView() {
   const announcementDismissed = useAppStore((s) => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const createProject = useAppStore((s) => s.createProject);
-  const createProjectFromTemplate = useAppStore((s) => s.createProjectFromTemplate);
-  const setNodes = useAppStore((s) => s.setNodes);
-  const setEdges = useAppStore((s) => s.setEdges);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -48,8 +43,6 @@ export function HomeView() {
   const [modelChoice, setSelectedModelId] = useState<string>();
   const { textModels, selectedModelId, defaultModelId } = useAgentTextModels(selectedAgentId, modelChoice);
   const [searchQuery, setSearchQuery] = useState('');
-  const [featuredCategory, setFeaturedCategory] = useState<FeaturedCategory>('all');
-  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,44 +100,6 @@ export function HomeView() {
       pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
     }
   };
-
-  const handleOpenFeaturedCase = async (item: FeaturedCanvasCase) => {
-    if (openingCaseId) return;
-    setOpeningCaseId(item.id);
-    try {
-      const title = locale === 'zh-CN' ? item.titleZh : item.titleEn;
-      let created;
-      if (item.serverTemplateId) {
-        created = await createProjectFromTemplate(item.serverTemplateId, title);
-      } else {
-        created = await createProject({
-          name: title,
-          kind: item.kind,
-          aspectRatio: item.aspectRatio,
-          description: locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn,
-        });
-        if (item.buildGraph) {
-          const graph = item.buildGraph();
-          setNodes(graph.nodes, false);
-          setEdges(graph.edges, true);
-        }
-      }
-      const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
-      void navigate(buildWorkspacePath(created.id, 'canvas', cid));
-      pushToast(
-        locale === 'zh-CN' ? `已打开「${title}」，可直接微调或运行` : `Opened "${title}" in canvas`,
-        'success',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to open template', 'error');
-    } finally {
-      setOpeningCaseId(null);
-    }
-  };
-
-  const visibleFeaturedCases = FEATURED_CANVAS_CASES.filter(
-    (c) => featuredCategory === 'all' || c.category === featuredCategory,
-  );
 
   const filteredProjects = projects.filter((p) => {
     if (!searchQuery.trim()) return true;
@@ -485,34 +440,10 @@ export function HomeView() {
       )}
 
       {/* LibTV-style Featured Short-Drama & Motion-Comic Canvas Wall */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-12)' }} data-testid="home-featured-wall">
-        <div className="otv-form-row" style={{ flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-14)', flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: 'var(--od-text-body)', fontWeight: 600 }}>
-              {locale === 'zh-CN' ? '创作精选 · 一键试跑短漫剧画布' : 'Featured · One-Click Short Drama & Comic Canvases'}
-            </h2>
-            <div className="otv-featured-tabs">
-              {(
-                [
-                  { id: 'all', zh: '全部 (8)', en: 'All (8)' },
-                  { id: 'short-drama', zh: '竖屏短剧', en: 'Short Drama' },
-                  { id: 'comic-drama', zh: '国风漫剧', en: 'Motion Comic' },
-                  { id: 'workflow', zh: '进阶工作流', en: 'Workflows' },
-                ] as const
-              ).map((tab) => (
-                <Button
-                  key={tab.id}
-                  type="button"
-                  variant="plain"
-                  className={`otv-featured-tab ${featuredCategory === tab.id ? 'active' : ''}`}
-                  onClick={() => setFeaturedCategory(tab.id)}
-                >
-                  {locale === 'zh-CN' ? tab.zh : tab.en}
-                </Button>
-              ))}
-            </div>
-          </div>
-
+      <FeaturedTemplateWall
+        variant="home"
+        testId="home-featured-wall"
+        headerRight={
           <Button
             type="button"
             variant="ghost"
@@ -522,61 +453,8 @@ export function HomeView() {
             <span>{locale === 'zh-CN' ? '全部模板' : 'All Templates'}</span>
             <ArrowRight size={13} aria-hidden="true" />
           </Button>
-        </div>
-
-        <div className="otv-grid-4">
-          {visibleFeaturedCases.map((item) => {
-            const isOpening = openingCaseId === item.id;
-            const title = locale === 'zh-CN' ? item.titleZh : item.titleEn;
-            const subtitle = locale === 'zh-CN' ? item.subtitleZh : item.subtitleEn;
-            return (
-              <Button
-                key={item.id}
-                type="button"
-                variant="plain"
-                className="otv-featured-card"
-                disabled={Boolean(openingCaseId)}
-                onClick={() => void handleOpenFeaturedCase(item)}
-                data-testid={`featured-case-${item.id}`}
-              >
-                <div className="otv-featured-poster" style={{ background: item.posterGradient }}>
-                  <div
-                    className="otv-featured-poster-glow"
-                    style={{ background: `radial-gradient(circle at 78% 28%, ${item.posterAccent}55 0%, transparent 62%)` }}
-                  />
-                  <div className="otv-featured-poster-top">
-                    <span className="otv-featured-pill-dark">{item.aspectRatio}</span>
-                    <span className="otv-featured-pill-dark">
-                      {locale === 'zh-CN' ? item.badgeZh : item.badgeEn}
-                    </span>
-                  </div>
-                  <div className="otv-featured-poster-center">
-                    <span className="otv-featured-poster-kicker" style={{ color: item.posterAccent }}>
-                      {locale === 'zh-CN' ? item.posterTagZh : item.posterTagEn}
-                    </span>
-                    <span className="otv-featured-poster-title">{title.split('·')[0].trim()}</span>
-                  </div>
-                  <div className="otv-featured-poster-cta">
-                    {isOpening ? <Loader2 size={13} className="otv-spin" /> : <GitBranch size={13} />}
-                    <span>{isOpening ? (locale === 'zh-CN' ? '创建中…' : 'Opening…') : locale === 'zh-CN' ? '打开画布' : 'Open Canvas'}</span>
-                  </div>
-                </div>
-
-                <div className="otv-featured-meta">
-                  <div className="otv-featured-title">{title}</div>
-                  <div className="otv-featured-sub" title={subtitle}>
-                    <span>{item.nodeCount} {locale === 'zh-CN' ? '节点' : 'nodes'}</span>
-                    <span>·</span>
-                    <span>{item.estCost}</span>
-                    <span>·</span>
-                    <span className="otv-featured-sub-desc">{subtitle}</span>
-                  </div>
-                </div>
-              </Button>
-            );
-          })}
-        </div>
-      </section>
+        }
+      />
     </div>
   );
 }

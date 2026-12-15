@@ -33,6 +33,7 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
+import { LinkError } from '../providers/link.ts';
 import { WorkflowExecutor } from '../workflows/executor.ts';
 import { discoverLocalAgents, resolveCliBinary, resolveDiscoveredAgentBinary } from './discovery.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
@@ -47,6 +48,11 @@ interface ActiveTurn {
 export class TurnInProgressError extends Error {}
 
 export const NATIVE_AGENT_ID = 'opentv-native';
+
+function normalizeAgentId(value?: string): string {
+  const id = value?.trim();
+  return !id || id === 'builtin' ? NATIVE_AGENT_ID : id;
+}
 
 export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
@@ -783,14 +789,17 @@ export class AgentRuntime {
   ): Promise<AgentSession> {
     const project = await this.projectStore.getProject(projectId);
     const now = new Date().toISOString();
+    const agentId = normalizeAgentId(opts.agentId);
+    const modelId = opts.modelId?.trim() || (agentId === NATIVE_AGENT_ID
+      ? (await this.providers.getUserSettings()).defaultModels?.text
+      : undefined);
     const session: AgentSession = {
       id: opts.id ? sanitizeId(opts.id) : `sess-${randomUUID().slice(0, 8)}`,
       projectId: project.id,
       canvasId: opts.canvasId ?? project.activeCanvasId,
       title: opts.title?.trim() || '新创作会话',
-      agentId: opts.agentId?.trim() || NATIVE_AGENT_ID,
-      modelId: opts.modelId?.trim() || (process.env.OPENTV_PI_AGENT !== '0' &&
-        (!opts.agentId || opts.agentId === NATIVE_AGENT_ID) ? '' : DEFAULT_MODEL_BY_MODALITY.text),
+      agentId,
+      modelId: modelId || (agentId === NATIVE_AGENT_ID && process.env.OPENTV_PI_AGENT !== '0' ? '' : DEFAULT_MODEL_BY_MODALITY.text),
       mode: opts.mode ?? 'auto',
       messages: [],
       createdAt: now,
@@ -1020,7 +1029,7 @@ export class AgentRuntime {
       });
     }
 
-    if (input.agentId) session.agentId = input.agentId;
+    session.agentId = normalizeAgentId(input.agentId || session.agentId);
     if (input.modelId !== undefined) session.modelId = input.modelId.trim();
     if (input.mode) session.mode = input.mode;
     if (input.canvasId) session.canvasId = input.canvasId;
@@ -1068,7 +1077,7 @@ export class AgentRuntime {
       );
 
       input.signal.throwIfAborted();
-      if (session.agentId === NATIVE_AGENT_ID || !session.agentId) {
+      if (session.agentId === NATIVE_AGENT_ID) {
         if (process.env.OPENTV_PI_AGENT === '0') {
           await this.runNativeTurn(session, assistantMsg, resolved, input.signal);
         } else {
@@ -1114,6 +1123,7 @@ export class AgentRuntime {
       });
       return session;
     } catch (error) {
+      const billing = error instanceof LinkError ? error.billing : undefined;
       const failure = error as { code?: string; details?: unknown } | undefined;
       const errMsg = input.signal.aborted ? '已中止。' : error instanceof Error ? error.message : String(error);
       assistantMsg.streaming = false;
@@ -1129,8 +1139,8 @@ export class AgentRuntime {
         sessionId: session.id,
         payload: {
           messageId: assistantMsg.id, error: errMsg,
-          code: input.signal.aborted ? 'aborted' : failure?.code,
-          details: failure?.details,
+          code: input.signal.aborted ? 'aborted' : billing?.code ?? failure?.code,
+          details: billing ?? failure?.details,
         },
       });
       throw error;
@@ -1687,7 +1697,7 @@ export class AgentRuntime {
     signal?: AbortSignal,
   ): Promise<void> {
     const { systemPrompt } = await this.creationPrompt(session, resolved);
-    const targetModel = resolved.textModelOverride || session.modelId || DEFAULT_MODEL_BY_MODALITY.text;
+    let targetModel = resolved.textModelOverride || session.modelId;
     assistantMsg.modelId = targetModel;
 
     const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
@@ -1719,6 +1729,11 @@ export class AgentRuntime {
           });
         },
       });
+
+      // Keep subsequent tool steps on the model that actually served this turn.
+      targetModel = llmRes.modelId;
+      assistantMsg.modelId = targetModel;
+      if (!resolved.textModelOverride) session.modelId = targetModel;
 
       if (!stepText && llmRes.content) {
         assistantMsg.content += llmRes.content;

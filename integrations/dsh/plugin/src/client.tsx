@@ -273,7 +273,7 @@ function createWorkspaceStore() {
       navSeq += 1;
       setState({
         activeView:
-          view === 'pricing' || view === 'settings'
+          view === 'pricing'
             ? state.activeView
             : view === 'new-project'
               ? 'canvas'
@@ -682,6 +682,7 @@ const VIEW_LABELS: Record<string, string> = {
   academy: '学院',
   challenge: '创作者挑战赛',
   usage: '积分与成本',
+  settings: '设置',
   home: '首页',
 };
 
@@ -1337,17 +1338,42 @@ export function apply(ctx: DshClientContextLike): void {
               <path d="M6 9l6 6 6-6" />
             </svg>
           </button>
-          <button
-            type="button"
-            className="opentv-dsh-sidebar-quick-add"
-            title="新建短剧画布"
-            aria-label="新建短剧画布"
-            onClick={() => store.navigateView('new-project')}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </button>
+          <div className="opentv-dsh-sidebar-head-actions">
+            <button
+              type="button"
+              className="opentv-dsh-sidebar-quick-add"
+              data-active={state.fallbackOpen && state.activeView === 'settings' ? 'true' : 'false'}
+              title="OpenTV 设置（模型、本地 H3、Agent）"
+              aria-label="OpenTV 设置"
+              onClick={() => navigateOrToggle('settings')}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.09H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="opentv-dsh-sidebar-quick-add"
+              title="新建短剧画布"
+              aria-label="新建短剧画布"
+              onClick={() => store.navigateView('new-project')}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {!collapsed && (

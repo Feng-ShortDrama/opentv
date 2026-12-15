@@ -83,21 +83,26 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   if (error.code === 'model_unavailable') {
     return <div role="alert">{zh ? '当前模型不可用，请选择其他模型。' : 'This model is unavailable. Please choose another model.'}</div>;
   }
-  if (error.code !== 'insufficient_balance') {
+  const tier = error.code === 'tier_limit_exceeded';
+  if (!tier && error.code !== 'insufficient_balance') {
     return <div role="alert">{error.message || (zh ? '生成失败，请重试。' : 'Generation failed. Please try again.')}</div>;
   }
   const { resetAt, rechargeUrl, recharge_url } = error.details ?? {};
   const url = safeRechargeUrl(rechargeUrl ?? recharge_url);
   const reset = resetAt == null ? null : new Date(typeof resetAt === 'number' && resetAt < 1e12 ? resetAt * 1000 : resetAt);
+  const action = tier ? (zh ? '升级套餐' : 'Upgrade plan') : (zh ? '去充值' : 'Top up');
   return (
     <div role="alert">
-      <div>{zh ? '套餐额度或余额不足。' : 'Insufficient plan allowance or account balance.'}</div>
+      <div>{tier ? (zh ? '已达到套餐限额。' : 'Plan limit reached.')
+        : (zh ? '套餐额度或余额不足。' : 'Insufficient plan allowance or account balance.')}</div>
       {reset && Number.isFinite(reset.getTime()) && (
         <div>{zh ? '额度恢复时间：' : 'Allowance resets at '}{reset.toLocaleString(locale)}</div>
       )}
-      <Button type="button" size="sm" onClick={() => void openRecharge(url)}>
-        {zh ? '去充值' : 'Top up'}
-      </Button>
+      {window.__OPENTV_DESKTOP__ ? (
+        <Button type="button" size="sm" onClick={() => void openRecharge(url)}>{action}</Button>
+      ) : (
+        <a href={url} target="_blank" rel="noopener noreferrer">{action}</a>
+      )}
     </div>
   );
 }

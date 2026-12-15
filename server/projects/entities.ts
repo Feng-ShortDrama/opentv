@@ -6,6 +6,7 @@ import type {
   ProjectMetadata,
   StoryEntity,
 } from '../../shared/types.ts';
+import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import type { ProjectStore } from './store.ts';
@@ -184,7 +185,7 @@ export async function extractProjectEntities(
 
   let extracted: StoryEntity[] = [];
   try {
-    const model = resolveModelAlias(opts.model || DEFAULT_MODEL_BY_MODALITY.text);
+    const model = opts.model ? resolveModelAlias(opts.model) : undefined;
     opts.signal?.throwIfAborted();
     const llmRes = await providers.generateText({
       signal: opts.signal,
@@ -199,8 +200,9 @@ ${sourceText}
       responseFormatJson: true,
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
-  } catch {
+  } catch (error) {
     opts.signal?.throwIfAborted();
+    if (error instanceof LinkError) throw error;
     extracted = deterministicFallbackEntities(sourceText);
   }
 

@@ -176,9 +176,24 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.ok(events.some((e) => e.type === 'agent:tool'));
     assert.ok(events.some((e) => e.type === 'canvas:updated'));
     const saved = await handle.agentRuntime.getSession(project.id, session.id);
+    assert.equal(saved?.messages.at(-1)?.modelId, 'opendesign:director');
     assert.equal(saved?.messages.at(-1)?.content, 'starting finished');
     assert.equal(saved?.messages.at(-1)?.toolCalls?.[0].status, 'completed');
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
+  });
+
+  await t.test('a preferred account model overrides the Link default and keeps its prefix locally', async () => {
+    const settings = await handle.providers.getUserSettings();
+    try {
+      await handle.providers.updateUserSettings({ defaultModels: { text: 'opendesign:gpt-4o' } });
+      const preferred = await handle.agentRuntime.createSession(project.id, { agentId: 'builtin' });
+      const result = await handle.agentRuntime.sendMessage(project.id, preferred.id, { content: 'hello' });
+      assert.equal(requests.at(-1)?.model, 'gpt-4o');
+      assert.equal(result.modelId, 'opendesign:gpt-4o');
+      assert.equal(result.messages.at(-1)?.modelId, result.modelId);
+    } finally {
+      await handle.providers.updateUserSettings({ defaultModels: settings.defaultModels });
+    }
   });
 
   await t.test('ignore existing pi settings, instructions and extensions', async () => {

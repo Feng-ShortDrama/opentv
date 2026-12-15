@@ -1,5 +1,7 @@
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
-import { createLink, linkRoot } from '../agent-models/link.ts';
+import { SwitchError } from '../agent-models/error.ts';
+import { createLink } from '../agent-models/link.ts';
+import { linkRoot } from '../providers/link.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
@@ -44,7 +46,11 @@ export function createVelaModelSource(): AgentModelSource {
     async apiKey() { return (await profile)?.runtimeKey || undefined; },
     async baseUrl() {
       const url = (await profile)?.linkBaseUrl;
-      return url && linkRoot(url) + '/v1';
+      try {
+        return url && linkRoot(url) + '/v1';
+      } catch {
+        throw new SwitchError('link_failed');
+      }
     },
     async listModels(signal) {
       if (!(await profile)?.runtimeKey) throw new AgentTurnError('not_signed_in', '请先登录 Vela。');

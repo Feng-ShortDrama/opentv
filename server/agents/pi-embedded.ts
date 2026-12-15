@@ -4,6 +4,8 @@ import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
+import { LinkError } from '../providers/link.ts';
+import { readErrorBody } from '../providers/error-body.ts';
 import { safeRechargeUrl } from '../../shared/link-billing.ts';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
@@ -135,12 +137,14 @@ function history(turn: PiTurn, provider: string, model: string) {
 }
 
 async function responseError(response: Response): Promise<AgentTurnError> {
-  if (response.status === 402) {
-    const body = await response.clone().json().catch(() => null);
-    const { reset_at, recharge_url } = body?.error?.details ?? {};
-    return new AgentTurnError('insufficient_balance', '余额不足或套餐额度已用完。', {
-      resetAt: typeof reset_at === 'string' || typeof reset_at === 'number' ? reset_at : undefined,
-      rechargeUrl: safeRechargeUrl(recharge_url, '') || undefined,
+  const body = await readErrorBody(response.clone());
+  const error = new LinkError(response.status, body);
+  if (error.billing) {
+    const details = (body as { error?: { details?: { reset_at?: unknown; recharge_url?: unknown } } } | null)?.error?.details;
+    const reset = details?.reset_at;
+    return new AgentTurnError(error.billing.code, error.message, {
+      resetAt: typeof reset === 'number' && Number.isFinite(reset) ? reset : error.billing.resetAt,
+      rechargeUrl: safeRechargeUrl(details?.recharge_url, '') || undefined,
     });
   }
   if (response.status === 429 || response.status === 503) {
@@ -191,7 +195,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   await runtime.setRuntimeApiKey(source.id, key);
   const model = runtime.getModel(source.id, info.id);
   if (!model) throw new AgentTurnError('model_unavailable', '模型不可用。');
-  assistantMsg.modelId = model.id;
+  assistantMsg.modelId = source.id === 'opentv-vela' ? 'opendesign:' + model.id : model.id;
   let failure: AgentTurnError | undefined;
   // Pi formats provider errors as text. Capture structured billing fields before that conversion.
   const stream = runtime.streamSimple.bind(runtime);
