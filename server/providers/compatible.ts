@@ -118,6 +118,7 @@ export async function listCompatibleModels(opts: {
   customModels?: ModelDescriptor[];
   forceRefresh?: boolean;
   signal?: AbortSignal;
+  onCatalogFailure?: () => void;
 }): Promise<ModelDescriptor[]> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
@@ -146,21 +147,19 @@ export async function listCompatibleModels(opts: {
 
     try {
       const res = await requestCompatibleApi(opts, '/models');
-      if (!res.ok) {
-        const fallback = [...results.values()];
-        compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: fallback });
-        return fallback;
+      const json = res.ok ? (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null : null;
+      if (!Array.isArray(json?.data)) {
+        opts.onCatalogFailure?.();
+        return [...results.values()];
       }
-      const json = (await res.json().catch(() => null)) as { data?: Array<{ id?: string; owned_by?: string }> } | null;
-      const rows = Array.isArray(json?.data) ? json.data : [];
-      for (const row of rows) {
+      for (const row of json.data) {
         const id = typeof row?.id === 'string' ? row.id.trim() : '';
         if (!id || results.has(id)) continue;
         const lower = id.toLowerCase();
         const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
         const modality = video ? 'video' : /tts|speech|whisper|audio/.test(lower)
           ? 'audio'
-          : /dall-e|image|flux|sdxl|gpt-image|^(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
+          : /dall-e|image|flux|sdxl|gpt-image|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
             ? 'image'
             : 'text';
         results.set(id, {
@@ -176,12 +175,13 @@ export async function listCompatibleModels(opts: {
           costTier: 'standard',
         });
       }
+      const list = [...results.values()];
+      compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
+      return list;
     } catch {
-      /* keep customModels */
+      opts.onCatalogFailure?.();
+      return [...results.values()];
     }
-    const list = [...results.values()];
-    compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
-    return list;
   })().finally(() => {
     compatibleModelsInFlight.delete(cacheKey);
   });

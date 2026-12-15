@@ -128,6 +128,10 @@ let pendingLogin: PendingLoginState | null = null;
 
 let loadCatalog = createLinkCatalog();
 
+export function getOpenDesignCacheEpoch(): number {
+  return cacheEpoch;
+}
+
 export function clearOpenDesignCaches(): void {
   appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;

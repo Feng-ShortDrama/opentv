@@ -59,7 +59,7 @@ import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
-import { loadGraphModels } from '../projects/account-models.ts';
+import { loadGraphModels, normalizeCanvasMedia } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
@@ -1766,6 +1766,7 @@ ${modelLines}
 ${channelModelGuidance}
 
 执行与排版规范:
+- 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
 - 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
 - 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
@@ -1946,6 +1947,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     switch (name) {
       case 'get_project_snapshot': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             project,
@@ -1996,12 +1998,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         // A text node created by create_canvas_node defaults to inference so routing treats it as LLM text.
         const requestedModel =
           typeof args.model === 'string' && args.model
-            ? resolveModelAlias(args.model)
+            ? typeof args.providerId === 'string' ? args.model : resolveModelAlias(args.model)
             : type === 'text'
               ? DEFAULT_MODEL_BY_MODALITY.text
               : undefined;
-        const routing = await loadGraphModels(this.providers);
+        const routing = await loadGraphModels(this.providers, [{ ...args, type, model: requestedModel }]);
         const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
           nodeType: type,
           model: requestedModel,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
@@ -2108,6 +2111,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (target) {
             const binding = await this.providers.resolveNodeModelBinding({
               nodeType: target.type,
+              previousProviderId: target.data.providerId,
               model: typeof args.model === 'string' ? args.model : target.data.model,
               providerId: hasExplicitProviderId
                 ? typeof args.providerId === 'string'
@@ -2342,6 +2346,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'get_canvas': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             id: canvas.id,
@@ -2354,8 +2359,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       case 'add_node': {
         const nodeType = args.type as NodeType;
-        const routing = await loadGraphModels(this.providers);
+        const routing = await loadGraphModels(this.providers, [{ ...args, type: nodeType }]);
         const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
           nodeType,
           model: typeof args.model === 'string' ? args.model : undefined,
           providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
@@ -2429,6 +2435,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           if (target) {
             const binding = await this.providers.resolveNodeModelBinding({
               nodeType: target.type,
+              previousProviderId: target.data.providerId,
               model: typeof args.model === 'string' ? args.model : target.data.model,
               providerId: hasExplicitProviderId
                 ? typeof args.providerId === 'string'
@@ -2513,8 +2520,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'batch_build_workflow': {
-        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
+        const routing = await loadGraphModels(this.providers, nodesInput);
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
         if (nodesInput.length === 0 && edgesInput.length === 0 && args.replaceExisting !== true) {
           throw new Error('batch_build_workflow requires at least one node in "nodes" or edge in "edges".');
@@ -2577,6 +2584,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             const hasRef = aliases.some((a) => incomingRefImage.has(a));
             const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
             return this.providers.resolveNodeModelBinding({
+              graphMedia: routing?.select,
               nodeType: item.type as NodeType,
               model: typeof item.model === 'string' ? item.model : undefined,
               providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
@@ -3102,8 +3110,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       });
 
       modelId = response.modelId;
-      session.modelId = modelId;
       await callbacks.onModelResolved?.(modelId);
+      session.modelId = modelId;
       if (!streamedReasoning && response.reasoning?.trim()) {
         streamedReasoning = response.reasoning.trim();
       }

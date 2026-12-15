@@ -750,7 +750,7 @@ export function connectedImageAssets(source: CanvasNode, targetType: NodeType, h
 
 export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false) {
   const { mode, model, inputAssets } = node.data;
-  const seedance = isSeedanceModel(model ?? '');
+  const seedance = isSeedanceModel(model?.split('/').at(-1) ?? '');
   const expectsFrame = !hasImage && !parseExplicitVideoMode(mode) && (
     (seedance && inputAssets?.some(asset => asset.kind === 'image')) ||
     getOrderedIncomingEntries(canvas, node.id).some(({ source, edge }) =>
