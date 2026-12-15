@@ -255,12 +255,22 @@ function parseShotsFromLlm(raw: string): {
   };
 }
 
+export class NodeValidationError extends Error {
+  readonly statusCode = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'NodeValidationError';
+  }
+}
+
 export class WorkflowExecutor {
   private store: ProjectStore;
   private providers: ProviderGatewayLike;
   private jobs: Map<string, WorkflowJob> = new Map();
   private cancelledJobs: Set<string> = new Set();
   private abortControllers: Map<string, AbortController> = new Map();
+  private activeNodeJobs: Map<string, string> = new Map();
 
   constructor(store: ProjectStore, providers: ProviderGatewayLike) {
     this.store = store;
@@ -323,37 +333,159 @@ export class WorkflowExecutor {
     return job;
   }
 
+  private nodeExecutionKey(projectId: string, canvasId: string, nodeId: string): string {
+    return `${projectId}:${canvasId}:${nodeId}`;
+  }
+
+  isNodeRunning(projectId: string, canvasId: string, nodeId: string): boolean {
+    return this.activeNodeJobs.has(this.nodeExecutionKey(projectId, canvasId, nodeId));
+  }
+
+  mergeClientCanvasNodes(existing: CanvasDocument, incomingNodes: CanvasNode[]): CanvasNode[] {
+    const existingById = new Map(existing.nodes.map((n) => [n.id, n]));
+    return incomingNodes.map((incoming) => {
+      const prev = existingById.get(incoming.id);
+      if (!prev) return incoming;
+      const incomingClaimsActive =
+        incoming.data.status === 'running' || incoming.data.status === 'queued';
+      if (incomingClaimsActive && !this.isNodeRunning(existing.projectId, existing.id, incoming.id)) {
+        const recoveredStatus: NodeStatus =
+          prev.data.status === 'running' || prev.data.status === 'queued'
+            ? 'idle'
+            : prev.data.status;
+        return {
+          ...incoming,
+          data: {
+            ...incoming.data,
+            status: recoveredStatus,
+            errorMessage: prev.data.errorMessage,
+            lastJobId: prev.data.lastJobId,
+            ...(prev.data.outputAssets !== undefined ? { outputAssets: prev.data.outputAssets } : {}),
+            ...(prev.data.outputText !== undefined ? { outputText: prev.data.outputText } : {}),
+            ...(prev.data.takeHistory !== undefined ? { takeHistory: prev.data.takeHistory } : {}),
+            ...(prev.data.activeTakeIndex !== undefined ? { activeTakeIndex: prev.data.activeTakeIndex } : {}),
+            ...(prev.data.lastCostUsd !== undefined ? { lastCostUsd: prev.data.lastCostUsd } : {}),
+            ...(prev.data.lastDurationMs !== undefined ? { lastDurationMs: prev.data.lastDurationMs } : {}),
+          },
+        };
+      }
+      return incoming;
+    });
+  }
+
+  async reconcileCanvasExecutionState(canvas: CanvasDocument): Promise<CanvasDocument> {
+    const stuckIds = canvas.nodes
+      .filter(
+        (n) =>
+          (n.data.status === 'running' || n.data.status === 'queued') &&
+          !this.isNodeRunning(canvas.projectId, canvas.id, n.id),
+      )
+      .map((n) => n.id);
+    if (stuckIds.length === 0) return canvas;
+
+    const stuckSet = new Set(stuckIds);
+    const { canvas: repaired } = await this.store.mutateCanvas(
+      canvas.projectId,
+      canvas.id,
+      (latest) => ({
+        patch: {
+          nodes: latest.nodes.map((n) => {
+            if (
+              !stuckSet.has(n.id) ||
+              (n.data.status !== 'running' && n.data.status !== 'queued') ||
+              this.isNodeRunning(latest.projectId, latest.id, n.id)
+            ) {
+              return n;
+            }
+            const lastJob = n.data.lastJobId ? this.jobs.get(n.data.lastJobId) : undefined;
+            if (lastJob?.status === 'error') {
+              return {
+                ...n,
+                data: {
+                  ...n.data,
+                  status: 'error' as NodeStatus,
+                  errorMessage: lastJob.error || lastJob.message || n.data.errorMessage,
+                },
+              };
+            }
+            if (lastJob?.status === 'completed') {
+              return {
+                ...n,
+                data: {
+                  ...n.data,
+                  status: 'completed' as NodeStatus,
+                  errorMessage: undefined,
+                },
+              };
+            }
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                status: 'idle' as NodeStatus,
+                errorMessage: undefined,
+              },
+            };
+          }),
+        },
+        meta: undefined,
+      }),
+    );
+    return repaired;
+  }
+
   private async setNodeStatus(
     projectId: string,
     canvasId: string,
     nodeId: string,
     status: NodeStatus,
     extra: Partial<CanvasNode['data']> = {},
+    expectedJobId?: string,
   ): Promise<CanvasDocument> {
-    const { canvas, node } = await this.store.updateNode(
+    const { canvas, meta: updatedNode } = await this.store.mutateCanvas<CanvasNode | null>(
       projectId,
       canvasId,
-      nodeId,
-      {
-        data: {
-          status,
-          ...extra,
-        },
+      (latest) => {
+        const idx = latest.nodes.findIndex((n) => n.id === nodeId);
+        if (idx === -1) {
+          throw new Error(`Node not found: ${nodeId}`);
+        }
+        const existing = latest.nodes[idx];
+        if (
+          expectedJobId &&
+          existing.data.lastJobId &&
+          existing.data.lastJobId !== expectedJobId
+        ) {
+          return { patch: {}, meta: null };
+        }
+        const merged: CanvasNode = {
+          ...existing,
+          data: {
+            ...existing.data,
+            status,
+            ...extra,
+          },
+        };
+        const nodes = [...latest.nodes];
+        nodes[idx] = merged;
+        return { patch: { nodes }, meta: merged };
       },
     );
-    emitEvent({
-      type: 'node:updated',
-      projectId,
-      canvasId,
-      nodeId,
-      payload: { node },
-    });
-    emitEvent({
-      type: 'canvas:updated',
-      projectId,
-      canvasId,
-      payload: { canvas },
-    });
+    if (updatedNode) {
+      emitEvent({
+        type: 'node:updated',
+        projectId,
+        canvasId,
+        nodeId,
+        payload: { node: updatedNode },
+      });
+      emitEvent({
+        type: 'canvas:updated',
+        projectId,
+        canvasId,
+        payload: { canvas },
+      });
+    }
     return canvas;
   }
 
@@ -564,12 +696,16 @@ export class WorkflowExecutor {
         : undefined);
 
     const videoClipPaths: Array<{ path: string; durationSec?: number }> = [];
+    const videoNodeIdToClipIndex = new Map<string, number>();
     for (const entry of videoAssets) {
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
+        if (!videoNodeIdToClipIndex.has(entry.node.id)) {
+          videoNodeIdToClipIndex.set(entry.node.id, videoClipPaths.length);
+        }
         videoClipPaths.push({
           path: abs,
           durationSec: entry.ref.durationSec ?? entry.node.data.durationSec,
@@ -579,10 +715,29 @@ export class WorkflowExecutor {
       }
     }
 
+    const clipsForTiming =
+      videoClipPaths.length > 0
+        ? videoClipPaths
+        : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
+
+    const allCanvasShots =
+      shots.length > 0 ? shots : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+    const audioNodeIdToClipIndex = new Map<string, number>();
+    for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
+      const shot = allCanvasShots[sIdx];
+      if (!shot.audioNodeId) continue;
+      if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
+        audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
+      } else if (sIdx < clipsForTiming.length) {
+        audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
+      }
+    }
+
     const rawAudioTracks: Array<{
       path: string;
       role?: 'voiceover' | 'bgm' | 'sfx';
       startSec?: number;
+      clipIndex?: number;
       volume?: number;
     }> = [];
     for (const entry of audioAssets) {
@@ -600,9 +755,11 @@ export class WorkflowExecutor {
             : entry.ref.role === 'sfx' || modeLower.includes('sfx')
               ? 'sfx'
               : 'voiceover');
+        const clipIndex = audioNodeIdToClipIndex.get(entry.node.id);
         rawAudioTracks.push({
           path: abs,
           role,
+          ...(clipIndex !== undefined ? { clipIndex } : {}),
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
       } catch {
@@ -610,10 +767,6 @@ export class WorkflowExecutor {
       }
     }
 
-    const clipsForTiming =
-      videoClipPaths.length > 0
-        ? videoClipPaths
-        : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
     const audioTracks = await ffmpegMedia.alignSequentialAudioTracks(
       clipsForTiming,
       rawAudioTracks,
@@ -646,7 +799,9 @@ export class WorkflowExecutor {
     node: CanvasNode,
     upstreamPromptParts: string[],
   ): Promise<string> {
-    const presetSnippets = await this.resolvePresetSnippets(node);
+    // Visual style/palette/composition/camera presets must never pollute audio dialogue/SFX prompts.
+    const presetSnippets =
+      node.type === 'audio' ? [] : await this.resolvePresetSnippets(node);
     const parts = [
       node.data.prompt?.trim(),
       ...upstreamPromptParts,
@@ -668,11 +823,38 @@ export class WorkflowExecutor {
       throw new Error(`Node not found: ${nodeId}`);
     }
 
+    // Validate empty text node BEFORE creating a job or setting status to running.
+    const preflightNode: CanvasNode = {
+      ...targetNode,
+      data: {
+        ...targetNode.data,
+        ...(options.overrides ?? {}),
+      },
+    };
+    if (preflightNode.type === 'text') {
+      const preflightUpstream = await this.collectUpstreamInputs(
+        project,
+        canvas,
+        preflightNode,
+      );
+      const preflightPrompt = await this.composePrompt(
+        preflightNode,
+        preflightUpstream.promptParts,
+      );
+      if (!preflightPrompt.trim()) {
+        throw new NodeValidationError(
+          '文本节点缺少有效输入，请先填写正文/提示词、选择预设或连接有内容的上游节点。',
+        );
+      }
+    }
+
     const jobId = options.jobId ?? `job-${randomUUID().slice(0, 8)}`;
+    const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const startedAt = new Date().toISOString();
     const startMs = Date.now();
     const controller = new AbortController();
     this.abortControllers.set(jobId, controller);
+    this.activeNodeJobs.set(nodeExecKey, jobId);
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
       if (options.signal.aborted) {
@@ -730,12 +912,17 @@ export class WorkflowExecutor {
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
 
       if (effectiveNode.type === 'text') {
+        if (!combinedPrompt.trim()) {
+          throw new NodeValidationError(
+            '文本节点缺少有效输入，请先填写正文/提示词、选择预设或连接有内容的上游节点。',
+          );
+        }
         if (effectiveNode.data.model || modeLower === 'llm') {
           const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
           const res = await this.providers.generateText({
             model,
             providerId: effectiveNode.data.providerId,
-            prompt: combinedPrompt || '请生成一段适合短剧创作的视觉描述提示词。',
+            prompt: combinedPrompt,
             systemPrompt:
               '你是 OpenTV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
             signal: controller.signal,
@@ -1147,6 +1334,7 @@ export class WorkflowExecutor {
           lastDurationMs: durationMs,
           errorMessage: undefined,
         },
+        jobId,
       );
 
       if (costUsd > 0) {
@@ -1186,6 +1374,7 @@ export class WorkflowExecutor {
           errorMessage: isCancelled ? undefined : msg,
           lastDurationMs: Date.now() - startMs,
         },
+        jobId,
       );
       this.upsertJob({
         ...job,
@@ -1197,6 +1386,9 @@ export class WorkflowExecutor {
       });
       throw error;
     } finally {
+      if (this.activeNodeJobs.get(nodeExecKey) === jobId) {
+        this.activeNodeJobs.delete(nodeExecKey);
+      }
       this.abortControllers.delete(jobId);
       if (options.signal) {
         options.signal.removeEventListener('abort', onParentAbort);
