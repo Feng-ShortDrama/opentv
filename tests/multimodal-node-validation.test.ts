@@ -652,6 +652,16 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         expectedCode: 'video_flf_missing_last_frame',
       },
       {
+        name: 'OPEND-7117 rejects an explicit reference alongside the HappyWan first frame',
+        node: makeNode('mixed', 'video', { mode: 'image-to-video', model: 'opendesign:happywan' }),
+        extraNodes: [readyUpstreamImgA, readyUpstreamImgB],
+        edges: [
+          { id: 'frame', source: readyUpstreamImgA.id, target: 'mixed', targetHandle: 'first_frame' },
+          { id: 'ref', source: readyUpstreamImgB.id, target: 'mixed', targetHandle: 'ref_image' },
+        ],
+        expectedCode: 'video_frame_reference_conflict',
+      },
+      {
         name: 'video reference-to-video missing reference image',
         node: makeNode('case-vid-ref2v', 'video', { mode: 'reference-to-video', prompt: 'walk' }),
         expectedCode: 'video_ref_missing_image',
@@ -924,6 +934,21 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         expectedProviderIncrement: 1,
       },
       {
+        name: 'OPEND-7114 keeps legacy and local images as references even with stale asset roles',
+        node: makeNode('refs', 'video', {
+          mode: 'reference_to_video', model: 'opendesign:magi-2', inputAssets: [imgAssetB, imgAssetA],
+        }),
+        extraNodes: [readyUpstreamImgA],
+        edges: [{ id: 'image', source: readyUpstreamImgA.id, target: 'refs' }],
+        expectedProviderIncrement: 1,
+        verify: () => {
+          const input = calls.at(-1)!.payload;
+          assert.equal(input.firstFramePath, undefined);
+          assert.equal(input.lastFramePath, undefined);
+          assert.equal((input.referenceImagePaths as string[]).length, 2);
+        },
+      },
+      {
         name: 'video reference-to-video succeeds via upstream image with empty local prompt',
         node: makeNode('ok-vid-ref', 'video', { mode: 'reference-to-video', prompt: '' }),
         extraNodes: [readyUpstreamImgA],
@@ -1052,6 +1077,32 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         `${tc.name}: expected ${tc.expectedProviderIncrement} provider call(s)`,
       );
       tc.verify?.(result.node);
+    }
+
+    const actor = makeNode('actor', 'image', { mode: 'text-to-image', prompt: 'actor' });
+    const shot = makeNode('shot', 'image', { mode: 'text-to-image', prompt: 'shot' });
+    const happy = makeNode('happy', 'video', { mode: 'image-to-video', model: 'happywan' });
+    await store.updateProject(project.id, {
+      entities: [{ id: 'actor-lock', name: 'Actor', kind: 'character', description: '', visualPrompt: '', refNodeId: actor.id }],
+    });
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [actor, shot, happy],
+      edges: [{ id: 'first', source: shot.id, target: happy.id }],
+      consistencyLock: { locked: true, characterIds: ['actor-lock'] },
+    });
+    const beforeMixed = providerCalls;
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id), /HappyWan.*参考图/);
+    const localFrame = makeNode('local-frame', 'video', { ...happy.data, inputAssets: [imgAssetA] });
+    await store.updateCanvas(project.id, canvas.id, { nodes: [actor, localFrame], edges: [] });
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id, { concurrency: 1 }), /HappyWan.*参考图/);
+    assert.equal(providerCalls, beforeMixed);
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [actor, happy],
+      edges: [{ id: 'first', source: actor.id, target: happy.id }],
+    });
+    for (const run of ['initial run', 'rerun with historical images']) {
+      const result = await executor.runWorkflow(project.id, canvas.id);
+      assert.equal(result.job.status, 'completed', run);
     }
 
     // Valid multi-step workflow executes end-to-end when upstream provides outputs dynamically
