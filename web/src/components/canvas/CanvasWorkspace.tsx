@@ -1343,8 +1343,8 @@ const CanvasInner: React.FC = () => {
           />
         )}
 
-        {/* Floating Node Parameter Dock (single selection only) */}
-        {singleSelectedNode && (
+        {/* Floating Node Parameter Dock (single selection only; Stage3D has its own inline controls) */}
+        {singleSelectedNode && singleSelectedNode.type !== 'stage3d' && (
           <NodeParamDock
             key={singleSelectedNode.id}
             node={singleSelectedNode}

@@ -859,11 +859,18 @@ export async function createServer(
       if (typeof nid === 'string' && nid) nodeId = nid;
       const transcodeField = form.get('transcodeToMp4');
       if (transcodeField === '1' || transcodeField === 'true') {
-        if (filename.toLowerCase().endsWith('.webm') || (mimeType && mimeType.includes('webm'))) {
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, '.webm');
+        const lowerName = filename.toLowerCase();
+        const isVideoUpload =
+          lowerName.endsWith('.webm') ||
+          lowerName.endsWith('.mp4') ||
+          lowerName.endsWith('.mov') ||
+          Boolean(mimeType && mimeType.startsWith('video/'));
+        if (isVideoUpload) {
+          const srcExt = lowerName.endsWith('.mp4') ? '.mp4' : lowerName.endsWith('.mov') ? '.mov' : '.webm';
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, srcExt);
           if (mp4Buf) {
             buffer = mp4Buf;
-            filename = filename.replace(/\.webm$/i, '.mp4');
+            filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
             if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
             mimeType = 'video/mp4';
             kind = 'video';
