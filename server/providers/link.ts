@@ -78,12 +78,21 @@ export function linkRoot(baseUrl: string): string {
   return url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
+const billingCode = z.enum(['insufficient_balance', 'tier_limit_exceeded']);
+const resetTime = z.string().max(40).datetime({ offset: true })
+  .refine(value => Number.isFinite(Date.parse(value))).optional().catch(undefined);
+
+export const storedLinkBilling = z.object({
+  code: billingCode,
+  resetAt: resetTime,
+  rechargeUrl: z.unknown().transform(safeRechargeUrl),
+});
+
 const linkFailure = z.object({
   error: z.object({
-    code: z.enum(['insufficient_balance', 'tier_limit_exceeded']).optional().catch(undefined),
+    code: billingCode.optional().catch(undefined),
     details: z.object({
-      reset_at: z.string().max(40).datetime({ offset: true })
-        .refine(value => Number.isFinite(Date.parse(value))).optional().catch(undefined),
+      reset_at: resetTime,
       recharge_url: z.unknown(),
     }).optional().catch(undefined),
   }),
@@ -97,6 +106,7 @@ const messages: Record<number, string> = {
 };
 
 export class LinkError extends Error {
+  readonly status?: number;
   readonly billing?: LinkBilling;
 
   constructor(status?: number, body?: unknown) {
@@ -106,6 +116,7 @@ export class LinkError extends Error {
       ? 'Plan limit reached. Upgrade your plan or retry later. 已达到套餐限额，请升级套餐或稍后重试。'
       : messages[code === 'insufficient_balance' ? 402 : status ?? 0] ?? 'Request failed. Please retry. 请求失败，请重试。';
     super(`OpenDesign Link${status ? ' HTTP ' + status : ''}: ${message}`);
+    this.status = status;
     if (code) {
       this.billing = {
         code,

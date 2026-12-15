@@ -219,6 +219,7 @@ test('session attachments, camera captures and templates store paths through leg
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
+  savedSession.billing = { code: 'insufficient_balance', rechargeUrl: 'https://billing.open-design.ai/plans?ref=private' };
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(runtimeFile, raw);
@@ -226,6 +227,7 @@ test('session attachments, camera captures and templates store paths through leg
   const zip = await JSZip.loadAsync(buffer);
   const archived = await zip.file('example/' + file)!.async('string');
   assert.doesNotMatch(archived, /\/api\//);
+  assert.equal(JSON.parse(archived).billing, undefined);
   const message = JSON.parse(archived).messages[0];
   assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
   assert.equal(message.attachments[0].relativePath, asset.relativePath);

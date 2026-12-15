@@ -285,7 +285,8 @@ export async function createServer(
   // Global error handler
   app.onError((err, c) => {
     if (err instanceof LinkError && err.billing) {
-      return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+      const planStatus = err.status === 403 ? 403 : 400;
+      return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? planStatus : 402);
     }
     if (err instanceof OpenDesignMediaError) {
       if (err.status === 429) return c.json({ error: err.message }, 429);

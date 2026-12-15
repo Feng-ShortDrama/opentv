@@ -58,8 +58,9 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import type { LinkBilling } from '@shared/link-billing';
 import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -170,18 +171,9 @@ function linkBilling(error: unknown): LinkBilling | undefined {
   return billing;
 }
 
-function billingNotice(billing: LinkBilling, zh: boolean) {
-  const tier = billing.code === 'tier_limit_exceeded';
-  const reset = billing.resetAt && new Date(billing.resetAt);
-  const resetLabel = reset && Number.isFinite(reset.getTime())
-    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
-  return createElement('span', null,
-    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
-      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
-    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
-    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
-      zh ? '充值或升级套餐' : 'Top up or upgrade'),
-  );
+function newerSession(state: AppState, incoming: AgentSession): AgentSession | undefined {
+  const latest = state.sessions[incoming.projectId]?.find(session => session.id === incoming.id);
+  return latest && latest.updatedAt > incoming.updatedAt ? latest : undefined;
 }
 
 const STORAGE_THEME = 'opentv.theme';
@@ -2951,8 +2943,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadSessions: async (projectId) => {
     try {
       const list = await api.listAgentSessions(projectId);
+      const current = new Map(get().sessions[projectId]?.map(session => [session.id, session]));
+      const sessions = list.map(session => {
+        const latest = current.get(session.id);
+        return latest && latest.updatedAt > session.updatedAt ? latest : session;
+      });
+      const projectName = get().projects.find(project => project.id === projectId)?.name;
       set((state) => ({
-        sessions: { ...state.sessions, [projectId]: list },
+        sessions: { ...state.sessions, [projectId]: sessions },
+        agentTasks: [
+          ...sessions.map(session => summarizeAgentSession(session, projectName)),
+          ...state.agentTasks.filter(task => task.projectId !== projectId),
+        ].sort((first, second) => Number(!!second.pinned) - Number(!!first.pinned)
+          || second.updatedAt.localeCompare(first.updatedAt)),
         activeSessionId: {
           ...state.activeSessionId,
           [projectId]: state.activeSessionId[projectId] ?? list[0]?.id ?? '',
@@ -2990,6 +2993,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateAgentSession: async (projectId, sessionId, patch) => {
     try {
       const session = await api.updateAgentSession(projectId, sessionId, patch);
+      const latest = newerSession(get(), session);
+      if (latest) return latest;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -3041,6 +3046,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         canvasId: targetCanvasId,
       });
       if (res.session) {
+        if (newerSession(get(), res.session)) return;
         const projectName = get().projects.find((p) => p.id === projectId)?.name;
         const summary = summarizeAgentSession(res.session, projectName);
         set((state) => ({
@@ -3056,7 +3062,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : '发送消息失败';
-      get().pushToast(msg, 'error');
+      get().pushToast(msg, 'error', linkBilling(err));
     }
   },
 
@@ -3136,6 +3142,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sendQueuedAgentMessageNow: async (projectId, sessionId, queueId) => {
     try {
       const res = await api.sendQueuedAgentMessageNow(projectId, sessionId, queueId);
+      if (newerSession(get(), res.session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3165,6 +3172,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rateAgentTurn: async (projectId, sessionId, messageId, feedback) => {
     try {
       const session = await api.rateAgentTurn(projectId, sessionId, messageId, feedback);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3301,7 +3309,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Read its cached result without re-running probes or replaying the user's turn.
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error', linkBilling(err));
+      const billing = linkBilling(err);
+      if (billing) {
+        await get().loadSessions(projectId);
+        if (get().sessions[projectId]?.some(session => session.id === sessionId && session.billing)) return;
+      }
+      get().pushToast(msg, 'error', billing);
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
@@ -3363,7 +3376,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
+    const description = billing ? createElement(BillingNotice, { billing, zh: get().locale === 'zh-CN' }) : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
     window.setTimeout(() => {
@@ -3376,6 +3389,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected' && state.activeProjectId) {
+      void state.loadSessions(state.activeProjectId);
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
@@ -3530,7 +3547,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       const incoming = event.payload?.session as AgentSession | undefined;
-      if (!incoming) return;
+      if (!incoming || newerSession(state, incoming)) return;
       const projectName = state.projects.find((p) => p.id === incoming.projectId)?.name;
       const summary = summarizeAgentSession(incoming, projectName);
 
