@@ -1,7 +1,7 @@
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -101,21 +101,17 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
-  MissingProviderCredentialsError,
-  NoAccountModelError,
-  ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
-import { LinkError } from './providers/link.ts';
-import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
+import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { HttpJobs, archiveDisposition, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
+import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -300,43 +296,10 @@ export async function createServer(
 
   // Global error handler
   app.onError((err, c) => {
-    if (err instanceof LinkError) {
-      if (err.status === 403 && !err.billing) {
-        return c.json({ error: err.message, code: 'link_forbidden' }, 403);
-      }
-      const status = err.billing?.code === 'insufficient_balance' ? 402 : err.status === 403 ? 403 : 400;
-      return c.json({ error: err.message, billing: err.billing }, status);
-    }
-    if (err instanceof OpenDesignMediaError) {
-      if (err.status === 429) return c.json({ error: err.message }, 429);
-      if (err.billing) {
-        return c.json(
-          { error: err.message, billing: err.billing },
-          err.billing.code === 'tier_limit_exceeded' ? 403 : 402,
-        );
-      }
-      if (err.authExpired) {
-        return c.json({ error: err.message, authExpired: true }, 401);
-      }
-    }
-    if (err instanceof NoAccountModelError) {
-      return c.json({ error: err.message, code: 'no_account_model_for_modality', modality: err.modality }, 400);
-    }
-    if (err instanceof NodeValidationError) {
-      return c.json(
-        {
-          error: err.message,
-          code: 'node_validation_error',
-          ...(err.code ? { reason: err.code } : {}),
-        },
-        400,
-      );
-    }
-    if (err instanceof MissingProviderCredentialsError) {
-      return c.json({ error: err.message, code: 'missing_provider_credentials' }, 400);
-    }
-    if (err instanceof ModelUnavailableError) {
-      return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
+    const failure = operationFailure(err);
+    if (failure) {
+      const { status, ...details } = failure;
+      return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
@@ -437,7 +400,10 @@ export async function createServer(
         unsubscribe = eventBus.subscribe((evt) => {
           if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
           if (evt.projectId && !allowed(c, evt.projectId)) return;
-          if (evt.type !== 'project:updated' && evt.projectId && scope !== evt.projectId) return;
+          // Navigation and billing notices also reach other authorized project views.
+          const globalNotice = evt.type === 'project:updated' || evt.type === 'studio:open'
+            || (evt.type === 'agent:error' && evt.payload?.billing);
+          if (!globalNotice && evt.projectId && scope !== evt.projectId) return;
           try {
             sendEvent(evt as unknown as { type: string; [key: string]: unknown });
           } catch {
@@ -1158,14 +1124,7 @@ export async function createServer(
         });
         return result;
       } catch (error) {
-        if (error instanceof NodeValidationError) {
-          if (jobId) throw error;
-          return Response.json({
-            error: error.message,
-            code: 'node_validation_error',
-            ...(error.code ? { reason: error.code } : {}),
-          }, { status: 400 });
-        }
+        if (error instanceof NodeValidationError) throw error;
         tracker.trackGenerationFinished({
           durationMs: Date.now() - startedAt,
           outcome: signal.aborted ? 'cancelled' : 'failure',
@@ -1231,14 +1190,7 @@ export async function createServer(
         });
         return result;
       } catch (error) {
-        if (error instanceof NodeValidationError) {
-          if (jobId) throw error;
-          return Response.json({
-            error: error.message,
-            code: 'node_validation_error',
-            ...(error.code ? { reason: error.code } : {}),
-          }, { status: 400 });
-        }
+        if (error instanceof NodeValidationError) throw error;
         tracker.trackWorkflowRunFinished({
           totalNodes: body.nodeIds?.length ?? 0,
           durationMs: Date.now() - startedAt,
@@ -1355,9 +1307,14 @@ export async function createServer(
         ? body.outputName.trim().endsWith('.mp4')
           ? body.outputName.trim()
           : `${body.outputName.trim()}.mp4`
-        : `final-${Date.now()}.mp4`;
+        : `final-${Date.now()}-${randomUUID()}.mp4`;
       const relativePath = `assets/videos/${outName}`;
       const absOutputPath = path.join(project.rootDir, relativePath);
+      // Shutdown cleanup must never remove a pre-existing named export.
+      const inVideoDir = path.dirname(absOutputPath) === path.join(project.rootDir, 'assets/videos');
+      const sidecarPath = absOutputPath.replace(/\.mp4$/i, '.srt');
+      const newVideo = inVideoDir && !existsSync(absOutputPath);
+      const newSidecar = inVideoDir && !existsSync(sidecarPath);
 
       let resolvedSrt = body.subtitlesSrt;
       if (!resolvedSrt && body.subtitles?.length) {
@@ -1397,6 +1354,11 @@ export async function createServer(
           subtitlesSrt: resolvedSrt,
           subtitles: body.subtitles,
         });
+        if (signal.aborted) {
+          if (newVideo && stitched.outputPath === absOutputPath) await rm(absOutputPath, { force: true });
+          if (newSidecar && stitched.srtPath === sidecarPath) await rm(sidecarPath, { force: true });
+          signal.throwIfAborted();
+        }
       } catch (error) {
         tracker.trackExportFinished({
           exportKind: 'video_stitch',
@@ -1994,7 +1956,9 @@ export async function createServer(
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
     ]);
-    const buf = await createDiagnosticsZip(providers, media, agents, executor.listJobs());
+    const visible = executor.listJobs().filter(job =>
+      job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId));
+    const buf = await createDiagnosticsZip(providers, media, agents, visible);
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',

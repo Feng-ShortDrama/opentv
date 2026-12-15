@@ -8,10 +8,38 @@ import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
-import { NoAccountModelError } from '../providers/store.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
 import { LinkError } from '../providers/link.ts';
-import type { JobRetention, WorkflowExecutor } from './executor.ts';
+import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
+
+// Keep the public error details identical for ?wait=1 and polled jobs.
+export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof NodeValidationError) {
+    return { status: 400, code: 'node_validation_error', ...(error.code ? { reason: error.code } : {}) };
+  }
+  if (error instanceof MissingProviderCredentialsError) {
+    return { status: 400, code: 'missing_provider_credentials' };
+  }
+  if (error instanceof ModelUnavailableError) {
+    return { status: 400, code: 'model_unavailable', modelId: error.modelId };
+  }
+  if (error instanceof NoAccountModelError) {
+    return { status: 400, code: 'no_account_model_for_modality', modality: error.modality };
+  }
+  if (error instanceof LinkError) {
+    if (error.status === 403 && !error.billing) return { status: 403, code: 'link_forbidden' };
+    const status = error.billing?.code === 'insufficient_balance' ? 402 : error.status === 403 ? 403 : 400;
+    return { status, billing: error.billing };
+  }
+  if (error instanceof OpenDesignMediaError) {
+    if (error.status === 429) return { status: 429 };
+    if (error.billing) {
+      return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
+    }
+    if (error.authExpired) return { status: 401, authExpired: true };
+  }
+}
 
 export interface JobLimits extends JobRetention {
   concurrency?: number;
@@ -188,15 +216,8 @@ export class HttpJobs {
       this.executor.finishJob(completed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof NoAccountModelError) {
-        this.save(queued, { status: 400, code: 'no_account_model_for_modality', modality: error.modality }, true);
-      } else if (error instanceof LinkError && error.billing) {
-        this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 400 : 402 }, true);
-      } else if (error instanceof OpenDesignMediaError) {
-        if (error.status === 429) this.save(queued, { status: 429 }, true);
-        else if (error.billing) this.save(queued, { billing: error.billing, status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402 }, true);
-        else if (error.authExpired) this.save(queued, { authExpired: true, status: 401 }, true);
-      }
+      const failure = operationFailure(error);
+      if (failure) this.save(queued, failure, true);
       this.executor.finishJob({
         ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : 'error',
         message, error: message, finishedAt: new Date().toISOString(),

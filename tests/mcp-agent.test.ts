@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { ApiError, JobCancelledError, pollJob } from '../web/src/api/job-poll.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
 import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
@@ -722,6 +724,34 @@ esac
     }
   });
 
+  it('preserves validation status, code and reason when polling node and workflow submissions', async () => {
+    const root = await makeTempDir('opentv-validation-jobs-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Validation' });
+      const { node } = await handle.store.addNode(project.id, canvas.id, {
+        type: 'editor', position: { x: 0, y: 0 }, data: {},
+      });
+      const base = `/projects/${project.id}/canvases/${canvas.id}`;
+      for (const route of [`${base}/nodes/${node.id}/run`, `${base}/run`]) {
+        await assert.rejects(pollJob(async (path, init) => {
+          const response = await handle.app.request(standaloneApiPrefix + path, init);
+          assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+          return response.json();
+        }, route, { method: 'POST', body: '{}' }), error => {
+          assert.ok(error instanceof ApiError);
+          assert.equal(error.status, 400);
+          assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
+          return true;
+        });
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('filters job events by project and applies the same access policy to reads and writes', async () => {
     const root = await makeTempDir('opentv-scoped-events-');
     const handle = await createServer({
@@ -737,6 +767,11 @@ esac
         const stream = await handle.app.request('/api/events' + scope);
         const reader = stream.body!.getReader();
         await reader.read(); // connected
+        eventBus.emitType('studio:open', { projectId: 'private' });
+        eventBus.emitType('studio:open', { projectId: 'other' });
+        const preview = new TextDecoder().decode((await reader.read()).value);
+        assert.match(preview, /event: studio:open/);
+        assert.match(preview, /"projectId":"other"/);
         for (const projectId of ['other', 'mine']) {
           eventBus.emitType('job:progress', { projectId, jobId: projectId + '-job' });
         }
@@ -864,6 +899,41 @@ esac
       assert.equal(existsSync(interruptedOutput), false);
       assert.equal(existsSync(interruptedOutput + '.srt'), false);
       assert.equal(register.mock.callCount(), 1);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards direct stitch output if shutdown interrupts the final mux', async t => {
+    const root = await makeTempDir('opentv-stitch-shutdown-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
+      const image = await handle.store.saveAssetBuffer(project.id, {
+        buffer: Buffer.from('fixture'), filename: 'frame.png', kind: 'image', category: 'image',
+      });
+      const register = t.mock.method(handle.store, 'registerExistingAsset');
+      let files: string[] = [];
+      t.mock.method(ffmpegMedia, 'stitchClips', async ({ onProgress, outputPath }: StitchOptions) => {
+        onProgress?.(95);
+        const srtPath = outputPath.replace(/\.mp4$/, '.srt');
+        files = [outputPath, srtPath];
+        await mkdir(path.dirname(outputPath), { recursive: true });
+        for (const file of files) await writeFile(file, 'fixture');
+        handle.executor.close();
+        return { outputPath, srtPath, width: 32, height: 32, durationSec: 1, sizeBytes: 7, hasAudio: false };
+      });
+      await assert.rejects(pollJob(async (path, init) => {
+        const response = await handle.app.request(standaloneApiPrefix + path, init);
+        return response.json();
+      }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
+        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+      }), JobCancelledError);
+      assert.equal(files.length, 2);
+      assert.ok(files.every(file => !existsSync(file)));
+      assert.equal(register.mock.callCount(), 0);
     } finally {
       await handle.close();
     }

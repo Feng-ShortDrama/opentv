@@ -79,6 +79,7 @@ export function subscribeEvents(onEvent: (event: AppEvent) => void, projectId?: 
       'message',
       'connected',
       'project:updated',
+      'studio:open',
       'canvas:updated',
       'assets:updated',
       'node:updated',

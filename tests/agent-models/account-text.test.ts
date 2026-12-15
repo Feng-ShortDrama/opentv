@@ -1,3 +1,5 @@
+import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { ApiError, pollJob } from '../../web/src/api/job-poll.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
 import { ModelUnavailableError, NoAccountModelError } from '../../server/providers/store.ts';
 import assert from 'node:assert/strict';
@@ -388,10 +390,17 @@ test('blocking agent messages preserve Link error classification and billing on 
   });
   t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const endpoint = `${url}/api/projects/${project.id}/agent/sessions/${session.id}`;
-  const send = () => fetch(`${endpoint}/messages`, {
+  const sessionPath = `/projects/${project.id}/agent/sessions/${session.id}`;
+  const endpoint = url + standaloneApiPrefix + sessionPath;
+  const init = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Hello' }),
-  });
+  };
+  const send = () => fetch(`${endpoint}/messages?wait=1`, init);
+  const sendAsync = () => pollJob(async (path, options) => {
+    const response = await fetch(url + standaloneApiPrefix + path, options);
+    assert.equal(response.status, options.method === 'POST' ? 202 : 200);
+    return response.json();
+  }, sessionPath + '/messages', init);
   for (const [upstream, classification] of [
     [400, undefined], [401, 'auth_expired'], [429, 'rate_limited'], [503, undefined], [403, undefined],
   ] as const) {
@@ -403,6 +412,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.doesNotMatch(body.error, /private upstream/);
     assert.equal(classifyNodeError(Object.assign(new Error(body.error), { body, status: response.status })), classification);
   }
+  await assert.rejects(sendAsync(), { status: 403, body: { status: 403, code: 'link_forbidden' } });
   for (const [status, code] of [[402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [400, 'tier_limit_exceeded']] as const) {
     state.status = status;
     state.error = { code, details: { reset_at: resetAt, recharge_url: rechargeUrl } };
@@ -410,6 +420,12 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.equal(response.status, status);
     const { billing } = await response.json();
     assert.deepEqual(billing, { code, resetAt, rechargeUrl });
+    await assert.rejects(sendAsync(), error => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, status);
+      assert.deepEqual(error.body, { status, billing });
+      return true;
+    });
     const events = await fetch(`${endpoint}/events`, { signal: AbortSignal.timeout(5000) });
     let frame = '';
     for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) {
@@ -420,7 +436,7 @@ test('blocking agent messages preserve Link error classification and billing on 
     assert.deepEqual(JSON.parse(frame.split('\n')[1].slice(6)).session.billing, billing);
     t.diagnostic(`POST /messages ${status} and GET /events snapshot ${JSON.stringify(billing)}`);
   }
-  assert.equal(state.chats, 8);
+  assert.equal(state.chats, 12);
 });
 
 test('account pins reject unprefixed IDs and a configured compatible provider stays on BYOK', async t => {
