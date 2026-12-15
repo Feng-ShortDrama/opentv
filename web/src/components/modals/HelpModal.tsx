@@ -46,7 +46,7 @@ export function HelpModal() {
             <span className="otv-muted">
               {locale === 'zh-CN'
                 ? '支持内置创作 Agent 与本地 Codex / Antigravity / Claude Code，输入 @ 可直接引用模型、节点与资产。'
-                : 'Use the built-in Agent or local CLIs with @mentions and 18 atomic MCP tools.'}
+                : 'Use the built-in Agent or local CLIs with @mentions and built-in MCP tools.'}
             </span>
           </div>
         </div>

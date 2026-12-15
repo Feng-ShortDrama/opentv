@@ -320,7 +320,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       {
         title: locale === 'zh-CN' ? '03 · 接入 Codex / Antigravity / Claude Code MCP' : '03 · Connect Codex / Antigravity / Claude Code via MCP',
         body: locale === 'zh-CN'
-          ? '在「插件扩展」复制配置，外部 Coding Agent 即可通过 18 个原子 MCP 工具直接操控项目目录与画布。'
+          ? '在「插件扩展」复制配置，外部 Coding Agent 即可通过内置 MCP 工具直接操控项目目录与画布。'
           : 'Copy the MCP config in Plugins & MCP so external coding agents control your local canvas directly.',
       },
     ];
