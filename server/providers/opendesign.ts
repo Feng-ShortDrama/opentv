@@ -623,6 +623,7 @@ const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
   'wan-2.7',
   'doubao-seedance-2-5-260628',
   'doubao-seedance-2-5-flash-261115',
+  'kling-4.5-preview',
 ]);
 
 // Video models that always generate native audio and reject `generate_audio: false`.
