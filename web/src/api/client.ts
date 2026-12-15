@@ -1,7 +1,9 @@
 import { buildAssetUrl } from '@shared/asset-urls';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
   AgentExecutionMode,
+  AgentExplicitSettings,
   AgentSession,
   AspectRatio,
   AssetItem,
@@ -363,7 +365,7 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
         method: 'PUT',
-        body: JSON.stringify({ ...canvas, clientSaveId }),
+        body: JSON.stringify({ ...canvas, expectedRevision: canvas.revision, clientSaveId }),
       },
     );
     return unwrap<CanvasDocument>(data, 'canvas');
@@ -408,23 +410,23 @@ export const api = {
 
   getAssetFileUrl: buildAssetUrl,
 
-  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
+  async runNode(projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined, expectedRevision: string): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
-      body: JSON.stringify(overrides ?? {}),
+      body: JSON.stringify({ ...overrides, expectedRevision }),
     });
   },
 
-  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[]): Promise<{
+  async runWorkflow(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
-      body: JSON.stringify({ nodeIds }),
+      body: JSON.stringify({ ...scope, expectedRevision }),
     });
   },
 
@@ -465,12 +467,13 @@ export const api = {
     canvasId: string,
     nodeId: string,
     index: number,
+    expectedRevision: string,
   ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
     return request(
       `/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ expectedRevision }),
       },
     );
   },
@@ -712,6 +715,8 @@ export const api = {
       attachments?: AssetRef[];
       selectedNodeIds?: string[];
       canvasId?: string;
+      expectedRevision: string;
+      explicitSettings?: AgentExplicitSettings;
     },
   ): Promise<{ session: AgentSession }> {
     return request(`/api/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {

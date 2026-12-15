@@ -21,8 +21,8 @@ import {
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { isModelAvailable } from '@shared/model-capabilities';
-import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import type { AgentExecutionMode, AgentExplicitSettings, AssetRef, MentionItem } from '@shared/types';
+import { agentDraftKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import '../canvas/workspace-panels.css';
 
@@ -86,7 +86,7 @@ export const AgentPanel: React.FC = () => {
   const openSettings = useAppStore((s) => s.openSettings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
-  const selectNode = useAppStore((s) => s.selectNode);
+  const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const createSession = useAppStore((s) => s.createSession);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
@@ -99,7 +99,7 @@ export const AgentPanel: React.FC = () => {
   const [agentChoice, setSelectedAgentId] = useState<string>();
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
-  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
+  const [choices, setChoices] = useState<AgentExplicitSettings>({});
   const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
   const noModels = isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
@@ -130,14 +130,37 @@ export const AgentPanel: React.FC = () => {
   const sessions = activeProjectId ? sessionsMap[activeProjectId] ?? [] : [];
   const activeSessionId = activeProjectId ? activeSessionMap[activeProjectId] : undefined;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
+  const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
 
   useEffect(() => {
     setSelectedAgentId(activeSession?.agentId);
     setModelChoices(activeSession?.modelId ? { [activeSession.agentId]: activeSession.modelId } : {});
-    if (activeSession) {
-      if (activeSession.mode) setExecMode(activeSession.mode);
-    }
+    setExecMode(activeSession?.mode ?? 'auto');
   }, [activeProjectId, activeSession?.id]);
+
+  useEffect(() => {
+    setChoices({});
+  }, [activeProjectId, activeSession?.id, canvas?.id]);
+
+  useEffect(() => {
+    if (!rejected || sending) return;
+    // A new draft typed while waiting must not inherit a previous authorization.
+    if (!input && !mentions.length && !attachments.length) {
+      setInput(rejected.content);
+      setMentions(rejected.mentions ?? []);
+      setAttachments(rejected.attachments ?? []);
+      setChoices(rejected.explicitSettings ?? {});
+      if (rejected.agentId) setSelectedAgentId(rejected.agentId);
+      if (rejected.agentId && rejected.modelId) setModelChoices({ [rejected.agentId]: rejected.modelId });
+      if (rejected.mode) setExecMode(rejected.mode);
+    }
+    useAppStore.setState(({ rejectedTurns }) => {
+      const remaining = { ...rejectedTurns };
+      delete remaining[draftKey];
+      return { rejectedTurns: remaining };
+    });
+  }, [draftKey, rejected, sending, input, mentions.length, attachments.length]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -278,6 +301,20 @@ export const AgentPanel: React.FC = () => {
     [canvasNodes, selectedNodeIds],
   );
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
+  const mediaSources = providers
+    .filter((provider) => provider.kind !== 'openai-compatible' ||
+      models.some((model) => model.providerId === provider.id && model.modality !== 'text'))
+    .map((provider) => {
+      const ready = provider.enabled && (provider.kind === 'opendesign-account'
+        ? accountStatus?.signedIn
+        : provider.kind === 'local-video' || provider.hasApiKey ||
+          (provider.kind === 'openai-compatible' && provider.baseUrl));
+      return {
+        value: provider.id,
+        label: ready ? provider.name : provider.name + (isZh ? ' · 未配置' : ' · Not configured'),
+        disabled: !ready,
+      };
+    });
 
   // Mention autocomplete items: Models (including H3-Highspeed / HappyWan / MAGI-2 / Seedance / Kling) + Nodes + Assets
   const mentionCandidates: MentionItem[] = useMemo(() => {
@@ -383,48 +420,41 @@ export const AgentPanel: React.FC = () => {
   };
 
   const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || !activeProjectId || !canvas || sending) return;
+    const text = overrideText ?? input;
+    if (!text.trim() || !activeProjectId || !canvas || sending) return;
     if (!selectedModelId) return pushToast(noModels, 'warning');
+    if (choices.executionScope === 'selected' && selectedNodes.length === 0) {
+      return pushToast(isZh ? '请先选择本轮允许运行的节点。' : 'Select nodes to allow for this turn.', 'warning');
+    }
+    if (choices.requiredProviderId && !mediaSources.some(s => s.value === choices.requiredProviderId && !s.disabled)) {
+      return pushToast(isZh ? '指定的媒体来源不可用，请重新选择。' : 'The selected media provider is unavailable. Choose another.', 'warning');
+    }
+    if ((choices.agentId && choices.agentId !== selectedAgentId) || (choices.modelId && choices.modelId !== selectedModelId)) {
+      setChoices({ ...choices, agentId: undefined, modelId: undefined });
+      setConfigOpen(true);
+      return pushToast(isZh ? '指定的 Agent 或模型已不可用，请确认后再发送。' : 'Agent or model unavailable. Check the new selection before sending.', 'warning');
+    }
     if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
       pushToast(nativeModelCheck.reason, 'warning');
       return;
     }
-    const prevInput = input;
-    const currentMentions = mentions;
-    const currentAttachments = attachments;
-    const restoreDraft = () => {
-      if (!overrideText) setInput(prevInput);
-      setMentions(currentMentions);
-      setAttachments(currentAttachments);
-    };
     setSending(true);
     try {
-      let sid = activeSession?.id;
-      if (!sid) {
-        const created = await createSession(activeProjectId, {
-          agentId: selectedAgentId,
-          modelId: selectedModelId,
-          mode: execMode,
-        });
-        sid = created.id;
-      }
       if (!overrideText) setInput('');
       setMentions([]);
       setAttachments([]);
-      const sent = await sendAgentMessage(activeProjectId, sid, {
+      setChoices({});
+      await sendAgentMessage(activeProjectId, activeSession?.id, {
         canvasId: canvas.id,
         content: text,
         agentId: selectedAgentId,
         modelId: selectedModelId,
         mode: execMode,
-        mentions: currentMentions,
-        attachments: currentAttachments,
+        explicitSettings: Object.values(choices).some(Boolean) ? choices : undefined,
+        mentions,
+        attachments,
         selectedNodeIds,
       });
-      if (!sent) restoreDraft();
-    } catch {
-      restoreDraft();
     } finally {
       setSending(false);
     }
@@ -559,7 +589,10 @@ export const AgentPanel: React.FC = () => {
               size="md"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
               value={selectedAgentId}
-              onValueChange={setSelectedAgentId}
+              onValueChange={(agentId) => {
+                setSelectedAgentId(agentId);
+                setChoices({ ...choices, agentId, modelId: undefined });
+              }}
               ariaLabel={isZh ? '选择 Agent' : 'Select Agent'}
               options={[
                 {
@@ -583,7 +616,10 @@ export const AgentPanel: React.FC = () => {
               searchableModel
               testId="agent-model"
               value={selectedModelId}
-              onValueChange={setSelectedModelId}
+              onValueChange={(modelId) => {
+                setModelChoices({ ...modelChoices, [selectedAgentId]: modelId });
+                setChoices({ ...choices, modelId });
+              }}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
               options={textModels.map((m) => {
                 const available = isModelAvailable(m);
@@ -769,7 +805,21 @@ export const AgentPanel: React.FC = () => {
                   variant="plain"
                   style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
                   aria-label={isZh ? '移除节点引用' : 'Detach node'}
-                  onClick={() => selectNode(null)}
+                  onClick={() => setSelectedNodeIds(selectedNodeIds.filter(id => id !== n.id))}
+                >
+                  <X size={11} aria-hidden="true" />
+                </Button>
+              </span>
+            ))}
+            {mentions.map((item) => (
+              <span key={item.kind + ':' + item.id} className="otv-badge otv-badge-accent">
+                <span>@{item.label}</span>
+                <Button
+                  type="button"
+                  variant="plain"
+                  style={{ display: 'inline-flex', padding: 0, color: 'inherit', cursor: 'pointer' }}
+                  aria-label={isZh ? '移除引用' : 'Remove reference'}
+                  onClick={() => setMentions((prev) => prev.filter((m) => m !== item))}
                 >
                   <X size={11} aria-hidden="true" />
                 </Button>
@@ -829,6 +879,35 @@ export const AgentPanel: React.FC = () => {
             </div>
           </div>
         )}
+
+        <div className="otv-agent-header-row">
+          <SelectDropdown
+            size="sm"
+            placement="top-start"
+            style={{ flex: '1 1 0', minWidth: 0 }}
+            testId="agent-scope"
+            value={choices.executionScope ?? ''}
+            disabled={execMode === 'plan' || sending}
+            ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
+            options={[
+              { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
+              { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
+              { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: execMode !== 'auto' },
+            ]}
+            onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
+          />
+          <SelectDropdown
+            size="sm"
+            placement="top-end"
+            style={{ flex: '1 1 0', minWidth: 0 }}
+            testId="agent-media-source"
+            value={choices.requiredProviderId ?? ''}
+            disabled={sending}
+            ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
+            options={[{ value: '', label: isZh ? '媒体来源 · 默认' : 'Default media provider' }, ...mediaSources]}
+            onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
+          />
+        </div>
 
         <div className="otv-agent-composer-box">
           <textarea
@@ -919,7 +998,11 @@ export const AgentPanel: React.FC = () => {
                 placement="top-end"
                 style={{ fontSize: 'var(--od-text-sm)' }}
                 value={execMode}
-                onValueChange={(val) => setExecMode(val as AgentExecutionMode)}
+                onValueChange={(val) => {
+                  const mode = val as AgentExecutionMode;
+                  setExecMode(mode);
+                  setChoices({ ...choices, mode, executionScope: choices.executionScope === 'selected' ? 'selected' : undefined });
+                }}
                 ariaLabel={isZh ? '执行模式' : 'Execution Mode'}
                 options={[
                   { value: 'auto', label: isZh ? '自动' : 'Auto' },

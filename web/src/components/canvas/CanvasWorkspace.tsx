@@ -1240,7 +1240,7 @@ const CanvasInner: React.FC = () => {
             selectedCount={selectedNodeIds.length}
             isZh={isZh}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
-            onRunSelected={() => void runWorkflow(selectedNodeIds)}
+            onRunSelected={() => void runWorkflow({ nodeIds: selectedNodeIds })}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}
             onDeleteSelected={() => deleteNodes(selectedNodeIds)}
             onClearSelection={() => selectNode(null)}

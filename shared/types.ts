@@ -485,6 +485,16 @@ export interface AgentToolCall {
   error?: string;
 }
 
+/** Choices made for this turn. Never infer these from a saved node or an app default. */
+export interface AgentExplicitSettings {
+  agentId?: string;
+  modelId?: string;
+  mode?: AgentExecutionMode;
+  executionScope?: 'selected' | 'all';
+  /** Media generation source, never credentials or the agent's text provider. */
+  requiredProviderId?: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -493,6 +503,8 @@ export interface AgentMessage {
   agentId?: string;
   canvasId?: string;
   modelId?: string;
+  expectedRevision?: string;
+  explicitSettings?: AgentExplicitSettings;
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];

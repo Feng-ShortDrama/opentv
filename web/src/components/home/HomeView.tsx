@@ -56,6 +56,10 @@ export function HomeView() {
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId,
+        explicitSettings: agentChoice || modelChoices[selectedAgentId] ? {
+          agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
+          modelId: modelChoices[selectedAgentId] === selectedModelId ? selectedModelId : undefined,
+        } : undefined,
       });
       setPrompt('');
       const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;

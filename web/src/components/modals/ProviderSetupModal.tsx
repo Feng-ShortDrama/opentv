@@ -13,9 +13,10 @@ import {
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeType } from '@shared/types';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import { useAppStore, useI18n } from '../../store/useAppStore';
 
-export type ProviderSetupPendingAction =
+export type ProviderSetupPendingAction = { projectId: string; canvasId: string; revision?: string } & (
   | {
       kind: 'run-node';
       nodeId: string;
@@ -25,8 +26,8 @@ export type ProviderSetupPendingAction =
     }
   | {
       kind: 'run-workflow';
-      nodeIds?: string[];
-    };
+      scope: WorkflowScope;
+    });
 
 interface ProviderSetupModalProps {
   pendingAction?: ProviderSetupPendingAction;
@@ -91,10 +92,16 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     try {
       closeModal();
       if (!pendingAction) return;
+      const state = useAppStore.getState();
+      if (state.activeProjectId !== pendingAction.projectId || state.activeCanvasId !== pendingAction.canvasId ||
+          state.getActiveCanvas()?.revision !== pendingAction.revision) {
+        pushToast(isZh ? '画布已改变，请确认后重新运行。' : 'Canvas changed. Check your target before running again.', 'warning');
+        return;
+      }
       if (pendingAction.kind === 'run-node') {
         await runNode(pendingAction.nodeId, pendingAction.overrides);
       } else if (pendingAction.kind === 'run-workflow') {
-        await runWorkflow(pendingAction.nodeIds);
+        await runWorkflow(pendingAction.scope);
       }
     } finally {
       setResuming(false);
@@ -103,9 +110,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const targetSummary =
     pendingAction?.kind === 'run-workflow'
-      ? isZh
-        ? '当前整集工作流'
-        : 'Current workflow'
+      ? 'nodeIds' in pendingAction.scope
+        ? isZh ? `指定的 ${pendingAction.scope.nodeIds.length} 个节点` : `${pendingAction.scope.nodeIds.length} specified nodes`
+        : isZh ? '当前整集工作流' : 'Current workflow'
       : pendingAction?.nodeTitle
         ? isZh ? `「${pendingAction.nodeTitle}」` : `"${pendingAction.nodeTitle}"`
         : isZh
