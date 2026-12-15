@@ -124,6 +124,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     videoPath?: string;
     audioPath?: string;
     mode?: string;
+    nodeMode?: string;
     seed?: number;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -1369,6 +1370,7 @@ export class WorkflowExecutor {
           videoPath: usesVideoInput ? upstreamVideoPath : undefined,
           audioPath: isLipsync ? upstreamAudioPath : undefined,
           mode: videoMode,
+          nodeMode: modeLower,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,

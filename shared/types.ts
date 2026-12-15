@@ -409,6 +409,7 @@ export interface ModelCapabilities {
   voiceRequired?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
+  supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
   resolutions?: string[];
