@@ -4,8 +4,6 @@ import path from 'node:path';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import {
   computeEstimatedCostUsd,
-  DEFAULT_MODEL_BY_MODALITY,
-  resolveModelAlias,
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
@@ -48,6 +46,25 @@ export interface GeneratedMediaOutput {
 }
 
 export interface ProviderGatewayLike {
+  resolveNodeModelBinding?(input: {
+    nodeType: CanvasNode['type'];
+    model?: string;
+    providerId?: string;
+    mode?: string;
+    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+    hasFirstFrame?: boolean;
+    hasLastFrame?: boolean;
+    hasReferenceImages?: boolean;
+    hasVideoInput?: boolean;
+    aspectRatio?: AspectRatio;
+    resolution?: string;
+    durationSec?: number;
+  }): Promise<{
+    model?: string;
+    providerId?: string;
+    reconciledParams?: Partial<Pick<CanvasNode['data'], 'aspectRatio' | 'resolution' | 'durationSec'>>;
+  }>;
+
   generateText(input: {
     model?: string;
     providerId?: string;
@@ -116,6 +133,7 @@ export interface ProviderGatewayLike {
     text?: string;
     voiceId?: string;
     mode?: string;
+    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
     durationSec?: number;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -1130,7 +1148,7 @@ export class WorkflowExecutor {
 
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1155,7 +1173,7 @@ export class WorkflowExecutor {
           updatePatch.outputText =
             effectiveNode.data.outputText || combinedPrompt;
         } else {
-          const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+          const model = effectiveNode.data.model?.trim() || undefined;
           const res = await this.providers.generateText({
             model,
             conversationKey: options.conversationKey,
@@ -1203,7 +1221,7 @@ export class WorkflowExecutor {
             ? `\n\n已接入 ${upstreamRefNodes.length} 张视觉参考图（${upstreamRefNodes.map((n) => n.data.label).join('、')}），请在 visualPrompt 中保持画面风格、角色或主体设定与参考图一致。`
             : '';
 
-        const model = effectiveNode.data.model ? resolveModelAlias(effectiveNode.data.model) : undefined;
+        const model = effectiveNode.data.model?.trim() || undefined;
         const res = await this.providers.generateText({
           model,
           conversationKey: options.conversationKey,
@@ -1240,16 +1258,8 @@ export class WorkflowExecutor {
           effectiveNode.data.mode,
           effectiveNode.data.model,
         );
-        const defaultImgModel =
-          imageMode === 'upscale'
-            ? 'atlascloud/image-upscaler'
-            : imageMode === 'image-to-image'
-              ? 'google/nano-banana-3/edit'
-              : DEFAULT_MODEL_BY_MODALITY.image;
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultImgModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         const imagePrompt =
           imageMode === 'image-to-image'
@@ -1261,7 +1271,7 @@ export class WorkflowExecutor {
             ? upstream.directImagePaths
             : upstream.referenceImagePaths;
         const res = await this.providers.generateImage({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           prompt: imagePrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
@@ -1269,11 +1279,11 @@ export class WorkflowExecutor {
           resolution: effectiveNode.data.resolution,
           imagePaths,
           seed: effectiveNode.data.seed,
-          mode: effectiveNode.data.mode,
+          mode: effectiveNode.data.mode || imageMode,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1289,7 +1299,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: combinedPrompt,
             source: 'generated',
           });
@@ -1304,36 +1314,18 @@ export class WorkflowExecutor {
         updatePatch.outputAssets = savedRefs;
         costUsd =
           res.costUsd ??
-          computeEstimatedCostUsd(model, { count: Math.max(1, savedRefs.length) });
+          (usedModel ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length) }) : 0);
       } else if (effectiveNode.type === 'video') {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isExtend = videoMode === 'video-extend';
-        const isFirstLast = videoMode === 'first-last-frame';
-        const isRef2V = videoMode === 'reference-to-video';
         const isTextToVideo = videoMode === 'text-to-video';
 
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
 
-        const defaultVideoModel = isLipsync
-          ? 'veed/lipsync'
-          : isUpscale
-            ? 'atlascloud/video-upscaler'
-            : isExtend
-              ? 'alibaba/happywan/video-extend'
-              : isFirstLast
-                ? 'black-forest-labs/flux-3/first-last-frame-to-video'
-                : isRef2V
-                  ? 'minimax/h3-fast/reference-to-video'
-                  : isTextToVideo
-                    ? 'minimax/h3-developer/text-to-video'
-                    : DEFAULT_MODEL_BY_MODALITY.video;
-
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultVideoModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         const videoPrompt =
@@ -1345,7 +1337,7 @@ export class WorkflowExecutor {
         const usesVideoInput =
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         const res = await this.providers.generateVideo({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
@@ -1366,7 +1358,7 @@ export class WorkflowExecutor {
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1382,7 +1374,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: combinedPrompt,
             source: 'generated',
             durationSec,
@@ -1416,23 +1408,15 @@ export class WorkflowExecutor {
         }
         updatePatch.outputAssets = savedRefs;
         costUsd =
-          res.costUsd ?? computeEstimatedCostUsd(model, { durationSec });
+          res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
         const audioMode = normalizeAudioMode(
           effectiveNode.data.mode,
           effectiveNode.data.audioTrackKind,
           effectiveNode.data.model,
         );
-        const defaultAudioModel =
-          audioMode === 'text-to-sfx'
-            ? 'elevenlabs/sfx-v3/text-to-sound-effects'
-            : audioMode === 'text-to-music'
-              ? 'minimax/music-3.0'
-              : DEFAULT_MODEL_BY_MODALITY.audio;
-        const model = resolveModelAlias(
-          effectiveNode.data.model || defaultAudioModel,
-        );
-        usedModel = model;
+        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        usedModel = requestedModel;
         const textOrPrompt =
           audioMode === 'text-to-speech'
             ? effectiveNode.data.dialogueText?.trim() || combinedPrompt
@@ -1441,17 +1425,18 @@ export class WorkflowExecutor {
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
 
         const res = await this.providers.generateAudio({
-          model,
+          model: requestedModel,
           providerId: effectiveNode.data.providerId,
           text: textOrPrompt,
           prompt: textOrPrompt,
           voiceId: effectiveVoiceId,
-          mode: effectiveNode.data.mode,
+          mode: effectiveNode.data.mode || audioMode,
+          audioTrackKind: effectiveNode.data.audioTrackKind,
           durationSec: effectiveNode.data.durationSec,
           idempotencyKey: executionIdempotencyKey,
           signal: controller.signal,
         });
-        usedModel = res.model || model;
+        usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
         const savedRefs: AssetRef[] = [];
@@ -1474,7 +1459,7 @@ export class WorkflowExecutor {
             mimeType: out.mimeType,
             canvasId: canvas.id,
             nodeId: effectiveNode.id,
-            model,
+            model: usedModel,
             prompt: textOrPrompt,
             source: 'generated',
           });
@@ -1504,7 +1489,7 @@ export class WorkflowExecutor {
           });
         }
         updatePatch.outputAssets = savedRefs;
-        costUsd = res.costUsd ?? computeEstimatedCostUsd(model);
+        costUsd = res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel) : 0);
       } else if (effectiveNode.type === 'editor') {
         const clips =
           upstream.visualClips.length > 0
@@ -1593,6 +1578,12 @@ export class WorkflowExecutor {
       const nextTakes = [...(latestNode.data.takeHistory ?? []), take];
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
+      if (!latestNode.data.model && !options.overrides?.model && usedModel) {
+        updatePatch.model = usedModel;
+        if (usedProviderId) {
+          updatePatch.providerId = usedProviderId;
+        }
+      }
 
       canvas = await this.setNodeStatus(
         project.id,
@@ -1714,7 +1705,7 @@ export class WorkflowExecutor {
         activeTakeIndex: takeIndex,
         ...(chosen.outputAssets ? { outputAssets: chosen.outputAssets } : {}),
         ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-        ...(chosen.modelId ? { model: chosen.modelId } : {}),
+        ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
         ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
         ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
       },
@@ -1761,8 +1752,36 @@ export class WorkflowExecutor {
     const videoNodeIds: string[] = [];
     const audioNodeIds: string[] = [];
 
+    const aspectRatio = directorNode.data.aspectRatio ?? '9:16';
+    const [imgBinding, audBinding, shotVidBindings] = await Promise.all([
+      this.providers
+        .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio })
+        .catch(() => undefined),
+      this.providers
+        .resolveNodeModelBinding?.({
+          nodeType: 'audio',
+          mode: 'text-to-speech',
+          audioTrackKind: 'voiceover',
+        })
+        .catch(() => undefined),
+      Promise.all(
+        shots.map((shot) =>
+          this.providers
+            .resolveNodeModelBinding?.({
+              nodeType: 'video',
+              mode: 'image-to-video',
+              hasFirstFrame: true,
+              aspectRatio,
+              durationSec: shot.durationSec || 5,
+            })
+            .catch(() => undefined),
+        ),
+      ),
+    ]);
+
     for (let i = 0; i < shots.length; i++) {
       const shot = shots[i];
+      const vidBinding = shotVidBindings[i];
       const y = baseY + i * 280;
       const imgId = `shot-img-${i + 1}-${randomUUID().slice(0, 4)}`;
       const vidId = `shot-vid-${i + 1}-${randomUUID().slice(0, 4)}`;
@@ -1779,8 +1798,11 @@ export class WorkflowExecutor {
           nodeType: 'image',
           status: 'idle',
           prompt: shot.visualPrompt,
-          model: DEFAULT_MODEL_BY_MODALITY.image,
-          aspectRatio: directorNode.data.aspectRatio ?? '9:16',
+          mode: 'text-to-image',
+          ...(imgBinding?.model ? { model: imgBinding.model } : {}),
+          ...(imgBinding?.providerId ? { providerId: imgBinding.providerId } : {}),
+          aspectRatio,
+          ...(imgBinding?.reconciledParams ?? {}),
         },
       });
 
@@ -1809,9 +1831,12 @@ export class WorkflowExecutor {
           nodeType: 'video',
           status: 'idle',
           prompt: shot.motionPrompt || shot.visualPrompt,
-          model: DEFAULT_MODEL_BY_MODALITY.video,
+          mode: 'image-to-video',
+          ...(vidBinding?.model ? { model: vidBinding.model } : {}),
+          ...(vidBinding?.providerId ? { providerId: vidBinding.providerId } : {}),
           durationSec: shot.durationSec || 5,
-          aspectRatio: directorNode.data.aspectRatio ?? '9:16',
+          aspectRatio,
+          ...(vidBinding?.reconciledParams ?? {}),
         },
       });
 
@@ -1836,8 +1861,10 @@ export class WorkflowExecutor {
             status: 'idle',
             dialogueText: shot.dialogue,
             prompt: shot.dialogue,
-            model: DEFAULT_MODEL_BY_MODALITY.audio,
+            ...(audBinding?.model ? { model: audBinding.model } : {}),
+            ...(audBinding?.providerId ? { providerId: audBinding.providerId } : {}),
             mode: 'text-to-speech',
+            audioTrackKind: 'voiceover',
           },
         });
         newEdges.push({

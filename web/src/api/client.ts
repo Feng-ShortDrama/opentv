@@ -270,6 +270,22 @@ function unwrap<T>(data: unknown, key: string): T {
   return data as T;
 }
 
+async function readAccount(data: unknown, recheck = true): Promise<AccountStatus> {
+  const account = unwrap<AccountStatus>(data, 'account');
+  if (!account.signedIn || account.billing || !account.connectorInstalled || !account.accountScope) return account;
+  if (account.workspaceId && account.workspaceType !== 'personal') return account;
+  const balance = await request<{ availableUsd: number | null }>('/account/balance', {
+    headers: { 'X-OpenTV-Account-Scope': account.accountScope },
+  }).catch(() => null);
+  if (balance?.availableUsd == null) {
+    const current = unwrap<AccountStatus>(await request('/account/status?refresh=true'), 'account');
+    if (current.accountScope === account.accountScope || !current.signedIn) return current;
+    if (!recheck) throw new Error('OpenDesign account changed during refresh.');
+    return readAccount(current, false);
+  }
+  return { ...account, billing: { balanceUsd: balance.availableUsd, source: 'profile' } };
+}
+
 export const api = {
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
@@ -434,22 +450,24 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
-  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>): Promise<{
+  async runNode(projectId: string, canvasId: string, nodeId: string, overrides?: Record<string, unknown>, scope = 'local'): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': scope },
       body: JSON.stringify(overrides ?? {}),
     });
   },
 
-  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[]): Promise<{
+  async runWorkflow(projectId: string, canvasId: string, nodeIds?: string[], scope = 'local'): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
   }> {
     return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
+      headers: { 'X-OpenTV-Account-Scope': scope },
       body: JSON.stringify({ nodeIds }),
     });
   },
@@ -644,12 +662,7 @@ export const api = {
 
   async getAccountStatus(refresh?: boolean): Promise<AccountStatus> {
     const data = await request<unknown>(`/account/status${refresh ? '?refresh=true' : ''}`);
-    return unwrap<AccountStatus>(data, 'account');
-  },
-
-  async getAccountBalanceUsd(signal: AbortSignal): Promise<number | null> {
-    const data = await request<{ availableUsd: number | null }>('/account/balance', { signal });
-    return data.availableUsd;
+    return readAccount(data);
   },
 
   async startAccountLogin(attribution?: {
@@ -661,7 +674,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(attribution ?? {}),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   async logoutAccount(): Promise<AccountStatus> {
@@ -669,7 +682,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   async selectAccountWorkspace(workspaceId: string): Promise<AccountStatus> {
@@ -677,7 +690,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ workspaceId }),
     });
-    return unwrap<AccountStatus>(data, 'account');
+    return readAccount(data);
   },
 
   getAgentModelsStatus() {
@@ -789,9 +802,17 @@ export const api = {
     return apiUrl('/diagnostics/export');
   },
 
-  async listAgentSessions(projectId: string): Promise<AgentSession[]> {
-    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`);
+  async listAgentSessions(projectId: string, canvasId?: string): Promise<AgentSession[]> {
+    const qs = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : '';
+    const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions${qs}`);
     return unwrap<AgentSession[]>(data, 'sessions');
+  },
+
+  async getAgentSession(projectId: string, sessionId: string): Promise<AgentSession> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
+    );
+    return unwrap<AgentSession>(data, 'session');
   },
 
   async createAgentSession(

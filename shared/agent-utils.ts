@@ -1337,3 +1337,62 @@ export function localizeAgentToolLabel(label: string, isZh: boolean): string {
   if (label.startsWith('Fetched ')) return `抓取 ${label.slice('Fetched '.length)}`;
   return label;
 }
+
+/**
+ * Legacy sessions created before canvas binding persisted `canvasId: undefined`.
+ * Attach them only to `'canvas-1'` while `'canvas-1'` still exists, so newly created
+ * canvases (e.g. Canvas 2) never adopt unbound history even if `'canvas-1'` is deleted.
+ */
+export function resolveLegacyCanvasId(
+  canvases?: ReadonlyArray<{ id: string }>,
+): string | undefined {
+  return canvases?.some((c) => c.id === 'canvas-1') ? 'canvas-1' : undefined;
+}
+
+export function sessionBelongsToCanvas(
+  session: Pick<AgentSession, 'canvasId'>,
+  targetCanvasId: string | null | undefined,
+  legacyCanvasId?: string,
+): boolean {
+  const target = targetCanvasId?.trim();
+  if (!target) return false;
+  const bound = session.canvasId?.trim();
+  if (bound) return bound === target;
+  return Boolean(legacyCanvasId && target === legacyCanvasId);
+}
+
+/**
+ * Guards store updates against out-of-order HTTP/SSE session snapshots without
+ * blocking legitimate same-millisecond idle/failed -> running transitions.
+ */
+export function isSessionSnapshotStale(
+  existing: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'> | undefined,
+  incoming: Pick<AgentSession, 'updatedAt' | 'messages' | 'state' | 'turnActivity'>,
+): boolean {
+  if (!existing) return false;
+  const existingTs = new Date(existing.updatedAt).getTime();
+  const incomingTs = new Date(incoming.updatedAt).getTime();
+  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs)) {
+    if (incomingTs < existingTs) return true;
+    if (incomingTs > existingTs) return false;
+  }
+  if (incoming.messages.length < existing.messages.length) return true;
+  if (incoming.messages.length > existing.messages.length) return false;
+
+  const existingLast = existing.messages.at(-1);
+  const incomingLast = incoming.messages.at(-1);
+  if (existingLast && incomingLast && existingLast.id === incomingLast.id) {
+    if (existingLast.role === 'assistant' && !existingLast.streaming && Boolean(incomingLast.streaming)) {
+      return true;
+    }
+    if (
+      existing.state !== 'running' &&
+      incoming.state === 'running' &&
+      Boolean(incoming.turnActivity) &&
+      !existing.turnActivity
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -104,8 +104,9 @@ export default defineConfig({
             return 'vendor-icons';
           }
           if (
+            normalized.includes('/node_modules/open-design-ui/') ||
             normalized.includes('/node_modules/@base-ui/') ||
-            normalized.includes('/node_modules/open-design-ui/')
+            normalized.includes('/node_modules/@floating-ui/')
           ) {
             return 'vendor-ui';
           }

@@ -40,6 +40,8 @@ import type {
 } from '@shared/agent-types';
 import {
   getAgentModelItems,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
   summarizeAgentSession,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
@@ -59,7 +61,7 @@ import {
   ComposerAttachmentTray,
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
@@ -93,6 +95,7 @@ function canonicalAgentId(raw?: string): string {
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const projects = useAppStore((s) => s.projects);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
@@ -102,7 +105,9 @@ export const AgentPanel: React.FC = () => {
     activeProjectId ? s.sessions[activeProjectId] ?? EMPTY_SESSIONS : EMPTY_SESSIONS,
   );
   const activeSessionId = useAppStore((s) =>
-    activeProjectId ? s.activeSessionId[activeProjectId] ?? '' : '',
+    activeProjectId && activeCanvasId
+      ? s.activeSessionId[canvasKey(activeProjectId, activeCanvasId)] ?? ''
+      : '',
   );
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const agentDock = useAppStore((s) => s.agentDock);
@@ -131,11 +136,19 @@ export const AgentPanel: React.FC = () => {
 
   const isZh = locale === 'zh-CN';
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const legacyCanvasId = useMemo(
+    () => resolveLegacyCanvasId(activeProject?.canvases),
+    [activeProject?.canvases],
+  );
+  const canvasSessions = useMemo(() => {
+    if (!activeCanvasId) return EMPTY_SESSIONS;
+    return sessions.filter((s) => sessionBelongsToCanvas(s, activeCanvasId, legacyCanvasId));
+  }, [sessions, activeCanvasId, legacyCanvasId]);
 
   const activeSession = useMemo(() => {
-    if (!sessions.length) return null;
-    return sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-  }, [sessions, activeSessionId]);
+    if (!canvasSessions.length) return null;
+    return canvasSessions.find((s) => s.id === activeSessionId) ?? canvasSessions[0];
+  }, [canvasSessions, activeSessionId]);
 
   const { markRead, isUnread } = useReadTaskResults();
 
@@ -166,7 +179,9 @@ export const AgentPanel: React.FC = () => {
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
-  const [draftPermissionMode, setDraftPermissionMode] = useState<AgentPermissionMode>('auto');
+  const [draftPermissionMode, setDraftPermissionMode] = useState<AgentPermissionMode>(
+    userSettings.permissionMode ?? 'auto',
+  );
 
   const activeChoiceCardDraftRef = useRef<AgentChoiceCardDraft | null>(null);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -247,10 +262,22 @@ export const AgentPanel: React.FC = () => {
   }, [currentAgentId, discoveredAgents, engineLabel, activeAgentInfo, isZh]);
 
   useEffect(() => {
-    if (activeProjectId) {
-      void loadSessions(activeProjectId);
+    if (activeProjectId && activeCanvasId) {
+      void loadSessions(activeProjectId, activeCanvasId);
     }
-  }, [activeProjectId, loadSessions]);
+  }, [activeProjectId, activeCanvasId, loadSessions]);
+
+  // Clear transient canvas-scoped composer state when switching canvases or projects
+  useEffect(() => {
+    setMentionOpen(false);
+    setSlashOpen(false);
+    setDrawerOpen(false);
+    setEditingQueueId(null);
+    setEditingQueueText('');
+    setMentions((prev) => prev.filter((m) => m.kind !== 'node'));
+    setDraftMode('auto');
+    setDraftPermissionMode(useAppStore.getState().userSettings.permissionMode ?? 'auto');
+  }, [activeProjectId, activeCanvasId]);
 
   const scheduleScrollToBottom = useCallback((force = false) => {
     if (force) isNearBottomRef.current = true;
@@ -487,6 +514,7 @@ export const AgentPanel: React.FC = () => {
 
   const latestCtxRef = useRef({
     activeProjectId,
+    activeCanvasId,
     activeSession,
     currentAgentId,
     currentModelId,
@@ -502,6 +530,7 @@ export const AgentPanel: React.FC = () => {
   });
   latestCtxRef.current = {
     activeProjectId,
+    activeCanvasId,
     activeSession,
     currentAgentId,
     currentModelId,
@@ -553,6 +582,7 @@ export const AgentPanel: React.FC = () => {
           reasoning: next.reasoning,
           mode: ctx.currentMode,
           permissionMode: ctx.currentPermissionMode,
+          canvasId: ctx.activeCanvasId ?? undefined,
         });
       }
     },
@@ -964,6 +994,7 @@ export const AgentPanel: React.FC = () => {
     <aside
       className={panelClass}
       aria-label="OpenTV Agent"
+      data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
       onDragEnter={(e) => {
         if (hasPendingApproval) return;
@@ -1008,6 +1039,7 @@ export const AgentPanel: React.FC = () => {
             variant="plain"
             type="button"
             className="otv-session-trigger-btn"
+            data-testid="agent-session-trigger"
             onClick={() => setDrawerOpen((v) => !v)}
             title={isZh ? '切换会话 / 查看全部任务' : 'Switch session / All tasks'}
           >
@@ -1037,6 +1069,7 @@ export const AgentPanel: React.FC = () => {
                   reasoning: currentReasoning,
                   mode: currentMode,
                   permissionMode: currentPermissionMode,
+                  canvasId: activeCanvasId ?? undefined,
                 })
               }
               title={isZh ? '新建会话' : 'New session'}
@@ -1109,6 +1142,7 @@ export const AgentPanel: React.FC = () => {
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}
             activeProjectId={activeProjectId}
+            activeCanvasId={activeCanvasId}
             activeSessionId={activeSession?.id || ''}
             isZh={isZh}
             isUnread={isUnread}
@@ -1124,7 +1158,7 @@ export const AgentPanel: React.FC = () => {
         onScroll={handleStreamScroll}
       >
         {!activeSession || activeSession.messages.length === 0 ? (
-          <div className="otv-agent-empty">
+          <div className="otv-agent-empty" data-testid="agent-empty-state">
             <div className="otv-agent-hero-icon" aria-hidden="true">
               <Sparkles size={18} strokeWidth={1.8} />
             </div>

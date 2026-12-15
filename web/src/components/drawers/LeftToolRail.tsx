@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Box,
   FolderOpen,
   HelpCircle,
   Keyboard,
@@ -28,7 +29,25 @@ export const LeftToolRail: React.FC = () => {
   const activeDrawer = useAppStore((s) => s.activeDrawer);
   const toggleDrawer = useAppStore((s) => s.toggleDrawer);
   const openModal = useAppStore((s) => s.openModal);
+  const addNode = useAppStore((s) => s.addNode);
+  const requestFocusNode = useAppStore((s) => s.requestFocusNode);
+  const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
+
+  const handleAddStage3D = () => {
+    const created = addNode('stage3d');
+    if (created) {
+      requestFocusNode(created.id);
+      pushToast(
+        isZh
+          ? '已添加 3D 场景节点：输入一句话让 Agent 生成白模，或直接选预设'
+          : 'Added 3D Stage node: describe a scene for Agent to build or pick a preset',
+        'success',
+      );
+    } else {
+      openModal('sculta-3d');
+    }
+  };
 
   const topItems: Array<{ id: Exclude<DrawerKind, null>; label: string; icon: React.ReactNode }> = [
     { id: 'nodes', label: isZh ? '节点列表' : 'Nodes', icon: <Layers size={16} strokeWidth={1.5} aria-hidden="true" /> },
@@ -64,6 +83,22 @@ export const LeftToolRail: React.FC = () => {
               </React.Fragment>
             );
           })}
+          <Button
+            type="button"
+            variant="plain"
+            className="otv-rail-btn"
+            onClick={handleAddStage3D}
+            title={
+              isZh
+                ? '添加 3D 场景节点（AI 一句话生成 3D 白模 · 多机位 · 录运镜）'
+                : 'Add 3D Stage Node (AI 3D Blocking · Multi-Cam · Camera Move)'
+            }
+            aria-label={isZh ? '3D 场景' : '3D Stage'}
+            data-testid="rail-sculta-3d-btn"
+          >
+            <Box size={17} aria-hidden="true" />
+            <span>{isZh ? '3D 场景' : '3D'}</span>
+          </Button>
         </div>
 
         <div className="otv-rail-group otv-rail-group-bottom">
