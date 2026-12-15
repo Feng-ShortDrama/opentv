@@ -438,6 +438,8 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const client = await page.createCDPSession();
       await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
       await page.click('[data-testid="export-settings-btn"]');
+      await page.waitForSelector('.otv-export-files > summary');
+      await page.click('.otv-export-files > summary');
       await page.waitForSelector('[data-testid="download-project"]');
       const polled = page.waitForResponse(r => r.url().startsWith(url + '/api/jobs/') && r.status() === 200);
       const exported = page.waitForResponse(r => r.url().endsWith('/export') && r.status() === 202);

@@ -1,11 +1,10 @@
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
-import { AlertCircle, Copy, GitBranch, Loader2, Play, Trash2 } from 'lucide-react';
-import { Button } from 'open-design-ui/button';
+import { AlertCircle, Loader2 } from 'lucide-react';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
-import { formatNodeSpecSummary } from '@/utils/nodeVisuals';
 import { getNodeTypeIcon } from '../../drawers/NodeListDrawer';
+import { NodeActions } from './NodeActions';
 
 interface NodeFrameProps {
   id: string;
@@ -16,6 +15,7 @@ interface NodeFrameProps {
   mediaFrameless?: boolean;
   widthOverride?: number;
   eyebrowRight?: string;
+  onPreview?: () => void;
   children: React.ReactNode;
 }
 
@@ -28,31 +28,22 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   mediaFrameless = false,
   widthOverride,
   eyebrowRight,
+  onPreview,
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
-  const runNode = useAppStore((s) => s.runNode);
-  const duplicateNode = useAppStore((s) => s.duplicateNode);
-  const branchNode = useAppStore((s) => s.branchNode);
-  const selectNodeTake = useAppStore((s) => s.selectNodeTake);
-  const deleteNode = useAppStore((s) => s.deleteNode);
+  const [hovered, setHovered] = React.useState(false);
+  const active = useAppStore(s => s.selectedNodeId === id);
   const isZh = locale === 'zh-CN';
 
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isError = data.status === 'error';
-  const takes = data.takeHistory ?? [];
-  const activeTakeIndex = data.activeTakeIndex ?? (takes.length > 0 ? takes.length - 1 : 0);
-
-  const primaryOutput = data.outputAssets?.[0];
-  const dimsLabel =
-    primaryOutput?.width && primaryOutput?.height
-      ? `${primaryOutput.width} × ${primaryOutput.height}`
-      : '';
-  const rightMeta = eyebrowRight || dimsLabel || formatNodeSpecSummary(data, nodeType);
 
   return (
     <div
       className={`otv-node ${mediaFrameless ? 'otv-node-frameless' : ''} ${wide ? 'wide' : ''} ${selected ? 'selected' : ''} ${isRunning ? 'running' : ''} ${isError ? 'error' : ''}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       style={widthOverride ? { width: widthOverride } : undefined}
     >
       {/* LibTV-style Floating Eyebrow Header outside the card */}
@@ -66,84 +57,12 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           </span>
         </div>
 
-        <div className="otv-node-eyebrow-right">
-          {rightMeta && <span className="otv-node-eyebrow-meta">{rightMeta}</span>}
-
-          <div className="otv-node-actions nodrag">
-            {takes.length > 1 && (
-              <div className="otv-node-takes">
-                {takes.map((tk, idx) => (
-                  <Button
-                    key={tk.id}
-                    type="button"
-                    variant="plain"
-                    className={`otv-node-take-btn ${idx === activeTakeIndex ? 'active' : ''}`}
-                    title={isZh ? `切换到版本 v${idx + 1}` : `Switch to take v${idx + 1}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void selectNodeTake(id, idx);
-                    }}
-                  >
-                    v{idx + 1}
-                  </Button>
-                ))}
-              </div>
-            )}
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-node-icon-btn"
-              title={isZh ? '运行此节点' : 'Run node'}
-              aria-label={isZh ? '运行此节点' : 'Run node'}
-              onClick={(e) => {
-                e.stopPropagation();
-                void runNode(id);
-              }}
-            >
-              <Play size={11} aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-node-icon-btn"
-              title={isZh ? 'A/B 分支对比（保留上游连线）' : 'Branch A/B Compare'}
-              aria-label={isZh ? 'A/B 分支对比' : 'Branch A/B Compare'}
-              onClick={(e) => {
-                e.stopPropagation();
-                branchNode(id);
-              }}
-            >
-              <GitBranch size={11} aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-node-icon-btn"
-              title={isZh ? '复制节点' : 'Duplicate'}
-              aria-label={isZh ? '复制节点' : 'Duplicate'}
-              onClick={(e) => {
-                e.stopPropagation();
-                duplicateNode(id);
-              }}
-            >
-              <Copy size={11} aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-node-icon-btn"
-              title={isZh ? '删除节点' : 'Delete'}
-              aria-label={isZh ? '删除节点' : 'Delete'}
-              onClick={(e) => {
-                e.stopPropagation();
-                deleteNode(id);
-              }}
-            >
-              <Trash2 size={11} aria-hidden="true" />
-            </Button>
-          </div>
-        </div>
+        {eyebrowRight && <span className="otv-node-eyebrow-meta">{eyebrowRight}</span>}
       </div>
+
+      {(hovered || active) && (
+        <NodeActions id={id} hovered={hovered} busy={isRunning} onPreview={onPreview} />
+      )}
 
       <Handle
         type="target"
@@ -161,7 +80,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
         {isRunning && (
           <div className="otv-node-running-veil">
-            <div className="otv-node-running-pill">
+            <div role="status" className="otv-node-running-pill">
               <Loader2 size={13} className="otv-spin" />
               <span>{data.status === 'queued' ? (isZh ? '排队中…' : 'Queued…') : isZh ? '生成中…' : 'Generating…'}</span>
             </div>
@@ -169,10 +88,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         )}
       </div>
 
-      {isError && data.errorMessage && (
-        <div className="otv-node-error-strip nodrag" title={data.errorMessage}>
+      {isError && (
+        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
           <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
-          <span>{data.errorMessage}</span>
+          <span>{data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}</span>
         </div>
       )}
 

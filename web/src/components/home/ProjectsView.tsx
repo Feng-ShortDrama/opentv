@@ -189,6 +189,7 @@ export function ProjectsView() {
             return (
               <div
                 key={p.id}
+                data-testid={`project-card-${p.id}`}
                 className="otv-card otv-card-interactive"
                 role="button"
                 tabIndex={0}

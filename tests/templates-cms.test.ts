@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import JSZip from 'jszip';
 import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
   OPENTV_PRISM_PAGE_ID,
@@ -125,6 +126,8 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
     await execFileAsync('git', ['commit', '-m', 'seed template'], { cwd: repo });
 
     const zip1 = await buildDeterministicZip(bundleDir);
+    const archive = await JSZip.loadAsync(zip1);
+    assert.equal(archive.files['canvases/'].date.toISOString(), '2026-01-01T00:00:00.000Z');
     const zip2 = await buildDeterministicZip(bundleDir);
     assert.equal(sha256(zip1), sha256(zip2), 'Deterministic zip output must be byte-identical');
 

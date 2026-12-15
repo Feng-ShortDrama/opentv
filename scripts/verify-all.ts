@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -10,23 +11,30 @@ function run(cmd: string, args: string[], label: string) {
 }
 
 function getNonIgnoredFiles(): string[] {
-  const raw = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' });
-  return raw.split(/\r?\n/).filter(Boolean);
+  const raw = execFileSync('git', ['ls-files', '-co', '-z', '--exclude-standard'], { encoding: 'utf8' });
+  return raw.split('\0').filter(Boolean);
 }
 
 function scanTrackedSecrets(files: string[]) {
   console.log('\n▶ Secret-leak scan on git non-ignored files');
-  const forbidden = [
-    process.env.ATLASCLOUD_API_KEY?.trim(),
-    ['apikey', '321d21fbe6c3433e823593080ae547c1'].join('-'),
-  ].filter((v): v is string => Boolean(v && v.length > 10));
+  const configured = process.env.ATLASCLOUD_API_KEY?.trim();
+  const legacyDigest = '494e776f0fb88f2a6cf01e5901b9a048f2433427dbdb42331e871a4bb3a82f24';
+  const prefix = 'apikey-';
+  const length = prefix.length + 32;
 
   for (const file of files) {
-    for (const secret of forbidden) {
-      const grep = spawnSync('git', ['grep', '--no-index', '-F', '-n', secret, '--', file], { encoding: 'utf8' });
-      if (grep.status === 0 && grep.stdout.trim()) {
-        throw new Error(`Secret leak detected in ${file}: ${grep.stdout.trim()}`);
+    const content = readFileSync(file);
+    if (configured && configured.length > 10 && content.includes(configured)) {
+      throw new Error(`Secret leak detected in ${file}`);
+    }
+    // Hash fixed-size byte windows so embedded values and binary files are covered.
+    let start = content.indexOf(prefix);
+    while (start !== -1 && start + length <= content.length) {
+      const candidate = content.subarray(start, start + length);
+      if (createHash('sha256').update(candidate).digest('hex') === legacyDigest) {
+        throw new Error(`Secret leak detected in ${file}`);
       }
+      start = content.indexOf(prefix, start + 1);
     }
   }
   console.log(`Checked ${files.length} non-ignored files — 0 secret leaks.`);

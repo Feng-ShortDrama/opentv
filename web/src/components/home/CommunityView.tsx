@@ -205,7 +205,10 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   const setEdges = useAppStore((s) => s.setEdges);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const [openingId, setOpeningId] = useState<string | null>(null);
+
+  const busy = openingId !== null || !projectsLoaded;
 
   useEffect(() => {
     if (mode === 'featured') {
@@ -214,6 +217,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   }, [mode, refreshTemplates]);
 
   const handleOpenTemplate = async (tpl: ShowcaseTemplate) => {
+    if (busy) return;
     setOpeningId(tpl.id);
     try {
       const created = await createProject({
@@ -238,6 +242,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   };
 
   const handleRemixServerTemplate = async (tpl: WorkflowTemplate) => {
+    if (busy) return;
     setOpeningId(tpl.id);
     try {
       const created = await createProjectFromTemplate(tpl.id, tpl.name);
@@ -287,6 +292,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                 type="button"
                 variant="primary"
                 size="lg"
+                disabled={busy}
                 loading={openingId === tpl.id}
                 icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                 onClick={() => void handleOpenTemplate(tpl)}
@@ -346,8 +352,9 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-24)' }} data-testid="featured-view">
       <FeaturedTemplateWall
         variant="page"
-        title={t.community.featuredTitle}
-        subtitle={t.community.featuredSubtitle}
+        busy={busy}
+        openingCaseId={openingId}
+        onOpeningChange={setOpeningId}
         headerRight={
           <Button
             type="button"
@@ -412,6 +419,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     type="button"
                     variant="primary"
                     size="lg"
+                    disabled={busy}
                     loading={openingId === tpl.id}
                     icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
                     onClick={() => void handleRemixServerTemplate(tpl)}
