@@ -36,7 +36,7 @@ async function checkServer() {
     execFileSync(health.ffmpegPath, [
       '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=0.5', '-c:v', 'ffv1', clip,
     ]);
-    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch`, {
+    const { asset } = await post(`/api/projects/${project.id}/canvases/${project.activeCanvasId}/stitch?wait=1`, {
       clipPaths: [clip],
     });
     const pixels = 1080 * 1920;
