@@ -24,7 +24,7 @@ export function LinkFolderModal() {
   const handleBrowse = async () => {
     const result = await host.invoke<string | null>(folder, 'selectFolder');
     if (!result.ok) {
-      pushToast(locale === 'zh-CN' ? '无法选择文件夹' : 'Could not select folder', 'error');
+      pushToast(t.modals.selectFolderFailed, 'error');
       return;
     }
     const picked = result.data;
