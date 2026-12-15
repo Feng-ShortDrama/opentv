@@ -2,12 +2,16 @@ import type { ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api']);
 
+const seedanceId = /^(?:doubao-)?seedance(?:[-.]|$)/i;
+
 export function isSeedanceModel(model: string): boolean {
-  return /^(?:doubao-)?seedance(?:[-.]|$)/i.test(model);
+  return model.trim().replace(/^opendesign:/i, '').split('/').some(part => seedanceId.test(part));
 }
 
 export function isArkVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  if (!isSeedanceModel(model)) return false;
+  // A catalog prefix or a provider path identifies the family for canvas
+  // validation, but does not make that ID a native Ark model.
+  if (!seedanceId.test(model)) return false;
   const endpoint = URL.parse(baseUrl);
   return /^(?:volcengine-)?ark(?:-|$)/i.test(providerId) ||
     Boolean(endpoint && /^ark\.[\w-]+\.volces\.com$/i.test(endpoint.hostname));

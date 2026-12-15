@@ -13,6 +13,7 @@ import {
   validateCanvasWorkflowInputs,
 } from '../shared/node-validation.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
+import { isArkVideoModel } from '../shared/compatible-provider.ts';
 import type {
   AccountStatus,
   AssetRef,
@@ -86,6 +87,25 @@ function makeAssetRef(
 }
 
 describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
+  it('requires the connected image for legacy Seedance IDs without changing the provider or explicit mode', () => {
+    const source = makeNode('frame', 'image');
+    for (const model of [
+      'opendesign:doubao-seedance-2-5-flash-261115',
+      'bytedance/seedance-2.5',
+      'bytedance/seedance-2.5/image-to-video',
+    ]) {
+      const node = makeNode('video', 'video', { model, prompt: 'pan right' });
+      const canvas = makeCanvas([source, node], [{ id: 'legacy', source: source.id, target: node.id }]);
+      assert.equal(validateCanvasNodeInputs(canvas, node)?.code, 'video_i2v_missing_first_frame', model);
+      assert.equal(isArkVideoModel('volcengine-ark', '', model), false, model);
+      assert.equal(validateCanvasNodeInputs(canvas, node, { overrides: { mode: 'text-to-video' } }), null);
+    }
+    const other = makeNode('video', 'video', { model: 'demo/not-seedance-2.5', prompt: 'pan right' });
+    assert.equal(validateCanvasNodeInputs(makeCanvas([source, other], [
+      { id: 'legacy', source: source.id, target: other.id },
+    ]), other), null);
+  });
+
   it('normalizes image/video/audio modes from explicit mode, aliases, and model IDs', () => {
     assert.equal(normalizeImageMode('text-to-image'), 'text-to-image');
     assert.equal(normalizeImageMode('image-to-image'), 'image-to-image');
@@ -574,6 +594,13 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         name: 'video text-to-video whitespace prompt',
         node: makeNode('case-vid-t2v', 'video', { mode: 'text-to-video', prompt: '   ' }),
         expectedCode: 'video_t2v_missing_prompt',
+      },
+      {
+        name: 'legacy OpenDesign Seedance cannot fall back to text generation on an empty image connection',
+        node: makeNode('legacy-video', 'video', { model: 'opendesign:doubao-seedance-2-5-flash-261115', prompt: 'pan right' }),
+        extraNodes: [emptyUpstreamImg],
+        edges: [{ id: 'legacy', source: emptyUpstreamImg.id, target: 'legacy-video' }],
+        expectedCode: 'video_i2v_missing_first_frame',
       },
       {
         name: 'video image-to-video missing first frame (even with consistencyLock)',
