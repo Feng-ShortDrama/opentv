@@ -58,8 +58,8 @@ import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import {
-  loadAudioModelsForVoiceUpdate,
   loadGraphModels,
+  prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
@@ -1650,7 +1650,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
-        const audioModels = await loadAudioModelsForVoiceUpdate(
+        const { models } = await prepareAudioModelUpdate(
           this.providers, () => this.projectStore.getCanvas(projectId, defaultCanvasId), nodeId, patch,
         );
         const { canvas: updatedCanvas, meta: node } = await this.projectStore.mutateCanvas<CanvasNode>(
@@ -1659,7 +1659,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           (canvas) => {
             const existing = canvas.nodes.find(n => n.id === nodeId);
             if (!existing) throw new Error(`Node not found: ${nodeId}`);
-            if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, patch, audioModels);
+            if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, patch, models);
             const nextNode = { ...existing, data: { ...existing.data, ...patch } };
             return {
               patch: { nodes: canvas.nodes.map(n => n.id === nodeId ? nextNode : n) },
@@ -1874,7 +1874,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
           ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
           ...(typeof args.model === 'string' ? { model: args.model } : {}),
-          ...audioNodeFields(args),
+          ...(args.type === 'audio' ? audioNodeFields(args) : {}),
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
@@ -1973,7 +1973,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                   ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                   ...(item.resolution ? { resolution: item.resolution } : {}),
                   ...(item.durationSec ? { durationSec: item.durationSec } : {}),
-                  ...audioNodeFields(item),
+                  ...(nodeType === 'audio' ? audioNodeFields(item) : {}),
                 },
               };
               routing?.bind(nodeType, node.data);

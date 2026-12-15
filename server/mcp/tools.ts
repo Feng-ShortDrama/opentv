@@ -44,8 +44,8 @@ import {
   sanitizeId,
 } from '../projects/store.ts';
 import {
-  loadAudioModelsForVoiceUpdate,
   loadGraphModels,
+  prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
@@ -1341,12 +1341,12 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const nodeId = String(args.nodeId);
       const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
       const rawData = args.data as Record<string, unknown> | undefined;
-      const audioModels = await loadAudioModelsForVoiceUpdate(
+      const { canvasId, models } = await prepareAudioModelUpdate(
         deps.providers, () => deps.projectStore.getCanvas(projectId, args.canvasId), nodeId, { ...rawData, ...args },
       );
       const { canvas, meta: node } = await deps.projectStore.mutateCanvas<CanvasNode>(
         projectId,
-        args.canvasId,
+        canvasId ?? args.canvasId,
         (current) => {
           const idx = current.nodes.findIndex((n) => n.id === nodeId);
           if (idx < 0) {
@@ -1380,6 +1380,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             }
             if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
+              if (existing.type === 'audio' && chosen.providerId && args.providerId === undefined && rawData?.providerId === undefined) {
+                takePatch.providerId = chosen.providerId;
+              }
             }
             if (chosen.costUsd !== undefined) {
               takePatch.lastCostUsd = chosen.costUsd;
@@ -1409,7 +1412,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           };
           if (existing.type === 'audio') {
             if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
-            reconcileAudioNodeModelUpdate(existing.data, dataPatch, audioModels);
+            reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
           }
           const nextNode: CanvasNode = {
             ...existing,

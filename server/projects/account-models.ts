@@ -60,16 +60,19 @@ export async function loadGraphModels(service: ProviderService) {
   return { bind, report };
 }
 
-export async function loadAudioModelsForVoiceUpdate(
+export async function prepareAudioModelUpdate(
   service: ProviderService,
   getCanvas: () => Promise<CanvasDocument>,
   nodeId: string,
   patch: Partial<CanvasNodeData>,
-): Promise<ModelDescriptor[]> {
-  if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return [];
-  const node = (await getCanvas()).nodes.find(node => node.id === nodeId);
-  if (node?.type !== 'audio') return [];
-  return service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => []);
+): Promise<{ canvasId?: string; models: ModelDescriptor[] }> {
+  if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return { models: [] };
+  const canvas = await getCanvas();
+  const node = canvas.nodes.find(node => node.id === nodeId);
+  const models = node?.type === 'audio'
+    ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => [])
+    : [];
+  return { canvasId: canvas.id, models };
 }
 
 export function reconcileAudioNodeModelUpdate(
@@ -84,13 +87,13 @@ export function reconcileAudioNodeModelUpdate(
   if (!modelChanged && !providerChanged) return;
 
   const id = resolveModelAlias(patch.model ?? current.model ?? '');
-  const matches = models.filter(model => model.id === id ||
-    model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase()));
+  const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
+    (model.id === id || model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase())));
   const curated = findCuratedModel(id);
   const target = matches.find(model => model.providerId === current.providerId) ?? matches[0] ??
     (!patch.providerId || curated?.providerId === patch.providerId ? curated : undefined);
   if (modelChanged && patch.providerId === undefined) {
-    patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : undefined);
+    patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : current.providerId);
   }
   if (target && getSpeechVoices(target).length) {
     Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));

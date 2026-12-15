@@ -444,10 +444,35 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
     await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok');
     await check({ model: byteplus, voiceId: 'bp1' }, byteplus, account, 'bp1');
     await check({ model: 'custom-voice', providerId: 'byok', voiceId: 'custom-nova' }, 'custom-voice', 'byok', 'custom-nova');
+    await check({ model: 'private-voice' }, 'private-voice', 'byok');
     if (tool === 'opentv_update_node') {
-      await check({ activeTakeIndex: 0, data: { takeHistory: [{ modelId: eleven }] } }, eleven, account, 'el1');
+      const takeHistory = [{ modelId: eleven }, { modelId: 'private-voice', providerId: 'byok' }];
+      await check({ activeTakeIndex: 0, data: { takeHistory } }, eleven, account, 'el1');
+      await check({ activeTakeIndex: 1 }, 'private-voice', 'byok');
     }
   }
+});
+
+test('OPEND-7130: catalog failure during a canvas switch keeps the original canvas and custom provider', async t => {
+  const { home, providers } = await createCatalogFixture(t);
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Voice edit' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'private-a', providerId: 'byok', voiceId: 'old', speakerVoice: 'old' },
+  });
+  t.mock.method(deps.providers, 'listModels', async () => {
+    await deps.projectStore.duplicateCanvas(project.id, canvas.id);
+    throw new Error('catalog unavailable');
+  });
+  const result = await callOpenTvMcpTool('opentv_update_node', {
+    projectId: project.id, nodeId: node.id, model: 'private-b',
+  }, deps);
+  assert.ok(!result.isError);
+  const original = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+  const copy = (await deps.projectStore.getCanvas(project.id)).nodes[0].data;
+  assert.deepEqual([original.model, original.providerId, original.voiceId, original.speakerVoice],
+    ['private-b', 'byok', undefined, undefined]);
+  assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
 test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
