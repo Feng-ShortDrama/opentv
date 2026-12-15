@@ -439,7 +439,7 @@ export interface ModelDescriptor {
   description?: string;
   costTier: CostTier;
   priceUsd?: number;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars';
+  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
   priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;

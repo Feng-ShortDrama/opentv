@@ -9,6 +9,7 @@ import {
 } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
+  audioGenerationPrompt,
   connectedImageAssets,
   formatWorkflowValidationIssue,
   lipsyncInputConflict,
@@ -17,6 +18,7 @@ import {
   normalizeImageMode,
   resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
+  upstreamTextParts,
   validateResolvedNodeInputs,
 } from '../../shared/node-validation.ts';
 import type {
@@ -810,7 +812,7 @@ export class WorkflowExecutor {
         return a.edge.id.localeCompare(b.edge.id);
       });
 
-    const promptParts: string[] = [];
+    const promptParts = upstreamTextParts(incomingEntries, plannedUpstreamNodeIds);
     const shots: ScriptShot[] = [];
     const imageEntries: Array<{ ref: AssetRef; targetHandle?: string }> = [];
     let missingImageInput = false;
@@ -835,12 +837,6 @@ export class WorkflowExecutor {
       if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
         if (!seenTextNodeIds.has(up.id)) {
           seenTextNodeIds.add(up.id);
-          const txt = (up.data.outputText || up.data.prompt || '').trim();
-          if (txt) {
-            promptParts.push(txt);
-          } else if (willRunUpstream) {
-            promptParts.push(`__planned_text__:${up.id}`);
-          }
           if (up.data.scriptShots?.length) {
             shots.push(...up.data.scriptShots);
           }
@@ -1525,10 +1521,7 @@ export class WorkflowExecutor {
         );
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const textOrPrompt =
-          audioMode === 'text-to-speech'
-            ? effectiveNode.data.dialogueText?.trim() || combinedPrompt
-            : combinedPrompt;
+        const textOrPrompt = audioGenerationPrompt(effectiveNode, canvas, combinedPrompt);
         const effectiveVoiceId =
           effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
         resolvedTakeDurationSec = effectiveNode.data.durationSec;

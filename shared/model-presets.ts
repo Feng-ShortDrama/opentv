@@ -963,10 +963,6 @@ const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
   'seedream-5.0-pro': 'bytedance/seedream-v5.0-flash/text-to-image',
   'seedream-5.5': 'bytedance/seedream-v5.0-flash/text-to-image',
   'gpt-image-2': 'openai/gpt-image-2.6-flare/text-to-image',
-  'elevenlabs-v3': 'elevenlabs/v4-turbo/text-to-speech',
-  'elevenlabs-music-v2': 'elevenlabs/music-v2.5/text-to-music',
-  'elevenlabs-sound-v3': 'elevenlabs/sfx-v3/text-to-sound-effects',
-  'byteplus-tts-2': 'alibaba/qwen-audio-3.1-tts-flash/text-to-speech',
 };
 
 export function resolveModelAlias(idOrAlias: string): string {
@@ -1015,69 +1011,84 @@ function positiveFinite(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-export function computeEstimatedCostUsd(
-  modelId: string,
-  opts: { durationSec?: number; count?: number; charCount?: number; totalTokens?: number } = {},
-): number {
-  const model = findPricingModel(modelId);
-  if (!model || typeof model.priceUsd !== 'number' || !Number.isFinite(model.priceUsd) || model.priceUsd <= 0) {
-    return 0;
-  }
+type GenerationQuantity = { durationSec?: number; count?: number; charCount?: number; totalTokens?: number };
+
+export function audioPriceUnit(raw: string) {
+  const unit = raw.toLowerCase().replace(/[\s,_-]/g, '').replace(/^per/, '');
+  if (/^(?:1k|1000)char(?:acter)?s?$/.test(unit)) return '1k-chars';
+  if (/^char(?:acter)?s?$/.test(unit)) return 'character';
+  if (/^(?:s|sec(?:ond)?s?)$/.test(unit)) return 'second';
+  if (/^(?:audio)?min(?:ute)?s?$/.test(unit)) return 'minute';
+  if (/^(?:task|run|request)$/.test(unit)) return 'request';
+}
+
+export function audioPrice(priceUsd: number, unit: string): Pick<ModelDescriptor, 'priceUsd' | 'priceUnit'> {
+  const priceUnit = audioPriceUnit(unit);
+  if (!priceUnit || !Number.isFinite(priceUsd) || priceUsd <= 0) return {};
+  return priceUnit === 'minute' ? { priceUsd: priceUsd / 60, priceUnit: 'second' } : { priceUsd, priceUnit };
+}
+
+export function quoteModelGenerationCostUsd(
+  model: Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit'>,
+  opts: GenerationQuantity = {},
+): number | undefined {
+  const { priceUsd, priceUnit, modality } = model;
+  if (priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) return;
   const count = Math.max(1, positiveFinite(opts.count, 1));
-  if (model.priceUnit === 'second') {
-    return Number((model.priceUsd * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
+  let quantity = count;
+  switch (priceUnit) {
+    case 'character':
+    case '1k-chars':
+      if (opts.charCount === undefined || !Number.isSafeInteger(opts.charCount) || opts.charCount <= 0) return;
+      quantity *= opts.charCount / (priceUnit === '1k-chars' ? 1000 : 1);
+      break;
+    case 'second':
+      quantity *= positiveFinite(opts.durationSec, modality === 'video' ? 5 : 0);
+      break;
+    case '1m-tokens':
+      if (modality !== 'text') return;
+      quantity *= Math.max(500, positiveFinite(opts.totalTokens, 2000)) / 1_000_000;
+      break;
+    case 'image':
+      if (modality !== 'image') return;
+      break;
+    case 'request':
+      break;
+    default:
+      return;
   }
-  if (model.priceUnit === '1m-tokens') {
-    const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
-    return Number(((model.priceUsd / 1_000_000) * tokens * count).toFixed(5));
-  }
-  if (model.priceUnit === '1k-chars') {
-    const chars = Math.max(100, positiveFinite(opts.charCount, 200));
-    return Number(((model.priceUsd / 1000) * chars * count).toFixed(5));
-  }
-  return Number((model.priceUsd * count).toFixed(4));
+  const cost = priceUsd * quantity;
+  if (!Number.isFinite(cost) || cost <= 0) return;
+  if (modality === 'audio') return Number(cost.toPrecision(12));
+  return Number(cost.toFixed(priceUnit === '1m-tokens' ? 5 : 4));
+}
+
+export function computeEstimatedCostUsd(modelId: string, opts: GenerationQuantity = {}): number {
+  const model = findPricingModel(modelId);
+  return model ? quoteModelGenerationCostUsd(model, opts) ?? 0 : 0;
 }
 
 export function estimateModelGenerationCostUsd(
   model: Pick<ModelDescriptor, 'id' | 'modality' | 'providerKind' | 'priceUsd' | 'priceUnit'>,
-  opts: {
-    actualCostUsd?: number;
-    durationSec?: number;
-    count?: number;
-    charCount?: number;
-    totalTokens?: number;
-  } = {},
+  opts: GenerationQuantity & { actualCostUsd?: number } = {},
 ): number {
   if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd > 0) {
     return Number(opts.actualCostUsd.toFixed(5));
   }
-  const count = Math.max(1, positiveFinite(opts.count, 1));
-  if (typeof model.priceUsd === 'number' && Number.isFinite(model.priceUsd) && model.priceUsd > 0) {
-    if (model.priceUnit === 'second') {
-      return Number((model.priceUsd * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
-    }
-    if (model.priceUnit === '1m-tokens') {
-      const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
-      return Number(((model.priceUsd / 1_000_000) * tokens * count).toFixed(5));
-    }
-    if (model.priceUnit === '1k-chars') {
-      const chars = Math.max(100, positiveFinite(opts.charCount, 200));
-      return Number(((model.priceUsd / 1000) * chars * count).toFixed(5));
-    }
-    return Number((model.priceUsd * count).toFixed(4));
+  if (model.modality === 'audio' || model.priceUsd !== undefined || model.priceUnit !== undefined) {
+    return quoteModelGenerationCostUsd(model, opts) ?? 0;
   }
 
   const fromCurated = computeEstimatedCostUsd(model.id, opts);
   if (fromCurated > 0) return fromCurated;
 
   if (model.providerKind === 'opendesign-account') {
+    const count = Math.max(1, positiveFinite(opts.count, 1));
     switch (model.modality) {
       case 'video':
         return Number((0.045 * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
       case 'image':
         return Number((0.02 * count).toFixed(4));
-      case 'audio':
-        return Number((0.01 * count).toFixed(4));
       case 'text': {
         const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
         return Number(((0.5 / 1_000_000) * tokens * count).toFixed(5));

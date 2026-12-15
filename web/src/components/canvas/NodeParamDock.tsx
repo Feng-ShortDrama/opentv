@@ -2,6 +2,7 @@ import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
 import {
+  canQuoteAudioModel,
   evaluateNodeModelAvailability,
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
@@ -37,9 +38,11 @@ import {
   computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
+  quoteModelGenerationCostUsd,
   validUpscaleSpec,
 } from '@shared/model-presets';
 import {
+  audioGenerationPrompt,
   connectedImageAssets,
   lipsyncInputConflict,
   normalizeAudioMode,
@@ -675,11 +678,6 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
-  const estimatedCost = useMemo(() => {
-    if (!modelId || isRunBlocked) return 0;
-    return computeEstimatedCostUsd(modelId, { durationSec: node.data.durationSec ?? 5 });
-  }, [modelId, isRunBlocked, node.data.durationSec]);
-
   const activePresetCount = useMemo(() => {
     const p = node.data.presets;
     if (!p) return 0;
@@ -1148,9 +1146,24 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     ? (node.data.prompt ?? node.data.dialogueText ?? '')
     : (node.data.prompt ?? '');
   const promptLength = useMemo(
-    () => computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
-    [promptValue, promptMentionRefs, isZh],
+    () => isAudioNode
+      ? Array.from(audioGenerationPrompt(node, canvas)).length
+      : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
+    [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const estimatedCost = useMemo(() => {
+    if (isRunBlocked || node.type === 'editor') return;
+    if (isAudioNode && (!promptLength || !effectiveModel || !canQuoteAudioModel(node.data, effectiveModel, models))) return;
+    const durationSec = node.data.durationSec;
+    if (effectiveModel) {
+      if (effectiveModel.providerKind === 'opendesign-account' && nodeModelCheck.catalogState !== 'ready') return;
+      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, charCount: promptLength });
+    }
+    return modelId ? computeEstimatedCostUsd(modelId, { durationSec }) : undefined;
+  }, [isRunBlocked, node, isAudioNode, models, effectiveModel, nodeModelCheck.catalogState, promptLength, modelId]);
+  const costLabel = estimatedCost
+    ? ` ~$${estimatedCost < 0.001 ? Number(estimatedCost.toPrecision(3)) : estimatedCost.toFixed(3)}`
+    : isAudioNode ? (isZh ? ' · 估价待定' : ' · TBD') : '';
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   return (
@@ -1671,7 +1684,12 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                   : 'Describe frame, motion, or dialogue, type @ to reference nodes or assets (Cmd/Ctrl+Enter to run)…'
             }
           />
-          {promptLength > 0 && (
+          {isAudioNode && !isRunBlocked && (
+            <span className="otv-dock-estimate-note">
+              {isZh ? '预估费用，实扣以结算为准' : 'Estimate only. Final charge may vary.'}
+            </span>
+          )}
+          {(promptLength > 0 || isAudioNode) && (
             <span className="otv-dock-char-count">
               {isZh ? `字数 ${promptLength}` : `${promptLength} chars`}
             </span>
@@ -2425,7 +2443,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                           : isZh
                             ? '生成'
                             : 'Generate'}
-                        {estimatedCost > 0 ? ` ~$${estimatedCost.toFixed(3)}` : ''}
+                        {costLabel}
                       </>
                     )}
               </span>

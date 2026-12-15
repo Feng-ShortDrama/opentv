@@ -758,6 +758,33 @@ function getOrderedIncomingEntries(
     });
 }
 
+export function upstreamTextParts(
+  entries: readonly { source: CanvasNode }[],
+  planned?: ReadonlySet<string>,
+): string[] {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const { source } of entries) {
+    if (source.type !== 'text' && source.type !== 'script' && source.type !== 'director') continue;
+    if (seen.has(source.id)) continue;
+    seen.add(source.id);
+    const text = (source.data.outputText || source.data.prompt || '').trim();
+    if (text) parts.push(text);
+    else if (planned?.has(source.id)) parts.push(`__planned_text__:${source.id}`);
+  }
+  return parts;
+}
+
+export function audioGenerationPrompt(node: CanvasNode, canvas?: CanvasDocument, combinedPrompt?: string): string {
+  const { mode, audioTrackKind, model, dialogueText, prompt } = node.data;
+  if (normalizeAudioMode(mode, audioTrackKind, model) === 'text-to-speech' && dialogueText?.trim()) {
+    return dialogueText.trim();
+  }
+  if (combinedPrompt !== undefined) return combinedPrompt;
+  const upstream = upstreamTextParts(getOrderedIncomingEntries(canvas, node.id));
+  return [prompt?.trim(), ...upstream].filter(Boolean).join('\n\n');
+}
+
 function assetEntryKey(ref: AssetRef): string {
   return ref.relativePath?.trim() || '';
 }
@@ -851,13 +878,10 @@ export function validateCanvasNodeInputs(
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
   const planned = options.plannedUpstreamNodeIds;
 
-  const promptParts: string[] = [];
-  if (effectiveNode.data.prompt?.trim()) {
-    promptParts.push(effectiveNode.data.prompt.trim());
-  }
+  const promptParts = upstreamTextParts(incomingEntries, planned);
+  if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
 
   const imageEntries: Array<{ key: string; role?: AssetRole; targetHandle?: string }> = [];
-  const seenTextNodeIds = new Set<string>();
   const seenVideoKeys = new Set<string>();
   const seenAudioKeys = new Set<string>();
   let directVideoCount = 0;
@@ -866,17 +890,6 @@ export function validateCanvasNodeInputs(
   for (const { edge, source: up } of incomingEntries) {
     const targetHandle = edge.targetHandle?.trim() || undefined;
     const willRunUpstream = Boolean(planned?.has(up.id));
-    if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
-      if (!seenTextNodeIds.has(up.id)) {
-        seenTextNodeIds.add(up.id);
-        const txt = (up.data.outputText || up.data.prompt || '').trim();
-        if (txt) {
-          promptParts.push(txt);
-        } else if (willRunUpstream) {
-          promptParts.push(`__planned_text__:${up.id}`);
-        }
-      }
-    }
     const imageAssets = connectedImageAssets(up, effectiveNode.type, targetHandle);
     if (imageAssets) {
       if (willRunUpstream) {

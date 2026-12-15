@@ -89,6 +89,19 @@ export function getModalityForNode(type: CanvasNode['type']): ModelModality {
   return 'text';
 }
 
+export function canQuoteAudioModel(
+  { model, providerId }: Pick<CanvasNode['data'], 'model' | 'providerId'>,
+  selected: ModelDescriptor,
+  models: readonly ModelDescriptor[],
+) {
+  if (!model || !isModelAvailable(selected) || (providerId && providerId !== selected.providerId)) return false;
+  const matches = (item: ModelDescriptor) => item.id === model || item.aliases?.some(alias => alias.toLowerCase() === model.toLowerCase());
+  if (model.startsWith('opendesign:')) return selected.providerKind === 'opendesign-account' && selected.id === model;
+  if (!matches(selected) && selected.id !== `opendesign:${model}`) return false;
+  return Boolean(providerId) || !models.some(item => item.modality === 'audio' && item.providerId !== selected.providerId &&
+    isModelAvailable(item) && matches(item));
+}
+
 export function resolveAccountCatalogState(params: {
   modelsLoaded: boolean;
   modelsStatus?: CatalogLoadStatus;

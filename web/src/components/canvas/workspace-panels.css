@@ -1195,6 +1195,14 @@
   outline: none;
 }
 
+.otv-dock-estimate-note {
+  display: block;
+  padding-top: var(--od-space-4);
+  padding-right: var(--od-space-64);
+  font-size: var(--od-text-xs);
+  color: var(--otv-description);
+}
+
 .otv-dock-char-count {
   position: absolute;
   right: var(--od-space-2);

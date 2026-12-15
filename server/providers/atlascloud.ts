@@ -3,6 +3,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
 import {
+  audioPrice,
   CURATED_MODELS,
   findCuratedModel,
   resolveModelAlias,
@@ -116,6 +117,8 @@ function formatPriceLabel(priceUsd: number | undefined, priceUnit: ModelDescript
       return `$${priceUsd.toFixed(2)}/1M tok`;
     case '1k-chars':
       return `$${priceUsd.toFixed(3)}/1K chars`;
+    case 'character':
+      return `$${priceUsd}/char`;
     default:
       return `$${priceUsd.toFixed(3)}/次`;
   }
@@ -142,6 +145,11 @@ function parseAtlasPrice(
     return priceUsd !== undefined ? { priceUsd, priceUnit: '1m-tokens' } : {};
   }
 
+  if (modality === 'audio') {
+    const value = actual.base_price;
+    const valid = typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()));
+    return valid && typeof actual.unit === 'string' ? audioPrice(Number(value), actual.unit) : {};
+  }
   const basePrice = num(actual.base_price);
   if (basePrice === undefined) return {};
 
@@ -177,10 +185,11 @@ function normalizeAtlasRow(raw: Record<string, unknown>): {
 
   const curated = CURATED_MODELS.find((m) => m.id === id);
   const parsedPrice = parseAtlasPrice(raw, modality);
-  const priceUsd = curated?.priceUsd ?? parsedPrice.priceUsd;
-  const priceUnit = curated?.priceUnit ?? parsedPrice.priceUnit;
+  const presetPrice = modality === 'audio' ? undefined : curated;
+  const priceUsd = presetPrice?.priceUsd ?? parsedPrice.priceUsd;
+  const priceUnit = presetPrice?.priceUnit ?? parsedPrice.priceUnit;
   const costTier = curated?.costTier ?? deriveCostTier(modality, priceUsd);
-  const priceLabel = curated?.priceLabel ?? formatPriceLabel(priceUsd, priceUnit);
+  const priceLabel = presetPrice?.priceLabel ?? formatPriceLabel(priceUsd, priceUnit);
 
   const displayName =
     curated?.displayName ||

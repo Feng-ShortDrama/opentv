@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../server/index.ts';
+import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
 import {
   clearOpenDesignCaches,
   extractUpstreamCostUsd,
@@ -22,9 +23,13 @@ import {
 } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
+  computeEstimatedCostUsd,
   estimateModelGenerationCostUsd,
+  quoteModelGenerationCostUsd,
   resolveModelAlias,
 } from '../shared/model-presets.ts';
+import { audioGenerationPrompt } from '../shared/node-validation.ts';
+import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
 import { checkBrowserLoginOnce } from '../web/src/store/login-poll.ts';
 
 interface WorkspaceMockRecord {
@@ -161,7 +166,12 @@ async function createWorkspaceFixture(t: TestContext) {
     };
 
     if (url === '/atlas/api/v1/models') {
-      return json({ data: [] });
+      return json({ data: [
+        { type: 'audio', model: 'elevenlabs/v4-turbo/text-to-speech', price: { actual: { base_price: 0.0001, unit: 'character' } } },
+        { type: 'audio', model: 'custom-tts', price: { actual: { base_price: 0.01, unit: 'credit' } } },
+        { type: 'audio', model: 'google/gemini-2.5-flash-tts', price: null },
+        { type: 'audio', model: 'range-tts', price: { actual: { base_price: '0.12-1.50', unit: 'character' } } },
+      ] });
     }
 
     if (url.startsWith('/mock-asset/')) {
@@ -581,6 +591,78 @@ test('parsers normalize workspaces, billing snapshots/summaries, pricing descrip
   );
 });
 
+test('OPEND-7213: Atlas audio uses the live unit before a conflicting curated price', async t => {
+  const { apiUrl } = await createWorkspaceFixture(t);
+  const models = await fetchAtlasCloudModels({ baseUrl: `${apiUrl}/atlas` });
+  const speech = models.find(model => model.id === 'elevenlabs/v4-turbo/text-to-speech')!;
+  assert.equal(speech.priceLabel, '$0.0001/char');
+  assert.equal(quoteModelGenerationCostUsd(speech, { charCount: 1200 }), 0.12);
+  for (const id of ['custom-tts', 'range-tts', 'google/gemini-2.5-flash-tts']) {
+    assert.equal(models.find(model => model.id === id)!.priceUnit, undefined, id);
+  }
+});
+
+test('OPEND-7213: speech estimates use the catalog rate and exact character count', () => {
+  for (const [model, rate, expected] of [
+    ['byteplus-tts-2', 0.03, [0.00018, 0.018, 0.036]],
+    ['elevenlabs-v3', 0.10, [0.0006, 0.060, 0.120]],
+  ] as const) {
+    const speech = normalizeOpenDesignRow({
+      model, kind: 'audio_speech', llm_description: `Speech ($${rate}/1K characters).`,
+    })!;
+    assert.deepEqual([6, 600, 1200].map(charCount => estimateModelGenerationCostUsd(speech, { charCount })), expected);
+    assert.equal(estimateModelGenerationCostUsd(speech, { charCount: 1_000_000 }), rate * 1000);
+    assert.equal(estimateModelGenerationCostUsd(speech, { charCount: 6, actualCostUsd: 0.02 }), 0.02);
+    for (const charCount of [0, undefined, -1, Infinity, NaN]) {
+      assert.equal(quoteModelGenerationCostUsd(speech, { charCount }), undefined);
+      assert.equal(estimateModelGenerationCostUsd(speech, { charCount }), 0);
+    }
+    assert.equal(computeEstimatedCostUsd(speech.id), 0);
+    const unknown = normalizeOpenDesignRow({ model, kind: 'audio_speech' })!;
+    assert.equal(unknown.priceUsd, undefined);
+    assert.equal(quoteModelGenerationCostUsd(unknown, { charCount: 1200 }), undefined);
+    assert.equal(estimateModelGenerationCostUsd(unknown, { charCount: 1200 }), 0);
+  }
+});
+
+test('OPEND-7213: audio quotes use only the dialogue actually sent, including upstream fallback', () => {
+  const node = (id: string, type: CanvasNode['type'], prompt: string): CanvasNode => ({
+    id, type, position: { x: 0, y: 0 }, data: { label: id, nodeType: type, status: 'idle', prompt },
+  });
+  const audio = node('audio', 'audio', ' 前缀 ');
+  const script = node('script', 'script', 'unused');
+  script.data.outputText = '  你好🌍 ';
+  const canvas: CanvasDocument = {
+    id: 'canvas', projectId: 'project', name: 'test', createdAt: '', updatedAt: '',
+    nodes: [audio, script, node('text', 'text', '下一站'), node('image', 'image', 'ignored')],
+    edges: ['script', 'text', 'script', 'image'].map((source, index) => ({ id: String(index), source, target: audio.id })),
+  };
+  assert.equal(audioGenerationPrompt(audio, canvas), '前缀\n\n你好🌍\n\n下一站');
+  audio.data.dialogueText = ' 明确台词 ';
+  assert.equal(audioGenerationPrompt(audio, canvas), '明确台词');
+  audio.data.dialogueText = audio.data.prompt = '  ';
+  assert.equal(audioGenerationPrompt(audio, canvas), '你好🌍\n\n下一站');
+  assert.equal(audioGenerationPrompt(audio), '');
+});
+
+test('OPEND-7213: pricing units override descriptions without guessing ambiguous rates', () => {
+  const estimate = (pricing: unknown, durationSec?: number) => estimateModelGenerationCostUsd(
+    normalizeOpenDesignRow({
+      model: 'byteplus-tts-2', kind: 'audio_speech', description: '$0.003/request', pricing,
+    })!, { charCount: 1200, durationSec },
+  );
+  assert.equal(estimate({ unit: 'per_1000_characters', display: '$0.08 / 1K characters', tiers: [] }), 0.096);
+  assert.equal(estimate({ unit: 'per_character', display: '$0.00004 / character' }), 0.048);
+  assert.equal(estimate({ unit: 'per_second', display: '$0.04 / second' }, 10), 0.4);
+  assert.equal(estimate({ unit: 'per_second', display: '$0.04 / second' }), 0);
+  assert.equal(estimate({ unit: 'per_run', display: '$0.02 / run' }), 0.02);
+  for (const pricing of [
+    { unit: 'per_credit', display: '$1 / credit' }, { unit: 'per_character' },
+    { unit: 'per_run', display: '$0.04 / character' },
+    { unit: 'per_1000_characters', display: '$0.02–$0.05 / 1K characters' },
+  ]) assert.equal(estimate(pricing), 0);
+});
+
 test('fails closed without querying personal billing summary when /api/v1/workspaces fails and no workspace preference exists', async (t) => {
   const { providers, state, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
@@ -840,9 +922,9 @@ test('account status syncs workspaces and balances, switches to team workspace, 
 
   const audOut = await providers.generateAudio({
     model: 'opendesign:byteplus-tts-2',
-    prompt: '欢迎来到 OpenTV 工作室。',
+    prompt: '  你好🌍  ',
   });
-  assert.ok(audOut.estimatedCostUsd > 0);
+  assert.equal(audOut.estimatedCostUsd, 0.00009);
   assert.ok(
     state.recordedHeaders.some(
       (h) => h.url === '/api/v1/media/audio/speech' && h.workspaceHeader === 'ws_nexu_team',

@@ -2561,7 +2561,11 @@ export class ProviderService {
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.predictionId,
-        estimatedCostUsd: computeEstimatedCostUsd(model.id, { count: outputs.length }),
+        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
+          durationSec: req.duration,
+          charCount: Array.from(req.prompt.trim()).length,
+          count: outputs.length,
+        }),
         outputs,
       };
     }
@@ -2587,7 +2591,7 @@ export class ProviderService {
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
           durationSec: req.duration,
-          charCount: req.prompt.length,
+          charCount: Array.from(req.prompt.trim()).length,
           count: outputs.length,
         }),
         outputs,

@@ -23,6 +23,7 @@ import type {
   ProviderConfig,
 } from '../shared/types.ts';
 import {
+  canQuoteAudioModel,
   evaluateCanvasNodeAvailability,
   evaluateNodeModelAvailability,
   nodeUsesOpenDesignAccount,
@@ -242,6 +243,17 @@ function makeImageNode(overrides: Partial<CanvasNode['data']> = {}): CanvasNode 
 }
 
 describe('OPEND-7183 node model availability & catalog state guard', () => {
+  it('OPEND-7213: refuses prices from a different model or an ambiguous provider', () => {
+    const model = 'elevenlabs/v4-turbo/text-to-speech';
+    const byok = { ...ELEVENLABS_TTS, id: model, providerId: 'byok', providerKind: 'openai-compatible' as const };
+    assert.equal(canQuoteAudioModel({ model }, ELEVENLABS_TTS, [byok, ELEVENLABS_TTS]), false);
+    const sameId = { ...byok, id: 'elevenlabs-v3' };
+    assert.equal(canQuoteAudioModel({ model: sameId.id }, ELEVENLABS_TTS, [sameId, ELEVENLABS_TTS]), false);
+    assert.equal(canQuoteAudioModel({ model: sameId.id, providerId: 'byok' }, sameId, [sameId, ELEVENLABS_TTS]), true);
+    assert.equal(canQuoteAudioModel({ model: 'byteplus-tts-2' }, ELEVENLABS_TTS, [ELEVENLABS_TTS]), false);
+    assert.equal(canQuoteAudioModel({ model: 'byteplus-tts-2' }, BYTEPLUS_TTS, [BYTEPLUS_TTS]), true);
+  });
+
   it('strictly distinguishes loading, error (HTTP/upstream warning), and ready catalog states', () => {
     assert.equal(
       resolveAccountCatalogState({
@@ -1442,7 +1454,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
           return json({
             models: [
               { model: 'magi-2', kind: 'video', display_name: 'Magi-2' },
-              { model: 'byteplus-tts-2', kind: 'audio_speech', display_name: 'BytePlus TTS 2' },
+              { model: 'byteplus-tts-2', kind: 'audio_speech', display_name: 'BytePlus TTS 2', description: '$0.03/1K characters' },
               { model: 'nano-banana-3', kind: 'image', display_name: 'Nano Banana 3' },
             ],
           });
@@ -1913,6 +1925,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
     assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
+    assert.match(upstreamErrDock.text, /估价待定/);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     await capture('03-catalog-error-not-locked');
 
@@ -1952,7 +1965,13 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const wsRecoveredDock = await readDockRun();
     assert.equal(wsRecoveredDock.disabled, false);
-    assert.match(wsRecoveredDock.text, /生成 ~\$0\.003/);
+    assert.equal(wsRecoveredDock.text, '生成 ~$0.00018');
+    await page.$eval('.otv-dock-prompt-rich', editor => {
+      editor.textContent = '列车即将进站'.repeat(200);
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '字数 1200');
+    assert.equal((await readDockRun()).text, '生成 ~$0.036');
     await capture('04-workspace-recovered-enabled');
 
     // ---- 6. Switch back to Go Personal (0 audio models), configure BYOK AtlasCloud key -> auto-recovers ----

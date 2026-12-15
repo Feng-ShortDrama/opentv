@@ -26,7 +26,7 @@ import type {
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
-import { findPricingModel } from '../../shared/model-presets.ts';
+import { audioPrice, audioPriceUnit, findPricingModel } from '../../shared/model-presets.ts';
 import {
   canonicalizeVideoMode,
   findResolutionMatch,
@@ -1462,11 +1462,29 @@ function buildOpenDesignParamSpecs(
   return specs;
 }
 
+type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit'>;
+
+function audioDescriptionPrice(description: string, expectedUnit?: string): CatalogPrice {
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*(?:\/\s*(?:per\s+)?|\bper\s+)((?:(?:1k|1,?000)\s*)?[a-z]+)\b/i.exec(description);
+  if (!match || (expectedUnit !== undefined && audioPriceUnit(match[2]) !== audioPriceUnit(expectedUnit))) return {};
+  return audioPrice(Number(match[1]), match[2]);
+}
+
+function parseAudioPrice(pricing: unknown): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers } = pricing as Record<string, unknown>;
+  if (typeof unit !== 'string' || typeof display !== 'string') return {};
+  if (tiers !== undefined && (!Array.isArray(tiers) || tiers.length)) return {};
+  return audioDescriptionPrice(display, unit);
+}
+
 export function parseOpenDesignDescriptionPrice(
   description: string | undefined,
   modality: ModelModality,
-): { priceUsd?: number; priceUnit?: ModelDescriptor['priceUnit'] } {
+): CatalogPrice {
   if (!description) return {};
+  if (modality === 'audio') return audioDescriptionPrice(description);
   const perSec = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*(?:s|sec|second)\b/i.exec(description);
   if (perSec) {
     const val = Number(perSec[1]);
@@ -1483,11 +1501,6 @@ export function parseOpenDesignDescriptionPrice(
   if (perImage) {
     const val = Number(perImage[1]);
     if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: 'image' };
-  }
-  const per1kChars = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*1k\s*char/i.exec(description);
-  if (per1kChars) {
-    const val = Number(per1kChars[1]);
-    if (Number.isFinite(val) && val > 0) return { priceUsd: val, priceUnit: '1k-chars' };
   }
   const perTask = /\$(\d+(?:\.\d+)?)(?:[–-]\$?\d+(?:\.\d+)?)?\s*\/\s*task\b/i.exec(description);
   if (perTask) {
@@ -1569,8 +1582,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
-  const parsedPrice = parseOpenDesignDescriptionPrice(description, modality);
-  const curatedMatch = parsedPrice.priceUsd === undefined ? findPricingModel(modelId) : undefined;
+  const parsedPrice = modality === 'audio' && row.pricing !== undefined
+    ? parseAudioPrice(row.pricing)
+    : parseOpenDesignDescriptionPrice(description, modality);
+  const curatedMatch = modality !== 'audio' && parsedPrice.priceUsd === undefined ? findPricingModel(modelId) : undefined;
   const priceUsd = parsedPrice.priceUsd ?? curatedMatch?.priceUsd;
   const priceUnit = parsedPrice.priceUnit ?? curatedMatch?.priceUnit;
 
