@@ -13,6 +13,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useNavigate } from 'react-router';
+import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -33,9 +34,11 @@ export function HomeView() {
   const [prompt, setPrompt] = useState('');
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
-  const [modelChoice, setSelectedModelId] = useState<string>();
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
+  const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -64,6 +67,7 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
     try {
       const shortTitle = finalPrompt.replace(/\s+/g, ' ').slice(0, 18);
@@ -120,7 +124,9 @@ export function HomeView() {
           data-testid="home-composer-input"
         />
         <div className="otv-composer-controls">
-          <Popover>
+          <Popover onOpenChange={(open) => {
+            if (open) void useAppStore.getState().refreshAgents();
+          }}>
             <PopoverTrigger render={
               <Button type="button" variant="ghost" size="md" data-testid="home-settings"
                 icon={<SlidersHorizontal size={14} aria-hidden="true" />}>
@@ -136,18 +142,28 @@ export function HomeView() {
                 ariaLabel="Agent" testId="home-agent"
                 options={[
                   { value: 'opentv-native', label: locale === 'zh-CN' ? 'OpenTV 内置创作 Agent' : 'OpenTV Built-in Agent' },
-                  ...localAgents.filter(a => a.installed).map(a => ({
-                    value: a.id, label: `${a.label} (${a.version ?? 'CLI'})`,
+                  ...localAgents.map(a => ({
+                    value: a.id, disabled: !a.installed,
+                    label: a.installed ? a.label : `${a.label} ${locale === 'zh-CN' ? '(未安装)' : '(Not installed)'}`,
                   })),
                 ]}
               />
               <span>{t.home.model}</span>
               <SelectDropdown
+                disabled={!textModels.some(isModelAvailable)} placeholder={noModels}
                 value={selectedModelId} onValueChange={setSelectedModelId}
                 ariaLabel={t.home.model} testId="home-model"
-                options={textModels.map(m => ({
-                  value: m.id, label: m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName,
-                }))}
+                options={textModels.map((m) => {
+                  const available = isModelAvailable(m);
+                  const baseLabel = m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
+                  return {
+                    value: m.id,
+                    disabled: !available,
+                    label: available
+                      ? baseLabel
+                      : `${baseLabel}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
+                  };
+                })}
               />
             </PopoverContent>
           </Popover>

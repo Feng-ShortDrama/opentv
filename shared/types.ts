@@ -415,6 +415,15 @@ export interface ModelDescriptor {
   supportsReferenceImages?: boolean;
   isDefault?: boolean;
   featured?: boolean;
+  available?: boolean;
+  disabledReason?: string;
+}
+
+export interface ModelCatalogWarning {
+  providerId: string;
+  modality?: ModelModality;
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  message: string;
 }
 
 export interface AccountStatus {

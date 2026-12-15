@@ -183,6 +183,18 @@ test('configured AtlasCloud keeps its presets and explicit account models still 
   assert.equal(JSON.parse(account.content).model, 'two');
 });
 
+test('saved agents drop incompatible models only when falling back to Native', async t => {
+  const { providers } = await fixture(t);
+  for (const [agentId, expected] of [
+    ['opencode', { agentId: 'opentv-native' }],
+    ['builtin', { agentId: 'opentv-native', modelId: 'saved' }],
+    ['deepseek-harness', { agentId: 'dsh', modelId: 'saved' }],
+  ] as const) {
+    await providers.updateUserSettings({ defaultAgent: { agentId, modelId: 'saved' } });
+    assert.deepEqual((await providers.getUserSettings()).defaultAgent, expected);
+  }
+});
+
 test('legacy canvas provider pins and extraction honor the preferred Link text model', async t => {
   const { signIn, providers, store, project, canvas, state } = await fixture(t);
   await signIn();
@@ -332,6 +344,12 @@ test('browser login selects Link for the agent and canvas and both billing error
   page.on('request', async request => {
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
+    if (target.pathname === '/api/agents') {
+      const agents = ['codex', 'claude', 'hermes', 'opencode'].map(id => ({
+        id, label: id, installed: true, models: id === 'hermes' ? [] : [id, id + '/second'],
+      }));
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({ agents }) });
+    }
     if (target.pathname === '/api/account/login') {
       await signIn();
       return request.respond({ contentType: 'application/json', body: JSON.stringify({
@@ -351,6 +369,23 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   await page.click('[data-testid="home-settings"]');
   await page.waitForFunction(() => document.querySelector('[data-testid="home-model"]')?.textContent?.includes('Model One'));
+  const choose = async (field: string, id: string) => {
+    await page.click(`[data-testid="home-${field}"]`);
+    const option = `[data-testid="home-${field}-option-${id}"]`;
+    await page.waitForSelector(option, { visible: true });
+    assert.equal(await page.$('[data-testid="home-agent-option-opencode"]'), null);
+    await page.click(option);
+    await page.waitForSelector(`[data-testid="home-${field}"][data-value="${id}"]`);
+  };
+  await choose('agent', 'codex');
+  await choose('model', 'codex/second');
+  await choose('agent', 'claude');
+  await page.waitForSelector('[data-testid="home-model"][data-value="claude"]');
+  await choose('agent', 'hermes');
+  await page.waitForSelector('[data-testid="home-model"]:disabled[data-value=""]');
+  await choose('agent', 'codex');
+  await page.waitForSelector('[data-testid="home-model"][data-value="codex/second"]');
+  await choose('agent', 'opentv-native');
   await page.keyboard.press('Escape');
   state.status = 402;
   state.error = { code: 'insufficient_balance', details: { reset_at: resetAt, recharge_url: rechargeUrl } };
@@ -378,4 +413,78 @@ test('browser login selects Link for the agent and canvas and both billing error
   const labels = await page.$$eval('.otv-dock-popover .otv-mention-item', rows => rows.map(row => row.textContent));
   assert.equal(labels.length, 2);
   assert.ok(labels.every(label => label?.includes('opendesign:')));
+});
+
+test('keyless signed-out pickers retain native text models and recover from a stale CLI catalog', async t => {
+  const executablePath = process.env.CHROME_PATH;
+  if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires npm run build and CHROME_PATH');
+  }
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const { home, providers, store } = await fixture(t);
+  const studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => {
+    await browser.close();
+    await studio.close();
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  let catalog = 'startup';
+  const sent: string[] = [];
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const target = new URL(request.url());
+    if (target.origin !== new URL(url).origin) return request.abort();
+    if (target.pathname === '/api/agents') {
+      const agents = [{ id: 'codex', label: 'Codex', installed: true, models: [catalog] }];
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({ agents }) });
+    }
+    if (target.pathname.endsWith('/messages') && request.method() === 'POST') {
+      sent.push(JSON.parse(request.postData()!).modelId);
+      catalog = 'enriched';
+      return request.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Catalog changed' }) });
+    }
+    return request.continue();
+  });
+
+  const initial = page.waitForResponse(res => res.url().endsWith('/api/agents'));
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await initial;
+  await page.waitForSelector('[data-testid="home-settings"]');
+  catalog = 'quick';
+  await page.click('[data-testid="home-settings"]');
+  const native = DEFAULT_MODEL_BY_MODALITY.text;
+  await page.waitForSelector(`[data-testid="home-model"]:enabled[data-value="${native}"]`);
+  await page.click('[data-testid="home-agent"]');
+  await page.waitForSelector('[data-testid="home-agent-option-codex"]', { visible: true });
+  await page.click('[data-testid="home-agent-option-codex"]');
+  await page.waitForSelector('[data-testid="home-model"][data-value="quick"]');
+  await page.keyboard.press('Escape');
+  await page.type('[data-testid="home-composer-input"]', 'Test');
+  await page.keyboard.press('Enter');
+  const updated = '.otv-agent-composer button[title="Codex · enriched"]';
+  await page.waitForSelector(updated);
+  assert.deepEqual(sent, ['quick']);
+
+  catalog = 'newer';
+  await page.click(updated);
+  await page.waitForSelector('.otv-agent-header-row [data-value="newer"]');
+  await page.click('.otv-agent-header-row [data-value="codex"]');
+  await page.waitForSelector('.otv-select-option', { visible: true });
+  await page.click('.otv-select-option');
+  await page.waitForSelector(`.otv-agent-header-row [data-value="${native}"]:enabled`);
+
+  await page.waitForSelector('.react-flow__pane');
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('opentv:add-node-center', { detail: { nodeType: 'text' } }));
+  });
+  const picker = await page.waitForSelector('.otv-param-dock .otv-dock-footer-controls .otv-dock-inline-btn');
+  await picker!.evaluate(button => (button as HTMLButtonElement).click());
+  await page.waitForFunction(id =>
+    Array.from(document.querySelectorAll('.otv-dock-popover .otv-mention-item')).some(row => row.textContent?.includes(id)),
+  {}, native);
 });

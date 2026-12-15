@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentExecutionMode, AssetRef, MentionItem } from '@shared/types';
 import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -72,6 +73,7 @@ const SLASH_COMMANDS = [
 
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
@@ -95,9 +97,11 @@ export const AgentPanel: React.FC = () => {
   const [input, setInput] = useState('');
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
-  const selectedAgentId = agentChoice ?? localAgents.find((a) => a.id === defaultAgent && a.installed)?.id ?? 'opentv-native';
-  const [modelChoice, setSelectedModelId] = useState<string>();
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoice);
+  const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
+  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const noModels = isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const [execMode, setExecMode] = useState<AgentExecutionMode>('auto');
   const [mentions, setMentions] = useState<MentionItem[]>([]);
   const [attachments, setAttachments] = useState<AssetRef[]>([]);
@@ -115,23 +119,25 @@ export const AgentPanel: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
 
-  const isZh = locale === 'zh-CN';
-
   useEffect(() => {
     setFloatPos({ x: Math.max(24, window.innerWidth - 416), y: 96 });
   }, []);
+
+  useEffect(() => {
+    if (configOpen) void useAppStore.getState().refreshAgents();
+  }, [configOpen]);
 
   const sessions = activeProjectId ? sessionsMap[activeProjectId] ?? [] : [];
   const activeSessionId = activeProjectId ? activeSessionMap[activeProjectId] : undefined;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   useEffect(() => {
-    setSelectedAgentId(activeSession?.agentId === 'builtin' ? 'opentv-native' : activeSession?.agentId);
-    setSelectedModelId(activeSession?.modelId);
+    setSelectedAgentId(activeSession?.agentId);
+    setModelChoices(activeSession?.modelId ? { [activeSession.agentId]: activeSession.modelId } : {});
     if (activeSession) {
       if (activeSession.mode) setExecMode(activeSession.mode);
     }
-  }, [activeSession?.id]);
+  }, [activeProjectId, activeSession?.id]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -185,10 +191,34 @@ export const AgentPanel: React.FC = () => {
     if (selectedAgentId !== 'opentv-native') {
       return { ready: true as const };
     }
-    const effectiveModelId = selectedModelId || textModels[0]?.id || '';
+    const effectiveModelId = selectedModelId || textModels.find(isModelAvailable)?.id || '';
+    if (!effectiveModelId) {
+      return {
+        ready: false as const,
+        modelName: '',
+        providerName: accountStatus?.signedIn ? 'OpenDesign' : 'AtlasCloud',
+        reason: accountStatus?.signedIn
+          ? isZh
+            ? '当前 OpenDesign 账号暂无可用文本模型，请前往「设置 → 模型供应商」检查同步状态，或配置其他 BYOK 供应商。'
+            : 'No available OpenDesign text models found. Check Model Providers in Settings or configure a BYOK provider.'
+          : isZh
+            ? '暂无可用文本模型，请登录 OpenDesign 账号或配置供应商 API Key。'
+            : 'No available text models. Sign in to OpenDesign or configure a provider API key.',
+      };
+    }
     const modelObj =
       textModels.find((m) => m.id === effectiveModelId) ??
       models.find((m) => m.id === effectiveModelId);
+    if (modelObj && !isModelAvailable(modelObj)) {
+      return {
+        ready: false as const,
+        modelName: modelObj.displayName,
+        providerName: modelObj.providerId ?? 'OpenDesign',
+        reason: isZh
+          ? `当前文本模型「${modelObj.displayName}」暂不可用${modelObj.disabledReason ? `（${modelObj.disabledReason}）` : ''}，请切换其他可用模型。`
+          : `Text model "${modelObj.displayName}" is currently unavailable${modelObj.disabledReason ? ` (${modelObj.disabledReason})` : ''}. Switch to another available model.`,
+      };
+    }
     if (modelObj?.providerKind === 'opendesign-account') {
       if (accountStatus?.signedIn) return { ready: true as const };
       return {
@@ -253,6 +283,7 @@ export const AgentPanel: React.FC = () => {
   const mentionCandidates: MentionItem[] = useMemo(() => {
     const items: MentionItem[] = [];
     for (const m of models) {
+      if (!isModelAvailable(m)) continue;
       if (m.modality === 'video' || m.modality === 'image' || m.modality === 'audio' || m.featured) {
         items.push({
           kind: 'model',
@@ -354,6 +385,7 @@ export const AgentPanel: React.FC = () => {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || !activeProjectId || sending) return;
+    if (!selectedModelId) return pushToast(noModels, 'warning');
     if (selectedAgentId === 'opentv-native' && !nativeModelCheck.ready) {
       pushToast(nativeModelCheck.reason, 'warning');
       return;
@@ -412,7 +444,7 @@ export const AgentPanel: React.FC = () => {
         : 'Native Agent'
       : localAgents.find((a) => a.id === selectedAgentId)?.label ?? selectedAgentId;
   const activeModelLabel =
-    textModels.find((m) => m.id === selectedModelId)?.displayName ?? selectedModelId;
+    textModels.find((m) => m.id === selectedModelId)?.displayName ?? (selectedModelId || noModels);
 
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const panelStyle: React.CSSProperties | undefined =
@@ -541,13 +573,20 @@ export const AgentPanel: React.FC = () => {
               size="md"
               placement="bottom-end"
               style={{ flex: '1 1 0', fontSize: 'var(--od-text-sm)' }}
+              disabled={!textModels.some(isModelAvailable)} placeholder={noModels}
               value={selectedModelId}
               onValueChange={setSelectedModelId}
               ariaLabel={isZh ? '选择 Agent 模型' : 'Select Agent Model'}
-              options={textModels.map((m) => ({
-                value: m.id,
-                label: m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName,
-              }))}
+              options={textModels.map((m) => {
+                const available = isModelAvailable(m);
+                const baseLabel =
+                  m.providerKind === 'opendesign-account' ? m.displayName + ' (OpenDesign)' : m.displayName;
+                return {
+                  value: m.id,
+                  disabled: !available,
+                  label: available ? baseLabel : `${baseLabel}${isZh ? ' · 不可用' : ' · Unavailable'}`,
+                };
+              })}
             />
           </div>
         )}

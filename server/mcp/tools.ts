@@ -24,6 +24,7 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -521,12 +522,15 @@ function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
     model: model.id,
     modality: model.modality,
     providerId: model.providerId,
+    available: isModelAvailable(model),
+    ...(model.disabledReason ? { disabledReason: model.disabledReason } : {}),
     supportedModes: model.supportedModes ?? [],
     supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
     supportsReferenceImages: Boolean(model.supportsReferenceImages),
     supportsAudioOutput: Boolean(model.supportsAudioOutput),
     defaultParams: model.defaultParams ?? {},
     paramSpecs: model.paramSpecs ?? [],
+    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
   };
 }
 
@@ -919,9 +923,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       );
       let modelsSummary: Record<string, number> | undefined;
       if (args.includeModelsSummary) {
-        const models = await deps.providers.listModels({});
+        const allModels = await deps.providers.listModels({});
+        const models = allModels.filter(isModelAvailable);
         modelsSummary = {
           total: models.length,
+          unavailable: allModels.length - models.length,
           text: models.filter((m) => m.modality === 'text').length,
           image: models.filter((m) => m.modality === 'image').length,
           video: models.filter((m) => m.modality === 'video').length,
@@ -1735,6 +1741,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runNode(
@@ -1743,6 +1750,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.nodeId),
         {
           autoCreateWorkflow: args.autoCreateWorkflow,
+          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
         },
       );
@@ -1769,12 +1777,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       nodeIds: z.array(z.string()).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
       const result = await deps.executor.runWorkflow(
         String(args.projectId),
         args.canvasId,
         {
+          idempotencyKey: args.idempotencyKey,
           nodeIds: args.nodeIds,
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
@@ -1834,6 +1844,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           (m) => Boolean(m.supportsAudioOutput) === Boolean(args.supportsAudioOutput),
         );
       }
+      models = [...models].sort(
+        (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
+      );
       const totalCount = models.length;
       const limit = typeof args.limit === 'number' ? args.limit : 60;
       return {

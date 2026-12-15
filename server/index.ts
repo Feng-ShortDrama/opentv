@@ -32,10 +32,18 @@ import {
   discoverLocalAgents,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime } from './agents/runtime.ts';
+import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
 import { emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
-import { McpSetupError, resolveExternalNodeRuntime, setupMcpHost } from './mcp/hosts.ts';
+import {
+  inspectMcpHostStatuses,
+  McpSetupError,
+  OPENTV_INSTALLER_APP_VERSION,
+  resolveExternalNodeRuntime,
+  setupMcpHost,
+  syncInstalledMcpHosts,
+  uninstallMcpHost,
+} from './mcp/hosts.ts';
 import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
 import {
   clearRuntimeStateIfOwned,
@@ -81,8 +89,10 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
+  ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
+import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
 import { OpenDesignMediaError } from './providers/opendesign.ts';
 import { getCachedAccountUserId } from './providers/opendesign.ts';
@@ -278,6 +288,9 @@ export async function createServer(
       if (err.authExpired) {
         return c.json({ error: err.message, authExpired: true }, 401);
       }
+    }
+    if (err instanceof ModelUnavailableError) {
+      return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
@@ -851,6 +864,19 @@ export async function createServer(
       if (typeof kd === 'string' && kd) kind = kd as AssetKind;
       if (typeof cid === 'string' && cid) canvasId = cid;
       if (typeof nid === 'string' && nid) nodeId = nid;
+      const transcodeField = form.get('transcodeToMp4');
+      if (transcodeField === '1' || transcodeField === 'true') {
+        if (filename.toLowerCase().endsWith('.webm') || (mimeType && mimeType.includes('webm'))) {
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, '.webm');
+          if (mp4Buf) {
+            buffer = mp4Buf;
+            filename = filename.replace(/\.webm$/i, '.mp4');
+            if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
+            mimeType = 'video/mp4';
+            kind = 'video';
+          }
+        }
+      }
     } else if (contentType.includes('application/json')) {
       const body = (await c.req.json()) as {
         filename?: string;
@@ -1013,15 +1039,21 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const overrides = (await c.req.json().catch(() => ({}))) as Record<
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<
       string,
       unknown
     >;
+    const bodyIdempotencyKey =
+      typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
+    const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
+    const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
+    const { idempotencyKey: _ignoredKey, ...overrides } = rawBody;
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
 
     try {
       const result = await executor.runNode(projectId, canvasId, nodeId, {
+        idempotencyKey,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
       });
       const outcome =
@@ -1079,14 +1111,18 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
+      idempotencyKey?: string;
       nodeIds?: string[];
       concurrency?: number;
       stopOnError?: boolean;
     };
+    const idempotencyKey =
+      c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const startedAt = Date.now();
     const ctx = extractRequestTrackingContext(c.req.raw);
     try {
       const result = await executor.runWorkflow(projectId, canvasId, {
+        idempotencyKey,
         nodeIds: body.nodeIds,
         concurrency: body.concurrency,
         stopOnError: body.stopOnError,
@@ -1568,13 +1604,16 @@ export async function createServer(
     const providerId = c.req.query('providerId') || undefined;
     const query = c.req.query('q') || undefined;
     const refresh = c.req.query('refresh') === 'true';
-    const models = await providers.listModels({
+    const { models, warnings } = await providers.listModelsWithWarnings({
       modality,
       providerId,
       query,
       refresh,
     });
-    return c.json({ models });
+    return c.json({
+      models,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
   });
 
   app.get('/api/account/status', async (c) => {
@@ -1743,6 +1782,43 @@ export async function createServer(
 
   app.patch('/api/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
+    if (body.defaultModels && typeof body.defaultModels === 'object') {
+      const prevDefaults = (await providers.getUserSettings()).defaultModels ?? {};
+      const modalities: ModelModality[] = ['text', 'image', 'video', 'audio'];
+      const changed: Array<{ modality: ModelModality; modelId: string }> = [];
+      for (const modality of modalities) {
+        const raw = body.defaultModels[modality];
+        if (typeof raw !== 'string') continue;
+        const modelId = raw.trim();
+        if (!modelId || modelId === prevDefaults[modality]) continue;
+        changed.push({ modality, modelId });
+      }
+      if (changed.length > 0) {
+        const catalog = await providers.listModels({});
+        for (const { modality, modelId } of changed) {
+          const sameModality = catalog.find((m) => m.id === modelId && m.modality === modality);
+          const otherModality = sameModality ? undefined : catalog.find((m) => m.id === modelId);
+          if (otherModality) {
+            return c.json(
+              {
+                error: `模型「${otherModality.displayName}」属于 ${otherModality.modality} 分类，不能设为默认 ${modality} 模型。`,
+              },
+              400,
+            );
+          }
+          if (sameModality && !isModelAvailable(sameModality)) {
+            return c.json(
+              {
+                error: sameModality.disabledReason
+                  ? `模型「${sameModality.displayName}」当前不可用（${sameModality.disabledReason}），无法设为默认。`
+                  : `模型「${sameModality.displayName}」当前不可用，无法设为默认。`,
+              },
+              400,
+            );
+          }
+        }
+      }
+    }
     const settings = await providers.updateUserSettings(body);
     if (body.telemetryEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
@@ -1830,7 +1906,10 @@ export async function createServer(
   app.get('/api/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
-    return c.json({ agents });
+    return c.json({ agents: await Promise.all(agents.map(async agent => {
+      const model = await readSwitchedAgentModel(agent.id);
+      return model ? { ...agent, models: [model] } : agent;
+    })) });
   });
 
   app.post('/api/agents/custom', async (c) => {
@@ -1944,9 +2023,27 @@ export async function createServer(
     }
   });
 
-  app.get('/api/mcp/config', (c) => {
+  app.get('/api/mcp/config', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    return c.json(getClientConfigs(origin, REPO_ROOT));
+    const baseConfig = getClientConfigs(origin, REPO_ROOT);
+    const statusReport = await inspectMcpHostStatuses({
+      repoRoot: REPO_ROOT,
+      projectsDir: store.projectsRoot,
+      endpoint: baseConfig.endpoint,
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
+    });
+    return c.json({
+      ...baseConfig,
+      translocated: statusReport.translocated,
+      availableSkills: statusReport.availableSkills,
+      appVersion: statusReport.appVersion,
+      lastSyncedAt: statusReport.lastSyncedAt,
+      hostStatuses: statusReport.hosts,
+      clients: baseConfig.clients.map((client) => ({
+        ...client,
+        connection: statusReport.hosts[client.hostId],
+      })),
+    });
   });
 
   app.post('/api/mcp/check', async (c) => {
@@ -2004,10 +2101,11 @@ export async function createServer(
       installSkills?: boolean;
       dryRun?: boolean;
       force?: boolean;
+      launcherOnly?: boolean;
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -2021,6 +2119,7 @@ export async function createServer(
       installSkills: body.installSkills ?? true,
       dryRun: body.dryRun ?? false,
       force: body.force ?? false,
+      launcherOnly: body.launcherOnly ?? false,
     });
     let verification = null;
     if (body.verify !== false && !result.dryRun) {
@@ -2030,6 +2129,39 @@ export async function createServer(
           : await checkStdioMcpTransport(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
+  });
+
+  app.post('/api/mcp/uninstall', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      host?: string;
+      removeSkills?: boolean;
+      force?: boolean;
+    };
+    if (!body.host || typeof body.host !== 'string') {
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+    }
+    const uninstall = await uninstallMcpHost({
+      host: body.host,
+      repoRoot: REPO_ROOT,
+      removeSkills: body.removeSkills ?? true,
+      force: body.force ?? false,
+    });
+    return c.json({ ok: true, uninstall });
+  });
+
+  app.post('/api/mcp/sync', async (c) => {
+    if (!isJsonRequest(c.req.raw)) {
+      return c.json({ error: 'Content-Type must be application/json' }, 415);
+    }
+    const sync = await syncInstalledMcpHosts({
+      repoRoot: REPO_ROOT,
+      projectsDir: store.projectsRoot,
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
+    });
+    return c.json({ ok: true, sync });
   });
 
   app.all('/mcp', async (c) => {
@@ -2166,12 +2298,17 @@ export async function createServer(
           origin: currentBaseUrl,
           mcpUrl: `${currentBaseUrl}/mcp`,
           projectsDir: store.projectsRoot,
-          version: '0.1.0',
+          version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
         },
         runtimeStatePath,
       ).catch(() => undefined);
+      void syncInstalledMcpHosts({
+        repoRoot: REPO_ROOT,
+        projectsDir: store.projectsRoot,
+        appVersion: OPENTV_INSTALLER_APP_VERSION,
+      }).catch(() => undefined);
     }
     return { port: actualPort, url: currentBaseUrl };
   };
