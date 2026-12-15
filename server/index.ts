@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
@@ -105,14 +106,14 @@ import {
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { getAccountBalanceUsd, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
+import { cancelPendingLogin, getCachedAccountUserId, OpenDesignMediaError } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { HttpJobs, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
+import { HttpJobs, archiveDisposition, cleanAbandonedExports, type JobLimits } from './workflows/http-jobs.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -288,7 +289,9 @@ export async function createServer(
   });
 
   const app = new Hono();
-  const agentModels = createAgentService();
+  const agentModels = createAgentService({
+    link: createLink(() => providers.getAgentLinkProfile()),
+  });
   await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
   app.route('/api/agent-models', agentRoutes(agentModels));
 
@@ -713,7 +716,7 @@ export async function createServer(
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
-              'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+              'Content-Disposition': archiveDisposition(filename, projectId),
               'Content-Length': String(buffer.length),
             },
           });
@@ -1759,7 +1762,7 @@ export async function createServer(
 
   app.get('/api/account/balance', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await getAccountBalanceUsd() });
+    return c.json({ availableUsd: await providers.getAccountBalanceUsd() });
   });
 
   app.post('/api/account/login', async (c) => {
@@ -1793,6 +1796,16 @@ export async function createServer(
 
   app.post('/api/account/logout', async (c) => {
     const account = await providers.logoutAccount();
+    return c.json({ account });
+  });
+
+  app.post('/api/account/workspace', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+    if (!workspaceId) {
+      return c.json({ error: 'workspaceId is required.' }, 400);
+    }
+    const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });
 
@@ -1992,13 +2005,16 @@ export async function createServer(
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 
+  async function withSwitchedModel(agent: LocalAgentInfo): Promise<LocalAgentInfo> {
+    const model = await readSwitchedAgentModel(agent.id);
+    if (!model) return agent;
+    return { ...agent, models: [model], modelItems: [{ id: model, label: model, source: 'cli' }] };
+  }
+
   app.get('/api/agents', async (c) => {
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
-    return c.json({ agents: await Promise.all(agents.map(async agent => {
-      const model = await readSwitchedAgentModel(agent.id);
-      return model ? { ...agent, models: [model] } : agent;
-    })) });
+    return c.json({ agents: await Promise.all(agents.map(withSwitchedModel)) });
   });
 
   app.post('/api/agents/custom', async (c) => {
@@ -2025,7 +2041,7 @@ export async function createServer(
 
   app.post('/api/agents/:id/inspect', async (c) => {
     const agent = await inspectLocalAgent(c.req.param('id'));
-    return c.json({ agent });
+    return c.json({ agent: await withSwitchedModel(agent) });
   });
 
   app.get('/api/agent/tasks', async (c) => {
@@ -2531,8 +2547,9 @@ export async function createServer(
       return c.json({ error: 'Not found' }, 404);
     }
 
+    const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
     const isStaticAssetRequest =
-      reqPath.startsWith('/assets/') && reqPath.length > '/assets/'.length;
+      safeRel.startsWith('assets/') && safeRel.length > 'assets/'.length;
 
     const indexPath = path.join(webDistDir, 'index.html');
     const hasDist = existsSync(webDistDir);
@@ -2541,37 +2558,43 @@ export async function createServer(
     const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
 
     if (hasDist) {
-      const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
       if (safeRel !== 'index.html' && !safeRel.includes('..') && !safeRel.includes('\\')) {
         const candidate = path.resolve(webDistDir, safeRel);
         if (candidate.startsWith(webDistDir + path.sep) && existsSync(candidate)) {
-          const info = await stat(candidate);
-          if (info.isFile()) {
-            const ext = path.extname(candidate).toLowerCase();
-            const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
-            if (hasPublicOrigin && (safeRel === 'robots.txt' || safeRel === 'sitemap.xml')) {
-              const text = (await readFile(candidate, 'utf8')).replaceAll(
-                'https://opendesign.tv',
-                publicOrigin!,
-              );
-              return new Response(text, {
+          try {
+            const info = await stat(candidate);
+            if (info.isFile()) {
+              const ext = path.extname(candidate).toLowerCase();
+              const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+              if (hasPublicOrigin && (safeRel === 'robots.txt' || safeRel === 'sitemap.xml')) {
+                const text = (await readFile(candidate, 'utf8')).replaceAll(
+                  'https://opendesign.tv',
+                  publicOrigin!,
+                );
+                return new Response(text, {
+                  status: 200,
+                  headers: {
+                    'Content-Type': mime,
+                    'Cache-Control': 'no-cache',
+                  },
+                });
+              }
+              const bytes = await readFile(candidate);
+              return new Response(new Uint8Array(bytes), {
                 status: 200,
                 headers: {
                   'Content-Type': mime,
-                  'Cache-Control': 'no-cache',
+                  'Cache-Control': safeRel.startsWith('assets/')
+                    ? 'public, max-age=31536000, immutable'
+                    : 'no-cache',
                 },
               });
             }
-            const bytes = await readFile(candidate);
-            return new Response(new Uint8Array(bytes), {
-              status: 200,
-              headers: {
-                'Content-Type': mime,
-                'Cache-Control': safeRel.startsWith('assets/')
-                  ? 'public, max-age=31536000, immutable'
-                  : 'no-cache',
-              },
-            });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+              throw err;
+            }
           }
         }
       }
@@ -2583,23 +2606,50 @@ export async function createServer(
       });
     }
 
+    const noStoreHtmlHeaders = {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    };
+    const escapedDistDir = webDistDir
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+    const missingDistDetail = hasPublicOrigin
+      ? 'Web UI build not found.'
+      : `Web UI build not found at <code>${escapedDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.`;
+    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>${missingDistDetail}</p></body></html>`;
+
     if (!hasDist || !existsSync(indexPath)) {
-      return c.html(
-        `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>Web UI build not found at <code>${webDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.</p></body></html>`,
-      );
+      return new Response(missingDistHtml, {
+        status: 200,
+        headers: noStoreHtmlHeaders,
+      });
     }
 
-    let html = await readFile(indexPath, 'utf8');
+    let html: string;
+    try {
+      html = await readFile(indexPath, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        return new Response(missingDistHtml, {
+          status: 503,
+          headers: {
+            ...noStoreHtmlHeaders,
+            'Retry-After': '1',
+          },
+        });
+      }
+      throw err;
+    }
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     html = injectTrackingRuntimeConfigIntoHtml(html, tracker.getBrowserRuntimeConfig());
     return new Response(html, {
       status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-cache',
-      },
+      headers: noStoreHtmlHeaders,
     });
   });
 
@@ -2657,6 +2707,7 @@ export async function createServer(
   };
 
   const close = async (): Promise<void> => {
+    cancelPendingLogin();
     watcher.closeAll();
     await jobs.close();
     if (shouldWriteRuntimeState) {

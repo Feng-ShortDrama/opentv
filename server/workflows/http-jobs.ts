@@ -59,6 +59,21 @@ export async function cleanAbandonedExports(root = tmpdir()) {
   }
 }
 
+export function archiveDisposition(filename: string, projectId: string) {
+  const safeFilename = filename.toWellFormed();
+  const asciiStem =
+    safeFilename
+      .replace(/\.opentv\.zip$/i, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || projectId;
+  const asciiFilename = `${asciiStem}.opentv.zip`;
+  const encodedFilename = encodeURIComponent(safeFilename).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodedFilename}`;
+}
+
 export function downloadUrl(prefix: string, projectId: string, id: string) {
   return `${prefix}/jobs/${encodeURIComponent(id)}/download?projectId=${encodeURIComponent(projectId)}`;
 }
@@ -230,7 +245,7 @@ export class HttpJobs {
     const headers = new Headers({
       'Accept-Ranges': 'bytes',
       'Content-Type': 'application/zip',
-      'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+      'Content-Disposition': archiveDisposition(filename, archive.projectId),
       'Cache-Control': 'private, no-store',
     });
     if (range && !part) {

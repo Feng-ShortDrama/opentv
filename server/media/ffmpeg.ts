@@ -737,6 +737,22 @@ export async function extractVideoPosterFrame(
   }
 }
 
+export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: AbortSignal): Promise<void> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-probe-'));
+  try {
+    const file = path.join(dir, 'output.mp4');
+    await writeFile(file, buffer);
+    await execFileAsync(ffmpeg, [
+      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:v:0', '-f', 'null', '-',
+    ], { signal, timeout: 60_000 });
+  } catch (cause) {
+    signal.throwIfAborted();
+    throw new Error('Downloaded an invalid video. FFmpeg could not decode the MP4.', { cause });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
   inputExt = '.webm',
