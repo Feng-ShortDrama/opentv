@@ -240,7 +240,7 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => openModal('pricing')}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>
