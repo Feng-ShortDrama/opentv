@@ -405,3 +405,110 @@ test('Super Agent completion refreshes never replace a newer local canvas draft'
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(store.getState().canvases['p:a'], draft);
 });
+
+async function loadCanvasDeletion(t: TestContext) {
+  const ui = await loadUi(t);
+  const { store, api } = ui;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  Object.assign(globalThis.window, { setTimeout, clearTimeout });
+  const a = { id: 'a', revision: 'a0', name: 'Unsaved A' };
+  const b = { id: 'b', revision: 'b0', name: 'Unsaved B' };
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': a, 'p:b': b },
+    historyPast: { 'p:a': [{}], 'p:b': [{}] }, historyFuture: { 'p:a': [{}], 'p:b': [{}] },
+    pushToast: () => {},
+  });
+  api.getProject = async () => ({ project: { id: 'p', activeCanvasId: 'b', canvases: [b] } });
+  const tick = async () => {
+    t.mock.timers.tick(250);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { ...ui, a, b, tick };
+}
+
+test('deleting an inactive canvas cancels only its own debounce and preserves the active save', async (t) => {
+  const { store, api, b, tick } = await loadCanvasDeletion(t);
+  const deleting = Promise.withResolvers<void>();
+  const writing = Promise.withResolvers<void>();
+  const saved: unknown[] = [];
+  api.deleteCanvas = async () => { await deleting.promise; return { activeCanvasId: 'b' }; };
+  api.saveCanvas = async (_project: string, doc: unknown) => { saved.push(doc); await writing.promise; return doc; };
+  const { saveActiveCanvas, deleteCanvas } = store.getState();
+  await saveActiveCanvas();
+  store.setState({ activeCanvasId: 'b', selectedNodeIds: ['shot-b'] });
+  await saveActiveCanvas();
+  const result = deleteCanvas('p', 'a');
+  await tick();
+  assert.deepEqual(saved, [b]);
+  deleting.resolve();
+  assert.equal((await result).ok, true);
+  const state = store.getState();
+  assert.equal(state.syncState, 'syncing');
+  assert.deepEqual(state.selectedNodeIds, ['shot-b']);
+  for (const map of [state.canvases, state.historyPast, state.historyFuture]) {
+    assert.deepEqual(Object.keys(map), ['p:b']);
+  }
+  writing.resolve();
+  await tick();
+  assert.equal(store.getState().syncState, 'synced');
+  assert.deepEqual(saved, [b]);
+});
+
+test('a failed delete resumes the original pending edit after navigation without writing the new canvas', async (t) => {
+  const { store, api, ApiError, a, tick } = await loadCanvasDeletion(t);
+  const deleting = Promise.withResolvers<void>();
+  const saved: unknown[] = [];
+  api.deleteCanvas = async () => { await deleting.promise; throw new ApiError('disk failure', 500); };
+  api.saveCanvas = async (project: string, doc: unknown) => { saved.push([project, doc]); return doc; };
+  const { saveActiveCanvas, deleteCanvas } = store.getState();
+  await saveActiveCanvas();
+  store.setState({ activeCanvasId: 'b', syncState: 'error' });
+  const result = deleteCanvas('p', 'a', { silentError: true });
+  await tick();
+  assert.deepEqual(saved, []);
+  deleting.resolve();
+  assert.equal((await result).ok, false);
+  await tick();
+  assert.deepEqual(saved, [['p', a]]);
+  assert.equal(store.getState().activeCanvasId, 'b');
+  assert.equal(store.getState().syncState, 'error');
+  assert.equal(store.getState().canvases['p:a'], a);
+});
+
+test('delete waits for an in-flight save or take, then respects a switch to another project', async (t) => {
+  const { store, api, a, b, tick } = await loadCanvasDeletion(t);
+  const { saveActiveCanvas, selectNodeTake, deleteCanvas } = store.getState();
+  for (const operation of ['save', 'take']) {
+    const writing = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    api.saveCanvas = async () => { calls.push('save'); await writing.promise; return { ...a, revision: 'a1' }; };
+    api.selectNodeTake = async () => { calls.push('take'); await writing.promise; return { canvas: { ...a, revision: 'a1' } }; };
+    api.deleteCanvas = async (project: string, id: string) => {
+      calls.push('delete ' + project + ':' + id);
+      return { activeCanvasId: 'b' };
+    };
+    store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': a, 'p:b': b } });
+    const write = operation === 'save' ? saveActiveCanvas(true) : selectNodeTake('shot', 1);
+    await tick();
+    assert.deepEqual(calls, [operation]);
+    const draft = { content: '调整这个镜头', canvasId: 'a' };
+    api.startAgentTurn = async () => { calls.push('send'); return {}; };
+    const sending = store.getState().startAgentTurn('p', 's', draft);
+    const deletion = deleteCanvas('p', 'a');
+    await tick();
+    assert.deepEqual(calls, [operation], 'DELETE must wait for the outstanding request');
+    store.setState({ activeProjectId: 'other', activeCanvasId: 'a', syncState: 'error' });
+    writing.resolve();
+    const [, result] = await Promise.all([write, deletion]);
+    assert.equal(await sending, false);
+    assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], draft);
+    assert.equal(result.ok, true);
+    assert.equal(result.activeCanvasId, null, 'do not navigate back to the original project');
+    assert.deepEqual(calls, [operation, 'delete p:a']);
+    const state = store.getState();
+    assert.equal(state.canvases['p:a'], undefined);
+    assert.equal(state.activeProjectId, 'other');
+    assert.equal(state.activeCanvasId, 'a');
+    assert.equal(state.syncState, 'error');
+  }
+});

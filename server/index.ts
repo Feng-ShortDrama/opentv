@@ -873,7 +873,7 @@ export async function createServer(
       projectId,
       payload: { project },
     });
-    return c.json({ ok: true, activeCanvasId: result.activeCanvasId });
+    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project });
   });
 
   // ==================== ASSETS ====================

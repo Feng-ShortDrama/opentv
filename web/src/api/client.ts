@@ -401,8 +401,8 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
-  async deleteCanvas(projectId: string, canvasId: string): Promise<void> {
-    await request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
+  async deleteCanvas(projectId: string, canvasId: string): Promise<{ project?: ProjectMetadata }> {
+    return request(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
       method: 'DELETE',
     });
   },

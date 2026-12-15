@@ -434,6 +434,7 @@ interface CanvasSave {
   writing?: Promise<CanvasDocument | undefined>;
 }
 const canvasSaves = new Map<string, CanvasSave>();
+const deletingCanvases = new Set<string>();
 const pendingTakes = new Map<string, Promise<string | undefined>>();
 const clientSaveId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
 const unsavedCanvases = new WeakSet<CanvasDocument>();
@@ -494,17 +495,25 @@ function flushCanvasSave(projectId: string, canvasId: string): Promise<CanvasDoc
 
 // A send and a local run share the same precondition. Do not let a newer edit
 // silently change the target after the user clicked the button.
-async function prepareCanvas(projectId: string, canvasId: string, forceSave = false) {
+async function prepareCanvas(projectId: string, canvasId: string, action: 'send' | 'run' | 'take' = 'send') {
   const key = canvasKey(projectId, canvasId);
+  if (deletingCanvases.has(key)) return;
+  // Let already accepted edits finish before DELETE, but do not dispatch a
+  // generation or send an Agent request while the canvas is being removed.
+  const mayProceed = () => action === 'take' || !deletingCanvases.has(key);
   const take = pendingTakes.get(key);
-  if (take) return take;
+  if (take) {
+    const revision = await take;
+    return mayProceed() ? revision : undefined;
+  }
   const doc = useAppStore.getState().canvases[key];
   const save = canvasSaves.get(key);
-  const writing = save?.timer !== undefined || (!save && (forceSave || unsavedCanvases.has(doc)))
+  const writing = save?.timer !== undefined || (!save && (action === 'run' || unsavedCanvases.has(doc)))
     ? flushCanvasSave(projectId, canvasId)
     : save?.writing;
   const saved = writing ? await writing : doc;
   const state = useAppStore.getState();
+  if (!mayProceed()) return;
   if (!saved?.revision || state.canvases[key] !== saved || hasDraft(key)) {
     state.pushToast(state.locale === 'zh-CN'
       ? '画布尚未同步，操作已暂停。请核对后重试。'
@@ -653,9 +662,14 @@ export interface AppState {
   openCanvas: (
     projectId: string,
     canvasId: string,
+    opts?: { preserveViewMode?: boolean },
   ) => Promise<{ ok: boolean; stale?: boolean; canvas?: CanvasDocument; error?: string }>;
   createCanvas: (projectId: string, name?: string) => Promise<CanvasDocument | undefined>;
-  deleteCanvas: (projectId: string, canvasId: string) => Promise<string | null>;
+  deleteCanvas: (
+    projectId: string,
+    canvasId: string,
+    opts?: { silentError?: boolean },
+  ) => Promise<{ ok: boolean; activeCanvasId: string | null; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
   getActiveProject: () => ProjectMetadata | undefined;
 
@@ -1358,7 +1372,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     return project;
   },
 
-  openCanvas: async (projectId, canvasId) => {
+  openCanvas: async (projectId, canvasId, opts) => {
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1372,7 +1386,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
-          viewMode: 'canvas',
+          viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -1415,27 +1429,65 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  deleteCanvas: async (projectId, canvasId) => {
+  deleteCanvas: async (projectId, canvasId, opts) => {
+    const key = canvasKey(projectId, canvasId);
+    if (deletingCanvases.has(key)) return { ok: false, activeCanvasId: null };
+    deletingCanvases.add(key);
+    const save = canvasSaves.get(key);
+    const cancelledPendingSave = save?.timer !== undefined;
+    if (save?.timer !== undefined) {
+      window.clearTimeout(save.timer);
+      canvasSaves.delete(key);
+    }
+    let deleted = false;
     try {
-      await api.deleteCanvas(projectId, canvasId);
-      const { project } = await api.getProject(projectId);
+      // A late save or take must not restore a deleted canvas. Other canvases
+      // keep their own timers and may continue to save independently.
+      await Promise.allSettled([save?.writing, pendingTakes.get(key)]);
+      const result = await api.deleteCanvas(projectId, canvasId);
+      deleted = true;
+      const project = result?.project ?? (await api.getProject(projectId)).project;
       const nextCid = project.activeCanvasId ?? project.canvases?.[0]?.id ?? null;
+      const wasActive = get().activeProjectId === projectId && get().activeCanvasId === canvasId;
       set((state) => {
         const nextMap = { ...state.canvases };
-        delete nextMap[canvasKey(projectId, canvasId)];
+        delete nextMap[key];
+        const nextHistoryPast = { ...state.historyPast };
+        delete nextHistoryPast[key];
+        const nextHistoryFuture = { ...state.historyFuture };
+        delete nextHistoryFuture[key];
         return {
           projects: state.projects.map((p) => (p.id === projectId ? project : p)),
           canvases: nextMap,
-          activeCanvasId: state.activeCanvasId === canvasId ? nextCid : state.activeCanvasId,
+          historyPast: nextHistoryPast,
+          historyFuture: nextHistoryFuture,
+          activeCanvasId: wasActive ? nextCid : state.activeCanvasId,
         };
       });
-      if (nextCid && get().activeCanvasId === nextCid) {
-        await get().openCanvas(projectId, nextCid);
+      if (wasActive && nextCid) {
+        await get().openCanvas(projectId, nextCid, { preserveViewMode: true });
       }
-      return nextCid;
+      return {
+        ok: true,
+        activeCanvasId: wasActive && get().activeProjectId === projectId && get().activeCanvasId === nextCid
+          ? nextCid : null,
+      };
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Failed to delete canvas', 'error');
-      return null;
+      const fallback =
+        get().locale === 'zh-CN'
+          ? '删除画布失败，请稍后重试。'
+          : 'Failed to delete canvas. Please try again.';
+      const message = err instanceof Error && err.message ? err.message : fallback;
+      if (!opts?.silentError) {
+        get().pushToast(message, 'error');
+      }
+      return { ok: false, activeCanvasId: null, error: message };
+    } finally {
+      deletingCanvases.delete(key);
+      const doc = get().canvases[key];
+      if (!deleted && doc && (cancelledPendingSave || unsavedCanvases.has(doc))) {
+        await flushCanvasSave(projectId, canvasId);
+      }
     }
   },
 
@@ -2224,12 +2276,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: projectId, activeCanvasId: canvasId } = get();
     if (!projectId || !canvasId) return;
+    const key = canvasKey(projectId, canvasId);
+    if (deletingCanvases.has(key)) {
+      const doc = get().canvases[key];
+      if (doc) unsavedCanvases.add(doc);
+      return;
+    }
     set({ syncState: 'syncing' });
     if (immediate) {
       await flushCanvasSave(projectId, canvasId);
       return;
     }
-    const key = canvasKey(projectId, canvasId);
     const previous = canvasSaves.get(key);
     if (previous?.timer !== undefined) window.clearTimeout(previous.timer);
     canvasSaves.set(key, {
@@ -2288,7 +2345,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const prevStaleSince = targetNode?.data.staleSince;
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
-    const revision = await prepareCanvas(activeProjectId, activeCanvasId, true);
+    const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
     if (!revision) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
     if (onTarget()) get().updateNode(
@@ -2387,7 +2444,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
-    const revision = await prepareCanvas(activeProjectId, activeCanvasId, true);
+    const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
     if (!revision) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision);
@@ -2478,7 +2535,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
     // Chain later takes and sends to this write before yielding to the next click.
-    const pending = prepareCanvas(activeProjectId, activeCanvasId).then(async (revision) => {
+    const pending = prepareCanvas(activeProjectId, activeCanvasId, 'take').then(async (revision) => {
       if (!revision) return;
       const { canvas } = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index, revision);
       if (!canvas || hasDraft(key)) {
