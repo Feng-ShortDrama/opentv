@@ -282,18 +282,35 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
     try {
       for (const id of ['empty', 'missing', 'original']) {
-        await handle.store.createProject({ id, name: id });
+        await handle.store.createProject({ id, name: id === 'original' ? id : 'Same title' });
       }
       await handle.store.updateProject('missing', { coverAssetPath: 'assets/images/missing.jpg' });
-      const asset = await handle.store.saveAssetBuffer('original', {
+      await handle.store.saveAssetBuffer('original', {
         buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'neon-rain.webp')),
         filename: 'original.webp',
         kind: 'image',
       });
-      await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const generated = await handle.store.saveAssetBuffer('original', {
+        buffer: await readFile(path.join(WEB_DIST_DIR, 'stills', 'project-film.webp')),
+        filename: 'generated.webp',
+        kind: 'image',
+        source: 'generated',
+      });
+      const saved = await handle.templateStore.saveTemplate({ id: 'saved', name: 'My template', nodes: [], edges: [] });
+      const prism = { ...saved, source: 'prism', category: 'short-drama' };
+      t.mock.method(handle.templateStore, 'listTemplates', async () => [
+        saved,
+        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
+        { ...prism, id: 'repeat', name: 'Second cut', coverImageUrl: '/covers/neon-rain.jpg' },
+        { ...prism, id: 'repeat-title', name: 'Second cut', coverImageUrl: '/stills/neon-rain.webp' },
+      ]);
       const { url } = await handle.listen(0, '127.0.0.1');
       const page = await browser.newPage();
+      await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
       await page.setViewport({ width: 1440, height: 1550 });
+      const waitForGenerated = () => page.waitForFunction(src =>
+        document.querySelector('[data-testid="project-card-original"] img')?.getAttribute('src') === src,
+      {}, generated.url);
       const covers = async (selector: string, count: number) => {
         await page.waitForFunction((query, expected) => {
           const images = [...document.querySelectorAll<HTMLImageElement>(query)];
@@ -303,17 +320,30 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       };
       await page.goto(url);
       await page.click('[data-testid="nav-projects"]');
+      await waitForGenerated();
       const projects = await covers('.otv-media-stage img', 3);
-      assert.ok(projects.includes(asset.url!));
+      assert.ok(projects.includes(generated.url!));
+      assert.equal(await page.$('.otv-project-open :is(button, a)'), null);
+      assert.equal(await page.$$eval('.otv-project-open time[datetime][title]', times => times.length), 3);
+      await page.focus('.otv-project-open');
+      for (const selector of ['a[download]', 'button']) {
+        await page.keyboard.press('Tab');
+        assert.ok(await page.evaluate(s => document.activeElement?.matches('.otv-project-actions ' + s), selector));
+      }
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
-      const featured = await covers('.otv-featured-card img', 8);
-      assert.equal(new Set(featured).size, featured.length);
+      const featured = await covers('.otv-featured-card img', 10);
+      assert.equal(new Set(featured).size, featured.length - 1);
+      const sources = await page.$$eval('.otv-featured-card img', imgs => imgs.map(img => img.getAttribute('src')));
+      assert.ok(sources.every((src, i) => i === 0 || src !== sources[i - 1]));
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
       const captions = await page.$$eval('.otv-featured-copy', (cards) =>
         cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
       );
       assert.equal(captions.length, featured.length);
+      assert.match(captions[0].title ?? '', /^Neon Rain/);
+      assert.equal(captions.filter(card => card.title === 'Second cut').length, 2);
+      assert.ok(captions.every((card, i) => i === 0 || card.title !== captions[i - 1].title));
       for (const { title, details } of captions) {
         assert.ok(title?.trim());
         assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
@@ -325,6 +355,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const library = await covers('.otv-featured-card img', featured.length);
       assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
+      await waitForGenerated();
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     } finally {
       await browser.close();
