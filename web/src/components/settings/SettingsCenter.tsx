@@ -696,7 +696,7 @@ export function SettingsCenter() {
     if (section === 'mcp') {
       const clients = mcpConfig?.clients ?? [];
       const selectedClient = clients.find((c) => c.id === activeMcpClient) ?? clients[0];
-      const mcpToolCount = mcpConfig?.tools?.length ?? 28;
+      const mcpToolCount = mcpConfig?.tools?.length;
 
       return (
         <div className="otv-sc-page">
@@ -707,8 +707,8 @@ export function SettingsCenter() {
               </h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? `将 OpenTV 的 ${mcpToolCount} 个 Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
-                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount} Headless MCP tools.`}
+                  ? `将 OpenTV 的 ${mcpToolCount == null ? '' : `${mcpToolCount} 个 `}Headless 项目、画布、资源与导出工具暴露给外部 Codex、Claude Code、Antigravity、Cursor、WorkBuddy 或 DeepSeek。`
+                  : `Connect Codex, Claude Code, Antigravity, Cursor, WorkBuddy, or DeepSeek to OpenTV’s ${mcpToolCount == null ? '' : `${mcpToolCount} `}Headless MCP tools.`}
               </p>
             </div>
 

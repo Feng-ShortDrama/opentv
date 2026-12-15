@@ -94,7 +94,7 @@ export function PluginsView() {
     }
   };
 
-  const toolCount = mcpConfig?.tools?.length ?? 28;
+  const toolCount = mcpConfig?.tools?.length;
   const hostCount = mcpConfig?.clients?.length ?? 8;
 
   return (
@@ -140,8 +140,8 @@ export function PluginsView() {
               </div>
               <div className="otv-subtle" style={{ fontSize: 12, marginTop: 2 }}>
                 {isZh
-                  ? `含 ${toolCount} 个 Headless MCP 工具全景、${hostCount} 个外部 Agent 宿主一键写入与实时握手自检。`
-                  : `Explore all ${toolCount} headless MCP tools, ${hostCount} agent host configs, and real-time handshake checks.`}
+                  ? `查看 Headless MCP 工具${toolCount == null ? '' : `（${toolCount} 个）`}，为 ${hostCount} 个外部 Agent 宿主一键写入配置并实时自检握手。`
+                  : `Explore all ${toolCount == null ? '' : `${toolCount} `}headless MCP tools, ${hostCount} agent host configs, and real-time handshake checks.`}
               </div>
             </div>
           </div>

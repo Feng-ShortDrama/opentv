@@ -615,6 +615,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
         await page.click('[data-testid="sidebar-pricing-btn"]');
         await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
 
+        const byok = await page.$eval('[data-testid="pricing-modal"] .otv-grid-2', (el) => el.textContent);
+        const tools = tc.locale === 'zh-CN' ? '内置 MCP 工具' : 'Built-in MCP tools';
+        assert.ok(byok?.includes(`${tools} + Codex / Antigravity / Claude`));
+
         const result = await page.evaluate(() => {
           const body = document.querySelector('[data-testid="pricing-modal"] .otv-modal-body') as HTMLElement | null;
           if (!body) return null;

@@ -158,7 +158,10 @@ export function McpView() {
         verify: true,
       });
       const verified = res.verification?.ok;
-      const toolCount = res.verification?.toolCount ?? mcpConfig?.tools?.length ?? 28;
+      const toolCount = res.verification?.toolCount ?? mcpConfig?.tools?.length;
+      const verifiedTools = toolCount == null
+        ? ''
+        : isZh ? `，${toolCount} 个工具` : `, ${toolCount} tools`;
       const target = res.setup.configFile ?? res.setup.launcherPath;
       const isHandoff = res.setup.registrationMode === 'agent-handoff';
       const feedback = {
@@ -166,17 +169,17 @@ export function McpView() {
         message: isZh
           ? isHandoff
             ? verified
-              ? `已生成受管启动器 ${res.setup.launcherPath}（握手通过，${toolCount} 个工具），请复制下方配置粘贴到 ${client.name}`
+              ? `已生成受管启动器 ${res.setup.launcherPath}（握手通过${verifiedTools}），请复制下方配置粘贴到 ${client.name}`
               : `已生成受管启动器 ${res.setup.launcherPath}${res.verification?.error ? `；握手提示：${res.verification.error}` : '（请复制下方配置粘贴到客户端）'}`
             : verified
-              ? `已写入 ${target}（真实握手通过，${toolCount} 个工具，已同步 ${res.setup.installedSkills.length} 个 Skill）`
+              ? `已写入 ${target}（真实握手通过${verifiedTools}，已同步 ${res.setup.installedSkills.length} 个 Skill）`
               : `已写入 ${target}${res.verification?.error ? `；握手提示：${res.verification.error}` : ''}`
           : isHandoff
             ? verified
-              ? `Generated managed launcher ${res.setup.launcherPath} (${toolCount} tools verified). Paste the snippet below into ${client.name}.`
+              ? `Generated managed launcher ${res.setup.launcherPath} (handshake verified${verifiedTools}). Paste the snippet below into ${client.name}.`
               : `Generated managed launcher ${res.setup.launcherPath}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}. Paste the snippet below into ${client.name}.`
             : verified
-              ? `Configured ${target} (handshake verified, ${toolCount} tools, ${res.setup.installedSkills.length} skills synced)`
+              ? `Configured ${target} (handshake verified${verifiedTools}, ${res.setup.installedSkills.length} skills synced)`
               : `Configured ${target}${res.verification?.error ? `; probe: ${res.verification.error}` : ''}`,
       };
       setHostInstallStatus((prev) => ({ ...prev, [client.id]: feedback }));
@@ -434,6 +437,7 @@ export function McpView() {
     syncingAll;
 
   const tools = mcpConfig?.tools ?? [];
+  const toolTotal = mcpConfig?.tools?.length ?? '—';
   const resources = mcpConfig?.resources?.length ? mcpConfig.resources : FALLBACK_RESOURCES;
 
   const categoryCounts = useMemo(() => {
@@ -595,7 +599,7 @@ export function McpView() {
                       <strong>{kind === 'http' ? 'Streamable HTTP (/mcp)' : 'Stdio MCP (mcp/index.ts)'}</strong>
                       <span className={`otv-badge ${probe.ok ? 'otv-badge-success' : ''}`}>
                         {probe.ok
-                          ? `${probe.toolCount ?? 0} tools · ${probe.latencyMs}ms`
+                          ? `${probe.toolCount ?? '—'} tools · ${probe.latencyMs}ms`
                           : probe.code ?? 'FAILED'}
                       </span>
                     </div>
@@ -630,7 +634,7 @@ export function McpView() {
             <Wrench size={13} />
             <span>{isZh ? 'Headless 工具覆盖' : 'Headless Tool Surface'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{tools.length || 28} Tools</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{toolTotal} Tools</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '项目 · 节点 · 资源导入 · 任务 · FFmpeg 导出' : 'Projects · Nodes · Assets · Jobs · FFmpeg'}
           </div>
@@ -640,7 +644,7 @@ export function McpView() {
             <Layers size={13} />
             <span>{isZh ? '兼容外部 Agent 宿主' : 'Supported Agent Hosts'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{clients.length}+ Hosts</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{clients.length}+ Hosts</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             Codex · Claude · Agy · Cursor · WorkBuddy · DeepSeek
           </div>
@@ -650,7 +654,7 @@ export function McpView() {
             <Clock size={13} />
             <span>{isZh ? '长视频超时 & 并发保护' : 'Long Render & Safety'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{Math.round(timeoutSec / 60)} min</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '零扫码 · 本地无并发限制 · SHA-256 乐观锁' : 'Zero OAuth · Local concurrency · SHA-256 CAS'}
           </div>
@@ -660,7 +664,7 @@ export function McpView() {
             <BookOpen size={13} />
             <span>{isZh ? '内置 MCP 资源' : 'Built-In MCP Resources'}</span>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{resources.length} Resources</div>
+          <div style={{ fontSize: 'var(--od-text-title)', fontWeight: 700 }}>{resources.length} Resources</div>
           <div className="otv-subtle" style={{ fontSize: 11.5 }}>
             {isZh ? '导演 / 短剧 / 漫剧剧本与实时画布快照' : 'Director / Drama / Comic playbooks + live canvas'}
           </div>
@@ -1150,8 +1154,8 @@ export function McpView() {
           <div>
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
               {isZh
-                ? `Headless MCP 能力全景（${tools.length} Tools · ${resources.length} Resources）`
-                : `Headless MCP Tool & Resource Catalog (${tools.length} Tools · ${resources.length} Resources)`}
+                ? `Headless MCP 能力全景（${toolTotal} Tools · ${resources.length} Resources）`
+                : `Headless MCP Tool & Resource Catalog (${toolTotal} Tools · ${resources.length} Resources)`}
             </h2>
             <div className="otv-subtle" style={{ fontSize: 12, marginTop: 2 }}>
               {isZh
@@ -1193,7 +1197,7 @@ export function McpView() {
           <TabsList aria-label="MCP Tool Categories">
             {(Object.keys(CATEGORY_LABELS) as ToolFilterCategory[]).map((cat) => (
               <TabsTrigger key={cat} value={cat}>
-                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({categoryCounts[cat]})
+                {isZh ? CATEGORY_LABELS[cat].zh : CATEGORY_LABELS[cat].en} ({mcpConfig?.tools ? categoryCounts[cat] : '—'})
               </TabsTrigger>
             ))}
           </TabsList>
