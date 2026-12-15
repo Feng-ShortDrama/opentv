@@ -100,12 +100,54 @@ describe('OpenTV Stage B Unit Tests', () => {
     assert.equal((await read('settings.json')).defaultResolution, undefined);
     const summaries = await read('providers-redacted.json');
     assert.deepEqual(summaries.slice(0, ids.length), providers.map(p => ({
-      kind: p.kind, enabled: true, hasApiKey: true, apiKeyLength: p.apiKey.length,
-      hasBaseUrl: true, baseUrlLength: url.length,
+      kind: p.kind, enabled: true, hasApiKey: true, hasBaseUrl: true,
     })));
     assert.deepEqual(summaries[ids.length], {
-      kind: 'unknown', enabled: false, hasApiKey: false, apiKeyLength: 0, hasBaseUrl: false, baseUrlLength: 0,
+      kind: 'unknown', enabled: false, hasApiKey: false, hasBaseUrl: false,
     });
+  });
+
+  it('exports diagnostics safely with malformed provider fields and unavailable home lookup', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-invalid-');
+    const configPath = path.join(root, 'config.json');
+    const invalid = [123, { token: 'private-token' }, ['private-value'], '   '];
+    await writeFile(configPath, JSON.stringify({
+      providers: invalid.map((value, index) => ({
+        id: 'private-provider-' + index, kind: 'fal', enabled: true, apiKey: value, baseUrl: value,
+      })),
+    }));
+    const service = new ProviderService(configPath);
+    t.mock.method(service, 'getAccountStatus', async () => null);
+    const home = t.mock.method(os, 'homedir', () => { throw new Error('private-home-error'); });
+    const media = {
+      ffmpegAvailable: 'private-flag', ffprobeAvailable: 1,
+      ffmpegPath: path.join(root, 'private-file'), ffprobePath: { value: 'private-path' },
+    };
+    const agents = [null, { bin: ['private-bin'], isCustom: true }];
+    // @ts-expect-error Simulate malformed discovery data crossing the runtime boundary.
+    const zip = await JSZip.loadAsync(await createDiagnosticsZip(service, media, agents, [null]));
+    assert.ok(home.mock.callCount() > 0);
+    const read = async (name: string) => JSON.parse(await zip.file(name)!.async('string'));
+    for (const entry of Object.values(zip.files)) {
+      assert.doesNotMatch(await entry.async('string'), /private-|apiKeyLength|baseUrlLength/);
+    }
+    assert.deepEqual((await read('providers-redacted.json')).slice(0, invalid.length), invalid.map(() => ({
+      kind: 'fal', enabled: true, hasApiKey: false, hasBaseUrl: false,
+    })));
+    const health = await read('health.json');
+    assert.equal(health.ffmpegAvailable, false);
+    assert.equal(health.ffprobeAvailable, false);
+    assert.equal(health.ffmpegPath, undefined);
+    assert.equal(health.ffprobePath, undefined);
+    assert.deepEqual(await read('account-redacted.json'), { signedIn: false, connectorInstalled: false });
+    assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: false, supportsMcp: false }]);
+    assert.deepEqual(await read('jobs.json'), []);
+
+    // @ts-expect-error Simulate missing results and a non-array agent snapshot.
+    const missing = await JSZip.loadAsync(await createDiagnosticsZip(service, null, {}, null));
+    assert.equal(JSON.parse(await missing.file('health.json')!.async('string')).ffmpegAvailable, false);
+    assert.deepEqual(JSON.parse(await missing.file('agents.json')!.async('string')), []);
+    assert.deepEqual(JSON.parse(await missing.file('jobs.json')!.async('string')), []);
   });
 
   it('returns a stable 400 for a default image run without AtlasCloud credentials', async (t) => {

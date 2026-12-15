@@ -7,10 +7,16 @@ import type { MediaToolStatus } from './media/ffmpeg.ts';
 import type { ProviderService } from './providers/store.ts';
 
 // Even the suffix of a home-relative path can contain private directory names.
-function homeMarker(file?: string) {
-  if (!file || !path.isAbsolute(file)) return undefined;
-  const relative = path.relative(os.homedir(), file);
-  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) ? '~' : undefined;
+function homeMarker(file: unknown) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return undefined;
+  try {
+    const home = os.homedir();
+    if (!home || !path.isAbsolute(home)) return undefined;
+    const relative = path.relative(home, file);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) ? '~' : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // An archive may be shared publicly. Only emit known values, never free text
@@ -41,10 +47,10 @@ export async function createDiagnosticsZip(
     platform: process.platform,
     arch: process.arch,
     nodeVersion: process.version,
-    ffmpegAvailable: media.ffmpegAvailable,
-    ffprobeAvailable: media.ffprobeAvailable,
-    ffmpegPath: homeMarker(media.ffmpegPath),
-    ffprobePath: homeMarker(media.ffprobePath),
+    ffmpegAvailable: media?.ffmpegAvailable === true,
+    ffprobeAvailable: media?.ffprobeAvailable === true,
+    ffmpegPath: homeMarker(media?.ffmpegPath),
+    ffprobePath: homeMarker(media?.ffprobePath),
   });
   add('settings.json', {
     followUpBehavior: allowed(settings.followUpBehavior, ['steer', 'queue']),
@@ -54,7 +60,7 @@ export async function createDiagnosticsZip(
     defaultResolution: allowed(settings.defaultResolution, ['720p', '1080p']),
   });
   add('providers-redacted.json', providerList);
-  add('agents.json', agents.map(agent => ({
+  add('agents.json', (Array.isArray(agents) ? agents : []).filter(Boolean).map(agent => ({
     id: agent.isCustom ? 'custom' : BUILTIN_LOCAL_AGENTS.find(def => def.id === agent.id)?.id,
     installed: agent.installed === true,
     auth: allowed(agent.auth, ['ready', 'missing', 'unknown']),
@@ -62,11 +68,11 @@ export async function createDiagnosticsZip(
     bin: homeMarker(agent.bin),
   })));
   add('account-redacted.json', {
-    signedIn: account.signedIn === true,
-    mode: allowed(account.mode, ['opendesign', 'byok', 'hybrid']),
-    connectorInstalled: account.connectorInstalled === true,
+    signedIn: account?.signedIn === true,
+    mode: allowed(account?.mode, ['opendesign', 'byok', 'hybrid']),
+    connectorInstalled: account?.connectorInstalled === true,
   });
-  add('jobs.json', jobs.slice(0, 50).map(job => ({
+  add('jobs.json', (Array.isArray(jobs) ? jobs.slice(0, 50) : []).filter(Boolean).map(job => ({
     kind: allowed(job.kind, ['node', 'workflow', 'stitch', 'director']),
     status: allowed(job.status, ['queued', 'running', 'completed', 'error', 'cancelled']),
   })));

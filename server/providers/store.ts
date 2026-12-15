@@ -230,6 +230,10 @@ export function getOpenTvConfigPath(): string {
   return process.env.OPENTV_CONFIG_PATH?.trim() || path.join(os.homedir(), '.opentv', 'config.json');
 }
 
+function isConfigured(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 function maskApiKey(key?: string): string | undefined {
   const trimmed = key?.trim();
   if (!trimmed) return undefined;
@@ -487,19 +491,13 @@ export class ProviderService {
 
   async listProviderDiagnostics() {
     const providers = await this.loadInternalProviders();
-    return providers.map(({ kind, enabled, apiKey, baseUrl }) => {
-      const apiKeyLength = apiKey?.trim().length ?? 0;
-      const baseUrlLength = baseUrl?.trim().length ?? 0;
-      return {
-        kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
-          ? kind : 'unknown',
-        enabled: enabled === true,
-        hasApiKey: apiKeyLength > 0,
-        apiKeyLength,
-        hasBaseUrl: baseUrlLength > 0,
-        baseUrlLength,
-      };
-    });
+    return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+        ? kind : 'unknown',
+      enabled: enabled === true,
+      hasApiKey: isConfigured(apiKey),
+      hasBaseUrl: isConfigured(baseUrl),
+    }));
   }
 
   async getCustomAgents(): Promise<CustomAgentConfig[]> {
@@ -682,7 +680,9 @@ export class ProviderService {
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const status = await getOpenDesignAccountStatus(refresh);
     const providers = await this.loadInternalProviders();
-    const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
+    const hasByokKey = providers.some((p) =>
+      p.kind !== 'opendesign-account' && p.enabled && (isConfigured(p.apiKey) || isConfigured(p.baseUrl)),
+    );
     return {
       ...status,
       mode: status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok',
