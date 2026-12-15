@@ -312,6 +312,14 @@ function stripVersionSuffixTokens(slug: string): string {
 export interface OpenDesignCapabilityRequest {
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  /**
+   * When true (used for explicitly pinned `opendesign:*` IDs), allow standard multi-image
+   * modes (`image-to-image`, `image-to-video`, `first-last-frame`, `reference-to-video`) if
+   * the catalog row omitted `max_input_images`, while still strictly enforcing specialized
+   * modes (`upscale`, `lipsync`, `video-extend`, `video-to-video`), audio sub-modalities,
+   * and explicit `maxInputImages` caps.
+   */
+  allowUnadvertisedImageModes?: boolean;
 }
 
 type CanonicalOpenDesignMode =
@@ -482,7 +490,23 @@ export function openDesignModelSupportsRequest(
   if (requested === 'video-extend' || requested === 'video-to-video') {
     return supported.has('video-extend') || supported.has('video-to-video');
   }
-  return supported.has(requested);
+  if (supported.has(requested)) return true;
+  if (request?.allowUnadvertisedImageModes) {
+    const maxInputImages = model.capabilities?.maxInputImages;
+    if (
+      modality === 'video' &&
+      (requested === 'first-last-frame' ||
+        requested === 'reference-to-video' ||
+        requested === 'image-to-video')
+    ) {
+      if (maxInputImages === undefined) return true;
+      return requested === 'first-last-frame' ? maxInputImages >= 2 : maxInputImages >= 1;
+    }
+    if (modality === 'image' && requested === 'image-to-image') {
+      return maxInputImages === undefined || maxInputImages >= 1;
+    }
+  }
+  return false;
 }
 
 /**
@@ -828,10 +852,7 @@ export function pickPreferredOpenDesignModel(
     );
   }
 
-  const wantsTts =
-    modeLower.includes('speech') ||
-    modeLower.includes('tts') ||
-    opts.audioTrackKind === 'voiceover';
+  const wantsTts = canonicalizeAudioRequest(opts.mode, opts.audioTrackKind) === 'text-to-speech';
   const ttsPool = available.filter(
     (m) => m.categories.includes('TEXT-TO-SPEECH') || m.supportedModes?.includes('text-to-speech'),
   );

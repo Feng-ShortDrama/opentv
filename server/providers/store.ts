@@ -1140,7 +1140,13 @@ export class ProviderService {
         if (rawId) {
           throw buildUnavailableModelError(exact);
         }
-      } else {
+      } else if (
+        exact.providerKind !== 'opendesign-account' ||
+        openDesignModelSupportsRequest(exact, fallbackModality, {
+          ...context,
+          allowUnadvertisedImageModes: resolvedId.startsWith('opendesign:'),
+        })
+      ) {
         const provider = pickProvider(exact.providerId, exact.providerKind);
         if (provider && !providerNeedsApiKey(provider)) return { model: exact, provider };
       }
@@ -1195,6 +1201,31 @@ export class ProviderService {
                   .map((m) => `${m.displayName} (${m.id})`)
                   .join('、');
                 throw buildUnavailableModelError(matched, suggestions || undefined);
+              }
+              if (
+                !openDesignModelSupportsRequest(matched, fallbackModality, {
+                  ...context,
+                  allowUnadvertisedImageModes: true,
+                })
+              ) {
+                const modeLabel = context?.mode || context?.audioTrackKind || fallbackModality;
+                const compatible = odCatalog
+                  .filter(
+                    (m) =>
+                      m.modality === fallbackModality &&
+                      isModelAvailable(m) &&
+                      openDesignModelSupportsRequest(m, fallbackModality, context),
+                  )
+                  .slice(0, 3)
+                  .map((m) => `${m.displayName} (${m.id})`)
+                  .join('、');
+                const hint = compatible
+                  ? `请切换为支持该模式的模型（如 ${compatible}），或在设置中配置 BYOK 密钥。`
+                  : '当前已登录 OpenDesign 账号目录暂无支持该模式的模型，请切换模式或在设置中配置 BYOK 密钥。';
+                throw new ModelUnavailableError(
+                  matched.id,
+                  `Model "${matched.id}" does not support mode "${modeLabel}". 模型「${matched.displayName} (${matched.id})」不支持「${modeLabel}」模式，${hint}`,
+                );
               }
               return { model: matched, provider };
             }

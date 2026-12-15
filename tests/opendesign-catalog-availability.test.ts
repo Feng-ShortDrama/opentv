@@ -910,14 +910,20 @@ test('OpenDesign family matching and capability pools honor requested sub-modali
     { model: 'text-only-video', kind: 'video', capabilities: {} },
     { model: 'magi-2', kind: 'video', capabilities: { max_input_images: 2 } },
     { model: 'byteplus-tts-2', kind: 'audio_speech', capabilities: {} },
+    { model: 'minimax-music', kind: 'audio_music', capabilities: {} },
   ];
   await signIn();
   const models = await providers.listModels({ providerId: 'opendesign-account' });
   const images = models.filter((m) => m.modality === 'image');
   const videos = models.filter((m) => m.modality === 'video');
+  const musicOnly = models.filter((m) => m.id === 'opendesign:minimax-music');
 
   // Strict sub-modality capability pools never fall back to an incompatible model.
   assert.equal(pickPreferredOpenDesignModel('image', images, { mode: 'image-to-image' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { mode: 'text-to-speech' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly, { audioTrackKind: 'voiceover' }), undefined);
+  assert.equal(pickPreferredOpenDesignModel('audio', musicOnly)?.id, 'opendesign:minimax-music');
   assert.equal(
     pickPreferredOpenDesignModel('video', videos.filter((m) => m.id === 'opendesign:happywan'), {
       mode: 'first-last-frame',
@@ -976,6 +982,28 @@ test('OpenDesign family matching and capability pools honor requested sub-modali
         mode: 'video-extend',
       }),
     ModelUnavailableError,
+  );
+  // Exact / opendesign:-prefixed IDs must also reject incompatible requested modes.
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:nano-banana-3', 'image', undefined, undefined, {
+        mode: 'upscale',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:nano-banana-3',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'video-extend',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
+  );
+  await assert.rejects(
+    () =>
+      providers.resolveModel('opendesign:happywan', 'video', undefined, undefined, {
+        mode: 'first-last-frame',
+      }),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:happywan',
   );
 
   const imgBinding = await providers.resolveNodeModelBinding({
