@@ -1196,9 +1196,16 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
       assert.equal(cfg.tools.length, 33);
       assert.equal(cfg.resources.length, 5);
       const clientIds = new Set(cfg.clients.map((c) => c.id));
-      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'dsh', 'opencode', 'workbuddy', 'deepseek', 'chatgpt']) {
+      for (const expectedClient of ['codex', 'claude-code', 'antigravity', 'cursor', 'claude-desktop', 'vscode', 'dsh', 'opencode', 'workbuddy', 'chatgpt']) {
         assert.ok(clientIds.has(expectedClient), `Expected MCP client config for ${expectedClient}`);
       }
+      assert.equal(clientIds.has('deepseek'), false, 'Duplicate deepseek tab should be unified under dsh');
+      const toolCat = new Map(cfg.tools.map((t) => [t.name, t.category]));
+      assert.equal(toolCat.get('opentv_open_preview'), 'project');
+      assert.equal(toolCat.get('opentv_local_h3_status'), 'execution');
+      assert.equal(toolCat.get('opentv_build_3d_sculta'), 'asset');
+      assert.equal(toolCat.get('opentv_render_3d_views'), 'asset');
+      assert.equal(toolCat.get('opentv_stage_update'), 'canvas');
 
       const mcpCall = async (toolName: string, args: Record<string, unknown>) => {
         const res = await fetch(`${url}/mcp`, {
@@ -2082,6 +2089,13 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
 
     // 6. Official Cursor & VS Code Deeplinks + strict allowlist validation (blocks command/env/remote URL injection)
     const configs = getClientConfigs('http://127.0.0.1:41730', process.cwd());
+    const spacedConfigs = getClientConfigs('http://127.0.0.1:41730', '/tmp/od tv/opentv');
+    const spacedDsh = spacedConfigs.clients.find((c) => c.id === 'dsh');
+    assert.ok(spacedDsh?.stdioConfigText.includes('"mcpServers"'), 'DSH standard MCP snippet should be JSON');
+    assert.ok(
+      spacedDsh?.nativePlugin?.startCommand.includes('"/tmp/od tv/opentv/integrations/dsh/start.ts"'),
+      `DSH nativePlugin startCommand must quote paths with spaces: ${spacedDsh?.nativePlugin?.startCommand}`,
+    );
     const cursorCfg = configs.clients.find((c) => c.id === 'cursor');
     const vscodeCfg = configs.clients.find((c) => c.id === 'vscode');
     const claudeDesktopCfg = configs.clients.find((c) => c.id === 'claude-desktop');

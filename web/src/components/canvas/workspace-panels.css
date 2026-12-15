@@ -1826,6 +1826,7 @@
   flex-direction: column;
   gap: 8px;
   transition: border-color 120ms ease;
+  container-type: inline-size;
 }
 
 .otv-agent-composer-box:focus-within {
@@ -1843,6 +1844,85 @@
   line-height: 1.5;
   resize: none;
   min-height: 44px;
+}
+
+.otv-agent-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-6);
+  min-width: 0;
+}
+
+.otv-agent-composer-left {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-2);
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.otv-agent-composer-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--od-space-4);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.otv-agent-composer-icon-btn {
+  flex-shrink: 0;
+}
+
+.otv-agent-composer-left .otv-agent-composer-agent-btn {
+  padding-inline: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  justify-content: flex-start;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.otv-agent-composer-agent-btn .otv-tab-label {
+  display: block;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.otv-agent-composer-right .otv-agent-composer-mode-trigger {
+  padding-inline: var(--od-space-6);
+  gap: var(--od-space-4);
+  font-size: var(--od-text-xs);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.otv-agent-composer-send-btn {
+  flex-shrink: 0;
+}
+
+.otv-agent-composer-send-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--od-space-14);
+  height: var(--od-space-14);
+}
+
+@container (max-width: 296px) {
+  .otv-agent-composer-toolbar {
+    flex-wrap: wrap;
+    row-gap: var(--od-space-6);
+  }
+
+  .otv-agent-composer-left,
+  .otv-agent-composer-right {
+    flex: 1 1 100%;
+  }
 }
 
 .otv-agent-chips-row {
