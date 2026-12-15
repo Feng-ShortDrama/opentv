@@ -141,10 +141,15 @@ export async function exportProjectZip(
   projectId: string,
 ): Promise<{ buffer: Buffer; filename: string }> {
   const project = await store.getProject(projectId);
-  const slug = sanitizeFilename(project.name || project.id)
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .slice(0, 48) || project.id;
+  const slug =
+    Array.from(
+      sanitizeFilename(project.name || project.id)
+        .toWellFormed()
+        .toLowerCase()
+        .replace(/\s+/g, '-'),
+    )
+      .slice(0, 48)
+      .join('') || project.id;
 
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;

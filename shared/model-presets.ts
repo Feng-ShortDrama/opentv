@@ -954,8 +954,6 @@ export const MODEL_ALIASES: Record<string, string> = (() => {
 })();
 
 // Approximate pricing reference mapping for OpenDesign AMR / Link model IDs.
-// Used strictly by findCuratedModel() for cost estimation fallback, never by resolveModelAlias(),
-// so bare upstream model IDs (e.g. seedream-5.5, happywan-lite) are never rewritten for routing.
 const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
   'doubao-seedance-2-5-260628': 'bytedance/seedance-2.5/image-to-video',
   'doubao-seedance-2-5-flash-261115': 'bytedance/seedance-2.5-flash/image-to-video',
@@ -982,10 +980,14 @@ export function resolveModelAlias(idOrAlias: string): string {
 }
 
 export function findCuratedModel(idOrAlias: string): ModelDescriptor | undefined {
+  const resolved = resolveModelAlias(idOrAlias);
+  return CURATED_MODELS.find((model) => model.id === resolved);
+}
+
+export function findPricingModel(idOrAlias: string): ModelDescriptor | undefined {
   const trimmed = idOrAlias.trim();
   const bare = trimmed.startsWith('opendesign:') ? trimmed.slice('opendesign:'.length).trim() : trimmed;
-  const resolved = resolveModelAlias(bare);
-  const direct = CURATED_MODELS.find((m) => m.id === resolved);
+  const direct = findCuratedModel(bare);
   if (direct) return direct;
   const costMapped = OPENDESIGN_COST_MODEL_MAP[bare.toLowerCase()];
   return costMapped ? CURATED_MODELS.find((m) => m.id === costMapped) : undefined;
@@ -999,7 +1001,7 @@ export function computeEstimatedCostUsd(
   modelId: string,
   opts: { durationSec?: number; count?: number; charCount?: number; totalTokens?: number } = {},
 ): number {
-  const model = findCuratedModel(modelId);
+  const model = findPricingModel(modelId);
   if (!model || typeof model.priceUsd !== 'number' || !Number.isFinite(model.priceUsd) || model.priceUsd <= 0) {
     return 0;
   }
