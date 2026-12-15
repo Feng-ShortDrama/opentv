@@ -24,14 +24,9 @@
 | `OPENTV_UTM_SOURCE` | 可选，桌面端 / CLI 首次安装归因渠道（`[A-Za-z0-9_.-]{1,64}`）；另支持可选 `OPENTV_UTM_MEDIUM` / `OPENTV_UTM_CAMPAIGN` / `OPENTV_UTM_CONTENT` / `OPENTV_UTM_TERM` / `OPENTV_UTM_REF` | 留空或由分发渠道注入 | 留空 |
 | `OPENTV_INSTALL_ATTRIBUTION_FILE` | 可选，指向安装归因标记 JSON 文件路径（优先级高于 `<configDir>/install-attribution.json` 与 `shared/install-attribution.json`） | 由桌面安装包自动传入（若打包） | 留空 |
 
-### Prism 站点配置状态
+### 站点配置
 
-线上 Prism `spm-a`（`v2.7.0`）已为 OpenTV 正式分配站点并写入 [`shared/tracking-config.json`](../shared/tracking-config.json)：
-
-- **`spmA`**：`9`
-- **`app_name`**：`open-tv`（`enabled: true`）
-- **当前 `allowed_origins`**：21 条本地及私网开发源（`http://localhost:*`、`http://[::1]:*`、`http://127.*.*.*:*`、`http://10.*.*.*:*`、`http://172.16.*.*:*`–`http://172.31.*.*:*`、`http://192.168.*.*:*`）
-- **后续公网域名待办**：正式 Web 域名确定后，在 Prism `spm-a` 的 `spmA=9` 节点直接追加对应 `https://` origin 即可，无需改动客户端配置。
+OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.json`](../shared/tracking-config.json)。
 
 ---
 
