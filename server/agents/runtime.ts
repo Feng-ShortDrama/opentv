@@ -39,6 +39,7 @@ import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 import type { ToolConfirmRequest } from './pi-contract.ts';
 
 interface ActiveTurn {
+  finished: Promise<void>;
   controller: AbortController;
   pending: Map<string, (approved: boolean) => void>;
 }
@@ -709,6 +710,8 @@ export class AgentRuntime {
   private executor?: WorkflowExecutor;
   private defaultMcpUrl: string;
   private turns = new Map<string, ActiveTurn>();
+  private deleting = new Set<string>();
+  private closing = false;
 
   constructor(deps: AgentRuntimeDeps) {
     this.projectStore = deps.projectStore;
@@ -798,13 +801,31 @@ export class AgentRuntime {
     return session;
   }
 
+  async close(): Promise<void> {
+    this.closing = true;
+    const turns = [...this.turns.values()];
+    for (const turn of turns) turn.controller.abort();
+    await Promise.all(turns.map((turn) => turn.finished));
+  }
+
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
+    const key = this.turnKey(projectId, sessionId);
+    if (this.deleting.has(key)) return false;
+    this.deleting.add(key);
     try {
+      // Drain both initial and terminal writes before unlinking the session file.
+      const turn = this.turns.get(key);
+      if (turn) {
+        turn.controller.abort();
+        await turn.finished;
+      }
       const file = await this.sessionFilePath(projectId, sessionId);
       await rm(file, { force: false });
       return true;
     } catch {
       return false;
+    } finally {
+      this.deleting.delete(key);
     }
   }
 
@@ -934,7 +955,7 @@ export class AgentRuntime {
     return new Promise((resolve) => {
       const requestId = randomUUID();
       const deny = () => answer(false);
-      const timeout = setTimeout(deny, 120_000);
+      const timeout = setTimeout(deny, 120_000).unref();
       const answer = (approved: boolean) => {
         clearTimeout(timeout);
         signal.removeEventListener('abort', deny);
@@ -961,8 +982,13 @@ export class AgentRuntime {
 
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
     const key = this.turnKey(projectId, sessionId);
-    if (this.turns.has(key)) throw new TurnInProgressError('Agent turn already in progress');
-    const turn: ActiveTurn = { controller: new AbortController(), pending: new Map() };
+    if (this.closing || this.deleting.has(key) || this.turns.has(key)) {
+      throw new TurnInProgressError('Agent session is busy or closing');
+    }
+    const finished = Promise.withResolvers<void>();
+    const turn: ActiveTurn = {
+      controller: new AbortController(), pending: new Map(), finished: finished.promise,
+    };
     this.turns.set(key, turn);
     const signal = input.signal
       ? AbortSignal.any([input.signal, turn.controller.signal])
@@ -970,6 +996,7 @@ export class AgentRuntime {
     const release = () => {
       for (const answer of turn.pending.values()) answer(false);
       this.turns.delete(key);
+      finished.resolve();
     };
     try {
       const { session, assistantMsg } = await this.prepareMessage(projectId, sessionId, input);
@@ -1074,6 +1101,7 @@ export class AgentRuntime {
         );
       }
 
+      input.signal.throwIfAborted();
       assistantMsg.streaming = false;
       session = await this.saveSession(session);
 
@@ -1846,6 +1874,7 @@ export class AgentRuntime {
     };
 
     try {
+      signal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const child = spawn(bin, args, {
           cwd: project.rootDir,

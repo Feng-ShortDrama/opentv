@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
@@ -5,6 +6,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage, AgentSession, AgentToolCall } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
+import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { OPENTV_MCP_RESOURCES, OPENTV_MCP_TOOL_MAP, type McpDeps } from '../mcp/tools.ts';
 import type { OpenTvAgentTool, OpenTvToolContext } from './pi-contract.ts';
 import { AgentTurnError, selectAgentModel } from './pi-models.ts';
@@ -20,13 +22,31 @@ interface PiTurn {
   context: OpenTvToolContext & { signal: AbortSignal };
 }
 
+const planTools = new Set([
+  'opentv_doctor', 'opentv_list_canvases', 'opentv_get_canvas', 'opentv_get_node',
+  'opentv_list_models', 'opentv_list_assets', 'opentv_inspect_media', 'opentv_list_templates',
+  'opentv_get_job', 'opentv_list_jobs', 'opentv_local_h3_status',
+]);
+const blockedCanvasTools = new Set([
+  'opentv_run_node', 'opentv_run_workflow', 'opentv_stitch_video', 'opentv_cancel_job',
+  'opentv_export_project', 'opentv_build_3d_sculta', 'opentv_render_3d_views', 'opentv_extract_entities',
+]);
+
+function modeAllows(mode: OpenTvToolContext['mode'], name: string): boolean {
+  if (mode === 'plan') return planTools.has(name);
+  if (mode === 'canvas-only') return !blockedCanvasTools.has(name);
+  return mode === 'auto';
+}
+
 // A closed resource set. Never ask the default loader to scan the user's home or the project.
 function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolContext): ResourceLoader {
   const path = '<inline:opentv>';
   const beforeTool = async (raw: unknown) => {
     const { toolName } = raw as ToolCallEvent;
     const tool = tools.find((item) => item.name === toolName);
-    if (!tool || ctx.signal?.aborted) return { block: true, reason: 'Unavailable tool' };
+    if (!tool || !modeAllows(ctx.mode, toolName) || ctx.signal?.aborted) {
+      return { block: true, reason: 'Unavailable tool' };
+    }
     if (!tool.needsConfirm) return;
     const title = OPENTV_MCP_TOOL_MAP.get(toolName)?.title ?? toolName;
     const approved = await ctx.confirm({
@@ -87,12 +107,17 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
 function history(turn: PiTurn, provider: string, model: string) {
   // Keep the existing 16-message window. The last pair is the current prompt and its placeholder.
   const manager = SessionManager.inMemory(turn.cwd);
+  let started = false;
   for (const msg of turn.session.messages.slice(-16, -2)) {
-    const timestamp = Date.parse(msg.createdAt);
-    if (msg.role === 'user') manager.appendMessage({ role: 'user', content: msg.content, timestamp });
-    if (msg.role === 'assistant' && msg.content) {
+    const parsed = Date.parse(msg.createdAt);
+    const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
+    if (msg.role === 'user') {
+      started = true;
+      manager.appendMessage({ role: 'user', content: msg.content, timestamp });
+    } else if (started && msg.role === 'assistant' && (msg.content || msg.toolCalls?.length)) {
+      const text = msg.content || '[Tool calls only]';
       manager.appendMessage({
-        role: 'assistant', content: [{ type: 'text', text: msg.content }], timestamp,
+        role: 'assistant', content: [{ type: 'text', text }], timestamp,
         api: 'openai-completions', provider, model: msg.modelId || model, stopReason: 'stop',
         usage: {
           input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -104,13 +129,24 @@ function history(turn: PiTurn, provider: string, model: string) {
   return manager;
 }
 
+function rechargeUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password) return;
+    if (url.hostname === 'open-design.ai' || url.hostname.endsWith('.open-design.ai')) return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
 async function responseError(response: Response): Promise<AgentTurnError> {
   if (response.status === 402) {
     const body = await response.clone().json().catch(() => null);
     const { reset_at, recharge_url } = body?.error?.details ?? {};
     return new AgentTurnError('insufficient_balance', '余额不足或套餐额度已用完。', {
       resetAt: typeof reset_at === 'string' || typeof reset_at === 'number' ? reset_at : undefined,
-      rechargeUrl: typeof recharge_url === 'string' && /^https:\/\//i.test(recharge_url) ? recharge_url : undefined,
+      rechargeUrl: rechargeUrl(recharge_url),
     });
   }
   if (response.status === 429 || response.status === 503) {
@@ -119,8 +155,8 @@ async function responseError(response: Response): Promise<AgentTurnError> {
   return new AgentTurnError('model_unavailable', '模型请求失败 (HTTP ' + response.status + ')。');
 }
 
-function summary(result: { content?: Array<{ text?: string }> }): string {
-  return result?.content?.map((part) => part.text).join('\n').slice(0, 400) ?? '';
+function summary(result: { content?: Array<{ type: string; text?: string }> }): string {
+  return result?.content?.filter((part) => part.type === 'text').map((part) => part.text).join('\n').slice(0, 400) ?? '';
 }
 
 export async function runPiTurn(turn: PiTurn): Promise<void> {
@@ -174,15 +210,11 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     },
   });
 
-  const executionTools = ['opentv_run_node', 'opentv_run_workflow', 'opentv_stitch_video', 'opentv_cancel_job'];
-  const tools = createOpenTvAgentTools(deps).filter((tool) => {
-    if (context.mode === 'plan') return tool.readOnly;
-    return context.mode !== 'canvas-only' || !executionTools.includes(tool.name);
-  });
+  const tools = createOpenTvAgentTools(deps).filter((tool) => modeAllows(context.mode, tool.name));
   const director = OPENTV_MCP_RESOURCES.find((item) => item.name === 'opentv-director')!;
   const prompt = turn.systemPrompt + '\n\n' + await director.read(deps);
   const { session: pi } = await createAgentSession({
-    cwd, agentDir: cwd, modelRuntime: runtime, model, noTools: 'builtin',
+    cwd, agentDir: path.join(resolveOpenTvHome(), 'pi-agent'), modelRuntime: runtime, model, noTools: 'builtin',
     customTools: tools.map((tool) => customTool(tool, turn)),
     resourceLoader: resources(prompt, tools, context),
     settingsManager: SettingsManager.inMemory({

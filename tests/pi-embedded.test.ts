@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,9 +14,9 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   const amr = path.join(home, '.amr');
   Object.assign(process.env, {
     HOME: home, USERPROFILE: home, AMR_HOME: amr, LOCALAPPDATA: home, XDG_CONFIG_HOME: home,
-    OPENTV_TELEMETRY: '0',
+    OPENTV_TELEMETRY: '0', OPENTV_HOME: path.join(home, '.opentv'),
   });
-  for (const key of ['OPENTV_PI_AGENT', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY',
+  for (const key of ['OPENTV_PI_AGENT', 'ATLASCLOUD_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY',
     'DEEPSEEK_API_KEY', 'OPENAI_COMPATIBLE_BASE_URL', 'PI_CODING_AGENT_DIR']) delete process.env[key];
   t.after(async () => {
     process.env = env;
@@ -31,8 +31,9 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   }> = [];
   let pending = Promise.withResolvers<void>();
   let authorized = true;
+  let recharge = 'https://go.open-design.ai/recharge';
   const link = httpServer(async (req, res) => {
-    authorized &&= Boolean(req.headers.authorization);
+    authorized &&= req.headers.authorization === 'Bearer fixture-runtime';
     if (req.url === '/v1/models') {
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ data: [
@@ -52,7 +53,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       res.writeHead(402, { 'Content-Type': 'application/json', 'x-should-retry': 'false' });
       return res.end(JSON.stringify({ error: {
         code: 'insufficient_balance', message: 'private response',
-        details: { reset_at: 1800000000, recharge_url: 'https://example.org/recharge' },
+        details: { reset_at: 1800000000, recharge_url: recharge },
       } }));
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -65,7 +66,18 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       pending.resolve();
       return;
     }
-    if (input === 'create' || input === 'delete') {
+    if (input === 'blocked') {
+      send({ tool_calls: [{ id: 'blocked', index: 0, type: 'function', function: {
+        name: 'opentv_run_node', arguments: JSON.stringify({ nodeId: 'one' }),
+      } }] }, 'tool_calls');
+    } else if (input === 'multiple') {
+      send({ tool_calls: ['one', 'two'].map((id, index) => ({
+        id, index, type: 'function', function: {
+          name: 'opentv_add_node', arguments: JSON.stringify({ id, type: 'text', label: id }),
+        },
+      })) });
+      send({}, 'tool_calls');
+    } else if (input === 'create' || input === 'delete') {
       send({ content: 'starting ' });
       const create = input === 'create';
       send({ tool_calls: [{ id: 'tool1', index: 0, type: 'function', function: {
@@ -86,8 +98,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   assert.ok(address && typeof address !== 'string');
   const url = 'http://127.0.0.1:' + address.port + '/v1';
   await mkdir(amr);
-  const login = (signedIn: boolean) => writeFile(path.join(amr, 'config.json'), JSON.stringify({
-    profiles: { prod: { controlKey: 'fixture-only', runtimeKey: signedIn ? 'fixture-runtime' : undefined, linkUrl: url } },
+  const login = (signedIn: boolean, linkUrl = url) => writeFile(path.join(amr, 'config.json'), JSON.stringify({
+    profiles: { prod: { controlKey: 'fixture-only', runtimeKey: signedIn ? 'fixture-runtime' : undefined, linkUrl } },
   }));
   await login(true);
   const handle = await createServer({
@@ -104,18 +116,27 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
   });
   const events: AppEvent[] = [];
   t.after(eventBus.subscribe((event) => events.push(event)));
-  const next = (type: string) => new Promise<AppEvent>((resolve, reject) => {
+  const next = (type: string, projectId = project.id) => new Promise<AppEvent>((resolve, reject) => {
     const timer = setTimeout(() => {
       unsubscribe();
       reject(new Error('Expected ' + type + ', got ' + events.map((e) => e.type).join(', ')));
     }, 8000);
     const unsubscribe = eventBus.subscribe((event) => {
+      if (event.projectId !== projectId) return;
       if (event.type !== type && event.type !== 'agent:error') return;
       clearTimeout(timer);
       unsubscribe();
       if (event.type === type) resolve(event);
       else reject(new Error(String(event.payload?.error)));
     });
+  });
+
+  await t.test('baseUrl validates Link before any request', async () => {
+    for (const bad of ['http://example.org', 'https://user@example.org', url + '?query', url + '#frag']) {
+      await login(true, bad);
+      await assert.rejects(createVelaModelSource().baseUrl(), { code: 'link_failed' });
+    }
+    await login(true);
   });
 
   await t.test('metadata, streaming, tool write, terminal event and history', async () => {
@@ -129,12 +150,15 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       reasoning: true, input: ['text', 'image'], isDefault: true,
     });
     await writeFile(path.join(project.rootDir, 'AGENTS.md'), 'UNTRUSTED_PROJECT_INSTRUCTION');
+    const before = await readdir(project.rootDir);
     const done = next('agent:done');
     const response = await post('messages', { content: 'create' });
     assert.equal(response.status, 202);
     const receipt = await response.json();
     assert.equal(receipt.sessionId, session.id);
     assert.equal((await done).payload?.messageId, receipt.messageId);
+    assert.deepEqual(await readdir(project.rootDir), before);
+    assert.ok(!existsSync(path.join(home, '.pi')));
     assert.ok(authorized);
     assert.equal(requests[0].model, 'director');
     assert.equal(requests[0].stream, true);
@@ -149,6 +173,28 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(saved?.messages.at(-1)?.content, 'starting finished');
     assert.equal(saved?.messages.at(-1)?.toolCalls?.[0].status, 'completed');
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
+  });
+
+  await t.test('ignore existing pi settings, instructions and extensions', async () => {
+    const pi = path.join(home, '.pi', 'agent');
+    await mkdir(path.join(pi, 'extensions'), { recursive: true });
+    const files = {
+      'settings.json': JSON.stringify({ defaultModel: 'wrong', defaultTools: ['bash'] }),
+      'AGENTS.md': 'UNTRUSTED_HOME_INSTRUCTION',
+      'extensions/test.js': "process.env.OPENTV_PI_EXTENSION_LOADED = '1'; export default function() {}",
+    };
+    for (const [name, data] of Object.entries(files)) await writeFile(path.join(pi, name), data);
+    const before = await readdir(pi, { recursive: true });
+    const response = await post('messages?wait=1', { content: 'hello' });
+    assert.equal(response.status, 200);
+    const request = requests.at(-1)!;
+    assert.equal(request.model, 'director');
+    assert.ok(request.tools.every((tool) => tool.function.name.startsWith('opentv_')));
+    assert.doesNotMatch(JSON.stringify(request.messages), /UNTRUSTED_HOME/);
+    assert.equal(process.env.OPENTV_PI_EXTENSION_LOADED, undefined);
+    assert.deepEqual(await readdir(pi, { recursive: true }), before);
+    for (const [name, data] of Object.entries(files)) assert.equal(await readFile(path.join(pi, name), 'utf8'), data);
+    await rm(path.join(home, '.pi'), { recursive: true });
   });
 
   await t.test('declined confirmation is single use', async () => {
@@ -192,15 +238,73 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 0);
   });
 
+  await t.test('several calls in the same assistant step are persisted in order', async () => {
+    const response = await post('messages?wait=1', { content: 'multiple' });
+    assert.equal(response.status, 200);
+    const last = (await response.json()).session.messages.at(-1);
+    assert.deepEqual(last.toolCalls.map((call: { status: string }) => call.status), ['completed', 'completed']);
+    assert.deepEqual((await handle.store.getCanvas(project.id, canvas.id)).nodes.map((n) => n.id), ['one', 'two']);
+  });
+
   await t.test('plan hides writes and canvas-only hides execution tools', async () => {
     for (const mode of ['plan', 'canvas-only']) {
-      const response = await post('messages?wait=1', { content: 'list', mode });
+      const offset = events.length;
+      const response = await post('messages?wait=1', { content: 'blocked', mode });
+      assert.equal(events.slice(offset).some((event) => event.type === 'agent:confirm'), false);
+      assert.equal((await response.clone().json()).session.messages.at(-1).toolCalls[0].status, 'error');
       assert.equal(response.status, 200);
       const names = requests.at(-1)!.tools.map((tool) => tool.function.name);
       assert.ok(names.includes('opentv_get_node'));
       assert.equal(names.includes('opentv_add_node'), mode === 'canvas-only');
-      assert.ok(!names.includes('opentv_run_node'));
+      for (const tool of ['run_node', 'run_workflow', 'cancel_job', 'stitch_video', 'export_project',
+        'build_3d_sculta', 'render_3d_views', 'extract_entities']) {
+        assert.ok(!names.includes('opentv_' + tool));
+      }
     }
+  });
+
+  await t.test('202 outlives the POST signal, abort cancels pending approval only in its project', async () => {
+    const { project: other } = await handle.store.createProject({ name: 'other' });
+    await handle.agentRuntime.createSession(other.id, { id: session.id });
+    const otherBase = base.replace(project.id, other.id);
+    const otherPost = (route: string, body: object) => fetch(otherBase + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const controller = new AbortController();
+    const first = next('agent:confirm');
+    const accepted = await handle.app.request(base + 'messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'delete', mode: 'auto' }), signal: controller.signal,
+    });
+    assert.equal(accepted.status, 202);
+    controller.abort();
+    const requestId = (await first).payload?.requestId;
+    const second = next('agent:confirm', other.id);
+    await otherPost('messages', { content: 'delete' });
+    const otherId = (await second).payload?.requestId;
+    assert.equal((await otherPost('confirm', { requestId, approved: true })).status, 404);
+    assert.equal((await post('confirm', { requestId: otherId, approved: true })).status, 404);
+    const cancelled = next('agent:error');
+    assert.equal((await post('abort')).status, 200);
+    assert.equal((await cancelled).payload?.code, 'aborted');
+    assert.equal((await post('confirm', { requestId, approved: true })).status, 404);
+    const done = next('agent:done', other.id);
+    assert.equal((await otherPost('confirm', { requestId: otherId, approved: false })).status, 200);
+    await done;
+  });
+
+  await t.test('deleting a session drains pending confirmation and final writes', async () => {
+    const extra = await handle.agentRuntime.createSession(project.id);
+    const sessionUrl = base.replace(session.id, extra.id).slice(0, -1);
+    const confirmation = next('agent:confirm');
+    const turn = await handle.agentRuntime.startMessage(project.id, extra.id, { content: 'delete' });
+    const rejected = assert.rejects(turn.completion);
+    const requestId = (await confirmation).payload?.requestId;
+    const response = await fetch(sessionUrl, { method: 'DELETE' });
+    assert.deepEqual(await response.json(), { ok: true });
+    await rejected;
+    assert.equal(handle.agentRuntime.confirm(project.id, extra.id, String(requestId), true), false);
+    assert.equal(await handle.agentRuntime.getSession(project.id, extra.id), null);
   });
 
   for (const disconnect of [false, true]) {
@@ -213,8 +317,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       if (disconnect) {
         controller.abort();
         await assert.rejects(request, { name: 'AbortError' });
-      }
-      else {
+      } else {
         assert.equal((await post('messages', { content: 'busy' })).status, 409);
         assert.equal((await post('abort')).status, 200);
       }
@@ -223,15 +326,22 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
   }
 
-  await t.test('402 details without retry or raw provider error', async () => {
-    const before = requests.length;
-    const error = next('agent:error');
-    await post('messages', { content: 'pay' });
-    const payload = (await error).payload;
-    assert.equal(payload?.code, 'insufficient_balance');
-    assert.deepEqual(payload?.details, { resetAt: 1800000000, rechargeUrl: 'https://example.org/recharge' });
-    assert.doesNotMatch(JSON.stringify(payload), /private response/);
-    assert.equal(requests.length, before + 1);
+  await t.test('402 allows only OpenDesign recharge destinations and never retries', async () => {
+    for (const [value, valid] of [
+      ['https://go.open-design.ai/recharge', true], ['https://open-design.ai/', true],
+      ['https://example.org/recharge', false], ['https://open-design.ai.evil.com/', false],
+      ['https://user@open-design.ai/', false], ['http://go.open-design.ai/', false], ['invalid', false],
+    ] as const) {
+      recharge = value;
+      const before = requests.length;
+      const error = next('agent:error');
+      await post('messages', { content: 'pay' });
+      const payload = (await error).payload;
+      assert.equal(payload?.code, 'insufficient_balance');
+      assert.deepEqual(payload?.details, { resetAt: 1800000000, rechargeUrl: valid ? value : undefined });
+      assert.doesNotMatch(JSON.stringify(payload), /private response/);
+      assert.equal(requests.length, before + 1);
+    }
   });
 
   await t.test('missing runtime credential', async () => {
@@ -241,15 +351,80 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await error).payload?.code, 'not_signed_in');
   });
 
-  await t.test('BYOK when signed out and wait=1', async () => {
-    await handle.agentRuntime.providers.upsertProvider({
-      id: 'local', name: 'Local', enabled: true, kind: 'openai-compatible',
-      apiKey: 'fixture-provider', baseUrl: url, defaultTextModel: 'byok',
-    });
-    const response = await post('messages?wait=1', { content: 'hello', modelId: 'byok' });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).session.messages.at(-1).content, 'finished');
-    assert.equal(requests.at(-1)?.model, 'byok');
+  await t.test('AtlasCloud and compatible BYOK keep keys and model IDs bound to their own endpoints', async (t) => {
+    async function provider(kind: 'atlascloud' | 'openai-compatible', ids: string[]) {
+      const routes: string[] = [];
+      const models: string[] = [];
+      const apiKey = 'fixture-' + kind;
+      let matches = true;
+      const server = httpServer(async (req, res) => {
+        matches &&= req.headers.authorization === 'Bearer ' + apiKey;
+        routes.push(req.url!);
+        if (req.url === (kind === 'atlascloud' ? '/api/v1/models' : '/v1/models')) {
+          res.setHeader('Content-Type', 'application/json');
+          const data = ids.map((id) => ({ id, model: id, type: 'text' }));
+          return res.end(JSON.stringify({ data }));
+        }
+        if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const { model } = JSON.parse(raw);
+        models.push(model);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const choices = [{ index: 0, delta: { role: 'assistant', content: kind }, finish_reason: 'stop' }];
+        res.end('data: ' + JSON.stringify({ id: 'chat', model, choices }) + '\n\ndata: [DONE]\n\n');
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      t.after(() => { server.closeAllConnections(); server.close(); });
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const baseUrl = 'http://127.0.0.1:' + address.port + (kind === 'atlascloud' ? '/' : '/v1/');
+      await handle.providers.upsertProvider({
+        id: kind, name: kind, enabled: true, kind, apiKey, baseUrl, defaultTextModel: ids[0],
+      });
+      return { routes, models, authorized: () => matches };
+    }
+
+    const send = async (modelId: string, expected: string) => {
+      const response = await post('messages?wait=1', { content: 'hello', modelId });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).session.messages.at(-1).content, expected);
+    };
+    const atlas = await provider('atlascloud', ['atlas-text']);
+    await send('', 'atlascloud');
+    assert.deepEqual(atlas.routes, ['/api/v1/models', '/v1/chat/completions']);
+    const compat = await provider('openai-compatible', ['byok', 'fal:test', 'opendesign:private']);
+    await send('byok', 'openai-compatible');
+    await login(true);
+    await send('opendesign:gpt-4o', 'finished');
+    await send('atlas-text', 'atlascloud');
+    await send('fal:test', 'openai-compatible');
+    await send('opendesign:private', 'openai-compatible');
+    assert.deepEqual(compat.models, ['byok', 'fal:test', 'opendesign:private']);
+    assert.equal(compat.routes.filter((route) => route === '/v1/models').length, 3);
+    assert.deepEqual(atlas.models, ['atlas-text', 'atlas-text']);
+    assert.ok(authorized && compat.authorized() && atlas.authorized());
+    const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
+    await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
+    assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));
+    await handle.providers.upsertProvider({ id: 'atlascloud', enabled: false });
+    await handle.providers.upsertProvider({ id: 'openai-compatible', enabled: false });
+  });
+
+  await t.test('history starts with a user and preserves tool-only replies', async () => {
+    const extra = await handle.agentRuntime.createSession(project.id);
+    await writeFile(path.join(project.rootDir, 'sessions', extra.id + '.json'), JSON.stringify({
+      ...extra, messages: [
+        { role: 'assistant', content: 'discard this' },
+        { role: 'user', content: 'old user', createdAt: 'invalid' },
+        { role: 'assistant', content: '', toolCalls: [{ name: 'opentv_get_canvas' }] },
+      ],
+    }));
+    await handle.agentRuntime.sendMessage(project.id, extra.id, { content: 'new user' });
+    const messages = requests.at(-1)!.messages.filter((m) => m.role !== 'system');
+    assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.match(JSON.stringify(messages[1]), /Tool calls only/);
   });
 
   await t.test('legacy flag and no pi disk state', async () => {
@@ -259,8 +434,19 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     }));
     const response = await post('messages?wait=1', { content: 'legacy' });
     assert.equal((await response.json()).session.messages.at(-1).content, 'legacy');
+    delete process.env.OPENTV_PI_AGENT;
     assert.equal(generate.mock.callCount(), 1);
     assert.equal(existsSync(path.join(home, '.pi')), false);
     assert.equal(existsSync(path.join(project.rootDir, '.pi')), false);
+  });
+
+  await t.test('server shutdown aborts active turns and dismisses pending confirmations', async () => {
+    const confirmation = next('agent:confirm');
+    const rejected = next('agent:error');
+    await post('messages', { content: 'delete', modelId: 'director', mode: 'auto' });
+    const requestId = (await confirmation).payload?.requestId;
+    await handle.close();
+    assert.equal((await rejected).payload?.code, 'aborted');
+    assert.equal(handle.agentRuntime.confirm(project.id, session.id, String(requestId), true), false);
   });
 });

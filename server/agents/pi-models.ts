@@ -1,5 +1,6 @@
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
-import { createLink } from '../agent-models/link.ts';
+import { createLink, linkRoot } from '../agent-models/link.ts';
+import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
 import { getAgentLinkProfile } from '../providers/opendesign.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
@@ -43,7 +44,7 @@ export function createVelaModelSource(): AgentModelSource {
     async apiKey() { return (await profile)?.runtimeKey || undefined; },
     async baseUrl() {
       const url = (await profile)?.linkBaseUrl;
-      return url && url.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1';
+      return url && linkRoot(url) + '/v1';
     },
     async listModels(signal) {
       if (!(await profile)?.runtimeKey) throw new AgentTurnError('not_signed_in', '请先登录 Vela。');
@@ -57,29 +58,24 @@ export function createVelaModelSource(): AgentModelSource {
 
 async function compatibleSources(providers: ProviderService): Promise<AgentModelSource[]> {
   const configs = await providers.listProviders();
-  return configs.filter((p) => p.kind === 'openai-compatible' && p.enabled && p.hasApiKey && p.baseUrl)
+  return configs.filter((p) => p.enabled && p.hasApiKey &&
+    (p.kind === 'atlascloud' || (p.kind === 'openai-compatible' && p.baseUrl)))
     .map((p) => {
-      let selectedId = p.defaultTextModel;
+      const base = (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/+$/, '');
       return {
         id: 'opentv-byok-' + p.id,
-        async listModels() {
-          const rows = await providers.listModels({ providerId: p.id, modality: 'text' });
+        async listModels(signal?: AbortSignal) {
+          const rows = await providers.listModels({ providerId: p.id, modality: 'text', signal });
           const models = rows.map((row) => modelInfo({
             id: row.id, name: row.displayName, default: row.id === p.defaultTextModel,
           }));
           if (p.defaultTextModel && !models.some((model) => model.isDefault)) {
             models.unshift(modelInfo({ id: p.defaultTextModel, default: true }));
           }
-          selectedId ??= models[0]?.id;
           return models;
         },
-        async baseUrl() { return p.baseUrl?.replace(/\/+$/, ''); },
-        async apiKey() {
-          const { provider } = await providers.resolveModel(selectedId, 'text', p.id);
-          if (provider.id === p.id && provider.kind === p.kind && provider.baseUrl === p.baseUrl) {
-            return provider.apiKey;
-          }
-        },
+        async baseUrl() { return p.kind === 'atlascloud' ? base + '/v1' : base; },
+        apiKey: () => providers.getAgentProviderApiKey(p),
       };
     });
 }
@@ -89,7 +85,6 @@ export async function selectAgentModel(
   account = createVelaModelSource(),
 ) {
   const signedIn = Boolean(await account.apiKey());
-  const accountOnly = requested.startsWith('opendesign:');
   const accountId = requested.replace(/^opendesign:/, '');
   let models: AgentModelInfo[] = [];
   let unavailable = false;
@@ -105,15 +100,16 @@ export async function selectAgentModel(
   if (match) return { source: account, model: match };
   let fallback = models.find((m) => m.isDefault) ?? models[0];
   let source = account;
-  if (!accountOnly && (requested || !fallback)) {
+  if (requested || !fallback) {
     for (const byok of await compatibleSources(providers)) {
       signal.throwIfAborted();
       const choices = await byok.listModels(signal);
       const selected = choices.find((m) => m.id === requested);
       if (selected) return { source: byok, model: selected };
-      if (!signedIn && !requested && !fallback && choices.length) {
+      if (!signedIn && !requested && choices.length) {
         fallback = choices.find((m) => m.isDefault) ?? choices[0];
         source = byok;
+        break;
       }
     }
   }

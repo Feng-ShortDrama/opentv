@@ -1866,10 +1866,11 @@ export async function createServer(
         agentId: body.agentId, mode: body.mode, durationMs: Date.now() - startedAt, outcome, error, ctx,
       });
     };
+    const wait = c.req.query('wait') === '1';
     let turn;
     try {
       turn = await agentRuntime.startMessage(projectId, sessionId, {
-        signal: c.req.raw.signal,
+        signal: wait ? c.req.raw.signal : undefined,
         content: body.content,
         agentId: body.agentId,
         modelId: body.modelId,
@@ -1885,7 +1886,7 @@ export async function createServer(
       throw error;
     }
     void turn.completion.then(() => finished('success'), (error) => finished('failure', error));
-    if (c.req.query('wait') === '1') return c.json({ session: await turn.completion });
+    if (wait) return c.json({ session: await turn.completion });
     return c.json({ sessionId: turn.sessionId, messageId: turn.messageId }, 202);
   });
 
@@ -2123,6 +2124,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     watcher.closeAll();
+    await agentRuntime.close();
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

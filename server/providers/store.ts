@@ -445,6 +445,14 @@ export class ProviderService {
     return providers.map(sanitizeProviderForClient);
   }
 
+  // Server only. Re-check the full endpoint identity in case settings changed during discovery.
+  async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
+    if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
+    const providers = await this.loadInternalProviders();
+    return providers.find((p) => p.enabled && p.id === expected.id &&
+      p.kind === expected.kind && p.baseUrl === expected.baseUrl)?.apiKey?.trim();
+  }
+
   async getCustomAgents(): Promise<CustomAgentConfig[]> {
     const cfg = await this.readConfigFile();
     return Array.isArray(cfg.customAgents) ? cfg.customAgents : [];
@@ -710,7 +718,9 @@ export class ProviderService {
     providerId?: string;
     query?: string;
     refresh?: boolean;
+    signal?: AbortSignal;
   } = {}): Promise<ModelDescriptor[]> {
+    opts.signal?.throwIfAborted();
     const providers = await this.loadInternalProviders();
     const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
 
@@ -726,6 +736,7 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             forceRefresh: opts.refresh,
+            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(15_000)]),
           });
         }
         if (p.kind === 'openai-compatible' && p.baseUrl) {
@@ -734,6 +745,7 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
+            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
           });
         }
         if (p.kind === 'fal' && p.apiKey) {
@@ -749,6 +761,7 @@ export class ProviderService {
       }),
     );
 
+    opts.signal?.throwIfAborted();
     const seen = new Set<string>();
     let combined: ModelDescriptor[] = [];
     for (const group of lists) {

@@ -28,6 +28,15 @@ const catalog = z.object({
   })),
 });
 
+export function linkRoot(baseUrl: string): string {
+  const url = URL.parse(baseUrl);
+  if (!url) throw new SwitchError('link_failed');
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+      url.username || url.password || url.search || url.hash) throw new SwitchError('link_failed');
+  return url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
+}
+
 export function createLink(profile = getAgentLinkProfile) {
   let cache: { key: string; expires: number; data: z.infer<typeof catalog>['data'] } | undefined;
   async function loadCatalog(signal?: AbortSignal) {
@@ -36,11 +45,7 @@ export function createLink(profile = getAgentLinkProfile) {
     const apiKey = account.runtimeKey;
     if (!apiKey) throw new SwitchError('key_missing');
     try {
-      const url = new URL(account.linkBaseUrl);
-      const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-      if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-          url.username || url.password || url.search || url.hash) throw new SwitchError('link_failed');
-      const linkBaseUrl = url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
+      const linkBaseUrl = linkRoot(account.linkBaseUrl);
       const key = hash(JSON.stringify([linkBaseUrl, apiKey]));
       if (cache?.key !== key || cache.expires <= Date.now()) {
         const response = await fetch(linkBaseUrl + '/v1/models', {
