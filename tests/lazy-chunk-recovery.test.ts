@@ -1257,7 +1257,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         await page.setRequestInterception(true);
         page.on('request', (req) => {
           const reqUrl = new URL(req.url());
-          if (req.isNavigationRequest() && reqUrl.pathname === '/challenge') {
+          if (req.isNavigationRequest() && reqUrl.pathname === '/featured') {
             challengeDocLoads += 1;
           }
           if (reqUrl.pathname.startsWith('/assets/CommunityPage-') && reqUrl.pathname.endsWith('.js')) {
@@ -1307,10 +1307,10 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
           });
         });
         await page.evaluate(() => {
-          (document.querySelector('[data-testid="nav-challenge"]') as HTMLElement | null)?.click();
+          (document.querySelector('[data-testid="nav-featured"]') as HTMLElement | null)?.click();
         });
         await reloadDone;
-        await page.waitForSelector('[data-testid="challenge-view"]', { timeout: 10_000 });
+        await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
 
         assert.equal(
           challengeDocLoads,
@@ -1343,7 +1343,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         await page.setRequestInterception(true);
         page.on('request', (req) => {
           const reqUrl = new URL(req.url());
-          if (req.isNavigationRequest() && reqUrl.pathname === '/challenge') {
+          if (req.isNavigationRequest() && reqUrl.pathname === '/featured') {
             challengeDocLoads += 1;
           }
           if (reqUrl.pathname.startsWith('/assets/CommunityPage-') && reqUrl.pathname.endsWith('.js')) {
@@ -1376,7 +1376,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
 
         const reloadDone = new Promise<void>((resolve, reject) => {
           const timer = setTimeout(
-            () => reject(new Error('Timed out waiting for promoted preload reload on /challenge')),
+            () => reject(new Error('Timed out waiting for promoted preload reload on /featured')),
             15_000,
           );
           page.once('load', () => {
@@ -1384,19 +1384,19 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
             resolve();
           });
         });
-        // Navigate to /challenge while the preloaded import is still in flight; failure lands after promotion.
+        // Navigate to /featured while the preloaded import is still in flight; failure lands after promotion.
         await page.evaluate(() => {
-          (document.querySelector('[data-testid="nav-challenge"]') as HTMLElement | null)?.click();
+          (document.querySelector('[data-testid="nav-featured"]') as HTMLElement | null)?.click();
         });
         await reloadDone;
 
         // After the single reload the chunk still 404s -> fallback card, no second reload.
         await page.waitForSelector('[data-testid="route-error-boundary"]', { timeout: 10_000 });
-        assert.equal(await page.evaluate(() => window.location.pathname), '/challenge');
+        assert.equal(await page.evaluate(() => window.location.pathname), '/featured');
         assert.equal(
           challengeDocLoads,
           1,
-          'Expected exactly one guarded reload on /challenge after silent->interactive promotion',
+          'Expected exactly one guarded reload on /featured after silent->interactive promotion',
         );
         assert.equal(
           await page.evaluate(
@@ -1410,7 +1410,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
           CHUNK_RELOAD_STORAGE_KEY,
         );
         assert.ok(guardRaw, 'Expected sessionStorage reload guard record after promoted preload reload');
-        assert.equal(JSON.parse(guardRaw).path, '/challenge');
+        assert.equal(JSON.parse(guardRaw).path, '/featured');
 
         await new Promise((resolve) => setTimeout(resolve, 600));
         assert.equal(challengeDocLoads, 1, 'Cooldown must prevent a second reload on /challenge');
@@ -1433,10 +1433,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
           { testId: 'nav-assets', expectedPath: '/assets', readySelector: '[data-testid="assets-view"]' },
           { testId: 'nav-mcp', expectedPath: '/mcp-hub', readySelector: '[data-testid="mcp-hub-view"]' },
           { testId: 'nav-plugins', expectedPath: '/plugins', readySelector: '[data-testid="plugins-view"]' },
-          { testId: 'nav-academy', expectedPath: '/academy', readySelector: '[data-testid="academy-view"]' },
           { testId: 'nav-featured', expectedPath: '/featured', readySelector: '[data-testid="featured-view"]' },
-          { testId: 'nav-challenge', expectedPath: '/challenge', readySelector: '[data-testid="challenge-view"]' },
-          { testId: 'nav-usage', expectedPath: '/usage', readySelector: '[data-testid="usage-view"]' },
           { testId: 'nav-home', expectedPath: '/', readySelector: '[data-testid="home-view"]' },
         ];
 

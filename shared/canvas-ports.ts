@@ -476,17 +476,6 @@ export function getQuickSpawnOptions(
           sourceHandle,
           targetHandle: 'prompt',
         },
-        {
-          id: 'down-stage3d-brief',
-          nodeType: 'stage3d',
-          labelZh: '3D 导演台',
-          labelEn: '3D Director Stage',
-          descZh: '将场景描述接入 3D 虚拟片场进行走位与多机位拍摄',
-          descEn: 'Send scene brief into 3D Director Stage',
-          channel: 'text',
-          sourceHandle,
-          targetHandle: 'prompt',
-        },
       ];
       if (anchorType !== 'director') {
         options.push({
@@ -628,7 +617,7 @@ export function getQuickSpawnOptions(
         {
           id: 'down-stage3d-ref',
           nodeType: 'stage3d',
-          labelZh: '3D 导演台',
+          labelZh: '3D 虚拟片场',
           labelEn: '3D Director Stage',
           descZh: '将参考图接入 3D 虚拟片场用于机位精绘与风格参考',
           descEn: 'Send reference image into 3D Director Stage',

@@ -738,8 +738,9 @@ export function connectedImageAssets(source: CanvasNode, targetType: NodeType, h
     const inputs = inputAssets ?? [];
     return targetType === 'video' && isFramePort(handle) ? inputs.filter(ref => ref.role !== 'reference') : inputs;
   }
-  if (source.type !== 'stage3d' || targetType !== 'video') return;
+  if (source.type !== 'stage3d') return;
   if (outputAssets?.length) return outputAssets;
+  if (targetType !== 'video') return;
   const cameras = stage3d?.cameras ?? [];
   const camera = cameras.find(pin => pin.id === stage3d?.activeCameraId) ?? cameras[0];
   if (camera?.lastCapturePath) {

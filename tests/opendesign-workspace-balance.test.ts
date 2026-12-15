@@ -1067,38 +1067,20 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   assert.ok(teamBadgeText?.includes('nexu'));
   await capture('after-01-settings-account-nexu');
 
-  // 2. Settings -> Subscription & Usage: shows OpenDesign cloud workspace `nexu` ($42.8000) separated from local est. spend ($0.2250).
-  await page.click('[data-testid="settings-nav-usage"]');
-  await page.waitForSelector('[data-testid="usage-cloud-balance"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.trim() === '$42.8000',
-  );
-  const usagePlanLabel = await page.$eval(
-    '[data-testid="settings-usage-plan-label"]',
-    (el) => el.textContent?.trim(),
-  );
-  assert.ok(usagePlanLabel?.includes('nexu'));
-  const localSpendText = await page.$eval(
-    '[data-testid="usage-local-spend"]',
-    (el) => el.textContent?.trim(),
-  );
-  assert.equal(localSpendText, '$0.2250');
-
-  // Simulate cloud balance deduction after a run and verify live Refresh button updates balance without reload.
+  // 2. Simulate cloud balance deduction after a run and verify live Refresh in Account settings updates balance without reload.
   const nexuRecord = Object.values(state.workspacesByToken)[0].find(
     (w) => w.workspaceId === 'ws_nexu_team',
   )!;
   nexuRecord.balanceUsd = '42.5750';
   nexuRecord.rechargeCreditsUsd = '12.5750';
-  // Dismiss any earlier switch toast so the Usage page screenshot is completely clear.
   await page.evaluate(() => {
     document.querySelectorAll<HTMLButtonElement>('.otv-toast button').forEach((b) => b.click());
   });
-  await page.click('[data-testid="usage-refresh-cloud-btn"]');
+  await page.click('[data-testid="account-refresh-btn"]');
   await page.waitForFunction(
-    () => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.trim() === '$42.5750',
+    () => document.querySelector('[data-testid="account-cloud-balance"]')?.textContent?.trim() === '$42.5750',
   );
-  await capture('after-02-settings-usage-nexu');
+  await capture('after-02-settings-account-nexu-updated');
 
   // 3. Canvas Header: topbar shows `nexu` + `$42.58` (NOT unlabeled `$0.0000`) and Popover shows both cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {

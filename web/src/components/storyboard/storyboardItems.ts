@@ -97,11 +97,6 @@ export function buildMediaBrowserItems(params: {
       if (output?.relativePath) {
         ownedAssetPaths.add(output.relativePath);
       }
-      for (const extra of node.data.outputAssets ?? []) {
-        if (extra.relativePath) {
-          ownedAssetPaths.add(extra.relativePath);
-        }
-      }
 
       const kind: MediaItemKind = node.type;
       const title = (node.data.label || output?.name || node.id).trim();

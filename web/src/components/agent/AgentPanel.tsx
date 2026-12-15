@@ -614,13 +614,18 @@ export const AgentPanel: React.FC = () => {
       const validFiles: File[] = [];
       let skippedEmpty = 0;
       let skippedLarge = 0;
-      for (const file of incoming.slice(0, availableSlots)) {
+      let skippedLimit = 0;
+      for (const file of incoming) {
         if (!file.size) {
           skippedEmpty += 1;
           continue;
         }
         if (file.size > MAX_UPLOAD_FILE_BYTES) {
           skippedLarge += 1;
+          continue;
+        }
+        if (validFiles.length >= availableSlots) {
+          skippedLimit += 1;
           continue;
         }
         validFiles.push(file);
@@ -633,6 +638,13 @@ export const AgentPanel: React.FC = () => {
         );
       } else if (skippedEmpty > 0) {
         pushToast(ctx.isZh ? '空文件无法上传，已跳过' : 'Skipped empty file(s)', 'warning');
+      } else if (skippedLimit > 0) {
+        pushToast(
+          ctx.isZh
+            ? `最多可同时附加 ${MAX_COMPOSER_FILES} 个文件，超出部分已忽略`
+            : `Up to ${MAX_COMPOSER_FILES} files can be attached; extra files were skipped`,
+          'warning',
+        );
       }
 
       if (!validFiles.length) return;

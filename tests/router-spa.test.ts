@@ -794,14 +794,13 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
     await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
     const jobs = '.otv-subbar-jobs-pill';
-    const pricing = '[data-testid="open-pricing-btn"]';
+    const modelsBtn = '.otv-subbar-icon-pill.otv-badge';
     const tip = '.otv-icon-tooltip:popover-open';
-    await page.waitForSelector(pricing, { visible: true });
+    await page.waitForSelector(modelsBtn, { visible: true });
     for (const [selector, label] of [
       ['.otv-subbar-sync-pill', 'Synced'],
       [jobs, 'Jobs'],
-      [pricing, 'Upgrade'],
-      ['.otv-subbar-icon-pill.otv-badge', 'Model Manager'],
+      [modelsBtn, 'Model Manager'],
       ['.otv-row2-right [data-odui-component="avatar"]', 'Account menu'],
     ]) {
       await page.hover(selector);
@@ -812,15 +811,15 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await page.focus(jobs);
     await page.keyboard.press('Tab');
     await page.waitForSelector(tip);
-    assert.equal(await page.$eval(tip, el => el.textContent), 'Upgrade');
+    assert.equal(await page.$eval(tip, el => el.textContent), 'Model Manager');
     await page.keyboard.press('Escape');
     assert.equal(await page.$(tip), null);
 
     await page.setViewport({ width: 1321, height: 800 });
-    await page.hover(pricing);
-    assert.equal(await page.$eval(pricing, el => (el as HTMLElement).innerText), 'Upgrade');
+    await page.hover(modelsBtn);
+    assert.equal(await page.$eval(modelsBtn, el => (el as HTMLElement).innerText), '1/10 Cost');
     // Native titles are suppressed immediately while a delegated tooltip is pending.
-    assert.equal(await page.$eval(pricing, el => el.getAttribute('title')), 'Upgrade');
+    assert.equal(await page.$eval(modelsBtn, el => el.getAttribute('title')), 'Model Manager');
     assert.equal(await page.$(tip), null);
   });
 

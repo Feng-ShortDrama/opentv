@@ -694,7 +694,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
         color: '#22d3ee',
         visible: true,
       };
-      patchStage({ props: [...(stage.props ?? []), newProp] });
+      const latestStage = lastCommittedRef.current;
+      patchStage({ props: [...(latestStage.props ?? []), newProp] });
       setSelectedEntity({ kind: 'prop', id: newProp.id });
       pushToast(
         isZh ? `已导入 3D 模型：${file.name}` : `Imported 3D model: ${file.name}`,
@@ -994,10 +995,23 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
       }
 
       const lastSnapAsset = newSnapshots[0]?.assetPath;
+      const latestStage = lastCommittedRef.current;
+      const syncedById = new Map(updatedCameras.map((c) => [c.id, c]));
+      const mergedCameras = latestStage.cameras.map((cam) => {
+        const synced = syncedById.get(cam.id);
+        return synced
+          ? {
+              ...cam,
+              linkedNodeId: synced.linkedNodeId,
+              lastCaptureUrl: undefined,
+              lastCapturePath: synced.lastCapturePath,
+            }
+          : cam;
+      });
       patchStage(
         {
-          cameras: updatedCameras.length > 0 ? updatedCameras : stage.cameras,
-          snapshots: [...newSnapshots, ...(stage.snapshots ?? [])].slice(0, 24),
+          cameras: syncedById.size > 0 ? mergedCameras : latestStage.cameras,
+          snapshots: [...newSnapshots, ...(latestStage.snapshots ?? [])].slice(0, 24),
         },
         {
           extraData: {

@@ -169,6 +169,7 @@ export interface MannequinRig {
   accentMat: THREE.MeshStandardMaterial;
   labelSprite: THREE.Sprite;
   labelText: string;
+  accentColor: string;
   pelvisPivot: THREE.Group;
   spinePivot: THREE.Group;
   headPivot: THREE.Group;
@@ -609,6 +610,7 @@ export function createArticulatedMannequin(
     accentMat,
     labelSprite,
     labelText: actor.label || 'Actor',
+    accentColor: actor.color || '#22d3ee',
     pelvisPivot,
     spinePivot,
     headPivot,

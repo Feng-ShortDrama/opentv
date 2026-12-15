@@ -593,7 +593,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       Math.max(MIN_CLIP_DURATION_SEC, probedDuration && probedDuration > 0 ? probedDuration : defaultDur),
     );
 
-    const sameTrackClips = timeline.clips.filter((c) =>
+    const currentTimeline = timelineRef.current;
+    const sameTrackClips = currentTimeline.clips.filter((c) =>
       track === 'video'
         ? c.track === 'video'
         : track === 'audio-vo'
@@ -630,7 +631,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
     };
 
-    handleChangeTimeline({ ...timeline, clips: [...timeline.clips, newClip] }, true);
+    const latestTimeline = timelineRef.current;
+    handleChangeTimeline({ ...latestTimeline, clips: [...latestTimeline.clips, newClip] }, true);
     setSelection({ kind: 'clip', id: newClip.id });
     pushToast(
       isZh ? `已添加「${newClip.label}」到时间线` : `Added "${newClip.label}" to timeline`,
@@ -722,9 +724,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         setRenderProgress(100);
         setLatestRender(asset);
         const updatedTimeline: EditorTimelineState = {
-          ...timeline,
+          ...timelineRef.current,
           lastRenderedAssetPath: asset.relativePath,
         };
+        timelineRef.current = updatedTimeline;
         setTimeline(updatedTimeline);
         persistTimelineToNode(updatedTimeline, true);
       }

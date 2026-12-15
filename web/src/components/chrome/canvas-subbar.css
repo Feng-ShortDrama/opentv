@@ -223,7 +223,7 @@
   }
   .otv-inline-title,
   .otv-canvas-tab,
-  .otv-row2-inner [data-odui-component='button']:not(.otv-badge),
+  .otv-row2-inner [data-odui-component='button']:not(.otv-canvas-tab):not(.otv-badge),
   .otv-row2-inner [data-odui-component='icon-button'] {
     height: var(--od-control-sm);
   }

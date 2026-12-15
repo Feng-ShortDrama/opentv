@@ -959,7 +959,11 @@ export const Director3DViewport = React.forwardRef<
       for (const actor of actors) {
         const isSel = selectedEntity?.kind === 'actor' && selectedEntity.id === actor.id;
         let rig = engine.actorRigs.get(actor.id);
-        if (!rig || rig.labelText !== (actor.label || 'Actor')) {
+        if (
+          !rig ||
+          rig.labelText !== (actor.label || 'Actor') ||
+          rig.accentColor !== (actor.color || '#22d3ee')
+        ) {
           if (rig) {
             const wasAttached = engine.transform.object === rig.root;
             if (wasAttached) engine.transform.detach();
