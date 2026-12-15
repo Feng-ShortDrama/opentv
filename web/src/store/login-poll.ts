@@ -3,6 +3,7 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   const deadline = Date.now() + 180_000;
   let stopped = false;
   let checking = false;
+  let recheckRequested = false;
   let timer: number;
 
   function stop() {
@@ -17,7 +18,11 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   }
 
   async function poll() {
-    if (checking || stopped) return;
+    if (stopped) return;
+    if (checking) {
+      recheckRequested = true;
+      return;
+    }
     win.clearTimeout(timer);
     if (Date.now() >= deadline) return stop();
     checking = true;
@@ -25,7 +30,12 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
       if (await check()) stop();
     } finally {
       checking = false;
-      if (!stopped) timer = win.setTimeout(poll, 2500);
+      if (!stopped && recheckRequested) {
+        recheckRequested = false;
+        void poll();
+      } else if (!stopped) {
+        timer = win.setTimeout(poll, 2500);
+      }
     }
   }
 

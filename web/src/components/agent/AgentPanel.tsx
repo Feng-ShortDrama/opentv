@@ -122,6 +122,10 @@ export const AgentPanel: React.FC = () => {
     setFloatPos({ x: Math.max(24, window.innerWidth - 416), y: 96 });
   }, []);
 
+  useEffect(() => {
+    if (configOpen) void useAppStore.getState().refreshAgents();
+  }, [configOpen]);
+
   const sessions = activeProjectId ? sessionsMap[activeProjectId] ?? [] : [];
   const activeSessionId = activeProjectId ? activeSessionMap[activeProjectId] : undefined;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];

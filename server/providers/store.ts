@@ -1,4 +1,4 @@
-import { defaultAgentId } from '../../shared/agent-selection.ts';
+import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -366,7 +366,8 @@ async function saveOutputIfRequested(
 }
 
 function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
-  return { ...agent, agentId: defaultAgentId(agent?.agentId) };
+  const agentId = defaultAgentId(agent?.agentId);
+  return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
 }
 
 export class ProviderService {

@@ -634,12 +634,15 @@ export function buildLocalCliInvocation(options: {
   }
 
   if (agentId === 'hermes') {
+    const hermesModel = requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
+      ? requestedModel
+      : undefined;
     // One-shot uses the profile's enabled tools without interactive approvals.
     // Limit plan mode to todos and canvas mode to the configured OpenTV MCP server.
     const toolset = mode === 'plan' ? 'todo' : mode === 'canvas-only' ? 'opentv' : undefined;
     return {
       args: [
-        ...(requestedModel ? ['--model', requestedModel] : []),
+        ...(hermesModel ? ['--model', hermesModel] : []),
         ...(toolset ? ['--toolsets', toolset] : []),
         '-z', fullPrompt,
       ],
@@ -1725,11 +1728,12 @@ export class AgentRuntime {
       .join('\n');
 
     const switchedModel = await readSwitchedAgentModel(session.agentId);
-    const models = switchedModel ? [switchedModel] : agentInfo?.models;
-    if (models?.length && session.modelId && session.modelId !== 'default' && !models.includes(session.modelId)) {
-      throw new Error('当前 Agent 的模型列表已更新，请刷新并重新选择模型。');
+    const models = agentInfo?.models;
+    if (switchedModel) {
+      session.modelId = assistantMsg.modelId = switchedModel;
+    } else if (models?.length && session.modelId && session.modelId !== 'default' && !models.includes(session.modelId)) {
+      throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
     }
-    if (switchedModel) session.modelId = assistantMsg.modelId = switchedModel;
     const invocation = buildLocalCliInvocation({
       agentId: session.agentId,
       mode: session.mode,

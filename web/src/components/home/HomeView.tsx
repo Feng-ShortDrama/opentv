@@ -123,7 +123,9 @@ export function HomeView() {
           data-testid="home-composer-input"
         />
         <div className="otv-composer-controls">
-          <Popover>
+          <Popover onOpenChange={(open) => {
+            if (open) void useAppStore.getState().refreshAgents();
+          }}>
             <PopoverTrigger render={
               <Button type="button" variant="ghost" size="md" data-testid="home-settings"
                 icon={<SlidersHorizontal size={14} aria-hidden="true" />}>

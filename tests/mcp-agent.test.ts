@@ -1,3 +1,4 @@
+import { enable, preview } from '../server/agent-models/engine/index.ts';
 import { defaultAgentId, selectCliModels, selectableAgents } from '../shared/agent-selection.ts';
 import { pollBrowserLogin } from '../web/src/store/login-poll.ts';
 import { clearAgentDiscoveryCache, discoverLocalAgents } from '../server/agents/discovery.ts';
@@ -1744,6 +1745,8 @@ describe('Release agent choices and one-shot CLI execution', () => {
     const hermes = buildLocalCliInvocation({ ...options, agentId: 'hermes' });
     assert.deepEqual(hermes.args, ['--model', 'vendor/model', '-z', prompt]);
     assert.equal(hermes.env.OPENTV_MCP_URL, options.mcpUrl);
+    const stale = buildLocalCliInvocation({ ...options, agentId: 'hermes', modelId: 'not-in-catalog' });
+    assert.deepEqual(stale.args, ['-z', prompt]);
     for (const mode of ['plan', 'canvas-only'] as const) {
       const limited = buildLocalCliInvocation({ ...options, agentId: 'hermes', mode });
       assert.deepEqual(limited.args.slice(-4), ['--toolsets', mode === 'plan' ? 'todo' : 'opentv', '-z', prompt]);
@@ -1800,8 +1803,19 @@ console.log(JSON.stringify(args));
       assert.equal(result.agentId, agentId);
       const args = JSON.parse(result.messages.at(-1)!.content) as string[];
       assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
-      if (agentId === 'hermes') assert.deepEqual(args.slice(0, -1), ['-z']);
-      else {
+      if (agentId === 'hermes') {
+        assert.deepEqual(args.slice(0, -1), ['-z']);
+        const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
+        await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
+        const model = 'provider/switched';
+        const file = path.join(dir, 'model.json');
+        const plan = async () => [{ file, format: 'json' as const, edits: [{ path: ['model'], value: model }] }];
+        const { signature } = await preview(dir, agentId, plan, 'fixture');
+        await enable(dir, agentId, model, plan, 'fixture', signature, async () => true);
+        const resumed = await runtime.sendMessage(project.id, old.id, { content });
+        assert.equal(resumed.modelId, model);
+        assert.equal(resumed.messages.at(-1)?.modelId, model);
+      } else {
         assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
         assert.equal(args.length, 5);
         assert.equal(existsSync(args[3]), false);
@@ -1817,18 +1831,23 @@ console.log(JSON.stringify(args));
     const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
     const doc = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
     let calls = 0;
-    const stop = pollBrowserLogin(async () => ++calls === 2, win as unknown as Window & typeof globalThis, doc as unknown as Document);
+    const stop = pollBrowserLogin(async () => ++calls === 3, win as unknown as Window & typeof globalThis, doc as unknown as Document);
     doc.dispatchEvent(new Event('visibilitychange'));
     assert.equal(calls, 0);
     win.dispatchEvent(new Event('focus'));
     win.dispatchEvent(new Event('focus'));
-    await Promise.resolve();
-    assert.equal(calls, 1);
     doc.visibilityState = 'visible';
     doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls, 1);
+    await Promise.resolve();
+    assert.equal(calls, 2);
+    await Promise.resolve();
+    assert.equal(calls, 2);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    win.dispatchEvent(new Event('focus'));
     await Promise.resolve();
     win.dispatchEvent(new Event('focus'));
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     stop();
   });
 });

@@ -2263,6 +2263,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       void get().refreshProjectAssets(projectId);
     } catch (err) {
+      // Discovery may have replaced the startup catalog while the picker was open.
+      // Read its cached result without re-running probes or replaying the user's turn.
+      if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : 'Agent request failed';
       get().pushToast(msg, 'error', linkBilling(err));
       set((state) => {
@@ -2512,7 +2515,7 @@ function selectTextModels(
   const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const textModels = atlas ? text : text.filter((m) => m.providerKind !== 'atlascloud');
+  const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const model = textModels.find((m) => m.id === selected)
     ?? textModels.find((m) => m.id === preferred)
     ?? (atlas && textModels.find((m) => m.providerId === atlas.id))
