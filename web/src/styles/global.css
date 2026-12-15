@@ -1814,3 +1814,48 @@ select option {
   white-space: nowrap;
   min-width: 0;
 }
+
+/* ==================== Bottom-Left User Popover Preferences ==================== */
+.otv-user-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  padding: var(--od-space-2) var(--od-space-6);
+}
+
+.otv-user-pref-label {
+  font-size: var(--od-text-sm);
+  font-weight: 500;
+}
+
+.otv-locale-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--od-space-2);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-inset);
+  border: 1px solid var(--otv-border-subtle);
+  gap: var(--od-space-2);
+}
+
+.otv-locale-segment-btn {
+  height: 22px;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-xs);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  color: var(--otv-text-2);
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.otv-locale-segment-btn:hover {
+  color: var(--otv-text-1);
+}
+
+.otv-locale-segment-btn.active {
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
+  font-weight: 600;
+}

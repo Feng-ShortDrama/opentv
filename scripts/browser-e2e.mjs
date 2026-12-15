@@ -141,8 +141,11 @@ async function main() {
       'OpenTV Home Dashboard (1440x900 dark theme) with Agent Creation Composer and both completed drama projects',
     );
 
-    // 1b. Light Theme Home Dashboard Screenshot
-    await page.click('[data-testid="theme-toggle-btn"]');
+    // 1b. Light Theme Home Dashboard Screenshot (via bottom-left user popover)
+    await page.click('[data-testid="sidebar-user-btn"]');
+    await page.waitForSelector('[data-slot="dark-mode-option"][data-mode="light"]', { timeout: 5_000 });
+    await page.click('[data-slot="dark-mode-option"][data-mode="light"]');
+    await page.keyboard.press('Escape');
     await sleep(350);
     await assertNoHorizontalOverflow(page, 'Home Light 1440px');
     await capture(
@@ -151,7 +154,10 @@ async function main() {
       null,
       'OpenTV Home Dashboard (1440x900 light theme) matching LibTV light layout',
     );
-    await page.click('[data-testid="theme-toggle-btn"]');
+    await page.click('[data-testid="sidebar-user-btn"]');
+    await page.waitForSelector('[data-slot="dark-mode-option"][data-mode="dark"]', { timeout: 5_000 });
+    await page.click('[data-slot="dark-mode-option"][data-mode="dark"]');
+    await page.keyboard.press('Escape');
     await sleep(250);
 
     // 2. Verify Home subviews: Projects, Assets, Plugins, Usage Analytics, Featured Templates Remix
@@ -465,7 +471,7 @@ async function main() {
     await sleep(300);
 
     // 8. Test Settings Center (OpenDesign Login + AtlasCloud + Local Agents)
-    await page.click('[data-testid="header-settings-btn"]');
+    await page.click('[data-testid="rail-settings-btn"]');
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-models"]');
     await page.waitForSelector('[data-testid="settings-providers-panel"]', { timeout: 10_000 });
@@ -504,7 +510,12 @@ async function main() {
       await fitLightBtn.click();
       await sleep(300);
     }
-    await page.click('[data-testid="theme-toggle-btn"]');
+    await page.click('[data-testid="rail-settings-btn"]');
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
+    await page.click('[data-testid="settings-nav-appearance"]');
+    await page.click('[data-testid="settings-theme-light"]');
+    await page.click('[data-testid="settings-go-back"]');
+    await page.waitForSelector('.react-flow', { timeout: 10_000 });
     await sleep(350);
     const themeAttr = await page.evaluate(() =>
       document.documentElement.getAttribute('data-theme'),
@@ -518,7 +529,12 @@ async function main() {
       'OpenTV Infinite Canvas in Light Theme (Fit-View)',
     );
 
-    await page.click('[data-testid="theme-toggle-btn"]');
+    await page.click('[data-testid="rail-settings-btn"]');
+    await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
+    await page.click('[data-testid="settings-nav-appearance"]');
+    await page.click('[data-testid="settings-theme-dark"]');
+    await page.click('[data-testid="settings-go-back"]');
+    await page.waitForSelector('.react-flow', { timeout: 10_000 });
     await sleep(250);
 
     // 9b. Mac & Windows Canvas Gesture + Overlay Scrollbar E2E Verification
@@ -587,7 +603,7 @@ async function main() {
     assert.ok(vpAfterPinch && vpAfterPinch.zoom > vpAfterPan.zoom + 0.02, `Expected pinch/Ctrl+wheel to zoom in (before=${vpAfterPan.zoom}, after=${vpAfterPinch?.zoom})`);
 
     // Configure Windows Mouse mode + Always-visible Overlay Scrollbars in Settings
-    await page.click('[data-testid="header-settings-btn"]');
+    await page.click('[data-testid="rail-settings-btn"]');
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-general"]');
     await page.waitForSelector('[data-testid="canvas-input-mode-select"]', { timeout: 5_000 });
@@ -647,7 +663,7 @@ async function main() {
     await page.click('[data-testid="canvas-input-mode-btn"]');
     await page.waitForSelector('[data-testid="canvas-input-mode-option-auto"]', { timeout: 5_000 });
     await page.click('[data-testid="canvas-input-mode-option-auto"]');
-    await page.click('[data-testid="header-settings-btn"]');
+    await page.click('[data-testid="rail-settings-btn"]');
     await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 10_000 });
     await page.click('[data-testid="settings-nav-general"]');
     await page.waitForSelector('[data-testid="canvas-scrollbar-mode-select"]', { timeout: 5_000 });
