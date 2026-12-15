@@ -20,7 +20,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
 const FAVORITES_KEY = 'opentv.agent.favorites.v1';
@@ -82,7 +83,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
 }) => {
   const localAgents = useAppStore((s) => s.localAgents);
   const { textModels } = useAgentTextModels('opentv-native');
-  const unavailable = useMemo(() => new Set(textModels.filter(m => !isModelAvailable(m)).map(m => m.id)), [textModels]);
+  const unavailable = useMemo(() => new Set(textModels.filter(m => !isModelAvailable(m) || textModels.some(other => other !== m && other.id === m.id)).map(m => m.id)), [textModels]);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
 
@@ -169,7 +170,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const nativeEntry: LocalAgentInfo = useMemo(() => {
     const items: AgentModelOption[] = textModels.map((m) => ({
       id: m.id,
-      label: m.displayName || m.name,
+      label: textModels.some(other => other !== m && (other.id === m.id || other.displayName === m.displayName))
+        ? `${m.displayName || m.name} (${m.providerId})`
+        : m.displayName || m.name,
       source: 'alias',
     }));
     return {
@@ -451,7 +454,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     : (isZh ? '暂无可用模型' : 'No models available')}
                 </div>
               ) : (
-                modelItems.map((item) => {
+                modelItems.map((item, index) => {
                   const restricted = browsingAgent.id === 'opentv-native' && unavailable.has(item.id);
                   const isCurrent = agentId === browsingAgent.id && modelId === item.id;
                   const isFav = favorites.some(
@@ -459,7 +462,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   );
                   return (
                     <div
-                      key={item.id}
+                      key={`${item.id}:${index}`}
                       className={`otv-picker-model-row ${isCurrent ? 'is-active' : ''}`}
                     >
                       <Button variant="plain"

@@ -3,7 +3,7 @@ import { Combobox } from '@base-ui/react/combobox';
 import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import type { SelectDropdownOption, SelectDropdownProps } from './SelectDropdown';
 
 interface ModelPickerProps extends SelectDropdownProps {

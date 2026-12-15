@@ -34,7 +34,8 @@ import {
 } from '@shared/agent-utils';
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { canvasKey, useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -118,9 +119,8 @@ export const AgentPanel: React.FC = () => {
   const rawActiveId = activeSession?.agentId ?? defaultAgentId;
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const { selectedModelId: currentModelId } = useAgentTextModels(
-    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
-  );
+  const selection = useAgentTextModels(currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId);
+  const currentModelId = selection.selectedModelId;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? draftPermissionMode;
@@ -333,7 +333,7 @@ export const AgentPanel: React.FC = () => {
     },
   ) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || !activeProjectId) return;
+    if (!trimmed || !activeProjectId || !selection.canUseModel()) return;
     if (!currentModelId) {
       pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
       return;
@@ -489,7 +489,7 @@ export const AgentPanel: React.FC = () => {
               type="button"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,
