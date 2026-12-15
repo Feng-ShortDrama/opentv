@@ -86,6 +86,7 @@ export interface ProjectMetadata {
   totalCostUsd: number;
   entities?: StoryEntity[];
   tags?: string[];
+  sourceTemplateId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -227,6 +228,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
+  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
