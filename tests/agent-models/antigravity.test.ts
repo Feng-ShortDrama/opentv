@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { dirname, posix } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { antigravityAdapter as adapter } from '../../server/agent-models/adapters/antigravity.ts';
+import { preview, enable, restore } from '../../server/agent-models/engine/index.ts';
 import { ADAPTERS } from '../../server/agent-models/adapters/index.ts';
 import type { AgentContext, SwitchTarget } from '../../server/agent-models/types.ts';
 
@@ -159,12 +160,8 @@ test('missing, malformed and incompatible configs fail verification without expo
   }
 });
 
-// The engine is delivered independently. Once present, import failures must fail the test.
-const engine = new URL('../../server/agent-models/engine/index.ts', import.meta.url);
 for (const file of [current, legacy]) {
   test(`engine round-trip for ${file} preserves unrelated fields and redacts secrets`, async t => {
-    if (!await access(engine).then(() => true, () => false)) return t.skip('Pending agent-models engine');
-    const { preview, enable, restore } = await import(engine.href);
     const { ctx, put } = await fixture(t);
     const old = randomUUID();
     const original = {

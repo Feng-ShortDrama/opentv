@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -476,24 +477,13 @@ export interface LocalCliInvocation {
   requiresAgyMcpPlugin: boolean;
 }
 
-// TODO: Share the read-only state format with the agent-models engine once it lands.
-// The engine stores the last committed models in agents, separately from pending writes.
 export async function readSwitchedAgentModel(
   agentId: string,
   home = process.env.HOME || process.env.USERPROFILE || homedir(),
 ): Promise<string | undefined> {
   const id = agentId === 'agy' ? 'antigravity' : agentId;
   if (id !== 'codex' && id !== 'claude' && id !== 'antigravity') return;
-  try {
-    const file = path.join(home, '.opentv', 'agent-models', 'state.json');
-    const record = JSON.parse(await readFile(file, 'utf8'))?.agents?.[id];
-    if (Array.isArray(record?.fields) && typeof record.model === 'string' && record.model.trim()) {
-      return record.model;
-    }
-  } catch {
-    // Missing or unreadable state must not prevent ordinary CLI launches.
-    return;
-  }
+  return readCommittedModel(home, id);
 }
 
 export function buildLocalCliInvocation(options: {

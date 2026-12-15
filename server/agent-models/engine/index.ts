@@ -3,7 +3,7 @@ import type { AgentId, FileEdit, PreviewResult, RestoreResult } from '../types.t
 import { SwitchError } from '../error.ts';
 import { decode, hash, readBytes } from './io.ts';
 import { fingerprint, lookup, parseConfig, patch } from './patch.ts';
-import { locked, snapshotName, type Agents, type Change, type Entry, type SavedFile, type Transaction, digest } from './transaction.ts';
+import { locked, snapshotName, type Agents, type Change, type Entry, type SavedFile, Transaction, digest } from './transaction.ts';
 
 const display = (value: unknown, secret?: boolean) =>
   value === undefined ? undefined : secret ? '••••••' : typeof value === 'string' ? value : JSON.stringify(value);
@@ -156,5 +156,18 @@ export async function drifted(files: SavedFile[]) {
     return false;
   } catch {
     return true;
+  }
+}
+
+// CLI launches must not acquire a write lock, create directories or run recovery.
+export async function readCommittedModel(home: string, id: AgentId): Promise<string | undefined> {
+  try {
+    const state = await new Transaction(home).readState();
+    const saved = state.agents[id];
+    if (state.pending || !saved?.files?.length || typeof saved.model !== 'string' || !saved.model.trim()) return;
+    if (!await drifted(saved.files)) return saved.model;
+  } catch {
+    // Missing or malformed state must not block ordinary local CLI use.
+    return;
   }
 }

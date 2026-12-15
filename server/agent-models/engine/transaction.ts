@@ -59,10 +59,15 @@ export class Transaction {
     this.state = path.join(this.dir, 'state.json');
   }
 
-  async load() {
+  async readState() {
     const bytes = await readBytes(this.state);
     const state: State = bytes === null ? { agents: {} } : JSON.parse(decode(bytes));
     if (!state.agents || typeof state.agents !== 'object') throw new Error('Invalid state');
+    return state;
+  }
+
+  async load() {
+    const state = await this.readState();
     if (state.pending) await this.rollback(state);
     return state.agents;
   }

@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { fingerprint } from '../../server/agent-models/engine/patch.ts';
 import { buildLocalCliInvocation, readSwitchedAgentModel } from '../../server/agents/runtime.ts';
 
 const mcpUrl = 'http://127.0.0.1:41730/mcp';
-const switched = { model: 'provider/go-model', fields: [{ path: ['model'] }] };
+const model = 'provider/go-model';
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(path.join(tmpdir(), 'opentv-cli-'));
@@ -37,6 +38,10 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
     assert.equal(original.args[index + 1], 'local');
 
     const id = agentId === 'agy' ? 'antigravity' : agentId;
+    const config = path.join(home, 'settings.json');
+    await writeFile(config, JSON.stringify({ model }));
+    const fields = [{ path: ['model'], written: fingerprint(model) }];
+    const switched = { model, files: [{ file: config, format: 'json', fields }] };
     const state = JSON.stringify({ agents: { [id]: switched } });
     await writeFile(file, state);
     assert.equal(await readSwitchedAgentModel(agentId, home), switched.model);
@@ -62,6 +67,11 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
     }
 
     assert.equal(await readFile(file, 'utf8'), state);
+    await writeFile(file, JSON.stringify({ agents: { [id]: switched }, pending: [{ file: config }] }));
+    assert.deepEqual(await invoke(agentId), original);
+    await writeFile(file, state);
+    await writeFile(config, '{}');
+    assert.deepEqual(await invoke(agentId), original);
     await writeFile(file, JSON.stringify({ agents: {} }));
     assert.deepEqual(await invoke(agentId), original);
   });
@@ -72,7 +82,7 @@ test('unrelated, pending and invalid state preserve model validation and Codex f
   for (const state of [
     '{',
     JSON.stringify({ agents: { codex: { model: 123, fields: [] } } }),
-    JSON.stringify({ agents: { opencode: switched }, pending: [{ file: 'config.toml' }] }),
+    JSON.stringify({ agents: { opencode: { model } }, pending: [{ file: 'config.toml' }] }),
   ]) {
     await writeFile(file, state);
     for (const model of ['default', 'other/model', 'unknown']) {

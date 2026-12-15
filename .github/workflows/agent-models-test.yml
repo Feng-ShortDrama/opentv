@@ -24,6 +24,12 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build settings UI for the browser test
+        if: runner.os == 'Linux'
+        run: |
+          npm run build
+          chrome="$(command -v google-chrome)"
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Test agent models with a temporary home
         env:
           HOME: ${{ runner.temp }}/opentv-home
