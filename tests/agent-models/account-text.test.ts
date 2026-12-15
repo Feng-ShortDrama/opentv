@@ -46,6 +46,7 @@ async function fixture(t: TestContext) {
   const atlasKey = randomUUID();
   const state = {
     status: 200, catalog: 0, chats: 0, atlas: 0, tools: false, json: 0, streamError: false,
+    models: [firstModel, { id: 'two' }],
     error: { message: 'private upstream diagnostic' } as Record<string, unknown>,
   };
   const server = createServer(async (req, res) => {
@@ -69,7 +70,7 @@ async function fixture(t: TestContext) {
     if (bearer !== 'Bearer ' + runtimeKey) return json({}, 403);
     if (req.url === '/link/v1/models') {
       state.catalog++;
-      return json({ data: [firstModel, { id: 'two' }] });
+      return json({ data: state.models });
     }
     if (req.url !== '/link/v1/chat/completions') return json({}, 404);
     state.chats++;
@@ -153,6 +154,20 @@ test('native turns stream Link text and execute fragmented tool calls after sign
   assert.equal(state.tools, true);
   assert.equal(state.catalog, 1);
   assert.equal(state.chats, 2);
+});
+
+test('account text prefers the marked Link default even when listed second, then falls back to the first', async t => {
+  const { signIn, providers, state } = await fixture(t);
+  await signIn();
+  state.models.reverse();
+  const options = { providerId: 'opendesign-account', modality: 'text' as const };
+  const models = await providers.listModels(options);
+  assert.deepEqual(models.map(m => [m.id, m.isDefault]), [['opendesign:two', undefined], ['opendesign:one', true]]);
+  assert.equal((await providers.resolveModel()).model.id, 'opendesign:one');
+
+  state.models = [{ id: 'two' }, { id: 'one' }];
+  await providers.listModels({ ...options, refresh: true });
+  assert.equal((await providers.resolveModel()).model.id, 'opendesign:two');
 });
 
 test('configured AtlasCloud keeps its presets and explicit account models still use Link', async t => {
@@ -301,6 +316,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store, signIn, state } = await fixture(t);
+  state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
   const studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false,

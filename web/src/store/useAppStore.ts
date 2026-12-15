@@ -2409,7 +2409,8 @@ function selectTextModels(
   selected?: string,
 ) {
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
-  const account = text.find((m) => m.providerKind === 'opendesign-account');
+  const account = text.find((m) => m.providerKind === 'opendesign-account' && m.isDefault)
+    ?? text.find((m) => m.providerKind === 'opendesign-account');
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const textModels = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const model = textModels.find((m) => m.id === selected)

@@ -442,13 +442,14 @@ export async function listOpenDesignTextModels(refresh = false, signal?: AbortSi
   const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
   try {
     const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
-    return data.map(({ id, name }) => ({
+    return data.map(({ id, name, default: isDefault }) => ({
       id: 'opendesign:' + id,
       name: name || id,
       displayName: name || id,
       providerId: 'opendesign-account',
       providerKind: 'opendesign-account',
       modality: 'text',
+      isDefault,
       categories: ['LLM'],
       costTier: 'standard',
       priceLabel: 'OpenDesign Cloud',

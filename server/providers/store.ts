@@ -963,7 +963,9 @@ export class ProviderService {
           : allModels.filter((m) => m.providerId === opendesign.id);
         if (odModels.length > 0) {
           const preferred = text ? (await this.getUserSettings()).defaultModels?.text : undefined;
-          const model = odModels.find((m) => m.id === preferred) ?? odModels[0];
+          const model = odModels.find((m) => m.id === preferred)
+            ?? odModels.find((m) => m.modality === 'text' && m.isDefault)
+            ?? odModels[0];
           return { model, provider: opendesign };
         }
         if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
