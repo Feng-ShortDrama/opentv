@@ -13,10 +13,14 @@ import { isModelAvailable, matchOpenDesignModel } from '../shared/model-capabili
 import { createLink } from '../server/agent-models/link.ts';
 import {
   clearOpenDesignCaches,
+  generateOpenDesignAudio,
+  generateOpenDesignImage,
+  generateOpenDesignVideo,
   normalizeOpenDesignRow,
 } from '../server/providers/opendesign.ts';
 import {
   loadLocalEnvOnce,
+  MissingProviderCredentialsError,
   ModelUnavailableError,
   ProviderService,
 } from '../server/providers/store.ts';
@@ -455,6 +459,20 @@ test('routing and fallback skip unavailable models, reject explicit disabled req
   });
   assert.equal(pinnedFallback.modelId, 'opendesign:deepseek-v4.1-flash');
   assert.deepEqual(state.chatModelsCalled, ['deepseek-v4.1-flash', 'deepseek-v4.1-flash']);
+});
+
+test('signed-out OpenDesign media and disabled providers report missing credentials', async (t) => {
+  const { providers, signOut } = await createCatalogFixture(t);
+  await signOut();
+  for (const generate of [generateOpenDesignImage, generateOpenDesignVideo, generateOpenDesignAudio]) {
+    await assert.rejects(generate({ model: 'opendesign:test', prompt: 'test' }), {
+      name: 'MissingProviderCredentialsError',
+    });
+  }
+  const disabled = (await providers.listProviders()).map((p) => ({ ...p, enabled: false }));
+  await writeFile(providers.configPath, JSON.stringify({ providers: disabled }));
+  await assert.rejects(providers.resolveModel('opendesign:test', 'image'), MissingProviderCredentialsError);
+  await assert.rejects(providers.resolveModel('opendesign:test', 'text'), MissingProviderCredentialsError);
 });
 
 test('missing runtimeKey and Link failures emit safe warnings while preserving media models and signed-out silence', async (t) => {

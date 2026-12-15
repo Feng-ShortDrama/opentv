@@ -203,9 +203,11 @@ export function ProjectTabBar() {
             variant="ghost"
             size="md"
             onClick={() => openModal('settings', 'feedback')}
+            title={t.app.feedback}
+            aria-label={t.app.feedback}
             icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
           >
-            <span>{t.app.feedback}</span>
+            <span className="otv-row1-btn-label">{t.app.feedback}</span>
           </Button>
         )}
       </div>

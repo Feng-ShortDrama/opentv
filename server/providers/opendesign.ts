@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import {
   parseOpenTvHookId,
@@ -98,7 +99,6 @@ interface PendingLoginState {
 
 let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
-let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
 let pendingLogin: PendingLoginState | null = null;
 
@@ -108,7 +108,6 @@ export function clearOpenDesignCaches(): void {
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
-  pendingBalance = null;
   loadCatalog = createLinkCatalog();
 }
 
@@ -228,39 +227,6 @@ async function runVelaWhoami(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
-}
-
-// Fetch only on demand so a slow or older CLI never delays sign-in or model discovery.
-async function readAvailableBalance(account: AccountStatus): Promise<number | null> {
-  try {
-    const bin = await resolveVelaBinary();
-    if (!bin) return null;
-    const { amrHome, profile } = await resolveActiveCredentials();
-    if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
-    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
-      env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
-      timeout: 5_000,
-      windowsHide: true,
-    });
-    const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
-    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
-    const amount = Number(value);
-    return Number.isFinite(amount) && amount >= 0 ? amount : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function getAccountBalanceUsd(): Promise<number | null> {
-  const account = await getAccountStatus();
-  if (!account.signedIn || !account.connectorInstalled) return null;
-  if (pendingBalance?.account !== account) {
-    pendingBalance = { account, result: readAvailableBalance(account) };
-  }
-  const request = pendingBalance;
-  const amount = await request.result;
-  if (pendingBalance === request) pendingBalance = null;
-  return cachedStatus?.status === account ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -657,6 +623,7 @@ const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
   'wan-2.7',
   'doubao-seedance-2-5-260628',
   'doubao-seedance-2-5-flash-261115',
+  'kling-4.5-preview',
 ]);
 
 // Video models that always generate native audio and reject `generate_audio: false`.
@@ -805,6 +772,8 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     caps.edits === true || (typeof caps.max_input_images === 'number' && caps.max_input_images > 0);
   const supportsFirstLastFrame =
     modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 2;
+  const supportsVideoInput =
+    modality === 'video' && typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0;
   const supportsAudioOutput =
     modality === 'audio' || (modality === 'video' && NATIVE_AUDIO_VIDEO_MODELS.has(modelId));
 
@@ -816,6 +785,9 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     supportedModes.push('text-to-video');
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
+    if (supportsVideoInput) {
+      supportedModes.push('video-to-video', 'reference-to-video');
+    }
   } else if (kind === 'audio_music') {
     supportedModes.push('text-to-music');
   } else if (kind === 'audio_sound_effects') {
@@ -1237,7 +1209,7 @@ export async function generateOpenDesignImage(opts: {
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
@@ -1299,6 +1271,7 @@ export function buildOpenDesignVideoPayload(
     modelId: string;
     prompt: string;
     images?: Array<{ asset_id: string; role: string }>;
+    videos?: Array<{ asset_id: string; role: string }>;
     duration?: number;
     resolution?: string;
     aspectRatio?: string;
@@ -1308,6 +1281,7 @@ export function buildOpenDesignVideoPayload(
 ): Record<string, unknown> {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
+  const videos = opts.videos ?? [];
   const hasFrameImage = images.some((img) => img.role === 'first_frame' || img.role === 'last_frame');
 
   let effectiveDuration = opts.duration;
@@ -1348,11 +1322,12 @@ export function buildOpenDesignVideoPayload(
   }
 
   // Respect per-model `generate_audio` wire constraints so AMR never rejects valid requests.
-  // Models without native audio controls (e.g. kling-4.5-preview) reject `generate_audio: false`.
+  // Models without native audio controls (e.g. kling-4.5-preview) have supportsAudioOutput unset/false
+  // and reject `generate_audio: false`.
   let effectiveGenerateAudio: boolean | undefined = opts.generateAudio;
   if (
     NO_AUDIO_PARAM_VIDEO_MODELS.has(opts.modelId) ||
-    (modelDesc ? modelDesc.supportsAudioOutput === false : !NATIVE_AUDIO_VIDEO_MODELS.has(opts.modelId))
+    (modelDesc ? modelDesc.supportsAudioOutput !== true : !NATIVE_AUDIO_VIDEO_MODELS.has(opts.modelId))
   ) {
     effectiveGenerateAudio = undefined;
   } else if (ALWAYS_ON_AUDIO_VIDEO_MODELS.has(opts.modelId) && effectiveGenerateAudio === false) {
@@ -1363,6 +1338,7 @@ export function buildOpenDesignVideoPayload(
     model: opts.modelId,
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
+    ...(videos.length ? { videos } : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
     ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
@@ -1397,6 +1373,7 @@ export async function generateOpenDesignVideo(opts: {
   image?: string | Buffer;
   lastImage?: string | Buffer;
   referenceImages?: Array<string | Buffer>;
+  video?: string | Buffer;
   duration?: number;
   resolution?: string;
   aspectRatio?: string;
@@ -1405,7 +1382,7 @@ export async function generateOpenDesignVideo(opts: {
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
@@ -1414,6 +1391,22 @@ export async function generateOpenDesignVideo(opts: {
     'Idempotency-Key': taskKey,
   };
 
+  const videos: Array<{ asset_id: string; role: string }> = [];
+  if (opts.video) {
+    const vidId = await uploadOpenDesignReference(
+      auth.apiUrl,
+      auth.token,
+      opts.video,
+      opts.signal,
+      taskKey,
+      'video-ref',
+    );
+    videos.push({ asset_id: vidId, role: 'reference' });
+  }
+
+  // When an input reference video is supplied without a separate lastImage (V2V stylization, e.g. HappyWan),
+  // attach the accompanying image as a style `reference` so it doesn't conflict with video-conditioned motion.
+  const treatFirstImageAsStyleRef = videos.length > 0 && !opts.lastImage;
   const images: Array<{ asset_id: string; role: string }> = [];
   if (opts.image) {
     const id = await uploadOpenDesignReference(
@@ -1424,7 +1417,7 @@ export async function generateOpenDesignVideo(opts: {
       taskKey,
       'first-frame',
     );
-    images.push({ asset_id: id, role: 'first_frame' });
+    images.push({ asset_id: id, role: treatFirstImageAsStyleRef ? 'reference' : 'first_frame' });
   }
   if (opts.lastImage) {
     const id = await uploadOpenDesignReference(
@@ -1459,6 +1452,7 @@ export async function generateOpenDesignVideo(opts: {
       modelId,
       prompt: opts.prompt,
       images,
+      videos,
       duration: opts.duration,
       resolution: opts.resolution,
       aspectRatio: opts.aspectRatio,
@@ -1481,7 +1475,7 @@ export async function generateOpenDesignVideo(opts: {
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  await pollOpenDesignTask(taskUrl, auth.token, 300_000, opts.signal);
+  await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal);
 
   const contentRes = await fetch(`${taskUrl}/content`, {
     headers: { Authorization: `Bearer ${auth.token}` },
@@ -1505,7 +1499,7 @@ export async function generateOpenDesignAudio(opts: {
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string }> {
   const auth = await getOpenDesignBearer();
-  if (!auth) throw new Error('OpenDesign account is not signed in');
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const headers = {
     Authorization: `Bearer ${auth.token}`,

@@ -14,6 +14,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
+import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
@@ -36,6 +37,7 @@ export function LocalAgentsSection() {
   const userSettings = useAppStore((s) => s.userSettings);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
+  const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
   const addCustomAgent = useAppStore((s) => s.addCustomAgent);
   const deleteCustomAgent = useAppStore((s) => s.deleteCustomAgent);
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
@@ -55,6 +57,8 @@ export function LocalAgentsSection() {
   // Agent model selection & search
   const [modelQuery, setModelQuery] = useState('');
   const [selectedModelByAgent, setSelectedModelByAgent] = useState<Record<string, string>>({});
+  const [selectedReasoningByAgent, setSelectedReasoningByAgent] = useState<Record<string, string>>({});
+  const [inspecting, setInspecting] = useState(false);
   const [addingModel, setAddingModel] = useState(false);
   const [newModelId, setNewModelId] = useState('');
 
@@ -93,11 +97,42 @@ export function LocalAgentsSection() {
 
   const activeAgentSelectedModel = activeAgent?.models.includes(requestedModel) ? requestedModel : '';
 
+  const activeAgentSelectedReasoning = activeAgent
+    ? selectedReasoningByAgent[activeAgent.id] ??
+      (userSettings.defaultAgent?.agentId === activeAgent.id
+        ? userSettings.defaultAgent.reasoning ?? ''
+        : '')
+    : '';
+
+  const activeAgentModelItems = useMemo(() => {
+    return getAgentModelItems(activeAgent ?? undefined);
+  }, [activeAgent]);
+
   const filteredAgentModels = useMemo(() => {
     if (!activeAgent) return [];
     const q = modelQuery.trim().toLowerCase();
-    return activeAgent.models.filter((m) => !q || m.toLowerCase().includes(q));
-  }, [activeAgent, modelQuery]);
+    return activeAgentModelItems.filter(
+      (item) => !q || item.id.toLowerCase().includes(q) || item.label.toLowerCase().includes(q),
+    );
+  }, [activeAgent, activeAgentModelItems, modelQuery]);
+
+  const handleInspectActive = async () => {
+    if (!activeAgent) return;
+    setInspecting(true);
+    try {
+      const updated = await inspectLocalAgent(activeAgent.id);
+      if (updated) {
+        pushToast(
+          isZh
+            ? `已探测 ${updated.label}（识别 ${getAgentModelItems(updated).length} 个模型）`
+            : `Inspected ${updated.label} (${getAgentModelItems(updated).length} models)`,
+          'success',
+        );
+      }
+    } finally {
+      setInspecting(false);
+    }
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -151,7 +186,11 @@ export function LocalAgentsSection() {
 
   const handleSetDefault = async () => {
     if (!activeAgent) return;
-    await setDefaultAgent(activeAgent.id, activeAgentSelectedModel || undefined);
+    await setDefaultAgent(
+      activeAgent.id,
+      activeAgentSelectedModel || undefined,
+      activeAgentSelectedReasoning || undefined,
+    );
     pushToast(
       isZh ? `已设 ${activeAgent.label} 为默认 Agent` : `Set ${activeAgent.label} as default Agent`,
       'success',
@@ -168,6 +207,7 @@ export function LocalAgentsSection() {
       title: `${activeAgent.label} Session`,
       agentId: activeAgent.id,
       modelId: activeAgentSelectedModel || undefined,
+      reasoning: activeAgentSelectedReasoning || undefined,
     });
     closeSettings();
     pushToast(
@@ -503,11 +543,22 @@ export function LocalAgentsSection() {
                       type="button"
                       variant="secondary"
                       size="lg"
+                      loading={inspecting}
+                      disabled={inspecting || !activeAgent.installed}
+                      icon={inspecting ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                      onClick={() => void handleInspectActive()}
+                    >
+                      <span>{isZh ? '探测当前' : 'Inspect'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
                       loading={refreshing}
                       icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
-                      <span>{isZh ? '刷新模型' : 'Refresh models'}</span>
+                      <span>{isZh ? '扫描全部' : 'Rescan all'}</span>
                     </Button>
                     <IconButton
                       type="button"
@@ -580,7 +631,8 @@ export function LocalAgentsSection() {
                     {activeAgentSelectedModel === '' && <Check size={15} aria-hidden="true" />}
                   </Button>
 
-                  {filteredAgentModels.map((modelId) => {
+                  {filteredAgentModels.map((item) => {
+                    const modelId = item.id;
                     const chosen = activeAgentSelectedModel === modelId;
                     return (
                       <Button
@@ -594,9 +646,12 @@ export function LocalAgentsSection() {
                         }
                       >
                         <div className="otv-sc-model-main">
-                          <div className="otv-sc-model-name">{modelId}</div>
+                          <div className="otv-sc-model-name">{item.label}</div>
                           <div className="otv-sc-model-meta">
-                            {modelId} · {isZh ? '已识别' : 'Discovered'}
+                            {modelId} · {item.source === 'custom' ? (isZh ? '自定义' : 'Custom') : isZh ? '已识别' : 'Discovered'}
+                            {item.reasoning?.length
+                              ? ` · ${item.reasoning.map((r) => formatReasoningLabel(r, isZh)).join('/')}`
+                              : ''}
                           </div>
                         </div>
                         {chosen && <Check size={15} aria-hidden="true" />}
@@ -604,6 +659,35 @@ export function LocalAgentsSection() {
                     );
                   })}
                 </div>
+
+                {(() => {
+                  const chosenObj = activeAgentModelItems.find((i) => i.id === activeAgentSelectedModel);
+                  const levels = chosenObj?.reasoning ?? [];
+                  if (!levels.length) return null;
+                  return (
+                    <div className="otv-sc-row-actions" style={{ flexWrap: 'wrap', paddingTop: 'var(--od-space-4)' }}>
+                      <span className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
+                        {isZh ? '默认思考深度:' : 'Default thinking:'}
+                      </span>
+                      {levels.map((lvl) => {
+                        const isSel = (activeAgentSelectedReasoning || levels[0]) === lvl;
+                        return (
+                          <Button variant="plain"
+                            key={lvl}
+                            type="button"
+                            className={`otv-sc-btn ${isSel ? 'otv-sc-btn--primary' : ''}`}
+                            style={{ height: 26, fontSize: 'var(--od-text-xs)' }}
+                            onClick={() =>
+                              setSelectedReasoningByAgent((prev) => ({ ...prev, [activeAgent.id]: lvl }))
+                            }
+                          >
+                            {formatReasoningLabel(lvl, isZh)}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Bottom Action Bar */}

@@ -16,7 +16,7 @@ import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { eventBus } from '../../server/events.ts';
 import { extractProjectEntities } from '../../server/projects/entities.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
-import { clearOpenDesignCaches, getAccountBalanceUsd } from '../../server/providers/opendesign.ts';
+import { clearOpenDesignCaches } from '../../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, loadLocalEnvOnce, ProviderService } from '../../server/providers/store.ts';
 import { WorkflowExecutor } from '../../server/workflows/executor.ts';
 
@@ -134,28 +134,6 @@ async function fixture(t: TestContext) {
   const runtime = new AgentRuntime({ projectStore: store, providers });
   return { home, apiUrl, state, providers, runtime, signIn, configureAtlas, project, canvas, store };
 }
-
-test('sidebar uses available cloud credits and treats unavailable billing separately from zero', async t => {
-  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
-  const { home, signIn } = await fixture(t);
-  const bin = path.join(home, 'vela');
-  await writeFile(bin, `#!/bin/sh
-[ "$*" = "billing summary --format json" ] || exit 1
-[ "$AMR_HOME" = "$HOME/.amr" ] || exit 1
-printf '%s' "$TEST_SUMMARY"
-`, { mode: 0o700 });
-  process.env.OPENTV_VELA_BIN = bin;
-  process.env.TEST_SUMMARY = JSON.stringify({ totalAvailableCreditsUsd: '12.3456', totalConsumedUsd: '987' });
-  assert.equal(await getAccountBalanceUsd(), null);
-  await signIn();
-  assert.equal(await getAccountBalanceUsd(), 12.3456);
-  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":"0"}';
-  assert.equal(await getAccountBalanceUsd(), 0);
-  for (const invalid of ['{}', 'not JSON', '{"totalAvailableCreditsUsd":""}', '{"totalAvailableCreditsUsd":null}']) {
-    process.env.TEST_SUMMARY = invalid;
-    assert.equal(await getAccountBalanceUsd(), null);
-  }
-});
 
 test('native turns stream Link text and execute fragmented tool calls after sign-in', async t => {
   const { state, runtime, providers, project, signIn } = await fixture(t);

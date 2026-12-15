@@ -11,7 +11,12 @@ import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
+import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
+  AgentChoiceCardResponse,
+  AgentFollowUpMode,
+  AgentPermissionMode,
+  AgentTurnFeedback,
   AspectRatio,
   AssetCategory,
   AssetKind,
@@ -20,6 +25,7 @@ import type {
   CanvasDocument,
   LocalAgentInfo,
   MaterialCategory,
+  MentionItem,
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
@@ -30,6 +36,7 @@ import {
   clearAgentDiscoveryCache,
   deleteCustomAgent,
   discoverLocalAgents,
+  inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
 import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
@@ -89,12 +96,13 @@ import {
   createWorkflowProviderAdapter,
   getProviderService,
   loadLocalEnvOnce,
+  MissingProviderCredentialsError,
   ModelUnavailableError,
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { LinkError } from './providers/link.ts';
-import { getAccountBalanceUsd, getCachedAccountUserId } from './providers/opendesign.ts';
+import { getCachedAccountUserId } from './providers/opendesign.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -265,6 +273,7 @@ export async function createServer(
     executor,
     templateStore,
     mcpUrl: `${currentBaseUrl}/mcp`,
+    repoRoot: REPO_ROOT,
   });
 
   const app = new Hono();
@@ -276,6 +285,19 @@ export async function createServer(
   app.onError((err, c) => {
     if (err instanceof LinkError && err.billing) {
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
+    }
+    if (err instanceof NodeValidationError) {
+      return c.json(
+        {
+          error: err.message,
+          code: 'node_validation_error',
+          ...(err.code ? { reason: err.code } : {}),
+        },
+        400,
+      );
+    }
+    if (err instanceof MissingProviderCredentialsError) {
+      return c.json({ error: err.message, code: 'missing_provider_credentials' }, 400);
     }
     if (err instanceof ModelUnavailableError) {
       return c.json({ error: err.message, code: 'model_unavailable', modelId: err.modelId }, 400);
@@ -854,11 +876,18 @@ export async function createServer(
       if (typeof nid === 'string' && nid) nodeId = nid;
       const transcodeField = form.get('transcodeToMp4');
       if (transcodeField === '1' || transcodeField === 'true') {
-        if (filename.toLowerCase().endsWith('.webm') || (mimeType && mimeType.includes('webm'))) {
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, '.webm');
+        const lowerName = filename.toLowerCase();
+        const isVideoUpload =
+          lowerName.endsWith('.webm') ||
+          lowerName.endsWith('.mp4') ||
+          lowerName.endsWith('.mov') ||
+          Boolean(mimeType && mimeType.startsWith('video/'));
+        if (isVideoUpload) {
+          const srcExt = lowerName.endsWith('.mp4') ? '.mp4' : lowerName.endsWith('.mov') ? '.mov' : '.webm';
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, srcExt);
           if (mp4Buf) {
             buffer = mp4Buf;
-            filename = filename.replace(/\.webm$/i, '.mp4');
+            filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
             if (!filename.toLowerCase().endsWith('.mp4')) filename = `${filename}.mp4`;
             mimeType = 'video/mp4';
             kind = 'video';
@@ -1066,7 +1095,14 @@ export async function createServer(
       });
     } catch (error) {
       if (error instanceof NodeValidationError) {
-        return c.json({ error: error.message }, 400);
+        return c.json(
+          {
+            error: error.message,
+            code: 'node_validation_error',
+            ...(error.code ? { reason: error.code } : {}),
+          },
+          400,
+        );
       }
       tracker.trackGenerationFinished({
         durationMs: Date.now() - startedAt,
@@ -1130,6 +1166,16 @@ export async function createServer(
       });
       return c.json({ job: result.job, canvas: result.canvas });
     } catch (error) {
+      if (error instanceof NodeValidationError) {
+        return c.json(
+          {
+            error: error.message,
+            code: 'node_validation_error',
+            ...(error.code ? { reason: error.code } : {}),
+          },
+          400,
+        );
+      }
       tracker.trackWorkflowRunFinished({
         totalNodes: body.nodeIds?.length ?? 0,
         durationMs: Date.now() - startedAt,
@@ -1358,6 +1404,9 @@ export async function createServer(
         data: {
           status: 'completed',
           outputAssets: [assetRef],
+          stale: false,
+          staleReason: undefined,
+          staleSince: undefined,
         },
       });
       canvas = updated.canvas;
@@ -1368,6 +1417,41 @@ export async function createServer(
         nodeId: body.nodeId,
         payload: { node: updated.node },
       });
+      const editorNodeId = body.nodeId;
+      const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
+      const stalePreview = markDownstreamStale(
+        canvas.nodes,
+        canvas.edges,
+        [editorNodeId],
+        staleReason,
+      );
+      if (stalePreview.staleIds.length > 0) {
+        const mutated = await store.mutateCanvas(projectId, canvasId, (latest) => {
+          const marked = markDownstreamStale(
+            latest.nodes,
+            latest.edges,
+            [editorNodeId],
+            staleReason,
+          );
+          return {
+            patch: marked.staleIds.length > 0 ? { nodes: marked.nodes } : {},
+            meta: marked.staleIds,
+          };
+        });
+        canvas = mutated.canvas;
+        for (const sid of mutated.meta) {
+          const sn = canvas.nodes.find((n) => n.id === sid);
+          if (sn) {
+            emitEvent({
+              type: 'node:updated',
+              projectId,
+              canvasId,
+              nodeId: sid,
+              payload: { node: sn },
+            });
+          }
+        }
+      }
       emitEvent({
         type: 'canvas:updated',
         projectId,
@@ -1608,11 +1692,6 @@ export async function createServer(
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
     return c.json({ account });
-  });
-
-  app.get('/api/account/balance', async (c) => {
-    c.header('Cache-Control', 'no-store');
-    return c.json({ availableUsd: await getAccountBalanceUsd() });
   });
 
   app.post('/api/account/login', async (c) => {
@@ -1927,6 +2006,34 @@ export async function createServer(
     return c.json({ ok });
   });
 
+  app.post('/api/agents/:id/inspect', async (c) => {
+    const agent = await inspectLocalAgent(c.req.param('id'));
+    return c.json({ agent });
+  });
+
+  app.get('/api/agent/tasks', async (c) => {
+    const tasks = await agentRuntime.listAllTaskSummaries();
+    return c.json({ tasks });
+  });
+
+  app.get('/api/projects/:id/files/content', async (c) => {
+    const projectId = c.req.param('id');
+    const relPath = c.req.query('path')?.trim() || '';
+    if (!relPath) {
+      return c.json({ error: 'Missing path query parameter' }, 400);
+    }
+    try {
+      const file = await agentRuntime.readProjectFileContent(projectId, relPath);
+      return c.json(file);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes('denied') || msg.toLowerCase().includes('escapes')) {
+        return c.json({ error: msg }, 403);
+      }
+      return c.json({ error: msg }, 404);
+    }
+  });
+
   app.get('/api/projects/:id/agent/sessions', async (c) => {
     const sessions = await agentRuntime.listSessions(c.req.param('id'));
     return c.json({ sessions });
@@ -1938,7 +2045,9 @@ export async function createServer(
       title?: string;
       agentId?: string;
       modelId?: string;
+      reasoning?: string;
       mode?: 'auto' | 'plan' | 'canvas-only';
+      permissionMode?: AgentPermissionMode;
       canvasId?: string;
     };
     const session = await agentRuntime.createSession(c.req.param('id'), body);
@@ -1956,12 +2065,227 @@ export async function createServer(
     return c.json({ session });
   });
 
+  app.patch('/api/projects/:id/agent/sessions/:sid', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      pinned?: boolean;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: 'auto' | 'plan' | 'canvas-only';
+      permissionMode?: AgentPermissionMode;
+    };
+    const session = await agentRuntime.updateSession(
+      c.req.param('id'),
+      c.req.param('sid'),
+      body,
+    );
+    if (!session) {
+      return c.json({ error: 'Session not found' }, 404);
+    }
+    return c.json({ session });
+  });
+
   app.delete('/api/projects/:id/agent/sessions/:sid', async (c) => {
     const ok = await agentRuntime.deleteSession(
       c.req.param('id'),
       c.req.param('sid'),
     );
     return c.json({ ok });
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/turn', async (c) => {
+    const projectId = c.req.param('id');
+    const sessionId = c.req.param('sid');
+    const body = (await c.req.json()) as {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: 'auto' | 'plan' | 'canvas-only';
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
+      requestId?: string;
+      canvasId?: string;
+    };
+    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const result = await agentRuntime.startTurn(projectId, sessionId, {
+      ...body,
+      mcpUrl: `${origin}/mcp`,
+    });
+    return c.json(result);
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/stop', async (c) => {
+    const session = await agentRuntime.stopSession(
+      c.req.param('id'),
+      c.req.param('sid'),
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/approve', async (c) => {
+    const body = (await c.req.json()) as {
+      approvalId: string;
+      decision: 'approve' | 'deny';
+    };
+    const session = await agentRuntime.approveAction(
+      c.req.param('id'),
+      c.req.param('sid'),
+      body.approvalId,
+      body.decision,
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/queue', async (c) => {
+    const body = (await c.req.json()) as {
+      content: string;
+      agentId?: string;
+      modelId?: string;
+      reasoning?: string;
+      mode?: 'auto' | 'plan' | 'canvas-only';
+      permissionMode?: AgentPermissionMode;
+      mentions?: MentionItem[];
+      attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      requestId?: string;
+    };
+    const session = await agentRuntime.enqueueMessage(
+      c.req.param('id'),
+      c.req.param('sid'),
+      body,
+    );
+    return c.json({ session });
+  });
+
+  app.patch('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+    const body = (await c.req.json()) as { content: string };
+    const session = await agentRuntime.updateQueuedMessage(
+      c.req.param('id'),
+      c.req.param('sid'),
+      c.req.param('qid'),
+      body.content,
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.delete('/api/projects/:id/agent/sessions/:sid/queue/:qid', async (c) => {
+    const session = await agentRuntime.deleteQueuedMessage(
+      c.req.param('id'),
+      c.req.param('sid'),
+      c.req.param('qid'),
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/queue/:qid/send', async (c) => {
+    const result = await agentRuntime.sendQueuedMessageNow(
+      c.req.param('id'),
+      c.req.param('sid'),
+      c.req.param('qid'),
+    );
+    return c.json(result);
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/compact', async (c) => {
+    const session = await agentRuntime.compactSession(
+      c.req.param('id'),
+      c.req.param('sid'),
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.get('/api/projects/:id/agent/sessions/:sid/export', async (c) => {
+    const md = await agentRuntime.exportSessionMarkdown(
+      c.req.param('id'),
+      c.req.param('sid'),
+    );
+    if (md === null) return c.json({ error: 'Session not found' }, 404);
+    return new Response(md, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="session-${c.req.param('sid')}.md"`,
+      },
+    });
+  });
+
+  app.post('/api/projects/:id/agent/sessions/:sid/feedback', async (c) => {
+    const body = (await c.req.json()) as {
+      messageId: string;
+      rating: AgentTurnFeedback['rating'];
+      reasons?: string[];
+      note?: string;
+    };
+    const session = await agentRuntime.rateTurn(
+      c.req.param('id'),
+      c.req.param('sid'),
+      body.messageId,
+      {
+        rating: body.rating,
+        reasons: body.reasons,
+        note: body.note,
+      },
+    );
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ session });
+  });
+
+  app.get('/api/projects/:id/agent/sessions/:sid/events', async (c) => {
+    const projectId = c.req.param('id');
+    const sessionId = c.req.param('sid');
+    const initial = await agentRuntime.getSession(projectId, sessionId);
+    if (!initial) return c.json({ error: 'Session not found' }, 404);
+
+    const encoder = new TextEncoder();
+    let unsubscribe: (() => void) | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const push = (event: string, data: unknown) => {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        };
+        push('snapshot', { session: initial });
+        unsubscribe = agentRuntime.subscribeSession(sessionId, (nextSession) => {
+          try {
+            push('session', { session: nextSession });
+          } catch {
+            // stream closed
+          }
+        });
+        heartbeat = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(': ping\n\n'));
+          } catch {
+            if (heartbeat) clearInterval(heartbeat);
+          }
+        }, 15_000);
+      },
+      cancel() {
+        if (heartbeat) clearInterval(heartbeat);
+        if (unsubscribe) unsubscribe();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      },
+    });
   });
 
   app.post('/api/projects/:id/agent/sessions/:sid/messages', async (c) => {
@@ -1971,14 +2295,14 @@ export async function createServer(
       content: string;
       agentId?: string;
       modelId?: string;
+      reasoning?: string;
       mode?: 'auto' | 'plan' | 'canvas-only';
-      mentions?: Array<{
-        kind: 'model' | 'node' | 'asset' | 'file';
-        id: string;
-        label: string;
-        value: string;
-      }>;
+      permissionMode?: AgentPermissionMode;
+      followUpMode?: AgentFollowUpMode;
+      mentions?: MentionItem[];
       attachments?: AssetRef[];
+      selectedNodeIds?: string[];
+      choiceCardResponse?: AgentChoiceCardResponse;
       canvasId?: string;
     };
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
@@ -1989,9 +2313,14 @@ export async function createServer(
         content: body.content,
         agentId: body.agentId,
         modelId: body.modelId,
+        reasoning: body.reasoning,
         mode: body.mode,
+        permissionMode: body.permissionMode,
+        followUpMode: body.followUpMode,
         mentions: body.mentions,
         attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
+        selectedNodeIds: body.selectedNodeIds,
+        choiceCardResponse: body.choiceCardResponse,
         canvasId: body.canvasId,
         mcpUrl: `${origin}/mcp`,
       });

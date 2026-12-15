@@ -808,6 +808,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           updateNode(existingLinked, {
             label: `${pin.label} · 3D`,
             status: 'completed',
+            inputAssets: [assetRef],
             outputAssets: [assetRef],
             prompt: promptText,
           });
@@ -823,6 +824,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               label: `${pin.label} · 3D`,
               status: 'completed',
               mode: 'image-to-image',
+              inputAssets: [assetRef],
               outputAssets: [assetRef],
               prompt: promptText,
             },
@@ -928,7 +930,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       const asset = await api.uploadAsset(project.id, file, {
         category: 'video',
         role: 'reference',
-        transcodeToMp4: !isMp4,
+        // Always normalize through FFmpeg to >=1280px 24fps CFR yuv420p H.264 so V2V models accept it directly.
+        transcodeToMp4: true,
       });
 
       const videoRef: AssetRef = {
@@ -944,7 +947,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       };
 
       const originPos = getStageNodePosition();
-      addNode('video', {
+      const blockingNode = addNode('video', {
         connectFromId: id,
         position: { x: originPos.x + 480, y: originPos.y + 40 },
         data: {
@@ -960,11 +963,28 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : `3D blocking camera move reference: ${startCamera.label} -> ${endCamera.label}`,
         },
       });
+      addNode('video', {
+        connectFromId: blockingNode?.id ?? id,
+        position: { x: originPos.x + 920, y: originPos.y + 40 },
+        data: {
+          label: isZh
+            ? `AI 白模视频重绘 · ${startCamera.label} → ${endCamera.label}`
+            : `AI V2V Restyle · ${startCamera.label} → ${endCamera.label}`,
+          model: 'opendesign:happywan',
+          mode: 'video-to-video',
+          aspectRatio: '16:9',
+          resolution: '720p',
+          durationSec: 5,
+          prompt: isZh
+            ? `严格跟随上游 3D 白模参考视频的镜头推轨与空间构图，将其重绘为电影级写实质感画面，保留场景建筑结构与人物相对站位，光影自然流动，24fps 电影胶片感`
+            : `Follow the exact camera trajectory and spatial framing of the upstream 3D whitebox reference video. Restyle into photorealistic cinema lighting and rich textures while preserving exact geometry and blocking, 24fps film look.`,
+        },
+      });
       await refreshProjectAssets(project.id);
       pushToast(
         isZh
-          ? '已录制 3D 运镜白模视频并连线到画布（可直接播放或作为 V2V 参考）'
-          : 'Recorded 3D camera move blocking video and wired it onto canvas',
+          ? '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成'
+          : 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
         'success',
       );
     } catch (err) {
@@ -1014,6 +1034,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : `Start A · ${startCamera.label}`,
           status: 'completed',
           mode: 'image-to-image',
+          inputAssets: [startRef],
           outputAssets: [startRef],
           prompt: isZh
             ? `3D 片场起幅关键帧（${startCamera.label}），锁定空间透视与人物站位，电影质感渲染`
@@ -1030,6 +1051,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : `End B · ${endCamera.label}`,
           status: 'completed',
           mode: 'image-to-image',
+          inputAssets: [endRef],
           outputAssets: [endRef],
           prompt: isZh
             ? `3D 片场落幅关键帧（${endCamera.label}），与首帧同一 3D 空间连续机位`
