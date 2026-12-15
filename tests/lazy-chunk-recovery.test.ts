@@ -3,8 +3,11 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { after, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToPipeableStream } from 'react-dom/server';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import {
@@ -16,6 +19,7 @@ import {
   lazyWithRetry,
   loadModuleWithRetry,
   resetChunkRecoveryRuntime,
+  resetFailedLazyModules,
   runOptionalImport,
   tryRecoverFromChunkError,
   type EventTargetLike,
@@ -78,6 +82,39 @@ function createMockEventTarget(): EventTargetLike & {
       }
     },
   };
+}
+
+function renderLazyComponent(
+  Component: React.ComponentType<any>,
+): Promise<{ errors: Error[]; html: string }> {
+  return new Promise((resolve, reject) => {
+    const errors: Error[] = [];
+    let html = '';
+    const sink = new Writable({
+      write(chunk, _encoding, callback) {
+        html += String(chunk);
+        callback();
+      },
+    });
+    sink.on('error', reject);
+    sink.on('finish', () => resolve({ errors, html }));
+    const stream = renderToPipeableStream(
+      React.createElement(
+        React.Suspense,
+        { fallback: React.createElement('div', null, 'loading') },
+        React.createElement(Component),
+      ),
+      {
+        onError(error) {
+          errors.push(error instanceof Error ? error : new Error(String(error)));
+        },
+        onShellError(error) {
+          reject(error);
+        },
+      },
+    );
+    stream.pipe(sink);
+  });
 }
 
 describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
@@ -513,6 +550,122 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     assert.equal(calls, 2);
   });
 
+  it('poisons CSS preload failures from silent preload and escalates later interactive render to guarded reload', async () => {
+    const storage = createMemoryStorage();
+    let currentPath = '/';
+    let currentTime = 5_000_000;
+    let calls = 0;
+    let reloadCount = 0;
+    const Dummy = () => null;
+
+    const LazyDummy = lazyWithRetry(
+      async () => {
+        calls += 1;
+        throw new Error('Unable to preload CSS for /assets/SettingsCenter-old.css');
+      },
+      {
+        name: 'CssPoisonDummy',
+        storage,
+        cooldownMs: 30_000,
+        retryDelaysMs: [100, 200],
+        reloadFallbackMs: 0,
+        delay: async () => undefined,
+        getPath: () => currentPath,
+        now: () => currentTime,
+        reload: () => {
+          reloadCount += 1;
+        },
+      },
+    );
+
+    // Silent preload records the CSS poison without reloading or throwing.
+    await LazyDummy.preload();
+    assert.equal(calls, 1);
+    assert.equal(reloadCount, 0);
+    assert.equal(storage.map.size, 0);
+
+    // Later interactive render must NOT call importer() again (Vite's `seen[dep]` would skip the
+    // CSS fetch and resolve JS unstyled); it must escalate poisonedCssError to one guarded reload.
+    currentPath = '/settings';
+    const firstRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 1, 'Interactive render must not re-invoke importer after silent CSS preload failure');
+    assert.equal(reloadCount, 1, 'Expected one guarded reload for poisoned CSS preload error');
+    assert.ok(firstRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+    const guardRaw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);
+    assert.ok(guardRaw);
+    assert.equal(JSON.parse(guardRaw).path, '/settings');
+
+    // Automatic failed-loader reset (Retry flow) within cooldown must keep the CSS poison sticky,
+    // avoid re-calling importer(), and throw to the boundary without a second reload.
+    currentTime += 5_000;
+    resetFailedLazyModules();
+    const secondRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 1, 'Retry after automatic reset must not re-invoke importer while CSS is poisoned');
+    assert.equal(reloadCount, 1, 'Cooldown must prevent a second guarded reload');
+    assert.ok(secondRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+
+    // Manual explicit reset can clear the poison for tests/recovery paths.
+    LazyDummy.reset();
+    currentTime += 31_000;
+    const thirdRender = await renderLazyComponent(LazyDummy);
+    assert.equal(calls, 2, 'Manual reset should allow importer to run again');
+    assert.equal(reloadCount, 2, 'After cooldown a fresh guarded reload is allowed');
+    assert.ok(thirdRender.errors.some((error) => /Unable to preload CSS/.test(error.message)));
+  });
+
+  it('refreshes the active start path when a silent preload is promoted to interactive on another route', async () => {
+    const storage = createMemoryStorage();
+    let currentPath = '/featured';
+    let calls = 0;
+    let reloadCount = 0;
+    const Dummy = () => null;
+    let rejectImport: (error: Error) => void = () => undefined;
+    const importPromise = new Promise<{ default: typeof Dummy }>((_resolve, reject) => {
+      rejectImport = reject;
+    });
+
+    const LazyDummy = lazyWithRetry(
+      () => {
+        calls += 1;
+        return importPromise;
+      },
+      {
+        name: 'SharedRouteDummy',
+        storage,
+        cooldownMs: 30_000,
+        retryDelaysMs: [],
+        reloadFallbackMs: 0,
+        delay: async () => undefined,
+        getPath: () => currentPath,
+        now: () => 7_000_000,
+        reload: () => {
+          reloadCount += 1;
+        },
+      },
+    );
+
+    // Hover preload starts while the user is still on /featured.
+    const preloadPromise = LazyDummy.preload();
+    assert.equal(calls, 1);
+
+    // User navigates to /challenge before the chunk resolves; the interactive render promotes
+    // the pending silent preload and must refresh the active start path to /challenge.
+    currentPath = '/challenge';
+    const renderPromise = renderLazyComponent(LazyDummy);
+    await new Promise((resolve) => setImmediate(resolve));
+    rejectImport(new TypeError('Failed to fetch dynamically imported module: /assets/CommunityPage-old.js'));
+
+    const rendered = await renderPromise;
+    await preloadPromise;
+
+    assert.equal(calls, 1);
+    assert.equal(reloadCount, 1, 'Promoted preload failure must trigger a guarded reload on the new route');
+    assert.ok(rendered.errors.some((error) => /Failed to fetch dynamically imported module/.test(error.message)));
+    const guardRaw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);
+    assert.ok(guardRaw);
+    assert.equal(JSON.parse(guardRaw).path, '/challenge');
+  });
+
   it('verifies transient retry, fiber preservation, CSS preload reload, stale chunk Retry, unmounted recovery, and vendor-tracking isolation in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromeBinary = resolveChromeBinary();
@@ -914,6 +1067,177 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         assert.equal(secondPrevented, false);
         await new Promise((resolve) => setTimeout(resolve, 400));
         assert.equal(homeDocLoads, 2);
+        await page.close();
+      }
+
+      // Scenario 7: CSS preload rejection during silent hover preload poisons CSS state without
+      // reloading on hover; later interactive navigation escalates to one guarded reload and
+      // does NOT re-invoke importer() in the poisoned document.
+      {
+        const page = await browser.newPage();
+        let communityRequests = 0;
+        let challengeDocLoads = 0;
+
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+          const reqUrl = new URL(req.url());
+          if (req.isNavigationRequest() && reqUrl.pathname === '/challenge') {
+            challengeDocLoads += 1;
+          }
+          if (reqUrl.pathname.startsWith('/assets/CommunityPage-') && reqUrl.pathname.endsWith('.js')) {
+            communityRequests += 1;
+            if (communityRequests === 1) {
+              void req
+                .respond({
+                  status: 200,
+                  contentType: 'application/javascript',
+                  headers: { 'Cache-Control': 'no-store' },
+                  body: 'throw new Error("Unable to preload CSS for /assets/CommunityPage-test.css");',
+                })
+                .catch(() => undefined);
+              return;
+            }
+          }
+          void req.continue().catch(() => undefined);
+        });
+
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+        await page.evaluate(() => {
+          (window as unknown as { __otvCssPreloadMarker?: string }).__otvCssPreloadMarker = 'before-reload';
+        });
+
+        // Silent hover preload fails with Vite's CSS preload error -> must not reload on hover.
+        await page.hover('[data-testid="nav-featured"]');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.equal(communityRequests, 1);
+        assert.equal(challengeDocLoads, 0);
+        assert.equal(
+          await page.evaluate(
+            () => (window as unknown as { __otvCssPreloadMarker?: string }).__otvCssPreloadMarker,
+          ),
+          'before-reload',
+          'Silent preload CSS failure must not reload the page on hover',
+        );
+
+        const reloadDone = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Timed out waiting for poisoned CSS preload reload')),
+            15_000,
+          );
+          page.once('load', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        await page.evaluate(() => {
+          (document.querySelector('[data-testid="nav-challenge"]') as HTMLElement | null)?.click();
+        });
+        await reloadDone;
+        await page.waitForSelector('[data-testid="challenge-view"]', { timeout: 10_000 });
+
+        assert.equal(
+          challengeDocLoads,
+          1,
+          'Expected exactly one guarded reload to /challenge for poisoned CSS preload',
+        );
+        assert.equal(
+          communityRequests,
+          2,
+          'Expected no importer retry in the poisoned document, then one real import after reload',
+        );
+        assert.equal(
+          await page.evaluate(
+            () => (window as unknown as { __otvCssPreloadMarker?: string }).__otvCssPreloadMarker,
+          ),
+          undefined,
+          'Expected a real page reload so Vite CSS seen[dep] is cleared',
+        );
+        assert.equal(await page.$('[data-testid="route-error-boundary"]'), null);
+        await page.close();
+      }
+
+      // Scenario 8: A shared lazy page preloaded from / and promoted to interactive on /challenge
+      // while its chunk is still in flight must refresh the active start path and reload on /challenge.
+      {
+        const page = await browser.newPage();
+        let communityRequests = 0;
+        let challengeDocLoads = 0;
+
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+          const reqUrl = new URL(req.url());
+          if (req.isNavigationRequest() && reqUrl.pathname === '/challenge') {
+            challengeDocLoads += 1;
+          }
+          if (reqUrl.pathname.startsWith('/assets/CommunityPage-') && reqUrl.pathname.endsWith('.js')) {
+            communityRequests += 1;
+            setTimeout(() => {
+              void req
+                .respond({
+                  status: 404,
+                  contentType: 'text/plain',
+                  headers: { 'Cache-Control': 'no-store' },
+                  body: 'Asset not found',
+                })
+                .catch(() => undefined);
+            }, 150);
+            return;
+          }
+          void req.continue().catch(() => undefined);
+        });
+
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+        await page.evaluate(() => {
+          (window as unknown as { __otvChallengeMarker?: string }).__otvChallengeMarker = 'pre-reload';
+        });
+
+        // Hover preload CommunityPage from / so the silent load captures startPath = '/'.
+        await page.hover('[data-testid="nav-featured"]');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(communityRequests, 1, 'Expected hover preload to start a CommunityPage import from /');
+
+        const reloadDone = new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Timed out waiting for promoted preload reload on /challenge')),
+            15_000,
+          );
+          page.once('load', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        // Navigate to /challenge while the preloaded import is still in flight; failure lands after promotion.
+        await page.evaluate(() => {
+          (document.querySelector('[data-testid="nav-challenge"]') as HTMLElement | null)?.click();
+        });
+        await reloadDone;
+
+        // After the single reload the chunk still 404s -> fallback card, no second reload.
+        await page.waitForSelector('[data-testid="route-error-boundary"]', { timeout: 10_000 });
+        assert.equal(await page.evaluate(() => window.location.pathname), '/challenge');
+        assert.equal(
+          challengeDocLoads,
+          1,
+          'Expected exactly one guarded reload on /challenge after silent->interactive promotion',
+        );
+        assert.equal(
+          await page.evaluate(
+            () => (window as unknown as { __otvChallengeMarker?: string }).__otvChallengeMarker,
+          ),
+          undefined,
+          'Expected the promoted preload failure to trigger a real page reload',
+        );
+        const guardRaw = await page.evaluate(
+          (key) => sessionStorage.getItem(key),
+          CHUNK_RELOAD_STORAGE_KEY,
+        );
+        assert.ok(guardRaw, 'Expected sessionStorage reload guard record after promoted preload reload');
+        assert.equal(JSON.parse(guardRaw).path, '/challenge');
+
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        assert.equal(challengeDocLoads, 1, 'Cooldown must prevent a second reload on /challenge');
         await page.close();
       }
 

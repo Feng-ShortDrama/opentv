@@ -437,8 +437,11 @@ export function resetChunkRecoveryRuntime(): void {
  *   re-renders never unmount/remount loaded subtrees.
  * - Retries transient JS chunk failures with short backoff before failing, while escalating
  *   CSS preload errors directly to loop-guarded reload (avoiding Vite's `seen[dep]` trap).
- * - Never permanently poisons the lazy cache: failed loaders reset on boundary epoch change
- *   (route switch / Retry click), `RouteErrorBoundary.componentDidCatch`, or `.reset()`.
+ * - Never permanently poisons the lazy cache for transient JS chunk failures: failed loaders
+ *   reset on boundary epoch change (route switch / Retry click),
+ *   `RouteErrorBoundary.componentDidCatch`, or `.reset()`. CSS preload failures from silent
+ *   preload stay sticky because Vite's preload helper permanently marks the failed CSS dep in
+ *   `seen[dep]` until a full page reload.
  * - Supports silent best-effort `.preload()` (never triggers reload or caches rejections).
  */
 export function lazyWithRetry<T extends ComponentType<any>>(
@@ -458,6 +461,8 @@ export function lazyWithRetry<T extends ComponentType<any>>(
   let lazyGeneration = 0;
   let activeBoundaryEpoch = 0;
   let failedBoundaryEpoch: number | null = null;
+  let activeStartPath: string | null = null;
+  let poisonedCssError: unknown = null;
   let inFlightPromise: Promise<{ default: T }> | null = null;
   let lazyComponent: LazyExoticComponent<T> | null = null;
   let resolvedModule: { default: T } | null = null;
@@ -471,10 +476,14 @@ export function lazyWithRetry<T extends ComponentType<any>>(
       status = 'idle';
       interactive = false;
       failedBoundaryEpoch = null;
+      activeStartPath = null;
       inFlightPromise = null;
       lazyComponent = null;
       failedEntry.error = null;
       failedLoaders.delete(failedEntry);
+      // Intentionally keep `poisonedCssError` across automatic resets: Vite's `seen[dep]`
+      // marks the failed CSS dep permanently until a full page reload, so Retry after
+      // cooldown must still escalate through the CSS-preload recovery path.
     },
   };
 
@@ -486,14 +495,15 @@ export function lazyWithRetry<T extends ComponentType<any>>(
       if (asInteractive) {
         interactive = true;
         activeBoundaryEpoch = boundaryEpoch;
+        activeStartPath = readPath();
       }
       return inFlightPromise;
     }
 
     const myGeneration = ++loadGeneration;
-    const startPath = readPath();
     status = 'pending';
     interactive = asInteractive;
+    activeStartPath = asInteractive ? readPath() : null;
     activeBoundaryEpoch = boundaryEpoch;
     failedBoundaryEpoch = null;
     lazyComponent = null;
@@ -505,6 +515,9 @@ export function lazyWithRetry<T extends ComponentType<any>>(
       let attempt = 0;
       while (true) {
         try {
+          if (poisonedCssError !== null) {
+            throw poisonedCssError;
+          }
           const mod = await runManagedImport(importer);
           if (!mod || !('default' in mod) || !mod.default) {
             throw new Error('Failed to fetch dynamically imported module: empty module export');
@@ -524,7 +537,11 @@ export function lazyWithRetry<T extends ComponentType<any>>(
           }
 
           if (!interactive) {
+            if (isCssPreloadError(error)) {
+              poisonedCssError = error;
+            }
             status = 'idle';
+            activeStartPath = null;
             inFlightPromise = null;
             lazyComponent = null;
             lazyGeneration = 0;
@@ -547,7 +564,12 @@ export function lazyWithRetry<T extends ComponentType<any>>(
             continue;
           }
 
-          if (allowReload && isChunkLoadError(error) && readPath() === startPath) {
+          if (
+            allowReload &&
+            isChunkLoadError(error) &&
+            activeStartPath !== null &&
+            readPath() === activeStartPath
+          ) {
             const reloadStarted =
               isChunkReloadPending(now, reloadFallbackMs) ||
               tryRecoverFromChunkError(error, options);
@@ -596,6 +618,7 @@ export function lazyWithRetry<T extends ComponentType<any>>(
     if (status === 'pending' && inFlightPromise) {
       interactive = true;
       activeBoundaryEpoch = boundaryEpoch;
+      activeStartPath = readPath();
       if (!lazyComponent || lazyGeneration !== loadGeneration) {
         const currentPromise = inFlightPromise;
         lazyGeneration = loadGeneration;
@@ -620,6 +643,7 @@ export function lazyWithRetry<T extends ComponentType<any>>(
   };
   ResilientLazy.reset = () => {
     failedEntry.reset();
+    poisonedCssError = null;
   };
 
   return ResilientLazy;
