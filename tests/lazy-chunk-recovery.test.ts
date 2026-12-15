@@ -1344,8 +1344,14 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         });
 
         // Hover preload CommunityPage from / so the silent load captures startPath = '/'.
+        // Synchronize with the actual request. A busy browser may not dispatch
+        // mouseenter within a single frame while the entry chunks initialize.
+        const preload = page.waitForRequest(req => {
+          const path = new URL(req.url()).pathname;
+          return path.startsWith('/assets/CommunityPage-') && path.endsWith('.js');
+        }, { timeout: 5_000 });
         await page.hover('[data-testid="nav-featured"]');
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await preload;
         assert.equal(communityRequests, 1, 'Expected hover preload to start a CommunityPage import from /');
 
         const reloadDone = new Promise<void>((resolve, reject) => {
