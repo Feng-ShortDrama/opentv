@@ -2454,9 +2454,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
       }
+      // One-shot Hermes cannot resume an ACP thread. The last message is
+      // already represented by effectivePrompt, so include only earlier turns.
+      const history = canonicalAgentId === 'hermes'
+        ? summarizeConversationDigest(session.messages.slice(0, -1))
+        : '';
       const { args, env } = buildLocalCliInvocation({
         agentId: canonicalAgentId, mode: session.mode, modelId: effectiveNonDefaultModel,
-        switchedModel, agentInfo, projectRootDir: projectDir, instructions,
+        switchedModel, agentInfo, projectRootDir: projectDir,
+        instructions: history ? `${instructions}\n\nPrevious conversation:\n${history}` : instructions,
         latestUserMsg: effectivePrompt, mcpUrl: effectiveMcpUrl,
       });
       await callbacks.onStatus('connecting', agentInfo?.label ?? canonicalAgentId);

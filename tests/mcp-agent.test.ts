@@ -2266,6 +2266,13 @@ console.log(JSON.stringify(args));
       assert.ok(args.at(-1)?.endsWith('User request:\n' + content));
       if (agentId === 'hermes') {
         assert.deepEqual(args.slice(0, -1), ['-z']);
+        const followUp = await runtime.sendMessage(project.id, session.id, { content: 'Use option two' });
+        const followUpArgs = JSON.parse(followUp.messages.at(-1)!.content) as string[];
+        const prompt = followUpArgs.at(-1)!;
+        assert.ok(prompt.includes('**User**: ' + content));
+        assert.ok(prompt.includes('**Assistant (hermes)**: ' + result.messages.at(-1)!.content.slice(0, 80)));
+        assert.equal(prompt.split('Use option two').length, 2);
+        assert.ok(prompt.endsWith('User request:\nUse option two'));
         const old = await runtime.createSession(project.id, { agentId, modelId: 'obsolete' });
         await assert.rejects(runtime.sendMessage(project.id, old.id, { content }), /模型列表已更新/);
         const model = 'provider/switched';
@@ -2281,13 +2288,14 @@ console.log(JSON.stringify(args));
         assert.equal(args.length, 5);
         assert.equal(existsSync(args[3]), false);
       }
+      const beforeFailure = await runtime.getSession(project.id, session.id);
       await assert.rejects(runtime.sendMessage(project.id, session.id, { content: 'FAIL ' + content }),
         agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
       const saved = await runtime.getSession(project.id, session.id);
       // The async runtime retains the user's own message and puts failures in session.error.
       assert.equal(saved?.state, 'failed');
       assert.match(saved!.error!, agentId === 'dsh' ? /DEEPSEEK_API_KEY/ : /hermes setup/);
-      const replies = saved!.messages.slice(result.messages.length).filter(m => m.role !== 'user');
+      const replies = saved!.messages.slice(beforeFailure!.messages.length).filter(m => m.role !== 'user');
       assert.doesNotMatch(JSON.stringify([saved!.error, replies]), /Private Project|User request|FAIL|invalid choice|分镜|opentv-oneshot/);
     }
   });
