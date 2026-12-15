@@ -32,6 +32,12 @@ import type {
   NodeType,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import {
+  assetIndexDocument,
+  PROJECT_SCHEMA_VERSION,
+  ProjectSchemaError,
+  readProjectFile,
+} from './schema.ts';
 
 const ASSET_SUBDIRS = [
   'characters',
@@ -257,6 +263,14 @@ export interface AddNodeInput {
   data?: Partial<CanvasNodeData>;
 }
 
+async function writeNewCanvas(file: string, canvas: CanvasDocument) {
+  if (existsSync(file)) {
+    await readProjectFile('canvas', file);
+    throw new Error('Cannot overwrite an existing canvas');
+  }
+  await writeJsonAtomic(file, canvas);
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
@@ -344,7 +358,7 @@ export class ProjectStore {
     throw new Error(`Project not found: ${projectId}`);
   }
 
-  async listProjects(): Promise<ProjectMetadata[]> {
+  async listProjects(onSchemaError?: (message: string) => void): Promise<ProjectMetadata[]> {
     await this.ensureRoot();
     const entries = await readdir(this.projectsRoot, { withFileTypes: true });
     const projects: ProjectMetadata[] = [];
@@ -359,12 +373,12 @@ export class ProjectStore {
         continue;
       }
       try {
-        const meta = await readJsonFile<ProjectMetadata>(metaPath);
+        const meta = await readProjectFile('project', metaPath);
         meta.rootDir = path.join(this.projectsRoot, entry.name);
         projects.push(meta);
         seenIds.add(meta.id);
-      } catch {
-        // Ignore corrupted folder entries
+      } catch (error) {
+        if (error instanceof ProjectSchemaError) onSchemaError?.(error.message);
       }
     }
 
@@ -374,13 +388,13 @@ export class ProjectStore {
       const metaPath = path.join(record.rootDir, 'project.json');
       if (!existsSync(metaPath)) continue;
       try {
-        const meta = await readJsonFile<ProjectMetadata>(metaPath);
+        const meta = await readProjectFile('project', metaPath);
         meta.rootDir = record.rootDir;
         meta.linkedExternal = true;
         projects.push(meta);
         seenIds.add(meta.id);
-      } catch {
-        // Ignore missing or invalid linked project
+      } catch (error) {
+        if (error instanceof ProjectSchemaError) onSchemaError?.(error.message);
       }
     }
 
@@ -393,9 +407,7 @@ export class ProjectStore {
 
   async getProject(projectId: string): Promise<ProjectMetadata> {
     const rootDir = await this.resolveProjectRoot(projectId);
-    const meta = await readJsonFile<ProjectMetadata>(
-      path.join(rootDir, 'project.json'),
-    );
+    const meta = await readProjectFile('project', path.join(rootDir, 'project.json'));
     meta.rootDir = rootDir;
     return meta;
   }
@@ -418,6 +430,7 @@ export class ProjectStore {
     const canvasFile = `canvases/${canvasId}.canvas.json`;
 
     const canvas: CanvasDocument = attachCanvasRevision({
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id: canvasId,
       projectId: id,
       name: canvasName,
@@ -429,6 +442,7 @@ export class ProjectStore {
     });
 
     const project: ProjectMetadata = {
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id,
       name: input.name.trim() || '未命名创作项目',
       description: input.description,
@@ -454,7 +468,7 @@ export class ProjectStore {
     };
 
     this.notifyWrite(id);
-    await writeJsonAtomic(path.join(rootDir, canvasFile), canvas);
+    await writeNewCanvas(path.join(rootDir, canvasFile), canvas);
     await writeJsonAtomic(path.join(rootDir, 'project.json'), project);
     return { project, canvas };
   }
@@ -480,6 +494,7 @@ export class ProjectStore {
     const updated: ProjectMetadata = {
       ...project,
       ...patch,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id: project.id,
       rootDir: project.rootDir,
       updatedAt: new Date().toISOString(),
@@ -531,6 +546,7 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
+    await this.readAssetIndex(resolvedDir);
     await this.ensureProjectLayout(resolvedDir);
     const metaPath = path.join(resolvedDir, 'project.json');
     const now = new Date().toISOString();
@@ -539,7 +555,7 @@ export class ProjectStore {
     let canvas: CanvasDocument;
 
     if (existsSync(metaPath)) {
-      project = await readJsonFile<ProjectMetadata>(metaPath);
+      project = await readProjectFile('project', metaPath);
       project.rootDir = resolvedDir;
       project.linkedExternal = true;
       project.updatedAt = now;
@@ -547,6 +563,7 @@ export class ProjectStore {
         const canvasId = 'canvas-1';
         const canvasFile = `canvases/${canvasId}.canvas.json`;
         canvas = {
+          schemaVersion: PROJECT_SCHEMA_VERSION,
           id: canvasId,
           projectId: project.id,
           name: '画布 1',
@@ -567,16 +584,22 @@ export class ProjectStore {
             updatedAt: now,
           },
         ];
-        await writeJsonAtomic(path.join(resolvedDir, canvasFile), canvas);
+        await writeNewCanvas(path.join(resolvedDir, canvasFile), canvas);
       } else {
         const targetId = project.activeCanvasId || project.canvases[0].id;
         const ref =
           project.canvases.find((c) => c.id === targetId) ?? project.canvases[0];
+        // Check inactive canvases too before rewriting the linked metadata.
+        for (const other of project.canvases) {
+          const file = path.join(resolvedDir, other.file);
+          if (other !== ref && existsSync(file)) await readProjectFile('canvas', file);
+        }
         const canvasPath = path.join(resolvedDir, ref.file);
         if (existsSync(canvasPath)) {
-          canvas = await readJsonFile<CanvasDocument>(canvasPath);
+          canvas = await readProjectFile('canvas', canvasPath);
         } else {
           canvas = {
+            schemaVersion: PROJECT_SCHEMA_VERSION,
             id: ref.id,
             projectId: project.id,
             name: ref.name,
@@ -586,7 +609,7 @@ export class ProjectStore {
             createdAt: now,
             updatedAt: now,
           };
-          await writeJsonAtomic(canvasPath, canvas);
+          await writeNewCanvas(canvasPath, canvas);
         }
       }
       await writeJsonAtomic(metaPath, project);
@@ -597,6 +620,7 @@ export class ProjectStore {
       const folderName = opts.name?.trim() || path.basename(resolvedDir) || id;
 
       canvas = {
+        schemaVersion: PROJECT_SCHEMA_VERSION,
         id: canvasId,
         projectId: id,
         name: '画布 1',
@@ -608,6 +632,7 @@ export class ProjectStore {
       };
 
       project = {
+        schemaVersion: PROJECT_SCHEMA_VERSION,
         id,
         name: folderName,
         kind: opts.kind ?? 'short-drama',
@@ -630,7 +655,7 @@ export class ProjectStore {
         updatedAt: now,
       };
 
-      await writeJsonAtomic(path.join(resolvedDir, canvasFile), canvas);
+      await writeNewCanvas(path.join(resolvedDir, canvasFile), canvas);
       await writeJsonAtomic(metaPath, project);
     }
 
@@ -659,7 +684,7 @@ export class ProjectStore {
       throw new Error(`Canvas not found: ${targetId ?? 'none'}`);
     }
     const absPath = path.join(project.rootDir, ref.file);
-    const doc = await readJsonFile<CanvasDocument>(absPath);
+    const doc = await readProjectFile('canvas', absPath);
     doc.projectId = project.id;
     return attachCanvasRevision(doc);
   }
@@ -686,6 +711,7 @@ export class ProjectStore {
     const now = new Date().toISOString();
 
     const doc: CanvasDocument = attachCanvasRevision({
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id,
       projectId: project.id,
       name,
@@ -709,7 +735,7 @@ export class ProjectStore {
     ];
 
     this.notifyWrite(project.id);
-    await writeJsonAtomic(path.join(project.rootDir, file), doc);
+    await writeNewCanvas(path.join(project.rootDir, file), doc);
     await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
       ...project,
       activeCanvasId: input.activate === false ? project.activeCanvasId : id,
@@ -746,7 +772,7 @@ export class ProjectStore {
       throw new Error(`Canvas not found: ${canvasId}`);
     }
     const absPath = path.join(project.rootDir, ref.file);
-    const existing = await readJsonFile<CanvasDocument>(absPath);
+    const existing = await readProjectFile('canvas', absPath);
     existing.projectId = project.id;
 
     if (options?.expectedRevision !== undefined) {
@@ -761,6 +787,7 @@ export class ProjectStore {
     const updated: CanvasDocument = attachCanvasRevision({
       ...existing,
       ...patch,
+      schemaVersion: PROJECT_SCHEMA_VERSION,
       id: existing.id,
       projectId: project.id,
       updatedAt: now,
@@ -835,7 +862,9 @@ export class ProjectStore {
       project.activeCanvasId === canvasId ? remaining[0].id : project.activeCanvasId;
 
     this.notifyWrite(project.id);
-    await rm(path.join(project.rootDir, ref.file), { force: true });
+    const canvasPath = path.join(project.rootDir, ref.file);
+    if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
+    await rm(canvasPath, { force: true });
     await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
       ...project,
       activeCanvasId: nextActiveId,
@@ -1055,24 +1084,19 @@ export class ProjectStore {
 
   // ==================== ASSET MANAGEMENT ====================
 
-  private async readAssetIndex(projectRoot: string): Promise<Record<string, AssetItem>> {
+  async readAssetIndex(projectRoot: string): Promise<Record<string, AssetItem>> {
     const indexPath = path.join(projectRoot, 'assets-index.json');
     if (!existsSync(indexPath)) {
       return {};
     }
-    try {
-      const parsed = await readJsonFile<Record<string, AssetItem>>(indexPath);
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
+    return readProjectFile('assets', indexPath);
   }
 
   private async writeAssetIndex(
     projectRoot: string,
     index: Record<string, AssetItem>,
   ): Promise<void> {
-    await writeJsonAtomic(path.join(projectRoot, 'assets-index.json'), index);
+    await writeJsonAtomic(path.join(projectRoot, 'assets-index.json'), assetIndexDocument(index));
   }
 
   private async walkAssetFiles(
@@ -1198,6 +1222,7 @@ export class ProjectStore {
     const relativePath = `assets/${subdir}/${uniqueName}`;
     const absPath = path.join(project.rootDir, relativePath);
 
+    await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
     await writeFile(absPath, opts.buffer);
@@ -1237,6 +1262,7 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
+    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
     const index = await this.readAssetIndex(project.rootDir);
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
@@ -1267,6 +1293,7 @@ export class ProjectStore {
     const relativePath = `assets/${subdir}/${uniqueName}`;
     const absPath = path.join(project.rootDir, relativePath);
 
+    await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
     this.notifyWrite(project.id);
     await copyFile(sourceAbsPath, absPath);
@@ -1306,6 +1333,7 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
+    // Refresh after file I/O so we don't reuse a stale preflight snapshot.
     const index = await this.readAssetIndex(project.rootDir);
     index[relativePath] = item;
     await this.writeAssetIndex(project.rootDir, index);
@@ -1364,9 +1392,9 @@ export class ProjectStore {
     const project = await this.getProject(projectId);
     const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
     const normalizedRel = path.relative(project.rootDir, absPath).split(path.sep).join('/');
+    const index = await this.readAssetIndex(project.rootDir);
     this.notifyWrite(project.id);
     await rm(absPath, { force: true });
-    const index = await this.readAssetIndex(project.rootDir);
     delete index[normalizedRel];
     await this.writeAssetIndex(project.rootDir, index);
   }

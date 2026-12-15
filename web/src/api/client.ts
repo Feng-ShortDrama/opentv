@@ -175,8 +175,9 @@ export const api = {
     return request<HealthResponse>('/api/health');
   },
 
-  async listProjects(): Promise<ProjectMetadata[]> {
-    const data = await request<unknown>('/api/projects');
+  async listProjects(onWarning?: (message: string) => void): Promise<ProjectMetadata[]> {
+    const data = await request<{ warnings?: string[] }>('/api/projects');
+    data.warnings?.forEach((message) => onWarning?.(message));
     return unwrap<ProjectMetadata[]>(data, 'projects');
   },
 
