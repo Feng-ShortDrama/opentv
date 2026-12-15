@@ -24,6 +24,9 @@ const LinkFolderModal = lazy(() =>
 const ScultaStudioModal = lazy(() =>
   import('./ScultaStudioModal').then((m) => ({ default: m.ScultaStudioModal })),
 );
+const ProviderSetupModal = lazy(() =>
+  import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
+);
 
 export function LazyModalHost() {
   const navigate = useNavigate();
@@ -49,6 +52,9 @@ export function LazyModalHost() {
       {modal.kind === 'link-folder' && <LinkFolderModal />}
       {modal.kind === 'sculta-3d' && (
         <ScultaStudioModal initialAssetPath={modal.initialAssetPath} />
+      )}
+      {modal.kind === 'provider-setup' && (
+        <ProviderSetupModal pendingAction={modal.pendingAction} />
       )}
     </LazyBoundary>
   );
