@@ -194,6 +194,22 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
           </Button>
           )}
 
+          {!accountStatus?.signedIn && (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
+              icon={<LogIn size={13} aria-hidden="true" />}
+              disabled={!accountAction}
+              title={accountAction ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+              data-testid="sidebar-quick-signin-btn"
+              onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
+            >
+              <span>{t.app.signIn}</span>
+            </Button>
+          )}
+
           <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
           <Popover open={showUserMenu} onOpenChange={setShowUserMenu}>

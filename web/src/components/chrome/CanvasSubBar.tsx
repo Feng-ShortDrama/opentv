@@ -577,6 +577,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Button>
         )}
 
+        {!hostChrome && !accountStatus?.signedIn && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            icon={<LogIn size={13} aria-hidden="true" />}
+            disabled={!accountAction}
+            title={accountAction ? undefined : locale === 'zh-CN' ? '宿主未提供登录服务' : 'Host sign-in unavailable'}
+            data-testid="canvas-header-signin-btn"
+            onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
+          >
+            <span className="otv-hide-compact">{locale === 'zh-CN' ? '登录' : 'Sign in'}</span>
+          </Button>
+        )}
+
         {!hostChrome && (
         <Dropdown>
           <DropdownTrigger

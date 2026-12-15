@@ -16,6 +16,7 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
 import { modelKey } from '../../platform/models';
 import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { useProjectActions } from '../chrome/ProjectSwitcher';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
@@ -26,6 +27,9 @@ export function HomeView() {
   const locale = useAppStore((s) => s.locale);
   const { busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const localAgents = useAppStore((s) => s.localAgents);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
+  const bootstrapped = useAppStore((s) => s.bootstrapped);
   const createProject = useAppStore((s) => s.createProject);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
@@ -44,6 +48,20 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
+      useAppStore.setState({
+        modal: {
+          kind: 'provider-setup',
+          pendingAction: {
+            kind: 'home-launch',
+            prompt: finalPrompt,
+            agentId: selectedAgentId,
+            modelId: selectedModelId || undefined,
+          },
+        },
+      });
+      return;
+    }
     if (!canUseModel()) return;
     if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
