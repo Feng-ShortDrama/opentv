@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
+import { SelectDropdown } from '../common/SelectDropdown';
 
 type ModalityFilter = 'all' | ModelModality;
 
@@ -337,19 +339,22 @@ export function ModelProvidersSection() {
                         placeholder="e.g. My Gateway"
                       />
                     </label>
-                    <label className="otv-sc-field">
+                    <div className="otv-sc-field">
                       <span className="otv-sc-field-label">{isZh ? '协议类型' : 'Protocol'}</span>
-                      <select
-                        className="otv-sc-select"
+                      <SelectDropdown
+                        size="lg"
+                        style={{ width: '100%' }}
                         value={newKind}
-                        onChange={(e) => setNewKind(e.target.value as ProviderKind)}
-                      >
-                        <option value="openai-compatible">OpenAI-Compatible</option>
-                        <option value="atlascloud">AtlasCloud</option>
-                        <option value="fal">fal.ai</option>
-                        <option value="wavespeed">WaveSpeedAI</option>
-                      </select>
-                    </label>
+                        ariaLabel={isZh ? '协议类型' : 'Protocol'}
+                        onValueChange={(val) => setNewKind(val as ProviderKind)}
+                        options={[
+                          { value: 'openai-compatible', label: 'OpenAI-Compatible' },
+                          { value: 'atlascloud', label: 'AtlasCloud' },
+                          { value: 'fal', label: 'fal.ai' },
+                          { value: 'wavespeed', label: 'WaveSpeedAI' },
+                        ]}
+                      />
+                    </div>
                     <label className="otv-sc-field">
                       <span className="otv-sc-field-label">Base URL</span>
                       <input
@@ -608,21 +613,23 @@ export function ModelProvidersSection() {
               </div>
 
               <div className="otv-sc-filter-bar">
-                <div className="otv-sc-seg">
-                  {modalityTabs.map((tab) => (
-                    <Button
-                      key={tab.id}
-                      type="button"
-                      variant="plain"
-                      className="otv-sc-seg-btn"
-                      data-active={modality === tab.id ? 'true' : 'false'}
-                      onClick={() => setModality(tab.id)}
-                    >
-                      <span>{tab.label}</span>
-                      <span className="otv-sc-seg-count">{modalityCounts[tab.id]}</span>
-                    </Button>
-                  ))}
-                </div>
+                <Tabs
+                  variant="pill"
+                  size="sm"
+                  value={modality}
+                  onValueChange={(value) => setModality(value as typeof modality)}
+                  className="otv-od-tabs-scroll"
+                >
+                  <TabsList aria-label={isZh ? '模型模态筛选' : 'Model modality filter'}>
+                    <TabsIndicator />
+                    {modalityTabs.map((tab) => (
+                      <TabsTrigger key={tab.id} value={tab.id}>
+                        <span>{tab.label}</span>
+                        <span className="otv-sc-seg-count">{modalityCounts[tab.id]}</span>
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
 
                 <div className="otv-sc-search-wrap" style={{ width: 220 }}>
                   <Search size={13} />

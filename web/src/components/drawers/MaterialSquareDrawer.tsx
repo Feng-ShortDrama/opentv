@@ -3,6 +3,7 @@ import { Plus, Trash2, UserPlus, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { MATERIAL_CATEGORY_TABS, OFFICIAL_MATERIAL_PRESETS } from '@shared/material-presets';
 import type { MaterialCategory, MaterialPreset, NodeStylePresets } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
@@ -155,24 +156,23 @@ export const MaterialSquareDrawer: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div className="otv-seg-tabs" style={{ flex: '1 1 auto' }}>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-seg-tab', sourceFilter === 'user' && 'active')}
-              onClick={() => setSourceFilter('user')}
-            >
-              {isZh ? '我的' : 'Mine'} ({userPresets.filter((p) => p.category === category).length})
-            </Button>
-            <Button
-              type="button"
-              variant="plain"
-              className={cn('otv-seg-tab', sourceFilter === 'official' && 'active')}
-              onClick={() => setSourceFilter('official')}
-            >
-              {isZh ? '官方预设' : 'Official'}
-            </Button>
-          </div>
+          <Tabs
+            variant="pill"
+            size="sm"
+            value={sourceFilter}
+            onValueChange={(value) => setSourceFilter(value as 'user' | 'official')}
+            style={{ flex: '1 1 auto' }}
+          >
+            <TabsList className="w-full" aria-label={isZh ? '预设来源' : 'Preset source'}>
+              <TabsIndicator />
+              <TabsTrigger value="user" className="flex-1">
+                {isZh ? '我的' : 'Mine'} ({userPresets.filter((p) => p.category === category).length})
+              </TabsTrigger>
+              <TabsTrigger value="official" className="flex-1">
+                {isZh ? '官方预设' : 'Official'}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
 
           <Button
             type="button"
