@@ -23,7 +23,7 @@ import {
 } from '@shared/canvas-ports';
 import { missingAccountModelMessage } from '@shared/account-models';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
-import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '@shared/model-capabilities';
+import { isModelAvailable, reconcileNodeParamsForModel, selectMediaModel } from '@shared/model-capabilities';
 import {
   applyNodeOverrides,
   validateCanvasNodeInputs,
@@ -151,11 +151,12 @@ export interface CanvasHistorySnapshot {
 export type DrawerKind = 'nodes' | 'materials' | 'assets' | 'add' | 'tools' | null;
 export type AgentDockMode = 'sidebar' | 'floating' | 'closed';
 export type CanvasToolMode = 'select' | 'pan';
+export type ExportModalTab = 'video' | 'bundle';
 export type ModalState =
   | null
   | { kind: 'settings'; section?: string }
   | { kind: 'pricing' }
-  | { kind: 'export' }
+  | { kind: 'export'; tab?: ExportModalTab }
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
@@ -411,7 +412,12 @@ function reconcileDeletedSessionActiveMap(
   return nextActive;
 }
 
-function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
+function makeDefaultNodeData(
+  nodeType: NodeType,
+  aspectRatio: AspectRatio,
+  state: AppState,
+  requestedMode?: string,
+): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
   const labels: Record<NodeType, string> = isZh
@@ -448,35 +454,52 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
         }),
   };
 
+  const atlasHasKey = providers.some(
+    (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
+  const keepAccountScoped = Boolean(accountStatus?.signedIn && !atlasHasKey);
+
   if (nodeType === 'text' || nodeType === 'script' || nodeType === 'director') {
-    base.model = selectTextModels(
+    const pickedTextId = selectTextModels(
       models, providers, accountStatus?.signedIn, userSettings.defaultModels?.text,
-    ).selectedModelId || DEFAULT_MODEL_BY_MODALITY.text;
+    ).selectedModelId;
+    if (pickedTextId) {
+      base.model = pickedTextId;
+    } else if (!keepAccountScoped) {
+      base.model = DEFAULT_MODEL_BY_MODALITY.text;
+    }
+    if (requestedMode) base.mode = requestedMode;
   } else if (nodeType === 'image') {
+    const mode = requestedMode || 'text-to-image';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image,
+      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.image;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.image);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-image';
+    base.mode = mode;
     Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
   } else if (nodeType === 'video') {
+    const mode = requestedMode || 'image-to-video';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video,
+      models, providers, accountStatus?.signedIn, 'video', userSettings.defaultModels?.video, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.video;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'image-to-video';
+    base.mode = mode;
     base.durationSec = 5;
     base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
+    const mode = requestedMode || 'text-to-speech';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode,
     );
-    base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
+    const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.audio);
+    if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
-    base.mode = 'text-to-speech';
+    base.mode = mode;
   }
   return base;
 }
@@ -1621,7 +1644,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       x: 160 + (count % 4) * 320,
       y: 120 + Math.floor(count / 4) * 260,
     };
-    const defaults = makeDefaultNodeData(nodeType, project?.aspectRatio ?? defaultAspectRatio, get());
+    const defaults = makeDefaultNodeData(
+      nodeType,
+      project?.aspectRatio ?? defaultAspectRatio,
+      get(),
+      opts?.data?.mode,
+    );
     const newNode: CanvasNode = {
       id,
       type: nodeType,
@@ -3702,6 +3730,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
+    } else if (kind === 'export') {
+      set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else {
@@ -4004,43 +4034,18 @@ function selectTextModels(
   return { textModels, selectedModelId: model?.id ?? '' };
 }
 
-function selectMediaModel(
-  models: ModelDescriptor[],
-  providers: ProviderConfig[],
-  signedIn: boolean | undefined,
-  modality: 'image' | 'video' | 'audio',
-  preferred?: string,
-): ModelDescriptor | undefined {
-  const atlasHasKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  const pool = models.filter((m) => m.modality === modality && isModelAvailable(m));
-  if (signedIn && !atlasHasKey) {
-    const odModels = pool.filter((m) => m.providerKind === 'opendesign-account');
-    if (odModels.length > 0) {
-      const fromPreferred = preferred ? odModels.find((m) => m.id === preferred) : undefined;
-      if (fromPreferred) return fromPreferred;
-      const matched = matchOpenDesignModel(
-        preferred ?? '',
-        DEFAULT_MODEL_BY_MODALITY[modality],
-        modality,
-        odModels,
-      );
-      if (matched) return matched;
-      if (modality === 'video') {
-        const happywan = odModels.find((m) => m.id === 'opendesign:happywan');
-        if (happywan) return happywan;
-      }
-      if (modality === 'audio') {
-        const tts = odModels.find((m) => m.categories.includes('TEXT-TO-SPEECH'));
-        if (tts) return tts;
-      }
-      return odModels.find((m) => m.isDefault) ?? odModels[0];
-    }
-  }
-  if (preferred) {
-    const found = pool.find((m) => m.id === preferred);
-    if (found) return found;
-  }
-  return pool.find((m) => m.id === DEFAULT_MODEL_BY_MODALITY[modality]) ?? pool[0];
+export function previewDefaultNodeAspectRatio(
+  nodeType: NodeType,
+  requestedMode?: string,
+): AspectRatio | undefined {
+  const state = useAppStore.getState();
+  const project = state.getActiveProject();
+  return makeDefaultNodeData(
+    nodeType,
+    project?.aspectRatio ?? state.defaultAspectRatio,
+    state,
+    requestedMode,
+  ).aspectRatio;
 }
 
 export function useI18n(): TranslationDict {
