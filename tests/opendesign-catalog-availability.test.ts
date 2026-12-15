@@ -8,8 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
+import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
-import { isModelAvailable, matchOpenDesignModel } from '../shared/model-capabilities.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { isModelAvailable, matchOpenDesignModel, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { findCuratedModel } from '../shared/model-presets.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
   clearOpenDesignCaches,
@@ -34,6 +37,8 @@ interface MockMediaRow {
   status?: string;
   disabled_reason?: string;
   capabilities?: Record<string, unknown>;
+  input_schema?: Record<string, unknown>;
+  limits?: Record<string, number>;
 }
 
 interface MockLinkRow {
@@ -154,6 +159,7 @@ async function createCatalogFixture(t: TestContext) {
     chatModelsCalled: [],
   };
 
+  const audio: Array<{ path: string; key: string; payload: unknown }> = [];
   const upstream = createServer(async (req, res) => {
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -163,10 +169,19 @@ async function createCatalogFixture(t: TestContext) {
     if (req.url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
-    if (req.url === '/api/v1/media/models?include_audio=true') {
+    if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
       if (bearer !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       if (state.mediaStatus !== 200) return json({ error: 'upstream_media_error' }, state.mediaStatus);
       return json({ models: state.mediaModels });
+    }
+    if (req.url?.startsWith('/api/v1/media/audio/')) {
+      if (req.method === 'GET') return json({ status: 'succeeded', assets: [{ url: 'https://example.org/test.mp3' }] });
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const payload = JSON.parse(raw);
+      audio.push({ path: req.url, key: String(req.headers['idempotency-key']), payload });
+      if (payload.parameters.text === 'reject') return json({ error: 'invalid_request' }, 400);
+      return json({ task_id: `task-${audio.length}` }, 202);
     }
     if (req.url === '/link/v1/models') {
       if (bearer !== `Bearer ${runtimeKey}`) return json({ error: 'unauthorized' }, 401);
@@ -227,8 +242,159 @@ async function createCatalogFixture(t: TestContext) {
     await rm(home, { recursive: true, force: true });
   });
 
-  return { home, apiUrl, state, providers, signIn, signOut };
+  return { home, apiUrl, state, providers, signIn, signOut, audio };
 }
+
+const speechRows = [
+  {
+    model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: {},
+    input_schema: { required: ['model', 'voice', 'parameters'], properties: { voice: { enum: ['el1', 'el2'] } } },
+    limits: { max_prompt_length: 5000 },
+  },
+  {
+    model: 'byteplus-tts-2', kind: 'audio_speech',
+    capabilities: { voices: ['bp1', { id: ' bp2 ' }, 'bp1', '', null], default_voice: 'bp2' },
+    limits: { max_prompt_length: 1024 },
+  },
+];
+
+test('OPEND-7130: model picker reconciles both voice fields using speech schemas and catalog defaults', () => {
+  const [eleven, byteplus] = speechRows.map(row => normalizeOpenDesignRow(row)!);
+  assert.deepEqual(eleven.capabilities?.voices, ['el1', 'el2']);
+  assert.equal(eleven.defaultParams?.voice, 'el1');
+  assert.deepEqual(byteplus.paramSpecs?.find(spec => spec.key === 'voice')?.options, ['bp1', 'bp2']);
+  const old = { voiceId: 'Puck', speakerVoice: 'Zephyr' };
+  const first = reconcileNodeParamsForModel('audio', old, eleven);
+  assert.deepEqual(first, { voiceId: 'el1', speakerVoice: 'el1' });
+  const second = reconcileNodeParamsForModel('audio', first, byteplus);
+  assert.deepEqual(second, { voiceId: 'bp2', speakerVoice: 'bp2' });
+  assert.deepEqual(reconcileNodeParamsForModel('audio', second, byteplus), {});
+  assert.deepEqual(reconcileNodeParamsForModel('audio', second, findCuratedModel('gemini-tts')), {
+    voiceId: 'Zephyr', speakerVoice: 'Zephyr',
+  });
+});
+
+test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and model-specific voices', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = speechRows;
+  await signIn();
+  const lines = ['列车即将进站', '芯片绝不能出港。告诉他们，三分钟足够我赶到。', '小心，码头已经布满暗哨，交易就在集装箱后！', '东西留下。今晚，谁也别想带走这枚芯片。'];
+  const voices = [undefined, 'Zephyr', 'zhiyu-calm-female', ' el2 '];
+  await Promise.all([
+    ...lines.map((text, index) => generateOpenDesignAudio({
+      model: `opendesign:${speechRows[1 - index % 2].model}`, prompt: ` ${text}\n`, voice: voices[index],
+      idempotencyKey: `workflow:dialogue-${index}`,
+    })),
+    generateOpenDesignAudio({ model: 'elevenlabs-music-v2', prompt: '配乐', duration: 10, voice: 'Puck' }),
+    generateOpenDesignAudio({ model: 'elevenlabs-sound-v3', categories: ['TEXT-TO-SFX'], prompt: '雨声', voice: 'Kore' }),
+  ]);
+  assert.equal(audio.length, 6);
+  assert.equal(new Set(audio.map(call => call.key)).size, 6);
+  lines.forEach((text, index) => {
+    const call = audio.find(item => item.key === `workflow:dialogue-${index}`);
+    assert.equal(call?.path, '/api/v1/media/audio/speech');
+    assert.deepEqual(call?.payload, {
+      model: speechRows[1 - index % 2].model, voice: ['bp2', 'el1', 'bp2', 'el2'][index], parameters: { text },
+    });
+  });
+  assert.deepEqual(audio.find(call => call.path.endsWith('/music'))?.payload,
+    { model: 'elevenlabs-music-v2', parameters: { prompt: '配乐', music_length_ms: 10000 } });
+  assert.deepEqual(audio.find(call => call.path.endsWith('/sound-effects'))?.payload,
+    { model: 'elevenlabs-sound-v3', parameters: { text: '雨声' } });
+});
+
+test('OPEND-7124: invalid text fails locally and bare 400 is actionable without resubmitting', async t => {
+  const { state, signIn, audio } = await createCatalogFixture(t);
+  state.mediaModels = speechRows;
+  await signIn();
+  const speak = (prompt: string) => generateOpenDesignAudio({ model: 'byteplus-tts-2', prompt });
+  await assert.rejects(speak('  '), /parameters.text/);
+  await assert.rejects(speak('文'.repeat(1025)), /parameters.text.*1024/);
+  assert.equal(audio.length, 0);
+  await assert.rejects(speak('reject'), /400.*byteplus-tts-2.*voice.*parameters.text/);
+  assert.equal(audio.length, 1);
+});
+
+test('OPEND-7130: editing either voice field via MCP replaces the previous picker selection', async t => {
+  const { home, providers } = await createCatalogFixture(t);
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Voice edit' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'audio', data: { label: 'VO', model: 'opendesign:byteplus-tts-2', voiceId: 'bp1', speakerVoice: 'bp1' },
+  });
+  const ids = { projectId: project.id, canvasId: canvas.id, nodeId: node.id };
+  for (const [patch, expected] of [[{ voiceId: 'bp2' }, 'bp2'], [{ data: { speakerVoice: 'bp1' } }, 'bp1']] as const) {
+    const result = await callOpenTvMcpTool('opentv_update_node', { ...ids, ...patch }, deps);
+    assert.ok(!result.isError);
+    const updated = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+    assert.deepEqual([updated.voiceId, updated.speakerVoice], [expected, expected]);
+  }
+});
+
+test('OPEND-7130: registered native canvas tools create and replace a speech voice', async t => {
+  const { home, providers } = await createCatalogFixture(t);
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(() => studio.close());
+  const { project, canvas } = await studio.store.createProject({ name: 'Agent voice' });
+  const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
+  await run('create_canvas_node', { type: 'audio', title: 'VO', model: 'opendesign:elevenlabs-v3', voiceId: 'el1' });
+  const [created] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  await run('update_canvas_node', { nodeId: created.id, voiceId: 'el2' });
+  const [updated] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  assert.deepEqual([created.data.voiceId, updated.data.voiceId, updated.data.speakerVoice], ['el1', 'el2', 'el2']);
+  for (const name of ['create_canvas_node', 'update_canvas_node']) {
+    const params = NATIVE_AGENT_TOOLS.find(tool => tool.function.name === name)?.function.parameters;
+    assert.ok(Object.hasOwn(params?.properties ?? {}, 'voiceId'));
+  }
+});
+
+test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
+  await signIn();
+  await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  const { project, canvas } = await studio.store.createProject({ name: 'Voiceover template' });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  t.after(async () => {
+    await browser.close();
+    await studio.close();
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  page.setDefaultTimeout(8000);
+  await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });
+  const choose = async (selector: string, match: string) => {
+    await page.waitForSelector(selector);
+    await page.$$eval(selector, (items, text) => {
+      const item = items.find(element => element.textContent?.includes(text));
+      if (!(item instanceof HTMLElement)) throw new Error(`Missing ${text}`);
+      item.click();
+    }, match);
+  };
+  await choose('.otv-rail-btn', '全部功能');
+  await choose('.otv-menu-node-item', 'Lip-Sync');
+  await choose('.otv-rail-btn', '全部功能');
+  await choose('.react-flow__node', '角色对白配音');
+  await page.waitForSelector('[data-testid="dock-params-btn"]');
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /el1/);
+  await page.click('[data-testid="dock-models-btn"]');
+  await choose('.otv-dock-popover-models .otv-mention-item', 'byteplus-tts-2');
+  await page.click('[data-testid="dock-params-btn"]');
+  await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
+  assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
+    items.map(item => item.getAttribute('title'))), ['bp1', 'bp2']);
+});
 
 test('normalizeOpenDesignRow retains unavailable media models with available=false and disabledReason', () => {
   const disabledByFlag = normalizeOpenDesignRow({

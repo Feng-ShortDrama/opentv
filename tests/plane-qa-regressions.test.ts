@@ -587,7 +587,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       const rawBody = Buffer.concat(chunks).toString('utf8');
       const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
 
-      if (req.url === '/api/v1/media/models?include_audio=true') {
+      if (req.url === '/api/v1/media/models?include_audio=true&expand=schema') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({

@@ -319,6 +319,18 @@ function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
 
+export function selectAudioNodeModel(
+  { models, providers, accountStatus }: Pick<AppState, 'models' | 'providers' | 'accountStatus'>,
+  modelId = DEFAULT_MODEL_BY_MODALITY.audio,
+) {
+  const direct = models.find(model => model.id === modelId);
+  if (modelId.startsWith('opendesign:') || !accountStatus?.signedIn ||
+      providers.some(provider => provider.kind === 'atlascloud' && provider.enabled && provider.hasApiKey)) {
+    return direct;
+  }
+  return matchOpenDesignModel(modelId, modelId, 'audio', models.filter(model => model.providerKind === 'opendesign-account')) ?? direct;
+}
+
 function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state: AppState): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
@@ -379,8 +391,10 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
     base.generateAudio = false;
     Object.assign(base, reconcileNodeParamsForModel('video', base, picked));
   } else if (nodeType === 'audio') {
+    const speechModels = models.filter(model => model.supportedModes?.includes('text-to-speech') ||
+      model.categories.includes('TEXT-TO-SPEECH'));
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
+      speechModels, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio,
     );
     base.model = picked?.id || DEFAULT_MODEL_BY_MODALITY.audio;
     if (picked?.providerId) base.providerId = picked.providerId;
@@ -1502,6 +1516,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         nodeType,
       },
     };
+    if (nodeType === 'audio') {
+      const model = selectAudioNodeModel(get(), newNode.data.model);
+      if (model && !opts?.data?.providerId) newNode.data.providerId = model.providerId;
+      Object.assign(newNode.data, reconcileNodeParamsForModel('audio', newNode.data, model));
+    }
 
     let nextNodes: CanvasNode[] = [...current.nodes, newNode];
     const nextEdges = [...current.edges];
@@ -1603,6 +1622,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!current) return;
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
+
+    if (existingNode.type === 'audio' && dataPatch.model && dataPatch.model !== existingNode.data.model) {
+      const model = selectAudioNodeModel(get(), dataPatch.model);
+      const params = reconcileNodeParamsForModel('audio', { ...existingNode.data, ...dataPatch }, model);
+      dataPatch = { ...dataPatch, providerId: dataPatch.providerId ?? model?.providerId, ...params };
+    }
 
     const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
     const anyChanged = patchKeys.some((k) => !isFieldEqual(existingNode.data[k], dataPatch[k]));

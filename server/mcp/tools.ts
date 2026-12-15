@@ -1380,6 +1380,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ...(args.presets !== undefined ? { presets: args.presets } : {}),
             ...takePatch,
           };
+          if (existing.type === 'audio') {
+            const voice = args.voiceId ?? args.speakerVoice ?? dataPatch.voiceId ?? dataPatch.speakerVoice;
+            if (typeof voice === 'string') {
+              dataPatch.voiceId = voice;
+              dataPatch.speakerVoice = voice;
+            }
+          }
           const nextNode: CanvasNode = {
             ...existing,
             position: args.position ?? existing.position,

@@ -38,9 +38,12 @@ import {
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
+  getSpeechVoices,
   isModelAvailable,
   matchOpenDesignModel,
   reconcileNodeParamsForModel,
+  resolveSpeechVoice,
+  speechVoiceLabel,
 } from '@shared/model-capabilities';
 import {
   computeVisiblePromptLength,
@@ -794,8 +797,11 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
   const supportsTtsVoice =
     isAudioNode &&
     audioMode === 'text-to-speech' &&
-    (!currentModel?.supportedModes?.length ||
-      currentModel.supportedModes.includes('text-to-speech'));
+    (!effectiveModel?.supportedModes?.length ||
+      effectiveModel.supportedModes.includes('text-to-speech'));
+  const voices = getSpeechVoices(effectiveModel);
+  const voice = resolveSpeechVoice(effectiveModel, node.data.speakerVoice || node.data.voiceId);
+  const voiceLabel = voice ? speechVoiceLabel(voice, isZh) : (isZh ? '模型默认' : 'Model default');
   const audioTrackRoleLabel =
     (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
     'bgm'
@@ -2032,7 +2038,7 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                 <span>
                   {isAudioNode
                     ? supportsTtsVoice
-                      ? `${node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr'} · ${audioTrackRoleLabel}`
+                      ? `${voiceLabel} · ${audioTrackRoleLabel}`
                       : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`
                     : `${node.data.aspectRatio ?? '9:16'}${node.type === 'video' || node.type === 'image' ? ` · ${(node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '1K' : '720p')).toUpperCase()}` : ''}${node.type === 'video' ? ` · ${node.data.durationSec ?? allowedDurations[0] ?? 5}s` : ''}`}
                 </span>
@@ -2186,15 +2192,17 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
                               {isZh ? '配音音色' : 'Speaker Voice'}
                             </div>
                             <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                              {['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'].map((v) => (
+                              {!voices.length && <span className="otv-muted">{voiceLabel}</span>}
+                              {voices.map((id) => (
                                 <Button
-                                  key={v}
+                                  key={id}
                                   type="button"
                                   variant="plain"
-                                  className={cn('otv-chip', (node.data.voiceId ?? node.data.speakerVoice ?? 'Zephyr') === v && 'active')}
-                                  onClick={() => updateNode(node.id, { voiceId: v, speakerVoice: v })}
+                                  title={id}
+                                  className={cn('otv-chip', voice === id && 'active')}
+                                  onClick={() => updateNode(node.id, { voiceId: id, speakerVoice: id })}
                                 >
-                                  {v}
+                                  {speechVoiceLabel(id, isZh)}
                                 </Button>
                               ))}
                             </div>

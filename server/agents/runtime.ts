@@ -205,6 +205,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           y: { type: 'number' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model, or omit for its default.' },
           model: { type: 'string' },
           aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
@@ -227,6 +228,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           title: { type: 'string' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model.' },
           model: { type: 'string' },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
@@ -327,7 +329,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
-                voiceId: { type: 'string' },
+                voiceId: { type: 'string', description: 'Use a voice ID listed for this speech model or omit to use its default.' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
               },
             },
@@ -1280,6 +1282,10 @@ export class AgentRuntime {
       .slice(0, 35)
       .map((m) => `  - ${m.id} (${m.modality}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
       .join('\n');
+    const voiceLines = allModels
+      .flatMap(model => model.available !== false && model.capabilities?.voices?.length
+        ? [`${model.id} → ${model.capabilities.voices.join(', ')}`] : [])
+      .join('\n');
 
     const entitiesSummary = (project.entities ?? [])
       .slice(0, 20)
@@ -1328,6 +1334,7 @@ ${(canvas?.nodes || []).map((n) => `  - [${n.id}] (${n.type}) "${n.data.label}" 
 ${entitiesSummary ? `项目角色/场景设定库 (Story Entities):\n${entitiesSummary}\n` : ''}
 可用精选模型目录:
 ${modelLines}
+${voiceLines ? `配音节点的 voiceId 只能从对应模型的音色中选择，省略时使用默认音色。同一角色保持一致。\n${voiceLines}` : ''}
 
 可用 MCP / 原生工作流建议:
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
@@ -1523,6 +1530,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             label: String(args.title || `${type.toUpperCase()} 节点`),
             prompt: typeof args.prompt === 'string' ? args.prompt : '',
             dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
+            ...(type === 'audio' && typeof args.voiceId === 'string' ? { voiceId: args.voiceId, speakerVoice: args.voiceId } : {}),
             model,
             aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
             durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
@@ -1548,6 +1556,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         if (typeof args.title === 'string') patch.label = args.title;
         if (typeof args.prompt === 'string') patch.prompt = args.prompt;
         if (typeof args.dialogueText === 'string') patch.dialogueText = args.dialogueText;
+        if (typeof args.voiceId === 'string') {
+          patch.voiceId = args.voiceId;
+          patch.speakerVoice = args.voiceId;
+        }
         if (typeof args.model === 'string') patch.model = resolveModelAlias(args.model);
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
@@ -1734,6 +1746,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             costTier: m.costTier,
             priceLabel: m.priceLabel,
             categories: m.categories,
+            ...(m.capabilities?.voices?.length ? { capabilities: m.capabilities } : {}),
           })),
         };
       }
@@ -1781,7 +1794,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
             ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
             ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId, speakerVoice: args.voiceId } : {}),
           },
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });

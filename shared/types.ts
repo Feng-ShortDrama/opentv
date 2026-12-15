@@ -402,6 +402,10 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  voices?: string[];
+  defaultVoice?: string;
+  voiceRequired?: boolean;
+  maxTextLength?: number;
   durations?: number[];
   defaultDuration?: number;
   resolutions?: string[];

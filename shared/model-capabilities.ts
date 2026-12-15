@@ -133,6 +133,31 @@ export function getAllowedDurations(model?: ModelDescriptor): number[] {
   return [...DEFAULT_VIDEO_DURATIONS];
 }
 
+export function getSpeechVoices(model?: ModelDescriptor): string[] {
+  if (model?.capabilities?.voices?.length) return model.capabilities.voices;
+  if (model?.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
+    return ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'];
+  }
+  return [];
+}
+
+export function resolveSpeechVoice(model?: ModelDescriptor, ...candidates: unknown[]): string | undefined {
+  const voices = getSpeechVoices(model);
+  for (const candidate of [...candidates, model?.capabilities?.defaultVoice]) {
+    if (typeof candidate === 'string' && voices.includes(candidate.trim())) return candidate.trim();
+  }
+  return voices[0];
+}
+
+export function speechVoiceLabel(id: string, isZh: boolean): string {
+  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(id);
+  if (!parts) return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+  const [, language, gender, name] = parts;
+  return isZh
+    ? `${language === 'zh' ? '中文' : '英语'}${gender === 'female' ? '女声' : '男声'} · ${name}`
+    : `${language.toUpperCase()} ${gender} · ${name}`;
+}
+
 export function findResolutionMatch(allowed: string[], candidate?: string): string | undefined {
   if (!candidate) return undefined;
   const exact = allowed.find((r) => r === candidate);
@@ -161,12 +186,20 @@ export function pickClosestDuration(allowed: number[], candidate?: number, defau
   return allowed[0];
 }
 
+type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice'>;
+
 export function reconcileNodeParamsForModel(
   nodeType: NodeType,
-  current: Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'mode'>,
+  current: NodeModelParams & Pick<CanvasNodeData, 'mode'>,
   model?: ModelDescriptor,
-): Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>> {
-  const patch: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>> = {};
+): NodeModelParams {
+  const patch: NodeModelParams = {};
+  if (nodeType === 'audio' && model) {
+    const voice = resolveSpeechVoice(model, current.voiceId, current.speakerVoice);
+    if (voice !== current.voiceId || voice !== current.speakerVoice) {
+      return { voiceId: voice, speakerVoice: voice };
+    }
+  }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
 
   const caps = model?.capabilities;

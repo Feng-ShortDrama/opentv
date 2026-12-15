@@ -60,7 +60,7 @@ async function fixture(t: TestContext) {
       return json({ choices: [{ message: { content: 'compatible' } }] });
     }
     if (req.url === '/atlas/api/v1/models') return json({ data: [] });
-    if (req.url === '/api/v1/media/models?include_audio=true' && bearer === 'Bearer ' + controlKey) {
+    if (req.url === '/api/v1/media/models?include_audio=true&expand=schema' && bearer === 'Bearer ' + controlKey) {
       return json({ models: [{ model: 'still', kind: 'image' }] });
     }
     if (req.url === '/atlas/v1/chat/completions' && bearer === 'Bearer ' + atlasKey) {

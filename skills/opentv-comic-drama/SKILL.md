@@ -17,7 +17,7 @@ Use this playbook when producing stylized anime, guofeng cyber, or webtoon motio
 | Panel Upscale (`image` `mode: 'upscale'`) | `atlascloud/image-upscaler` ($0.01/img) | — | Crisp linework & 2x resolution before motion |
 | Panel-to-Motion & Ref2V (`video`) | `minimax/h3/image-to-video` ($0.038/s), `minimax/h3-fast/reference-to-video` ($0.044/s), `alibaba/happywan/image-to-video` ($0.045/s) | `sand-ai/magi-2/image-to-video` ($0.08/s), `black-forest-labs/flux-3/first-last-frame-to-video` ($0.17) | Preserves illustration linework while animating hair, cape, particles, and camera pan |
 | Video Extend & Upscale (`video`) | `alibaba/happywan/video-extend` ($0.045/s), `atlascloud/video-upscaler` ($0.018) | `alibaba/wan-2.5/video-extend` ($0.052/s) | Extend dramatic action beats & sharpen final export |
-| Multi-Speaker Narration & Voices (`audio`) | `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) or `google/gemini-2.5-flash-tts` | `elevenlabs/v4-turbo/text-to-speech` | Distinct narrator (`Fenrir`/`Zephyr`) vs hero (`Puck`) & heroine (`Kore`) voices |
+| Multi-Speaker Narration & Voices (`audio`) | `alibaba/qwen-audio-3.1-tts-flash/text-to-speech` ($0.003/req) or `google/gemini-2.5-flash-tts` | `elevenlabs/v4-turbo/text-to-speech` | Choose distinct narrator and character voices from the selected model's `inputContract.capabilities.voices` or omit for its default. Use `Fenrir` and `Kore` only with Gemini. |
 | BGM & SFX (`audio`) | `minimax/music-3.0` ($0.018/track) + `elevenlabs/sfx-v3/text-to-sound-effects` | `bytedance/seed-audio-1.5/text-to-audio` | Guofeng instruments, sword clashes, cyber hums |
 
 ## 2. Motion Comic Visual & Consistency Rules

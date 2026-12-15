@@ -31,6 +31,7 @@ import {
   isVideoResolution,
   normalizeImageResolution,
   pickClosestDuration,
+  resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import {
@@ -45,7 +46,7 @@ import { mimeTypeFromPath } from './atlascloud.ts';
 const execFileAsync = promisify(execFile);
 
 export const OPENDESIGN_API_URL = 'https://amr-api.open-design.ai';
-export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true';
+export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
@@ -552,12 +553,41 @@ function parseProfileGroup(group: unknown): {
   return { profiles, defaultProfile };
 }
 
+function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<string, unknown>): ModelCapabilities {
+  const schema = row.input_schema as {
+    required?: unknown;
+    properties?: { voice?: { enum?: unknown; default?: unknown }; parameters?: { properties?: { text?: { maxLength?: number } } } };
+  } | undefined;
+  const voice = schema?.properties?.voice;
+  const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
+  const choices = Array.isArray(voice?.enum) ? voice.enum : Array.isArray(caps.voices) ? caps.voices : group?.values;
+  const preferred = voice?.default ?? caps.default_voice ?? group?.default;
+  const ids = (Array.isArray(choices) ? choices : [preferred]).map(item =>
+    typeof item === 'string' ? item : item?.id,
+  );
+  const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
+  const defaultVoice = typeof preferred === 'string' && voices.includes(preferred.trim()) ? preferred.trim() : voices[0];
+  const max = schema?.properties?.parameters?.properties?.text?.maxLength
+    ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
+  return {
+    ...(voices.length ? { voices, defaultVoice } : {}),
+    ...(Array.isArray(schema?.required) && schema.required.includes('voice') ? { voiceRequired: true } : {}),
+    ...(typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? { maxTextLength: max } : {}),
+  };
+}
+
 function parseOpenDesignCapabilities(
   caps: Record<string, unknown>,
   modality: ModelModality,
+  row: Record<string, unknown>,
 ): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
   const result: ModelCapabilities = {};
   const defaults: Record<string, string | number | boolean> = {};
+
+  if (row.kind === 'audio_speech' || row.kind === 'audio') {
+    Object.assign(result, parseSpeechCapabilities(row, caps));
+    if (result.defaultVoice) defaults.voice = result.defaultVoice;
+  }
 
   if (caps.durations && typeof caps.durations === 'object') {
     const d = caps.durations as Record<string, unknown>;
@@ -747,7 +777,8 @@ function buildOpenDesignParamSpecs(
     specs.push({
       key: 'voice',
       label: 'Voice ID',
-      type: 'string',
+      type: capabilities?.voices?.length ? 'select' : 'string',
+      ...(capabilities?.voices?.length ? { options: capabilities.voices, defaultValue: capabilities.defaultVoice } : {}),
       description: 'Provider voice identifier for text-to-speech synthesis.',
     });
   } else if (kind === 'audio_music') {
@@ -792,7 +823,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const caps = row.capabilities && typeof row.capabilities === 'object' ? (row.capabilities as Record<string, unknown>) : {};
-  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality);
+  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality, row);
   const recommended = Array.isArray(row.recommended_capabilities)
     ? row.recommended_capabilities.filter((v): v is string => typeof v === 'string')
     : [];
@@ -1568,7 +1599,7 @@ export async function generateOpenDesignAudio(opts: {
     'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
   };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
-  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
+  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects') || modelId === 'elevenlabs-sound-v3';
   const isMusic = cats.includes('music') || modelId.includes('music');
 
   const endpoint = isSfx
@@ -1577,6 +1608,21 @@ export async function generateOpenDesignAudio(opts: {
       ? '/api/v1/media/audio/music'
       : '/api/v1/media/audio/speech';
 
+  const text = opts.prompt.trim();
+  let voice: string | undefined;
+  if (!isSfx && !isMusic) {
+    if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
+    const catalog = await listOpenDesignMediaModels(false);
+    const model = catalog.find(item => item.id === `opendesign:${modelId}`);
+    voice = resolveSpeechVoice(model, opts.voice);
+    if (!model || (!voice && model.capabilities?.voiceRequired)) {
+      throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
+    }
+    const max = model.capabilities?.maxTextLength;
+    if (max && Array.from(text).length > max) {
+      throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);
+    }
+  }
   const payload = isSfx
     ? { model: modelId, parameters: { text: opts.prompt } }
     : isMusic
@@ -1589,8 +1635,8 @@ export async function generateOpenDesignAudio(opts: {
         }
       : {
           model: modelId,
-          ...(opts.voice ? { voice: opts.voice } : {}),
-          parameters: { text: opts.prompt },
+          ...(voice ? { voice } : {}),
+          parameters: { text },
         };
 
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
@@ -1601,7 +1647,9 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('audio', submitRes.status, errText);
+    const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
+      ? `${modelId}: check voice and parameters.text. ${errText}` : errText;
+    throw new OpenDesignMediaError('audio', submitRes.status, detail);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');

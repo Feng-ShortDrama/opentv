@@ -75,7 +75,7 @@ OpenTV watches the project directory with `fs.watch` and emits SSE `canvas:updat
 ## 4. Standard Director Workflow
 
 1. **Bootstrap from Template or Scratch**: Call `opentv_list_templates` to check if a built-in workflow template fits (`opentv_instantiate_template`), or call `opentv_create_project` + `opentv_list_models` (defaulting to `budget-10x` models).
-2. **Extract Entities & Lock Consistency**: Call `opentv_extract_entities` on the story premise/script to register recurring `StoryEntity` records (`character`, `scene`, `prop` with distinct voices like `Zephyr`, `Puck`, `Kore`, `Fenrir`) and character reference nodes. Set `canvas.consistencyLock` (`locked: true`, `characterIds`, `stylePrompt`) so every downstream `image`/`video` run automatically receives character identity prompts + reference images.
+2. **Extract Entities & Lock Consistency**: Call `opentv_extract_entities` on the story premise/script to register recurring `StoryEntity` records (`character`, `scene`, `prop`) and character reference nodes. Choose each character's `voiceId` from the selected speech model's `inputContract.capabilities.voices` in `opentv_list_models`, or omit it for the default. Recheck the ID when changing models. Gemini voices such as `Zephyr` are specific to Gemini. Set `canvas.consistencyLock` (`locked: true`, `characterIds`, `stylePrompt`) so every downstream `image`/`video` run automatically receives character identity prompts + reference images.
 3. **Design a Clean DAG Layout**:
    - Column 0 (`x: 80`): `text` premise / character bible + `script` or `director` node.
    - Column 1 (`x: 440`): Character turnaround sheet `image` node(s) (`role: 'character'`).
