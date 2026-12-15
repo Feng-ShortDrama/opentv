@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { createServer } from 'vite';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
@@ -129,20 +130,22 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
-  return { store, storage, timers };
+  const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
+  return { store, storage, timers, apiUrl, mountApi };
 }
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
-  const { store, storage, timers } = await storeFixture(t);
+  const { store, storage, timers, apiUrl } = await storeFixture(t);
+  assert.equal(apiUrl(), standaloneApiPrefix);
   const calls: string[] = [];
   let models = [byok, cloud];
   let login = signedIn;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(url);
-    if (url === '/api/settings') return Response.json({ settings: JSON.parse(String(init.body)) });
-    if (url.startsWith('/api/models')) return Response.json({ models });
-    if (url === '/api/account/login') return Response.json({ account: login });
-    if (url.startsWith('/api/account/')) return Response.json({ account: url.endsWith('logout') ? signedOut : signedIn });
+    if (url === apiUrl('/settings')) return Response.json({ settings: JSON.parse(String(init.body)) });
+    if (url.startsWith(apiUrl('/models'))) return Response.json({ models });
+    if (url === apiUrl('/account/login')) return Response.json({ account: login });
+    if (url.startsWith(apiUrl('/account/'))) return Response.json({ account: url.endsWith('logout') ? signedOut : signedIn });
     throw new Error('Unexpected request');
   });
   const { useAppStore } = store;
@@ -166,8 +169,8 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   state().openModal('pricing');
   assert.equal(state().modal.kind, 'pricing');
   assert.deepEqual(calls, [
-    '/api/account/login', '/api/models?refresh=true', '/api/settings',
-    '/api/account/status?refresh=true', '/api/models?refresh=true', '/api/account/logout', '/api/models',
+    apiUrl('/account/login'), apiUrl('/models?refresh=true'), apiUrl('/settings'),
+    apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true'), apiUrl('/account/logout'), apiUrl('/models'),
   ]);
 
   login = signedOut;
@@ -175,7 +178,7 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   await state().loginOpenDesign();
   assert.equal(timers.length, 1);
   await timers.shift()!();
-  assert.deepEqual(calls.slice(-2), ['/api/account/status?refresh=true', '/api/models?refresh=true']);
+  assert.deepEqual(calls.slice(-2), [apiUrl('/account/status?refresh=true'), apiUrl('/models?refresh=true')]);
   assert.equal(state().billing.plan, 'pro');
   assert.equal(state().models[0].id, cloud.id);
 
@@ -203,6 +206,40 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(storage.get('od.opentv.v1.defaultModel.text'), prior);
   assert.equal(state().userSettings.defaultModels.text, cloud.id);
   assert.equal(await state().loginOpenDesign(), false);
+});
+
+test('account and catalog requests use the mounted product transport exactly once', async t => {
+  const { store, mountApi } = await storeFixture(t);
+  const calls: string[] = [];
+  const dispose = mountApi({
+    manifest: { name: 'opentv' },
+    sdk: {
+      session: { on: () => () => {} },
+      fetch: async (url: string, init: RequestInit) => {
+        calls.push(url);
+        assert.equal(init.mode, 'same-origin');
+        if (url.endsWith('/account/balance')) return Response.json({ availableUsd: 3 });
+        if (url.endsWith('/account/workspace')) {
+          return Response.json({ account: { ...signedIn, workspaceId: 'team' } });
+        }
+        if (url.endsWith('/account/status?refresh=true')) return Response.json({ account: signedIn });
+        if (url.endsWith('/models?refresh=true')) return Response.json({ models: [byok] });
+        throw new Error('Unexpected request');
+      },
+    },
+  });
+  t.after(dispose);
+  const state = store.useAppStore.getState;
+  await state().refreshAccount(true);
+  assert.equal(state().accountStatus.signedIn, true);
+  assert.equal(state().models[0].providerId, byok.providerId);
+  await state().selectOpenDesignWorkspace('team');
+  assert.equal(state().accountStatus.workspaceId, 'team');
+  assert.equal(await store.getSidebarBalance(new AbortController().signal), 3);
+  assert.deepEqual(calls, [
+    '/account/status?refresh=true', '/models?refresh=true',
+    '/account/workspace', '/models?refresh=true', '/account/balance',
+  ].map(path => hostedApiPrefix + path));
 });
 
 test('the agent hook resolves a restored session again when live providers replace presets', async (t) => {

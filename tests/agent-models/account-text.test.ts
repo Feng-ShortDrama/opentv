@@ -11,6 +11,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
+import { apiUrl } from '../../web/src/api/transport.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
 import { createLink } from '../../server/agent-models/link.ts';
 import { LinkError } from '../../server/providers/link.ts';
@@ -483,8 +484,8 @@ test('a live BYOK choice stays selected when login adds an account default', asy
     const target = new URL(request.url());
     if (target.origin !== new URL(url).origin) return request.abort();
     const reply = (data: unknown) => request.respond({ contentType: 'application/json', body: JSON.stringify(data) });
-    if (target.pathname === '/api/models') return reply({ models: signedIn ? [cloud, local] : [local] });
-    if (target.pathname === '/api/account/login') {
+    if (target.pathname === apiUrl('/models')) return reply({ models: signedIn ? [cloud, local] : [local] });
+    if (target.pathname === apiUrl('/account/login')) {
       signedIn = true;
       return reply({ account: { signedIn, connectorInstalled: true } });
     }
@@ -493,7 +494,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const selected = '[data-testid="home-model"][data-value="studio-text"]';
   await page.waitForSelector(selected);
-  const refreshed = page.waitForResponse(res => res.url().endsWith('/api/models?refresh=true'));
+  const refreshed = page.waitForResponse(res => res.url().endsWith(apiUrl('/models?refresh=true')));
   await page.click('[data-testid="sidebar-user-btn"]');
   await page.waitForFunction(() => {
     const login = [...document.querySelectorAll<HTMLButtonElement>('button.otv-nav-item')]

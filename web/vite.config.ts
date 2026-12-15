@@ -1,11 +1,12 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = __dirname;
+const apiDir = normalizePath(path.resolve(rootDir, 'src/api')) + '/';
 const sharedDir = path.resolve(__dirname, '../shared');
 
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
@@ -26,7 +27,7 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
-      '^/api/agent-models(?:/|$)': {
+      '^/api(?:/opentv)?/agent-models(?:/|$)': {
         target: apiOrigin,
         changeOrigin: false,
       },
@@ -55,6 +56,9 @@ export default defineConfig({
           }
           if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
             return 'model-catalog';
+          }
+          if (normalized.startsWith(apiDir)) {
+            return 'opentv-api';
           }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
