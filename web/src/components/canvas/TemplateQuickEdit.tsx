@@ -39,7 +39,7 @@ export function TemplateQuickEdit() {
       {groups.map(({ type, label, targets, Icon }) => {
         const active = targets.some(n => n.id === selected);
         const trigger = (
-          <Button type="button" variant={active ? 'secondary' : 'ghost'} size="md"
+          <Button type="button" variant={active ? 'secondary' : 'ghost'} size="xs"
             data-testid={`quick-edit-${type}`} icon={<Icon size={14} aria-hidden="true" />}
             onClick={targets.length === 1 ? () => edit(targets[0]) : undefined}>
             {label}
@@ -63,7 +63,7 @@ export function TemplateQuickEdit() {
           </Dropdown>
         );
       })}
-      <IconButton type="button" variant="ghost" size="md" icon={<X size={14} aria-hidden="true" />}
+      <IconButton type="button" variant="ghost" size="xs" icon={<X size={14} aria-hidden="true" />}
         aria-label={zh ? '关闭快速修改' : 'Dismiss quick edit'} data-testid="dismiss-quick-edit"
         onClick={() => setDismissed(true)} />
     </div>
