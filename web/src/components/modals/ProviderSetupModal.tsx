@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -56,6 +56,21 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
+
+  // Keep global shortcuts (Escape, Cmd/Ctrl+,) from dismissing or replacing
+  // the modal while an in-flight home-launch project creation is running.
+  useEffect(() => {
+    if (!resuming) return;
+    const guard = (e: KeyboardEvent) => {
+      const isMod = e.metaKey || e.ctrlKey;
+      if (e.key === 'Escape' || (isMod && e.key === ',')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('keydown', guard, true);
+    return () => window.removeEventListener('keydown', guard, true);
+  }, [resuming]);
 
   const isSignedIn = Boolean(accountStatus?.signedIn);
   const showLocalH3Shortcut =
@@ -259,7 +274,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             disabled={resuming}
             aria-label={t.app.close}
             icon={<X size={16} aria-hidden="true" />}
-            onClick={closeModal}
+            onClick={() => {
+              if (!resuming) closeModal();
+            }}
           />
         </div>
 
@@ -298,7 +315,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   variant="secondary"
                   size="md"
                   disabled={resuming}
-                  onClick={closeModal}
+                  onClick={() => {
+                    if (!resuming) closeModal();
+                  }}
                 >
                   <span>{secondaryDismissLabel}</span>
                 </Button>
