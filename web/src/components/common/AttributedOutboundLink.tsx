@@ -1,0 +1,130 @@
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import {
+  buttonClasses,
+  buttonSizes,
+  type ButtonSize,
+  type ButtonVariant,
+} from 'open-design-ui/button';
+import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
+import { useAppStore } from '../../store/useAppStore';
+import {
+  buildAttributedOutboundUrl,
+  createTrackingEntryId,
+  getTrackingRuntimeStatus,
+  subscribeTrackingStatus,
+  trackOutboundClick,
+} from '../../tracking/tracert';
+
+export interface AttributedOutboundLinkProps {
+  readonly targetKind: OutboundConversionTarget;
+  readonly hookId: OpenTvHookId;
+  readonly area: string;
+  readonly element: string;
+  readonly medium?: string;
+  readonly campaign?: string;
+  readonly variant?: ButtonVariant;
+  readonly size?: ButtonSize;
+  readonly className?: string;
+  readonly style?: CSSProperties;
+  readonly testId?: string;
+  readonly icon?: ReactNode;
+  readonly children: ReactNode;
+}
+
+export function AttributedOutboundLink({
+  targetKind,
+  hookId,
+  area,
+  element,
+  medium,
+  campaign,
+  variant = 'secondary',
+  size = 'lg',
+  className,
+  style,
+  testId,
+  icon,
+  children,
+}: AttributedOutboundLinkProps) {
+  const locale = useAppStore((s) => s.locale);
+  const trackingStatus = useSyncExternalStore(
+    subscribeTrackingStatus,
+    getTrackingRuntimeStatus,
+    getTrackingRuntimeStatus,
+  );
+  const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const rotateTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rotateTimerRef.current !== null) {
+        window.clearTimeout(rotateTimerRef.current);
+      }
+    };
+  }, []);
+
+  const renderedLink = useMemo(
+    () =>
+      buildAttributedOutboundUrl({
+        target: targetKind,
+        hookId,
+        entryId,
+        locale,
+        medium,
+        campaign,
+      }),
+    // trackingStatus.active ensures href flips reactively when telemetry consent or DNT changes.
+    [targetKind, hookId, entryId, locale, medium, campaign, trackingStatus.active],
+  );
+
+  const handleActivate = (event: MouseEvent<HTMLAnchorElement>) => {
+    const freshLink = buildAttributedOutboundUrl({
+      target: targetKind,
+      hookId,
+      entryId,
+      locale,
+      medium,
+      campaign,
+      occurredAt: new Date(),
+    });
+    // Guarantee the navigated URL and element_clicked carry the exact same entry_id and entry_at.
+    event.currentTarget.href = freshLink.url;
+    if (!freshLink.attributed) return;
+    trackOutboundClick({
+      area,
+      element,
+      target: targetKind,
+      link: freshLink,
+    });
+    if (rotateTimerRef.current !== null) {
+      window.clearTimeout(rotateTimerRef.current);
+    }
+    rotateTimerRef.current = window.setTimeout(() => {
+      rotateTimerRef.current = null;
+      setEntryId(createTrackingEntryId());
+    }, 0);
+  };
+
+  return (
+    <a
+      href={renderedLink.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-odui-component="button"
+      data-hook-id={hookId}
+      data-attributed={renderedLink.attributed ? 'true' : 'false'}
+      data-testid={testId}
+      className={buttonClasses(variant, buttonSizes[size], className)}
+      style={style}
+      onClick={handleActivate}
+      onAuxClick={(event) => {
+        if (event.button === 1) {
+          handleActivate(event);
+        }
+      }}
+    >
+      {icon}
+      {children}
+    </a>
+  );
+}

@@ -1,3 +1,4 @@
+<!-- opentv-utm-source-supported -->
 # Install OpenTV
 
 Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its 28-tool Headless MCP server and Director Skills to your local Coding Agent.
@@ -6,7 +7,7 @@ Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect i
 
 - **Node.js `>= 22.19.0`**, **npm**, and **Git**
 - **FFmpeg & FFprobe** (required for video stitching and media probing; e.g. `brew install ffmpeg`)
-- Model credentials via **OpenDesign Go** (`vela login`) or login-free **BYOK** (`.env.local` / **Settings → Model Manager**)
+- Model credentials via **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md)** (`vela login`) or login-free **BYOK** (`.env.local` / **Settings → Model Manager**)
 
 ## 1. Clone, install, and build
 
@@ -35,7 +36,7 @@ Run `npm run setup` for the **current** Agent host. It creates a fixed managed l
 - Default transport is **`stdio`** (via `~/.opentv/run-mcp.mjs`), which stays stable across Studio/Desktop restarts and works even before Studio starts.
 - Long-running video generation and multi-shot workflows default to a **1200s (20 min)** MCP tool timeout on Codex (`tool_timeout_sec`) and Antigravity (`timeoutSeconds`) so renders are not cut off at 60s.
 - To connect over Streamable HTTP instead (`http://127.0.0.1:41730/mcp`), add `--transport http`. Both Studio (`npm start`) and Desktop (`desktop/`) prefer port `41730` and record active runtime metadata in `~/.opentv/runtime.json`.
-- Pass `--dry-run` to preview changes without writing files, or `--projects-dir /abs/path` to bind a custom workspace directory.
+- Pass `--dry-run` to preview changes without writing files, `--projects-dir /abs/path` to bind a custom workspace directory, or `--utm-source <channel>` (with optional `--utm-medium` / `--utm-campaign` / `--utm-content` / `--utm-term` / `--ref`) to record anonymous install-channel attribution when telemetry is enabled.
 
 ## 3. Start Studio and verify the real MCP handshake
 
