@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer } from '../server/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
@@ -40,6 +44,10 @@ test('classifyNodeError classifies billing/auth errors and isolates 429/503', ()
     'tier_limit_exceeded',
   );
   assert.equal(classifyNodeError({ body: { authExpired: true } }), 'auth_expired');
+  const stale = { billing: { code: 'insufficient_balance' } };
+  assert.equal(classifyNodeError({ status: 429, body: stale }), 'rate_limited');
+  assert.equal(classifyNodeError({ status: 500, body: stale }), undefined);
+  assert.equal(classifyNodeError(new Error('HTTP 599: insufficient balance')), undefined);
   assert.equal(
     classifyNodeError(new Error('OpenDesign image submit HTTP 402: insufficient balance')),
     'insufficient_balance',
@@ -110,4 +118,43 @@ test('resolveTemplatePlacementId and buildOpenDesignOutboundUrl propagate templa
   });
   assert.equal(optedOut.url.includes('od_placement_id'), false);
   assert.equal(optedOut.url.includes('plan='), false);
+});
+
+test('media API and saved canvas agree after billing, login and transient failures on retry', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-media-errors-'));
+  const server = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { project, canvas } = await server.store.createProject({ name: 'Media errors' });
+  let status = 402;
+  for (const [type, method] of [
+    ['image', 'generateImage'], ['video', 'generateVideo'], ['audio', 'generateAudio'],
+  ] as const) {
+    server.providers[method] = async () => { throw new OpenDesignMediaError(type, status, 'mock'); };
+    const { node } = await server.store.addNode(project.id, canvas.id, {
+      type, position: { x: 0, y: 0 }, data: { label: type, prompt: 'test', model: 'opendesign:mock' },
+    });
+    for (const [code, expected] of [
+      [402, 'insufficient_balance'], [403, 'tier_limit_exceeded'], [401, 'auth_expired'],
+      [429, undefined], [500, undefined],
+    ] as const) {
+      status = code;
+      const res = await server.app.request(
+        `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
+        { method: 'POST', body: '{}' },
+      );
+      const body = await res.json() as { billing?: { code: string }; authExpired?: boolean };
+      assert.equal(res.status, code);
+      assert.equal(body.billing?.code ?? (body.authExpired ? 'auth_expired' : undefined), expected);
+      const saved = await server.store.getCanvas(project.id, canvas.id);
+      assert.equal(saved.nodes.find(n => n.id === node.id)?.data.errorCode, expected);
+    }
+  }
 });

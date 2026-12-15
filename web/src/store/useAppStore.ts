@@ -392,7 +392,7 @@ function makeDefaultNodeData(nodeType: NodeType, aspectRatio: AspectRatio, state
 let saveCanvasTimer: number | null = null;
 let modelRequest = 0;
 let loginAttempt = 0;
-let stopLoginPoll: (() => void) | undefined;
+let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 let bootstrapPromise: Promise<void> | null = null;
 let workspaceNavSeq = 0;
 
@@ -2667,9 +2667,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   handleReturnFromCheckout: async () => {
     if (!get().pendingCheckoutRefresh) return;
     set({ pendingCheckoutRefresh: false });
+    // An active browser login already refreshes on the same focus event.
+    if (stopLoginPoll?.isActive()) return;
+    const attempt = loginAttempt;
     const prev = get().accountStatus;
     try {
       const next = await api.getAccountStatus(true);
+      if (attempt !== loginAttempt) return;
       set((state) => ({
         accountStatus: next,
         sessionExpired: next.signedIn ? false : state.sessionExpired,
@@ -2702,6 +2706,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entry_occurred_at: entryOccurredAt,
     });
     stopLoginPoll?.();
+    set({ pendingCheckoutRefresh: false });
     const attempt = ++loginAttempt;
     const accountStatus = await api.startAccountLogin({
       hookId,
@@ -2709,7 +2714,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       entryOccurredAt,
     });
     if (attempt !== loginAttempt) return;
-    set({ accountStatus });
+    set({ accountStatus, sessionExpired: false });
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
@@ -2720,7 +2725,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const status = await api.getAccountStatus(true).catch(() => null);
         if (attempt !== loginAttempt || get().accountStatus?.signedIn) return true;
         if (!status?.signedIn) return Boolean(status?.error);
-        set({ accountStatus: status });
+        set({ accountStatus: status, sessionExpired: false });
         syncTrackingIdentity(status);
         await get().refreshModels({ refresh: true });
         return true;
@@ -2731,6 +2736,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   logoutOpenDesign: async () => {
     stopLoginPoll?.();
     ++loginAttempt;
+    set({ pendingCheckoutRefresh: false, sessionExpired: false });
     trackUiClick('account', 'signout_click');
     try {
       const accountStatus = await api.logoutAccount();

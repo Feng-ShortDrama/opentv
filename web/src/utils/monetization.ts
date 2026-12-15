@@ -4,24 +4,25 @@ export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   if (error && typeof error === 'object') {
+    const status = (error as { status?: unknown }).status;
+    if (status === 429) return 'rate_limited';
+    if (typeof status === 'number' && status >= 500) return undefined;
     const body = (error as { body?: Record<string, unknown> }).body;
     const billingCode = (body?.billing as { code?: unknown } | undefined)?.code;
     if (billingCode === 'insufficient_balance') return 'insufficient_balance';
     if (billingCode === 'tier_limit_exceeded') return 'tier_limit_exceeded';
     if (body?.authExpired === true) return 'auth_expired';
 
-    const status = (error as { status?: unknown }).status;
     if (status === 402) return 'insufficient_balance';
     if (status === 403) return 'tier_limit_exceeded';
     if (status === 401) return 'auth_expired';
-    if (status === 429) return 'rate_limited';
   }
 
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   if (!message) return undefined;
 
   if (/\bHTTP\s*429\b|rate\s*limit/i.test(message)) return 'rate_limited';
-  if (/\bHTTP\s*50[0234]\b|service\s*unavailable/i.test(message)) return undefined;
+  if (/\bHTTP\s*5\d\d\b|service\s*unavailable/i.test(message)) return undefined;
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(message)) {
     return 'insufficient_balance';
   }

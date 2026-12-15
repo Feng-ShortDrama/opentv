@@ -287,6 +287,7 @@ export async function createServer(
       return c.json({ error: err.message, billing: err.billing }, err.billing.code === 'tier_limit_exceeded' ? 400 : 402);
     }
     if (err instanceof OpenDesignMediaError) {
+      if (err.status === 429) return c.json({ error: err.message }, 429);
       if (err.billing) {
         return c.json(
           { error: err.message, billing: err.billing },
