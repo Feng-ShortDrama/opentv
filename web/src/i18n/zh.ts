@@ -223,5 +223,27 @@ export const zh = {
     shortcutsTitle: '画布快捷键',
     helpTitle: 'OpenTV 使用指南',
     linkFolderTitle: '关联本地文件夹作为 OpenTV 项目',
+    canvasDelete: {
+      title: '确认删除画布？',
+      activeBadge: '当前画布',
+      activeRowBadge: '当前',
+      tabOrderLabel: '第 {n} 个标签页',
+      emptyCanvasCount: '空画布（0 个节点）',
+      nodeCountSingle: '1 个节点',
+      nodeCountPlural: '{count} 个节点',
+      duplicateHint: '项目中有多个同名画布，仅删除第 {n} 个标签页，其余同名画布不受影响。',
+      impactWithSingleNode:
+        '此操作不可撤销。将永久删除该画布及其中的 1 个节点和连线；项目资产库中已生成的素材文件会保留。',
+      impactWithNodes:
+        '此操作不可撤销。将永久删除该画布及其中的 {count} 个节点和连线；项目资产库中已生成的素材文件会保留。',
+      impactEmpty: '此操作不可撤销。将永久移除该空画布（0 个节点）。',
+      switchActiveNotice: '删除当前画布后，将自动切换至其他画布。',
+      confirmAction: '确认删除',
+      deleting: '删除中…',
+      retryAction: '重试删除',
+      deleteButtonAria: '删除画布「{name}」',
+      deleteButtonDuplicateAria: '删除第 {n} 个标签页「{name}」',
+      deleteErrorFallback: '删除画布失败，请稍后重试。',
+    },
   },
 } as const;

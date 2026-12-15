@@ -432,6 +432,7 @@ function makeDefaultNodeData(
 }
 
 let saveCanvasTimer: number | null = null;
+let saveCanvasTargetKey: string | null = null;
 let modelRequest = 0;
 let accountRequest = 0;
 let loginAttempt = 0;
@@ -562,9 +563,14 @@ export interface AppState {
   openCanvas: (
     projectId: string,
     canvasId: string,
+    opts?: { preserveViewMode?: boolean },
   ) => Promise<{ ok: boolean; stale?: boolean; canvas?: CanvasDocument; error?: string }>;
   createCanvas: (projectId: string, name?: string) => Promise<CanvasDocument | undefined>;
-  deleteCanvas: (projectId: string, canvasId: string) => Promise<string | null>;
+  deleteCanvas: (
+    projectId: string,
+    canvasId: string,
+    opts?: { silentError?: boolean },
+  ) => Promise<{ ok: boolean; activeCanvasId: string | null; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
   getActiveProject: () => ProjectMetadata | undefined;
 
@@ -1385,7 +1391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     return project;
   },
 
-  openCanvas: async (projectId, canvasId) => {
+  openCanvas: async (projectId, canvasId, opts) => {
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1399,7 +1405,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
-          viewMode: 'canvas',
+          viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -1442,27 +1448,57 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  deleteCanvas: async (projectId, canvasId) => {
+  deleteCanvas: async (projectId, canvasId, opts) => {
+    const key = canvasKey(projectId, canvasId);
+    const wasActive =
+      get().activeProjectId === projectId && get().activeCanvasId === canvasId;
+    const cancelledPendingSave =
+      saveCanvasTimer !== null && saveCanvasTargetKey === key;
+    if (cancelledPendingSave && saveCanvasTimer !== null) {
+      window.clearTimeout(saveCanvasTimer);
+      saveCanvasTimer = null;
+      saveCanvasTargetKey = null;
+    }
     try {
       await api.deleteCanvas(projectId, canvasId);
       const { project } = await api.getProject(projectId);
       const nextCid = project.activeCanvasId ?? project.canvases?.[0]?.id ?? null;
       set((state) => {
         const nextMap = { ...state.canvases };
-        delete nextMap[canvasKey(projectId, canvasId)];
+        delete nextMap[key];
+        const nextHistoryPast = { ...state.historyPast };
+        delete nextHistoryPast[key];
+        const nextHistoryFuture = { ...state.historyFuture };
+        delete nextHistoryFuture[key];
         return {
           projects: state.projects.map((p) => (p.id === projectId ? project : p)),
           canvases: nextMap,
-          activeCanvasId: state.activeCanvasId === canvasId ? nextCid : state.activeCanvasId,
+          historyPast: nextHistoryPast,
+          historyFuture: nextHistoryFuture,
+          activeCanvasId: wasActive ? nextCid : state.activeCanvasId,
+          ...(cancelledPendingSave && !wasActive ? { syncState: 'synced' as const } : {}),
         };
       });
-      if (nextCid && get().activeCanvasId === nextCid) {
-        await get().openCanvas(projectId, nextCid);
+      if (wasActive && nextCid) {
+        await get().openCanvas(projectId, nextCid, { preserveViewMode: true });
       }
-      return nextCid;
+      return {
+        ok: true,
+        activeCanvasId: wasActive ? nextCid : get().activeCanvasId,
+      };
     } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Failed to delete canvas', 'error');
-      return null;
+      if (cancelledPendingSave && wasActive) {
+        void get().saveActiveCanvas();
+      }
+      const fallback =
+        get().locale === 'zh-CN'
+          ? '删除画布失败，请稍后重试。'
+          : 'Failed to delete canvas. Please try again.';
+      const message = err instanceof Error && err.message ? err.message : fallback;
+      if (!opts?.silentError) {
+        get().pushToast(message, 'error');
+      }
+      return { ok: false, activeCanvasId: null, error: message };
     }
   },
 
@@ -2251,13 +2287,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveActiveCanvas: async (immediate = false) => {
     const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
     if (!targetProjectId || !targetCanvasId) return;
+    const targetKey = canvasKey(targetProjectId, targetCanvasId);
     if (saveCanvasTimer !== null) {
       window.clearTimeout(saveCanvasTimer);
       saveCanvasTimer = null;
+      saveCanvasTargetKey = null;
     }
     set({ syncState: 'syncing' });
     const persistNow = async () => {
-      const doc = get().canvases[canvasKey(targetProjectId, targetCanvasId)];
+      const doc = get().canvases[targetKey];
       if (!doc) return;
       try {
         await api.saveCanvas(targetProjectId, doc);
@@ -2270,8 +2308,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       await persistNow();
       return;
     }
+    saveCanvasTargetKey = targetKey;
     saveCanvasTimer = window.setTimeout(() => {
       saveCanvasTimer = null;
+      saveCanvasTargetKey = null;
       void persistNow();
     }, 250);
   },
