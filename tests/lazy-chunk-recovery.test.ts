@@ -753,6 +753,32 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     });
 
     try {
+      // A direct settings visit must not load the home sidebar and its popover dependencies.
+      {
+        const page = await browser.newPage();
+        let shellRequests = 0;
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+          const { pathname } = new URL(req.url());
+          if (pathname.startsWith('/assets/HomeShell-') && pathname.endsWith('.js')) {
+            shellRequests += 1;
+            if (shellRequests === 1) {
+              void req.respond({ status: 503, headers: { 'Cache-Control': 'no-store' } });
+              return;
+            }
+          }
+          void req.continue();
+        });
+
+        await page.goto(new URL('/settings', url).href);
+        await page.waitForSelector('[data-testid="settings-modal"]');
+        assert.equal(shellRequests, 0, 'HomeShell must stay out of the eager entry graph');
+        await page.click('[data-testid="tab-home-btn"]');
+        await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
+        assert.equal(shellRequests, 2, 'HomeShell must load separately and retry a transient failure');
+        await page.close();
+      }
+
       // Scenario 1: Transient failure (1st request to CommunityPage fails, 2nd succeeds)
       // + P0-1 regression: cold-loaded page preserves DOM fiber & local React state across parent re-renders.
       {
