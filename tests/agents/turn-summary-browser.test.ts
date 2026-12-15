@@ -94,7 +94,9 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
     baseUrl: base + '/v1', defaultTextModel: planner, apiKey: 'fixture' });
   await providers.upsertProvider({ id: providerId, enabled: true, baseUrl: base + '/ark', apiKey: 'fixture' });
   const { url } = await handle.listen(0, '127.0.0.1');
-  browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  browser = await puppeteer.launch({
+    executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'], env: { ...isolated.env, PATH: previous.PATH },
+  });
   for (const scenario of ['native-8', 'native-7', 'pi-8', 'pi-empty']) {
     await context.test(scenario, async () => {
       const native = scenario.startsWith('native');
