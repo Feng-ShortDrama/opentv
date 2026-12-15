@@ -441,6 +441,7 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
       klingDesc,
     );
     assert.equal('generate_audio' in klingPayload, false);
+    assert.equal(klingPayload.ratio, 'adaptive');
   });
 
   it('exposes video-to-video mode and forwards videos array for AMR video-input models (e.g. happywan)', () => {
