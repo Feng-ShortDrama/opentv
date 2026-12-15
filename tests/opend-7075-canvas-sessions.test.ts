@@ -393,8 +393,18 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     const { url: baseUrl } = await handle.listen(0);
 
     // Deterministic offline mocks so native turns never wait on external model catalog fetches
+    // Include a non-atlascloud text model so signed-in dev environments without an AtlasCloud key also stay enabled offline.
+    const offlineTextFallback = {
+      ...CURATED_MODELS.find((m) => m.modality === 'text')!,
+      providerId: 'mock',
+      providerKind: 'openai-compatible' as const,
+      available: true,
+    };
+    const mockModels = [offlineTextFallback, ...CURATED_MODELS];
+    handle.agentRuntime.providers.listModels = (async () =>
+      mockModels) as typeof handle.agentRuntime.providers.listModels;
     handle.agentRuntime.providers.listModelsWithWarnings = (async () => ({
-      models: CURATED_MODELS,
+      models: mockModels,
       warnings: [],
     })) as typeof handle.agentRuntime.providers.listModelsWithWarnings;
     handle.agentRuntime.providers.generateText = (async (opts) => {
@@ -628,6 +638,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       await page.type('.otv-agent-composer-box textarea', '为画布 2 规划赛博雨巷镜头');
       const typedVal = await page.$eval('.otv-agent-composer-box textarea', (el) => (el as HTMLTextAreaElement).value);
       assert.equal(typedVal, '为画布 2 规划赛博雨巷镜头', 'Composer textarea should hold typed prompt');
+      await page.waitForSelector('.otv-agent-composer-right .otv-btn-primary:not([disabled])', { timeout: 5_000 });
       await page.click('.otv-agent-composer-right .otv-btn-primary');
       try {
         await page.waitForFunction(

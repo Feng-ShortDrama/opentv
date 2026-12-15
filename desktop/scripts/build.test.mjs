@@ -12,6 +12,8 @@ test('desktop notices cover both production locks and embedded license texts', (
   for (const name of ['react', '@modelcontextprotocol/sdk', 'electron-updater', 'lazy-val']) {
     assert.ok(text.includes(`\n${name}@`), name);
   }
+  assert.match(text, /lightningcss-wasm@1\.33\.0 \(MPL-2\.0\)\s+Mozilla Public License Version 2\.0/);
+  assert.match(text, /napi-wasm@1\.1\.3 \(MIT\)\s+MIT License\s+Copyright \(c\) Devon Govett/);
   assert.ok(text.includes('Copyright (c) Vladimir Krivosheev'));
   assert.ok(text.includes('Copyright (c) 2013 Julian Gruber'));
   assert.ok(text.includes('Jean-loup Gailly and Mark Adler'));

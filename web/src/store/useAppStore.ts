@@ -1,5 +1,7 @@
-import { createElement, type ReactNode, useMemo } from 'react';
+import { createElement, type ReactNode, useMemo, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
+import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
+import { canvasSaves, hasUnsavedChanges } from './canvasSaves';
 import {
   isSessionSnapshotStale,
   resolveLegacyCanvasId,
@@ -65,6 +67,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { BillingNotice } from '../components/common/BillingNotice';
 import { getTranslations, type Locale, type TranslationDict } from '../i18n';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -79,6 +82,7 @@ import {
 } from '../tracking/tracert';
 import { resolveThemeMode, type ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
+import { isHostChromeMode } from '../utils/hostChrome';
 import { classifyNodeError } from '../utils/monetization';
 import {
   needsProviderSetupForAgent,
@@ -185,21 +189,45 @@ function linkBilling(error: unknown): LinkBilling | undefined {
   return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
 
-const blockingAgentSessions = new Map<string, number>();
-
-function billingNotice(billing: LinkBilling, zh: boolean) {
-  const tier = billing.code === 'tier_limit_exceeded';
-  const reset = billing.resetAt && new Date(billing.resetAt);
-  const resetLabel = reset && Number.isFinite(reset.getTime())
-    ? reset.toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
-  return createElement('span', null,
-    tier ? (zh ? '已达到 OpenDesign 套餐限额。' : 'OpenDesign plan limit reached. ')
-      : (zh ? 'OpenDesign 余额或套餐额度不足。' : 'Insufficient OpenDesign credits or plan allowance. '),
-    resetLabel && (zh ? `套餐额度将于 ${resetLabel} 重置。` : `Plan allowance resets at ${resetLabel}. `),
-    createElement('a', { href: safeRechargeUrl(billing.rechargeUrl), target: '_blank', rel: 'noopener noreferrer' },
-      zh ? '充值或升级套餐' : 'Top up or upgrade'),
+function showsBillingCard(state: AppState, projectId: string, sessionId: string): boolean {
+  if (state.route !== 'workspace' || state.activeProjectId !== projectId || !state.activeCanvasId
+    || state.agentDock === 'closed' || isHostChromeMode()) return false;
+  const legacyCanvasId = resolveLegacyCanvasId(state.projects.find((p) => p.id === projectId)?.canvases);
+  const canvasSessions = (state.sessions[projectId] ?? []).filter((s) =>
+    sessionBelongsToCanvas(s, state.activeCanvasId!, legacyCanvasId),
   );
+  const active = canvasSessions.find(
+    (session) => session.id === state.activeSessionId[canvasKey(projectId, state.activeCanvasId!)],
+  ) ?? canvasSessions[0];
+  return active?.id === sessionId && active.messages.length > 0 && active.state === 'failed'
+    && !!active.error && !!active.billing;
 }
+
+function newerSession(state: AppState, incoming: AgentSession): AgentSession | undefined {
+  const latest = state.sessions[incoming.projectId]?.find(session => session.id === incoming.id);
+  return latest && latest.updatedAt > incoming.updatedAt ? latest : undefined;
+}
+
+function mergeAgentSnapshot<Item extends AgentSession | AgentTaskSummary>(
+  before: Item[], current: Item[], snapshot: Item[],
+): Item[] {
+  const key = (item: Item) => `${item.projectId}:${item.id}`;
+  const previous = new Map(before.map(item => [key(item), item]));
+  const merged = new Map(snapshot.map(item => [key(item), item]));
+  for (const item of current) {
+    const id = key(item);
+    const loaded = merged.get(id);
+    const changed = previous.get(id) !== item;
+    const newer = loaded && item.updatedAt > loaded.updatedAt;
+    if (newer || (changed && (!loaded || item.updatedAt === loaded.updatedAt))) merged.set(id, item);
+    previous.delete(id);
+  }
+  for (const deleted of previous.keys()) merged.delete(deleted);
+  return [...merged.values()].sort((first, second) => Number(!!second.pinned) - Number(!!first.pinned)
+    || second.updatedAt.localeCompare(first.updatedAt));
+}
+
+const blockingAgentSessions = new Map<string, number>();
 
 const STORAGE_THEME = 'opentv.theme';
 const STORAGE_LOCALE = 'opentv.locale';
@@ -504,8 +532,107 @@ function makeDefaultNodeData(
   return base;
 }
 
-let saveCanvasTimer: number | null = null;
-let saveCanvasTargetKey: string | null = null;
+export function useCanvasSaveStatus() {
+  return useSyncExternalStore(canvasSaves.subscribe, canvasSaves.status);
+}
+
+let leaving: Promise<boolean> | undefined;
+export function confirmCanvasLeave() {
+  return leaving ??= canvasSaves.canLeave(() => {
+    const state = useAppStore.getState();
+    const discard = window.confirm(state.locale === 'zh-CN'
+      ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
+      : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.');
+    if (!discard) return false;
+
+    // Closing another project tab can reactivate this one directly from cache.
+    // Clear the undo history immediately, but evict the active snapshot only on departure.
+    const { activeProjectId, activeCanvasId } = state;
+    const canvases = { ...state.canvases };
+    const historyPast = { ...state.historyPast };
+    const historyFuture = { ...state.historyFuture };
+    for (const key of Object.keys(canvases)) {
+      if (!hasUnsavedChanges(key)) continue;
+      if (activeProjectId && activeCanvasId && key === canvasKey(activeProjectId, activeCanvasId)) {
+        // Creating/linking the next workspace can fail. Keep the editor mounted
+        // until a reload replaces this snapshot or navigation actually commits.
+        const discarded = canvases[key];
+        const unsubscribe = useAppStore.subscribe(next => {
+          if (next.canvases[key] !== discarded) {
+            unsubscribe();
+          } else if (next.route !== 'workspace' || next.activeProjectId !== activeProjectId || next.activeCanvasId !== activeCanvasId) {
+            unsubscribe();
+            const remaining = { ...next.canvases };
+            delete remaining[key];
+            useAppStore.setState({ canvases: remaining });
+          }
+        });
+        queueMicrotask(() => refreshRemoteCanvas(activeProjectId, activeCanvasId, true));
+      } else {
+        delete canvases[key];
+      }
+      delete historyPast[key];
+      delete historyFuture[key];
+    }
+    useAppStore.setState({ canvases, historyPast, historyFuture, canUndo: false, canRedo: false });
+    return true;
+  }).finally(() => { leaving = undefined; });
+}
+
+// Events can arrive on either side of the PUT response. Coalesce them per
+// canvas and re-read after acknowledgement unless the PUT itself was the event.
+const deferredRefresh = new Map<string, () => void>();
+function deferRefresh(projectId: string, canvasId: string, revision?: string) {
+  const key = canvasKey(projectId, canvasId);
+  deferredRefresh.set(key, () => {
+    const current = useAppStore.getState().canvases[key];
+    if (current && (!revision || current.revision !== revision)) refreshRemoteCanvas(projectId, canvasId);
+  });
+}
+
+canvasSaves.subscribe(() => {
+  for (const [key, refresh] of deferredRefresh) {
+    if (hasUnsavedChanges(key)) continue;
+    deferredRefresh.delete(key);
+    refresh();
+  }
+});
+
+// A delayed event, job response or background GET must not roll the editor
+// back to a snapshot that predates a pending or just-acknowledged edit.
+function applyRemoteCanvas(projectId: string, canvasId: string, canvas: CanvasDocument) {
+  const key = canvasKey(projectId, canvasId);
+  if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
+  const current = useAppStore.getState().canvases[key];
+  if (current && canvas.updatedAt < current.updatedAt) return;
+  useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+}
+
+function refreshRemoteCanvas(projectId: string, canvasId: string, discard = false) {
+  const key = canvasKey(projectId, canvasId);
+  if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId);
+  const original = useAppStore.getState().canvases[key];
+  void api.getCanvas(projectId, canvasId).then(canvas => {
+    if (useAppStore.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
+      if (discard) useAppStore.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+      else applyRemoteCanvas(projectId, canvasId, canvas);
+    }
+  }).catch(() => {});
+}
+
+async function flushBeforeMutation(projectId: string, canvasId: string, saveCurrent = false) {
+  const key = canvasKey(projectId, canvasId);
+  if (saveCurrent) await useAppStore.getState().saveActiveCanvas(true);
+  else await canvasSaves.flush(key);
+  const state = useAppStore.getState();
+  if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return false;
+  if (!hasUnsavedChanges(key)) return true;
+  state.pushToast(state.locale === 'zh-CN'
+    ? '画布保存失败，操作已取消。请先重试保存。'
+    : 'Canvas save failed. Retry saving before continuing.', 'error');
+  return false;
+}
+
 let modelRequest = 0;
 let accountRequest = 0;
 let loginAttempt = 0;
@@ -638,7 +765,7 @@ export interface AppState {
     projectId: string,
     canvasId: string,
     opts?: { silentError?: boolean },
-  ) => Promise<{ ok: boolean; activeCanvasId: string | null; error?: string }>;
+  ) => Promise<{ ok: boolean; activeCanvasId: string | null; cancelled?: boolean; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
   getActiveProject: () => ProjectMetadata | undefined;
 
@@ -1032,9 +1159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
-        api.listAgentTasks().then((agentTasks) => {
-          set({ agentTasks });
-        }).catch(() => undefined),
+        get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
@@ -1137,6 +1262,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openProject: async (projectId, canvasId) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return { ok: false, stale: true };
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1389,6 +1515,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openCanvas: async (projectId, canvasId, opts) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return { ok: false, stale: true };
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
@@ -1402,6 +1529,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           route: 'workspace',
           activeProjectId: projectId,
           activeCanvasId: canvasId,
+          projects: state.projects.map(p => p.id === projectId ? { ...p, activeCanvasId: canvasId } : p),
           viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
           selectedNodeId: null,
@@ -1427,6 +1555,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createCanvas: async (projectId, name) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     workspaceNavSeq += 1;
     try {
       const canvas = await api.createCanvas(projectId, name);
@@ -1452,12 +1581,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const key = canvasKey(projectId, canvasId);
     const wasActive =
       get().activeProjectId === projectId && get().activeCanvasId === canvasId;
-    const cancelledPendingSave =
-      saveCanvasTimer !== null && saveCanvasTargetKey === key;
-    if (cancelledPendingSave && saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-      saveCanvasTargetKey = null;
+    // Only deleting the active canvas leaves the editor. Drain its queue
+    // before DELETE so no debounced or retried PUT can race the removal.
+    if (hasUnsavedChanges(key) && !await confirmCanvasLeave()) {
+      return { ok: false, activeCanvasId: get().activeCanvasId, cancelled: true };
     }
     try {
       await api.deleteCanvas(projectId, canvasId);
@@ -1479,7 +1606,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           historyPast: nextHistoryPast,
           historyFuture: nextHistoryFuture,
           activeCanvasId: wasActive ? nextCid : state.activeCanvasId,
-          ...(cancelledPendingSave && !wasActive ? { syncState: 'synced' as const } : {}),
         };
       });
       if (wasActive && nextCid) {
@@ -1490,9 +1616,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeCanvasId: wasActive ? nextCid : get().activeCanvasId,
       };
     } catch (err) {
-      if (cancelledPendingSave && wasActive) {
-        void get().saveActiveCanvas();
-      }
       const fallback =
         get().locale === 'zh-CN'
           ? '删除画布失败，请稍后重试。'
@@ -2288,35 +2411,37 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId: targetProjectId, activeCanvasId: targetCanvasId } = get();
-    if (!targetProjectId || !targetCanvasId) return;
-    const targetKey = canvasKey(targetProjectId, targetCanvasId);
-    if (saveCanvasTimer !== null) {
-      window.clearTimeout(saveCanvasTimer);
-      saveCanvasTimer = null;
-      saveCanvasTargetKey = null;
-    }
-    set({ syncState: 'syncing' });
-    const persistNow = async () => {
-      const doc = get().canvases[targetKey];
-      if (!doc) return;
+    const { activeProjectId, activeCanvasId, canvases } = get();
+    if (!activeProjectId || !activeCanvasId) return;
+    const key = canvasKey(activeProjectId, activeCanvasId);
+    const doc = canvases[key];
+    if (!doc) return;
+    canvasSaves.enqueue(key, async () => {
+      // An earlier PUT may have advanced the revision since enqueue. Read
+      // the latest snapshot only when this write reaches the head of the queue.
+      let sent = get().canvases[key];
+      let saved: CanvasDocument;
       try {
-        await api.saveCanvas(targetProjectId, doc);
-        set({ syncState: 'synced' });
-      } catch {
-        set({ syncState: 'error' });
+        saved = await api.saveCanvas(activeProjectId, sent);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
+        const latest = await api.getCanvas(activeProjectId, activeCanvasId, AbortSignal.timeout(6000));
+        const current = get().canvases[key];
+        const merged = reconcileCanvas(current, latest);
+        set(state => ({ canvases: { ...state.canvases, [key]: merged } }));
+        // A newer queued write owns the merged snapshot. Otherwise retry once
+        // immediately, leaving further conflicts to the bounded backoff.
+        if (current !== sent) throw error;
+        sent = merged;
+        saved = await api.saveCanvas(activeProjectId, sent);
       }
-    };
-    if (immediate) {
-      await persistNow();
-      return;
-    }
-    saveCanvasTargetKey = targetKey;
-    saveCanvasTimer = window.setTimeout(() => {
-      saveCanvasTimer = null;
-      saveCanvasTargetKey = null;
-      void persistNow();
-    }, 250);
+      set(state => {
+        const current = state.canvases[key];
+        const next = current === sent ? saved : reconcileCanvas(current, saved, sent);
+        return { canvases: { ...state.canvases, [key]: next } };
+      });
+    });
+    if (immediate) await canvasSaves.flush(key);
   },
 
   runNode: async (nodeId, overrides) => {
@@ -2368,7 +2493,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const prevStaleSince = targetNode?.data.staleSince;
 
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
-    await get().saveActiveCanvas(true);
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId, true)) return;
     get().updateNode(
       nodeId,
       {
@@ -2384,12 +2509,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) {
         set((state) => ({
@@ -2454,16 +2574,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       return;
     }
-    await get().saveActiveCanvas(true);
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId, true)) return;
     try {
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, nodeIds);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) {
         set((state) => ({
@@ -2501,15 +2616,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   stitchCanvas: async (opts) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     try {
       const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       void get().refreshProjectAssets(activeProjectId);
       get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
@@ -2541,15 +2652,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectNodeTake: async (nodeId, index) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return;
     try {
       const res = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index);
       if (res.canvas) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       } else if (res.node) {
         get().updateNode(nodeId, res.node.data, false);
       }
@@ -2561,6 +2668,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   extractEntities: async (opts) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId) return [];
+    if (activeCanvasId && !await flushBeforeMutation(activeProjectId, activeCanvasId)) return [];
     try {
       const res = await api.extractEntities(activeProjectId, {
         text: opts.text,
@@ -2579,12 +2687,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
       }
       if (res.canvas && activeCanvasId) {
-        set((state) => ({
-          canvases: {
-            ...state.canvases,
-            [canvasKey(activeProjectId, activeCanvasId)]: res.canvas!,
-          },
-        }));
+        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       get().pushToast(
         get().locale === 'zh-CN'
@@ -2702,6 +2805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createCanvasFromTemplate: async (templateId, name) => {
+    if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     const projectId = get().activeProjectId;
     if (!projectId) return undefined;
     workspaceNavSeq += 1;
@@ -3089,9 +3193,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadAgentTasks: async () => {
+    const before = get().agentTasks;
     try {
-      const agentTasks = await api.listAgentTasks();
-      set({ agentTasks });
+      const tasks = await api.listAgentTasks();
+      set({ agentTasks: mergeAgentSnapshot(before, get().agentTasks, tasks) });
     } catch {
       // ignore
     }
@@ -3133,23 +3238,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openSettings: (section) => {
-    workspaceNavSeq += 1;
-    const currentRoute = get().route;
-    const nextSection = normalizeSettingsSection(section ?? get().settingsSection);
-    set({
-      route: 'settings',
-      returnRoute: currentRoute === 'settings' ? get().returnRoute : currentRoute,
-      settingsSection: nextSection,
-      modal: null,
-    });
-    navigateApp(buildSettingsPath(nextSection));
-    if (nextSection === 'usage') {
-      void get().refreshUsageAnalytics();
-    } else if (nextSection === 'mcp') {
-      void get().refreshMcpConfig();
-    } else if (nextSection === 'local') {
-      void get().refreshAgents();
-    }
+    // SettingsPage commits route state only once navigation succeeds.
+    navigateApp(buildSettingsPath(normalizeSettingsSection(section ?? get().settingsSection)));
   },
 
   setSettingsSection: (section) => {
@@ -3181,6 +3271,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   loadSessions: async (projectId, canvasId) => {
     const targetCanvasId = canvasId?.trim() || undefined;
+    const beforeTasks = get().agentTasks;
+    const projectName = get().projects.find((p) => p.id === projectId)?.name;
     if (targetCanvasId) {
       const key = canvasKey(projectId, targetCanvasId);
       const seq = bumpSessionLoadSeq(key);
@@ -3200,6 +3292,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextActive = curActive && list.some((s) => s.id === curActive) ? curActive : list[0]?.id ?? '';
           return {
             sessions: { ...state.sessions, [projectId]: merged },
+            agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
+              ...merged.map((session) => summarizeAgentSession(session, projectName)),
+              ...state.agentTasks.filter((task) => task.projectId !== projectId),
+            ]),
             activeSessionId: {
               ...state.activeSessionId,
               [key]: nextActive,
@@ -3255,6 +3351,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         return {
           sessions: { ...state.sessions, [projectId]: nextList },
+          agentTasks: mergeAgentSnapshot(beforeTasks, state.agentTasks, [
+            ...nextList.map((session) => summarizeAgentSession(session, projectName)),
+            ...state.agentTasks.filter((task) => task.projectId !== projectId),
+          ]),
           activeSessionId: nextActive,
         };
       });
@@ -3314,6 +3414,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const session = await api.updateAgentSession(projectId, sessionId, patch);
       if (session.canvasId) bumpSessionLoadSeq(canvasKey(projectId, session.canvasId));
       bumpSessionLoadSeq(`project:${projectId}`);
+      const existing = get().sessions[projectId]?.find((s) => s.id === session.id);
+      if (isSessionSnapshotStale(existing, session)) return existing!;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -3408,6 +3510,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stopAgentSession: async (projectId, sessionId) => {
     try {
       const session = await api.stopAgentSession(projectId, sessionId);
+      if (newerSession(get(), session)) return;
       const projectName = get().projects.find((p) => p.id === projectId)?.name;
       const summary = summarizeAgentSession(session, projectName);
       set((state) => ({
@@ -3425,6 +3528,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   approveAgentAction: async (projectId, sessionId, approvalId, decision) => {
     try {
       const session = await api.approveAgentAction(projectId, sessionId, approvalId, decision);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3439,6 +3543,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   enqueueAgentMessage: async (projectId, sessionId, payload) => {
     try {
       const session = await api.enqueueAgentMessage(projectId, sessionId, payload);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3453,6 +3558,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateQueuedAgentMessage: async (projectId, sessionId, queueId, content) => {
     try {
       const session = await api.updateQueuedAgentMessage(projectId, sessionId, queueId, content);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3467,6 +3573,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteQueuedAgentMessage: async (projectId, sessionId, queueId) => {
     try {
       const session = await api.deleteQueuedAgentMessage(projectId, sessionId, queueId);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3481,6 +3588,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sendQueuedAgentMessageNow: async (projectId, sessionId, queueId) => {
     try {
       const res = await api.sendQueuedAgentMessageNow(projectId, sessionId, queueId);
+      if (newerSession(get(), res.session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3495,6 +3603,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   compactAgentSession: async (projectId, sessionId) => {
     try {
       const session = await api.compactAgentSession(projectId, sessionId);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3510,6 +3619,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   rateAgentTurn: async (projectId, sessionId, messageId, feedback) => {
     try {
       const session = await api.rateAgentTurn(projectId, sessionId, messageId, feedback);
+      if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
           ...state.sessions,
@@ -3687,25 +3797,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         const boundCanvasId = res.session.canvasId?.trim() || targetCanvasId;
         if (boundCanvasId) bumpSessionLoadSeq(canvasKey(projectId, boundCanvasId));
         bumpSessionLoadSeq(`project:${projectId}`);
-        set((state) => ({
-          sessions: {
-            ...state.sessions,
-            [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], res.session),
-          },
-        }));
+        const existing = get().sessions[projectId]?.find((s) => s.id === res.session.id);
+        if (!isSessionSnapshotStale(existing, res.session)) {
+          set((state) => ({
+            sessions: {
+              ...state.sessions,
+              [projectId]: upsertSessionInList(state.sessions[projectId] ?? [], res.session),
+            },
+          }));
+        }
       }
       if (targetCanvasId) {
-        void api
-          .getCanvas(projectId, targetCanvasId)
-          .then((c) => {
-            set((state) => ({
-              canvases: {
-                ...state.canvases,
-                [canvasKey(projectId, targetCanvasId)]: c,
-              },
-            }));
-          })
-          .catch(() => {});
+        refreshRemoteCanvas(projectId, targetCanvasId);
       }
       void get().refreshProjectAssets(projectId);
     } catch (err) {
@@ -3713,7 +3816,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Read its cached result without re-running probes or replaying the user's turn.
       if (payload.agentId && payload.agentId !== 'opentv-native') void get().refreshAgents();
       const msg = err instanceof Error ? err.message : 'Agent request failed';
-      get().pushToast(msg, 'error', linkBilling(err));
+      const billing = linkBilling(err);
+      if (billing) {
+        await get().loadSessions(projectId);
+        if (showsBillingCard(get(), projectId, sessionId)) return;
+      }
+      get().pushToast(msg, 'error', billing);
       set((state) => {
         const list = state.sessions[projectId] ?? [];
         const updated = list.map((s) => {
@@ -3781,7 +3889,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushToast: (message, kind = 'info', billing) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const description = billing ? billingNotice(billing, get().locale === 'zh-CN') : message;
+    const description = billing ? createElement(BillingNotice, { billing, zh: get().locale === 'zh-CN' }) : message;
     set((state) => ({ toasts: [...state.toasts, { id, kind, message: description }] }));
     if (billing) return;
     window.setTimeout(() => {
@@ -3794,31 +3902,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'connected') {
+      void state.loadAgentTasks();
+      if (state.activeProjectId) void state.loadSessions(state.activeProjectId);
+      return;
+    }
     if (event.type === 'project:updated') {
       void state.refreshProjects();
       return;
     }
 
     if (event.type === 'canvas:updated' && event.projectId && event.canvasId) {
-      const payloadCanvas = event.payload?.canvas as CanvasDocument | undefined;
-      if (payloadCanvas) {
-        set((s) => ({
-          canvases: {
-            ...s.canvases,
-            [canvasKey(event.projectId!, event.canvasId!)]: payloadCanvas,
-          },
-          syncState: 'synced',
-        }));
+      const canvas = event.payload?.canvas as CanvasDocument | undefined;
+      if (canvas) {
+        applyRemoteCanvas(event.projectId, event.canvasId, canvas);
       } else if (state.activeProjectId === event.projectId && state.activeCanvasId === event.canvasId) {
-        void api
-          .getCanvas(event.projectId, event.canvasId)
-          .then((c) => {
-            set((s) => ({
-              canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
-              syncState: 'synced',
-            }));
-          })
-          .catch(() => {});
+        refreshRemoteCanvas(event.projectId, event.canvasId);
       }
       return;
     }
@@ -3828,6 +3927,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (updatedNode) {
         const key = canvasKey(event.projectId, event.canvasId);
         const existing = state.canvases[key];
+        if (hasUnsavedChanges(key)) return deferRefresh(event.projectId, event.canvasId);
         if (existing) {
           set((s) => ({
             canvases: {
@@ -3860,14 +3960,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           });
         }
         if (event.projectId && event.canvasId) {
-          void api
-            .getCanvas(event.projectId, event.canvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: { ...s.canvases, [canvasKey(event.projectId!, event.canvasId!)]: c },
-              }));
-            })
-            .catch(() => {});
+          refreshRemoteCanvas(event.projectId, event.canvasId);
         }
         if (event.projectId) {
           void state.refreshProjectAssets(event.projectId);
@@ -3916,7 +4009,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
 
-      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)
+        && !showsBillingCard(state, event.projectId, event.sessionId)) {
         state.pushToast(errMsg || 'Agent request failed', 'error', billing);
       }
 
@@ -3927,17 +4021,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           undefined;
         if (sessCanvasId) {
           void state.loadSessions(event.projectId, sessCanvasId);
-          void api
-            .getCanvas(event.projectId, sessCanvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: {
-                  ...s.canvases,
-                  [canvasKey(event.projectId!, sessCanvasId)]: c,
-                },
-              }));
-            })
-            .catch(() => {});
+          refreshRemoteCanvas(event.projectId, sessCanvasId);
         }
         void state.refreshProjectAssets(event.projectId);
       }
@@ -4012,24 +4096,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       if (incoming.state === 'idle' || incoming.state === 'waiting') {
-        if (effectiveCanvasId) {
-          void api
-            .getCanvas(incoming.projectId, effectiveCanvasId)
-            .then((c) => {
-              set((s) => ({
-                canvases: {
-                  ...s.canvases,
-                  [canvasKey(incoming.projectId, effectiveCanvasId)]: c,
-                },
-              }));
-            })
-            .catch(() => {});
+        const sessCanvasId =
+          effectiveCanvasId ??
+          (state.activeProjectId === incoming.projectId ? state.activeCanvasId : undefined) ??
+          state.projects.find((p) => p.id === incoming.projectId)?.activeCanvasId;
+        if (sessCanvasId) {
+          refreshRemoteCanvas(incoming.projectId, sessCanvasId);
         }
         void state.refreshProjectAssets(incoming.projectId);
       }
     }
   },
 }));
+
+useAppStore.subscribe((state, previous) => {
+  if (state.canvases === previous.canvases) return;
+  const current = state.getActiveCanvas();
+  if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
+});
 
 export function useAgentTextModels(agentId: 'opentv-native', selected?: string): ReturnType<typeof selectTextModels>;
 export function useAgentTextModels(agentId: string, selected?: string): {
