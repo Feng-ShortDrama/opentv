@@ -1091,7 +1091,17 @@ test('model picker keeps search visible and restores the selected model in a lon
     const row = document.querySelector(sel + ' .is-active')?.getBoundingClientRect();
     return list && row && row.top >= list.top && row.bottom <= list.bottom + 1;
   }, {}, results);
-  await page.click('[data-model="opendesign:before-0"]');
+  // Scrolling to another model must not trigger a second restore between
+  // hit testing the intended row and dispatching its click.
+  const first = '[data-model="opendesign:before-0"]';
+  assert.equal(await page.$eval(first, async row => {
+    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+    const { x, y, width, height } = row.getBoundingClientRect();
+    // Let the scroll handler render and any queued animation frame run.
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('[data-model]')?.getAttribute('data-model');
+  }), 'opendesign:before-0');
+  await page.click(first);
   await page.waitForSelector(trigger + '[data-value="opendesign:before-0"]');
 });
 

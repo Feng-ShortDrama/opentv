@@ -218,13 +218,16 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
     );
   }, [browsingAgent, search]);
 
+  // Position updates on scroll can recreate modelItems. Restore the selection
+  // only when opening, clearing search or changing the active row.
+  const activeIndex = browsingAgent.id === agentId ? modelItems.findIndex(item => item.id === modelId) : -1;
   useEffect(() => {
-    if (!open || search) return;
+    if (!open || search || activeIndex < 0) return;
     const frame = requestAnimationFrame(() => {
       popoverRef.current?.querySelector('.otv-picker-model-row.is-active')?.scrollIntoView({ block: 'nearest' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, modelItems, modelId, search]);
+  }, [open, browsingAgent.id, activeIndex, modelId, search]);
 
   const currentModelForBrowse = useMemo(() => {
     if (browsingAgent.id === agentId && modelId) {
