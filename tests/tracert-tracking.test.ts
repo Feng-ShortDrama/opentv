@@ -1726,9 +1726,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 4. Close PricingModal via Escape and create a project in the same SPA session
       await page.keyboard.press('Escape');
-      await page.click('[data-testid="nav-home"]');
-      await page.waitForSelector('[data-testid="new-canvas-card"]', { timeout: 10_000 });
-      await page.click('[data-testid="new-canvas-card"]');
+      await page.click('[data-testid="nav-projects"]');
+      await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
+      await page.click('[data-testid="projects-new-btn"]');
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
       await handle.tracker.flush(3000);
 
