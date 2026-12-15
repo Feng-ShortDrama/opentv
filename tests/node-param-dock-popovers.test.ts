@@ -576,6 +576,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         () => Boolean(document.querySelector('[data-id="node-image-1"] .otv-node.running')),
         { timeout: 5_000 },
       );
+      for (let i = 0; i < 40 && runRequestCount === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       assert.equal(runRequestCount, 1, 'Clicking Generate with open popover must submit exactly once');
       const runningState = await page.evaluate(() => ({
         running: Boolean(document.querySelector('[data-id="node-image-1"] .otv-node.running')),

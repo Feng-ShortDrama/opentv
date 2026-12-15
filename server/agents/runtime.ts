@@ -3157,7 +3157,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       'stitch_video_clips',
     ]);
 
-    const MAX_NATIVE_AGENT_STEPS = 24;
+    const MAX_NATIVE_AGENT_STEPS = 8;
     const MAX_TRUNCATION_RETRIES = 2;
     const MAX_INCOMPLETE_PLAN_RETRIES = 1;
     const CANVAS_MUTATING_NATIVE_TOOLS = new Set([
