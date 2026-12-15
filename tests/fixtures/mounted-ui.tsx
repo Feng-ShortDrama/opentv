@@ -27,6 +27,10 @@ const session = 'initializeStore' in store
 // quick edit open a menu instead of navigating directly to a single node.
 const state = store.useAppStore.getState();
 state.projectsLoaded = true;
+state.models = ['default', 'other'].map(id => ({
+  ...state.models[0], id: 'fixture-' + id, displayName: id,
+  providerKind: 'atlascloud', modality: 'text', available: true,
+}));
 const nodes = ['first', 'second'].map(id => ({
   id, type: 'image', position: { x: 0, y: 0 },
   data: { label: id, nodeType: 'image', status: 'idle' },
