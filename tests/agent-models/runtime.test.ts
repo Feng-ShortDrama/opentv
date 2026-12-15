@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { hash } from '../../server/agent-models/engine/io.ts';
+import { enable, preview, restore } from '../../server/agent-models/engine/index.ts';
 import { fingerprint } from '../../server/agent-models/engine/patch.ts';
 import { buildLocalCliInvocation, readSwitchedAgentModel } from '../../server/agents/runtime.ts';
 
@@ -68,6 +69,15 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
       assert.equal(configured.requiresAgyMcpPlugin, true);
     }
 
+    if (id === 'antigravity') {
+      const settings = path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
+      await mkdir(path.dirname(settings), { recursive: true });
+      await writeFile(settings, '\uFEFF{"modelProvider":"gemini"}');
+      assert.equal(await readSwitchedAgentModel(agentId, home), undefined);
+      assert.deepEqual(await invoke(agentId), original);
+      await writeFile(settings, '{}');
+      assert.deepEqual(await invoke(agentId), configured);
+    }
     assert.equal(await readFile(file, 'utf8'), state);
     await writeFile(file, JSON.stringify({ version: 1, agents: { [id]: switched }, pending: [{ file: config }] }));
     assert.deepEqual(await invoke(agentId), original);
@@ -82,7 +92,11 @@ for (const agentId of ['codex', 'claude', 'agy', 'antigravity']) {
 test('unrelated, pending and invalid state preserve model validation and Codex fallback', async (t) => {
   const { file, invoke } = await fixture(t);
   for (const state of [
-    '{',
+    '{', 'null', '[]',
+    JSON.stringify({ agents: { codex: null } }),
+    JSON.stringify({ agents: { codex: { model, files: null } } }),
+    JSON.stringify({ agents: { codex: { model, files: [] } } }),
+    JSON.stringify({ agents: { codex: { model, files: [{ fields: [] }] } } }),
     JSON.stringify({ agents: { codex: { model: 123, fields: [] } } }),
     JSON.stringify({ agents: { opencode: { model } }, pending: [{ file: 'config.toml' }] }),
   ]) {
@@ -93,4 +107,21 @@ test('unrelated, pending and invalid state preserve model validation and Codex f
       assert.ok(!(await invoke('agy', model)).args.includes('--model'));
     }
   }
+});
+
+test('partially restored configuration does not suppress local CLI model arguments', async t => {
+  const { home, invoke } = await fixture(t);
+  const file = path.join(home, 'settings.json');
+  const original = await invoke('codex');
+  const plan = async () => [{ file, format: 'json' as const, edits: [
+    { path: ['model'], value: model }, { path: ['provider'], value: 'go' },
+  ] }];
+  const { signature } = await preview(home, 'codex', plan, 'fixture');
+  await enable(home, 'codex', '  ' + model + '  ', plan, 'fixture', signature, async () => true);
+  assert.equal(await readSwitchedAgentModel('codex', home), model);
+  await writeFile(file, JSON.stringify({ model, provider: 'manual' }));
+  assert.equal((await restore(home, 'codex')).length, 1);
+  assert.deepEqual(await invoke('codex'), original);
+  await writeFile(file, JSON.stringify({ provider: 'go' }));
+  assert.deepEqual(await invoke('codex'), original);
 });

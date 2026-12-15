@@ -18,6 +18,7 @@ import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
+import type { AgentModelsStatus } from '../../../../server/agent-models/types';
 import { AgentModelsPanel } from './AgentModelsPanel';
 
 function getAgentBadge(agent: LocalAgentInfo): string {
@@ -41,6 +42,7 @@ export function LocalAgentsSection() {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [goStatus, setGoStatus] = useState<AgentModelsStatus>();
   const [agentQuery, setAgentQuery] = useState('');
   const [onlyInstalled, setOnlyInstalled] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -75,6 +77,9 @@ export function LocalAgentsSection() {
 
   const activeAgent =
     localAgents.find((a) => a.id === selectedId) ?? filteredAgents[0] ?? localAgents[0] ?? null;
+
+  const goId = activeAgent?.id === 'agy' ? 'antigravity' : activeAgent?.id;
+  const followsGo = goStatus?.agents.some(a => a.id === goId && a.state === 'switched');
 
   const activeAgentSelectedModel = activeAgent
     ? selectedModelByAgent[activeAgent.id] ??
@@ -346,7 +351,7 @@ export function LocalAgentsSection() {
               </div>
             </>
           ) : selectedId === null ? (
-            <AgentModelsPanel />
+            <AgentModelsPanel status={goStatus} setStatus={setGoStatus} />
           ) : activeAgent ? (
             <>
               {/* Header */}
@@ -508,6 +513,11 @@ export function LocalAgentsSection() {
                   </div>
                 </div>
 
+                {followsGo && (
+                  <div className="otv-sc-row-desc">
+                    {isZh ? '已切到 OpenDesign GO，模型跟随 GO 设置' : 'Using OpenDesign GO. The model follows your GO settings.'}
+                  </div>
+                )}
                 {addingModel && (
                   <div className="otv-sc-row-actions" style={{ width: '100%' }}>
                     <input

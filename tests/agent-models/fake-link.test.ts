@@ -35,3 +35,11 @@ test('fake Link serves all four routes and records only paths, auth presence and
     { path: '/v1/messages', hasAuth: true, model },
   ]);
 });
+
+test('unknown POST routes reject invalid JSON before parsing the body', async t => {
+  const link = await startFakeLink();
+  t.after(link.close);
+  const post = (path: string) => fetch(link.baseUrl + path, { method: 'POST', body: '{' });
+  assert.equal((await post('/unknown')).status, 404);
+  assert.equal((await post('/v1/responses')).status, 400);
+});

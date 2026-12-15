@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { RefreshCw, Undo2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -39,15 +39,20 @@ function describeError(code: string | undefined, zh: boolean) {
     case 'unsupported': return zh ? '此 Agent 暂不支持切换。' : 'This Agent does not support switching.';
     case 'conflict': return zh ? '配置已变动，请刷新后重试。' : 'Configuration changed. Refresh and try again.';
     case 'preview_expired': return zh ? '预览已过期，请重新预览。' : 'Preview expired. Preview the changes again.';
-    case 'write_failed': return zh ? '无法写入配置，请检查文件权限。' : 'Could not save changes. Check file permissions.';
+    case 'write_failed': return zh ? '无法写入配置，请检查文件权限或配置文件格式。' : 'Could not save changes. Check file permissions or the configuration format.';
     default: return zh ? '操作失败，请刷新状态后重试。' : 'Operation failed. Refresh the status and try again.';
   }
 }
 
-export function AgentModelsPanel() {
+export function AgentModelsPanel({ status, setStatus }: {
+  status?: AgentModelsStatus;
+  setStatus: Dispatch<SetStateAction<AgentModelsStatus | undefined>>;
+}) {
   const zh = useAppStore((s) => s.locale === 'zh-CN');
   const setSection = useAppStore((s) => s.setSettingsSection);
-  const [status, setStatus] = useState<AgentModelsStatus>();
+  const generation = useRef(0);
+  const restoring = useRef(false);
+  const [writing, setWriting] = useState(false);
   const [selected, setSelected] = useState<AgentStatus>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
@@ -56,23 +61,24 @@ export function AgentModelsPanel() {
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
+    if (restoring.current) return;
+    const request = ++generation.current;
     setBusy(true);
     setError('');
     setNotice('');
+    setConflicts([]);
     api.getAgentModelsStatus().then((result) => {
       if (!Array.isArray(result?.agents)) throw new Error('Invalid Agent status');
-      if (!cancelled) setStatus(result);
+      if (generation.current === request) setStatus(result);
     }).catch(() => {
-      if (!cancelled) {
-        setStatus(undefined);
+      if (generation.current === request) {
         setError(zh ? '无法读取本机 Agent 状态，请刷新重试。' : 'Could not load Agent status. Refresh to retry.');
       }
     }).finally(() => {
-      if (!cancelled) setBusy(false);
+      if (generation.current === request) setBusy(false);
     });
-    return () => { cancelled = true; };
-  }, [refresh, zh]);
+    return () => { generation.current++; };
+  }, [refresh, zh, setStatus]);
 
   function updateAgents(updates: AgentStatus[]) {
     // A single-agent restore can return only the affected row.
@@ -83,9 +89,14 @@ export function AgentModelsPanel() {
   }
 
   async function restore(id: AgentId | 'all') {
+    if (restoring.current) return;
+    restoring.current = true;
+    generation.current++;
+    setWriting(true);
     setBusy(true);
     setError('');
     setNotice('');
+    setConflicts([]);
     try {
       const result = await api.restoreAgentModels(id);
       updateAgents(result.agents);
@@ -96,6 +107,8 @@ export function AgentModelsPanel() {
     } catch (err) {
       setError(describeError(errorCode(err), zh));
     } finally {
+      restoring.current = false;
+      setWriting(false);
       setBusy(false);
     }
   }
@@ -140,7 +153,7 @@ export function AgentModelsPanel() {
               icon={<RefreshCw size={13} />} disabled={busy} onClick={() => setRefresh((n) => n + 1)} />
           </div>
           <Button variant="secondary" icon={<Undo2 size={13} />}
-            disabled={busy || !status?.agents.some(canRestore)} onClick={() => void restore('all')}>
+            disabled={writing || !status?.agents.some(canRestore)} onClick={() => void restore('all')}>
             {zh ? '全部恢复' : 'Restore all'}
           </Button>
         </div>
@@ -163,7 +176,7 @@ export function AgentModelsPanel() {
               {agent.notes.map((note, i) => <div key={i} className="otv-sc-row-desc">{note}</div>)}
             </div>
             {canRestore(agent) ? (
-              <Button variant="secondary" disabled={busy} onClick={() => void restore(agent.id)}>
+              <Button variant="secondary" disabled={writing} onClick={() => void restore(agent.id)}>
                 {zh ? '恢复原配置' : 'Restore original'}
               </Button>
             ) : (
@@ -182,6 +195,8 @@ export function AgentModelsPanel() {
             setSelected(undefined);
           }}
           onEnabled={(agent) => {
+            generation.current++;
+            setBusy(false);
             updateAgents([agent]);
             setSelected(undefined);
             setConflicts([]);
@@ -202,6 +217,8 @@ interface SwitchDialogProps {
 }
 
 function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDialogProps) {
+  const mountedRef = useRef(false);
+  const advancing = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [models, setModels] = useState<AgentModel[]>([]);
   const [model, setModel] = useState('');
@@ -211,6 +228,7 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
 
   useEffect(() => {
     const element = dialog.current!;
+    mountedRef.current = true;
     element.showModal();
     let cancelled = false;
     api.listAgentModels(agent.id).then(({ models }) => {
@@ -222,6 +240,7 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
       if (!cancelled) handleFailure(err);
     });
     return () => {
+      mountedRef.current = false;
       cancelled = true;
       element.close();
     };
@@ -238,25 +257,36 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
   }
 
   async function advance() {
+    if (advancing.current || !mountedRef.current) return;
+    advancing.current = true;
     setBusy(true);
     setError('');
     try {
       if (preview) {
-        onEnabled(await api.enableAgentModel(agent.id, model, preview.previewId));
+        const enabled = await api.enableAgentModel(agent.id, model, preview.previewId);
+        if (mountedRef.current) onEnabled(enabled);
       } else {
-        setPreview(await api.previewAgentModel(agent.id, model));
+        const changes = await api.previewAgentModel(agent.id, model);
+        if (mountedRef.current) setPreview(changes);
       }
     } catch (err) {
-      handleFailure(err);
+      if (mountedRef.current) handleFailure(err);
     } finally {
-      setBusy(false);
+      advancing.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   return (
     <dialog className="otv-go-dialog" ref={dialog} aria-labelledby="go-title"
       onKeyDown={(event) => event.stopPropagation()}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      onClose={(event) => {
+        if (!event.currentTarget.open && mountedRef.current) {
+          mountedRef.current = false;
+          onClose();
+        }
+      }}
+      onCancel={(event) => { if (advancing.current) event.preventDefault(); }}>
       <h2 className="otv-sc-detail-title" id="go-title">
         {agent.displayName} · {preview ? (zh ? '确认切换' : 'Confirm switch') : (zh ? '选择模型' : 'Choose a model')}
       </h2>
@@ -268,7 +298,7 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
           <div className="otv-go-notice">
             <div>{zh ? '套餐额度用完后，会从钱包按量扣费。' : 'Once your plan allowance runs out, usage will be charged to your wallet.'}</div>
             {agent.id === 'antigravity' && (
-              <div>{zh ? '使用 GO 网关期间，Antigravity 无法使用 Google 登录。' : 'Google sign-in is unavailable in Antigravity while using the GO gateway.'}</div>
+              <div>{zh ? '使用 OpenDesign GO 期间，Antigravity 无法使用 Google 登录。' : 'Google sign-in is unavailable in Antigravity while using OpenDesign GO.'}</div>
             )}
             {preview.warnings.map((warning, i) => <div key={i}>{warning}</div>)}
           </div>
@@ -277,7 +307,8 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
             <div key={path} className="otv-go-file">
               <strong>{path}</strong>
               {changes.map(({ field, before, after }, i) => {
-                const sensitive = /key|token|secret|password|credential|authorization/i.test(field);
+                const sensitive = /key|token|secret|password|credential|auth|bearer|cookie/i.test(field)
+                  || [before, after].some(value => /^\s*(sk-|Bearer\s)/i.test(value ?? ''));
                 return (
                   <div key={i}>
                     <code>{field}</code>
@@ -290,7 +321,7 @@ function SwitchDialog({ agent, zh, onClose, onAuthError, onEnabled }: SwitchDial
         </>
       ) : (
         <label className="otv-sc-field">
-          <span>OpenDesign GO</span>
+          <span>{zh ? 'OpenDesign GO 模型' : 'OpenDesign GO model'}</span>
           <select className="otv-sc-select" value={model} disabled={busy || !models.length}
             onChange={(event) => setModel(event.target.value)}>
             {!models.length && <option value="">{error ? '—' : zh ? '加载中…' : 'Loading…'}</option>}

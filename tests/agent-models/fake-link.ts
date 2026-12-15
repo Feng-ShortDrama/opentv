@@ -18,6 +18,7 @@ export async function startFakeLink(models = ['test/model']) {
     };
     requests.push(request);
     const json = (body: unknown, status = 200) => {
+      if (res.writableEnded || res.destroyed) return;
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
@@ -25,7 +26,9 @@ export async function startFakeLink(models = ['test/model']) {
     if (req.method === 'GET' && path === '/v1/models') {
       return json({ object: 'list', data: models.map((id) => ({ id, name: id, object: 'model' })) });
     }
-    if (req.method !== 'POST') return json({ error: 'Not found' }, 404);
+    if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/responses', '/v1/messages'].includes(path)) {
+      return json({ error: 'Not found' }, 404);
+    }
 
     try {
       req.setEncoding('utf8');

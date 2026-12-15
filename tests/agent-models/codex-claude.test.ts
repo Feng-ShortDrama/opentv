@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { ADAPTERS } from '../../server/agent-models/adapters/index.ts';
-import { codexAdapter as codex } from '../../server/agent-models/adapters/codex.ts';
+import { codexAdapter as codex, missingCli } from '../../server/agent-models/adapters/codex.ts';
 import { claudeAdapter as claude } from '../../server/agent-models/adapters/claude.ts';
 import { enable, preview, restore } from '../../server/agent-models/engine/index.ts';
 import { lookup, parseConfig, patch } from '../../server/agent-models/engine/patch.ts';
@@ -89,7 +89,7 @@ test('Claude Code replaces legacy env routing without changing MCP or permission
   const old = randomUUID();
   const settings = {
     model: 'opus', permissions: { deny: ['Read(.env)'] }, enabledMcpjsonServers: ['tools'],
-    env: { KEEP: 'yes', ANTHROPIC_MODEL: 'old', ANTHROPIC_API_KEY: old, ANTHROPIC_AUTH_TOKEN: old },
+    env: { KEEP: 'yes', CLAUDE_CODE_SUBAGENT_MODEL: 'local', ANTHROPIC_MODEL: 'old', ANTHROPIC_API_KEY: old, ANTHROPIC_AUTH_TOKEN: old },
   };
   const input = JSON.stringify(settings, null, 2) + '\n';
   const result = JSON.parse(await switchOn(ctx, claude, file, input, old));
@@ -97,6 +97,7 @@ test('Claude Code replaces legacy env routing without changing MCP or permission
   assert.deepEqual(result.enabledMcpjsonServers, settings.enabledMcpjsonServers);
   assert.equal(result.model, target.model);
   assert.equal(result.env.KEEP, 'yes');
+  assert.ok(!('CLAUDE_CODE_SUBAGENT_MODEL' in result.env));
   assert.equal(result.env.ANTHROPIC_BASE_URL, 'https://link.invalid');
   assert.ok(result.env.ANTHROPIC_AUTH_TOKEN === target.apiKey);
   assert.ok(!('ANTHROPIC_MODEL' in result.env) && !('ANTHROPIC_API_KEY' in result.env));
@@ -113,6 +114,7 @@ for (const adapter of [codex, claude]) {
     assert.ok(ADAPTERS.includes(adapter));
     const [plan] = await adapter.planEnable(ctx, target);
     assert.equal(await ctx.readText(plan.file), null);
+    assert.ok(plan.edits.every(edit => edit.value !== undefined));
     assert.equal((await adapter.verify(ctx, target)).ok, false);
     const output = await switchOn(ctx, adapter, plan.file, '');
     const secret = plan.edits.find(e => e.value === target.apiKey)!;
@@ -142,11 +144,15 @@ for (const adapter of [codex, claude]) {
       const key = isCodex ? 'CODEX_MODEL_PROVIDER' : 'ANTHROPIC_MODEL';
       ctx.env[key] = target.apiKey;
       const reason = (await adapter.detect(ctx)).unsupportedReason;
-      assert.ok(reason?.includes(key) && !reason.includes(target.apiKey));
+      if (isCodex) assert.equal(reason, undefined);
+      else {
+        assert.ok(reason?.includes(key) && !reason.includes(target.apiKey));
+        assert.ok(result.notes.some(note => note.includes('ANTHROPIC_*')));
+      }
       delete ctx.env[key];
       const read = ctx.readText;
       ctx.readText = async file => {
-        if (file === '/etc/codex/requirements.toml') return 'allowed_model_providers = ["openai"]';
+        if (file === '/etc/codex/requirements.toml') return 'allowed_model_providers = ["opendesign"]';
         if (file === '/etc/claude-code/managed-settings.json') return '{"env":{"ANTHROPIC_BASE_URL":"locked"}}';
         return read(file);
       };
@@ -194,3 +200,60 @@ test('Codex restores an existing provider token and preserves independent option
   assert.deepEqual(await restore(ctx.home, 'codex'), []);
   assert.ok(await ctx.readText(file) === input);
 });
+
+test('missing token backup leaves the entire file intact and permits a later retry', async t => {
+  const ctx = await fixture(t);
+  const file = path.join(ctx.home, '.codex', 'config.toml');
+  const old = randomUUID();
+  const input = `[model_providers.opendesign]\nname = "Old"\nexperimental_bearer_token = "${old}"\n`;
+  const switched = await switchOn(ctx, codex, file, input, old);
+  const edited = switched + '\n[mcp_servers.mine]\ncommand = "keep"\n';
+  await writeFile(file, edited);
+  const dir = path.join(ctx.home, '.opentv', 'agent-models');
+  const state = JSON.parse(await readFile(path.join(dir, 'state.json'), 'utf8'));
+  const snapshot = path.join(dir, 'backups', state.agents.codex.files[0].baseline);
+  await rm(snapshot);
+  const conflicts = await restore(ctx.home, 'codex');
+  assert.deepEqual(conflicts.map(c => c.field), ['model_providers.opendesign.experimental_bearer_token']);
+  assert.ok(await ctx.readText(file) === edited);
+  await writeFile(snapshot, input, { mode: 0o600 });
+  assert.deepEqual(await restore(ctx.home, 'codex'), []);
+  const result = parseConfig('toml', (await ctx.readText(file))!);
+  assert.ok(lookup(result, ['model_providers', 'opendesign', 'experimental_bearer_token']) === old);
+  assert.equal(lookup(result, ['mcp_servers', 'mine', 'command']), 'keep');
+});
+
+test('Windows command lookup distinguishes a missing CLI from an installed CLI that failed', () => {
+  assert.equal(missingCli(9009, true), true);
+  assert.equal(missingCli(1, true), false);
+  assert.equal(missingCli(9009, false), false);
+  assert.equal(missingCli('ENOENT', false), true);
+});
+
+test('desktop probes find version managers, reject conflicting providers and ignore disabled flags',
+  { skip: process.platform === 'win32' }, async t => {
+    const ctx = await fixture(t);
+    for (const dir of ['.volta/bin', '.asdf/shims', '.bun/bin']) {
+      const bin = path.join(ctx.home, dir);
+      await mkdir(bin, { recursive: true });
+      const stub = path.join(bin, 'codex');
+      await writeFile(stub, '#!/bin/sh\necho 1.0.0\n', { mode: 0o700 });
+      ctx.readText = async file => file.endsWith('.codex/config.toml') ? '[model_providers.opendesign.aws]\n' : null;
+      assert.match((await codex.detect(ctx)).unsupportedReason!, /opendesign/);
+      await rm(stub);
+    }
+    await writeFile(path.join(ctx.home, 'claude'), '#!/bin/sh\necho 3.0.0\n', { mode: 0o700 });
+    let settings: object = { env: { CLAUDE_CODE_USE_GATEWAY: '0', CLAUDE_CODE_USE_VERTEX: ' false ' } };
+    ctx.readText = async file => file.endsWith('.claude/settings.json') ? JSON.stringify(settings) : null;
+    ctx.env.ANTHROPIC_API_KEY = '   ';
+    ctx.env.CLAUDE_CODE_USE_MANTLE = 'FaLsE';
+    assert.equal((await claude.detect(ctx)).unsupportedReason, undefined);
+    for (const value of [' yes ', '1', 'TRUE']) {
+      ctx.env.CLAUDE_CODE_USE_MANTLE = value;
+      assert.match((await claude.detect(ctx)).unsupportedReason!, /MANTLE/);
+    }
+    delete ctx.env.CLAUDE_CODE_USE_MANTLE;
+    for (settings of [{ modelOverrides: {} }, { env: { CLAUDE_CODE_USE_GATEWAY: 'YES' } }]) {
+      assert.ok((await claude.detect(ctx)).unsupportedReason);
+    }
+  });

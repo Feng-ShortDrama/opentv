@@ -24,7 +24,10 @@ async function fixture(t: TestContext): Promise<AgentContext> {
   const home = await mkdtemp(join(tmpdir(), 'opentv-adapters-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   return {
-    home, env: { HOME: home, PATH: join(home, 'bin') }, platform: process.platform === 'win32' ? 'win32' : 'linux',
+    home, env: {
+      HOME: home, PATH: join(home, 'bin'),
+      LOCALAPPDATA: join(home, 'local data'), APPDATA: join(home, 'roaming data'),
+    }, platform: process.platform === 'win32' ? 'win32' : 'linux',
     async readText(file) {
       try {
         return await readFile(file, 'utf8');
@@ -122,7 +125,10 @@ test('OpenCode selects directory and filename in order, keeping JSONC and other 
   assert.equal((await opencode.planEnable(ctx, target))[0].file, join(ctx.home, 'xdg/opencode/opencode.json'));
   const dir = ctx.env.OPENCODE_CONFIG_DIR = join(ctx.home, 'custom');
   const source = '{\n // keep me\n "provider": {"old": {"name": "Old"}}, "theme": "dark",\n}';
-  for (const name of ['config.json', 'opencode.json', 'opencode.jsonc']) {
+  await put(join(dir, 'config.json'), source);
+  assert.equal((await opencode.planEnable(ctx, target))[0].file, join(dir, 'opencode.json'));
+  assert.ok((await opencode.detect(ctx)).notes.some(note => note.includes('config.json')));
+  for (const name of ['opencode.json', 'opencode.jsonc']) {
     const file = join(dir, name);
     await put(file, source);
     const [plan] = await opencode.planEnable(ctx, target);
@@ -157,7 +163,7 @@ test('OpenCode uses native settings for a v2 providers map', async t => {
 
 test('Hermes switches only the active profile and preserves unrelated YAML', async t => {
   const ctx = await fixture(t);
-  const home = join(ctx.home, '.hermes');
+  const home = ctx.platform === 'win32' ? join(ctx.env.LOCALAPPDATA!, 'hermes') : join(ctx.home, '.hermes');
   const file = join(home, 'profiles/work/config.yaml');
   const original = '# my config\nmodel:\n  context_length: 4096\nproviders:\n  local: {}\nagent:\n  tools: [a, b]\n';
   await put(join(home, 'config.yaml'), original);
@@ -192,12 +198,16 @@ test('platform-specific config locations use Windows separators and LocalAppData
   };
   assert.equal((await opencode.detect(ctx)).configFiles[0], 'C:\\Users\\dev\\.config\\opencode\\opencode.json');
   assert.equal((await hermes.detect(ctx)).configFiles[0], 'C:\\Users\\dev\\AppData\\Local\\hermes\\config.yaml');
-  ctx.env.PATH = 'C:\\bin;D:\\npm';
+  ctx.env.PATH = ' "C:\\bin" ; "D:\\npm" ';
   ctx.exists = async file => file === 'D:\\npm\\opencode.cmd' || file === 'C:\\bin\\hermes.exe';
   assert.ok((await opencode.detect(ctx)).installed);
   assert.ok((await hermes.detect(ctx)).installed);
   ctx.env.LOCALAPPDATA = 'D:\\Local';
   assert.equal((await hermes.detect(ctx)).configFiles[0], 'D:\\Local\\hermes\\config.yaml');
+  ctx.env.HERMES_DATA_DIR_SUFFIX = '-portable';
+  ctx.readText = async file => file === 'D:\\Local\\hermes-portable\\active_profile' ? '\uFEFFwork\r\n' : null;
+  ctx.exists = async file => file === 'D:\\Local\\hermes-portable\\profiles\\work';
+  assert.equal((await hermes.detect(ctx)).configFiles[0], 'D:\\Local\\hermes-portable\\profiles\\work\\config.yaml');
   ctx.env.HERMES_HOME = 'D:\\custom';
   assert.equal((await hermes.detect(ctx)).configFiles[0], 'D:\\custom\\config.yaml');
 });
@@ -221,7 +231,72 @@ test('invalid files and unsafe profile markers fail closed without exposing sour
     const result = await adapter.verify(ctx, target);
     assert.ok(!result.ok && !JSON.stringify([detection, result]).includes(target.apiKey));
   }
-  await put(join(ctx.home, '.hermes/active_profile'), '../../elsewhere');
+  const home = ctx.platform === 'win32' ? join(ctx.env.LOCALAPPDATA!, 'hermes') : join(ctx.home, '.hermes');
+  await put(join(home, 'config.yaml'), '{}');
+  await put(join(home, 'active_profile'), '../../elsewhere');
   await assert.rejects(hermes.planEnable(ctx, target));
   assert.ok((await hermes.detect(ctx)).unsupportedReason);
+});
+
+test('OpenCode honors explicit config, surfaces policies and rejects inline overrides', async t => {
+  const ctx = await fixture(t);
+  ctx.env.OPENCODE_CONFIG = 'relative.json';
+  assert.match((await opencode.detect(ctx)).unsupportedReason!, /OPENCODE_CONFIG/);
+  const file = ctx.env.OPENCODE_CONFIG = join(ctx.home, 'private', 'different.jsonc');
+  await put(file, '{"providers":{},"policies":[{"action":"provider.use","effect":"deny"}]}');
+  const info = await opencode.detect(ctx);
+  assert.ok(info.notes.some(note => note.includes('provider.use')));
+  assert.equal((await opencode.planEnable(ctx, target))[0].file, file);
+  ctx.env.OPENCODE_CONFIG_CONTENT = target.apiKey;
+  const blocked = await opencode.detect(ctx);
+  assert.match(blocked.unsupportedReason!, /OPENCODE_CONFIG_CONTENT/);
+  assert.ok(!JSON.stringify(blocked).includes(target.apiKey));
+  await assert.rejects(opencode.planEnable(ctx, target), /OPENCODE_CONFIG_CONTENT/);
+});
+
+test('Hermes accepts nullable mappings and harmless warnings and normalizes profile paths', async t => {
+  const ctx = await fixture(t);
+  ctx.env.HERMES_HOME = 'relative';
+  const invalid = await hermes.detect(ctx);
+  assert.equal(invalid.installed, false);
+  assert.match(invalid.unsupportedReason!, /绝对路径/);
+  ctx.env.HERMES_HOME = '~/base/../hermes';
+  const file = join(ctx.home, 'hermes', 'config.yaml');
+  await put(file, 'model:\nproviders:\nextra: !custom example\n');
+  assert.equal((await hermes.detect(ctx)).unsupportedReason, undefined);
+  assert.equal((await hermes.planEnable(ctx, target))[0].file, file);
+  ctx.platform = 'win32';
+  ctx.env.HERMES_HOME = 'D:\\Profiles\\Work';
+  ctx.readText = async file => file.endsWith('active_profile') ? 'unexpected' : null;
+  assert.equal((await hermes.planEnable(ctx, target))[0].file, 'D:\\Profiles\\Work\\config.yaml');
+});
+
+test('Hermes projects the full catalog, removes stale routing and restores prior provider values', async t => {
+  const ctx = await fixture(t);
+  const file = (await hermes.planEnable(ctx, target))[0].file;
+  const obsolete = ['api', 'url', 'key_env', 'api_key_env', 'key_cmd'];
+  const old = randomUUID();
+  const source = 'providers:\n  opentv-go:\n    enabled: false\n    models:\n      b: {context_length: 1000}\n'
+    + obsolete.map(key => '    ' + key + ': ' + old + '\n').join('');
+  await put(file, source);
+  const plan = () => hermes.planEnable(ctx, target);
+  const result = await preview(ctx.home, 'hermes', plan, target.apiKey);
+  assert.ok(!JSON.stringify(result).includes(old));
+  await enable(ctx.home, 'hermes', target.model, plan, target.apiKey, result.signature,
+    async () => (await hermes.verify(ctx, target)).ok);
+  const text = await readFile(file, 'utf8');
+  const go = parseDocument(text).toJS().providers['opentv-go'];
+  assert.ok(go.enabled && go.default_model === target.model);
+  assert.deepEqual(go.models, { b: { context_length: 1000 }, 'vendor/a.1': {} });
+  for (const key of obsolete) {
+    assert.ok(!Object.hasOwn(go, key));
+    await put(file, patch('yaml', text, [{ path: ['providers', 'opentv-go', key], value: 'override' }]));
+    assert.equal((await hermes.verify(ctx, target)).ok, false);
+  }
+  await put(file, text + '\ntheme: dark\n');
+  assert.deepEqual(await restore(ctx.home, 'hermes'), []);
+  const restored = parseDocument(await readFile(file, 'utf8')).toJS();
+  assert.ok(!restored.providers['opentv-go'].enabled);
+  assert.equal(restored.theme, 'dark');
+  assert.ok(obsolete.every(key => restored.providers['opentv-go'][key] === old));
 });
