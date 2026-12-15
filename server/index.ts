@@ -10,7 +10,7 @@ import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
 import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono } from 'hono';
-import JSZip from 'jszip';
+import { createDiagnosticsZip } from './diagnostics.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentChoiceCardResponse,
@@ -1919,68 +1919,11 @@ export async function createServer(
   });
 
   app.get('/api/diagnostics/export', async (c) => {
-    const [media, settings, providerList, agents, account] = await Promise.all([
+    const [media, agents] = await Promise.all([
       getMediaToolStatus(),
-      providers.getUserSettings(),
-      providers.listProviders(),
       discoverLocalAgents({ refresh: false }),
-      providers.getAccountStatus(false),
     ]);
-    const zip = new JSZip();
-    zip.file(
-      'health.json',
-      JSON.stringify(
-        {
-          ok: true,
-          version: '0.1.0',
-          generatedAt: new Date().toISOString(),
-          platform: process.platform,
-          arch: process.arch,
-          nodeVersion: process.version,
-          ...media,
-        },
-        null,
-        2,
-      ),
-    );
-    zip.file('settings.json', JSON.stringify(settings, null, 2));
-    zip.file(
-      'providers-redacted.json',
-      JSON.stringify(
-        providerList.map((p) => ({
-          id: p.id,
-          kind: p.kind,
-          name: p.name,
-          enabled: p.enabled,
-          baseUrl: p.baseUrl,
-          hasApiKey: p.hasApiKey,
-          defaultTextModel: p.defaultTextModel,
-          defaultImageModel: p.defaultImageModel,
-          defaultVideoModel: p.defaultVideoModel,
-          defaultAudioModel: p.defaultAudioModel,
-        })),
-        null,
-        2,
-      ),
-    );
-    zip.file('agents.json', JSON.stringify(agents, null, 2));
-    zip.file(
-      'account-redacted.json',
-      JSON.stringify(
-        {
-          signedIn: account.signedIn,
-          mode: account.mode,
-          plan: account.plan,
-          connectorInstalled: account.connectorInstalled,
-          connectorVersion: account.connectorVersion,
-        },
-        null,
-        2,
-      ),
-    );
-    zip.file('jobs.json', JSON.stringify(executor.listJobs().slice(0, 50), null, 2));
-
-    const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const buf = await createDiagnosticsZip(providers, media, agents, executor.listJobs());
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
