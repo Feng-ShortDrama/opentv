@@ -387,9 +387,9 @@ export const api = {
     });
   },
 
-  async listAssets(projectId?: string): Promise<AssetItem[]> {
+  async listAssets(projectId?: string, kind?: AssetItem['kind']): Promise<AssetItem[]> {
     const url = projectId ? `/api/projects/${encodeURIComponent(projectId)}/assets` : '/api/assets';
-    const data = await request<unknown>(url);
+    const data = await request<unknown>(kind ? `${url}?kind=${kind}` : url);
     return unwrap<AssetItem[]>(data, 'assets');
   },
 

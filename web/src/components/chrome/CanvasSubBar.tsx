@@ -130,6 +130,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
+  const syncLabel = syncState === 'error' ? t.workspace.syncFailed
+    : syncState === 'syncing' ? t.workspace.syncing : t.workspace.synced;
+  const jobsLabel = isZh ? '任务队列' : 'Jobs';
+  const jobsTitle = totalRunningCount ? `${jobsLabel} (${totalRunningCount})` : jobsLabel;
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
   const cloudBilling = accountStatus?.billing;
@@ -382,6 +386,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         <span
           className={`otv-badge otv-hide-compact otv-subbar-sync-pill ${syncState === 'synced' ? 'otv-badge-success' : syncState === 'syncing' ? 'otv-badge-warning' : 'otv-badge-danger'}`}
+          role="status"
+          aria-label={syncLabel}
+          data-icon-tooltip={syncLabel}
           title={project.rootDir}
         >
           <Badge
@@ -389,9 +396,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             variant={syncState === 'synced' ? 'success' : syncState === 'syncing' ? 'warning' : 'danger'}
           />
-          <span className="otv-hide-label-md">
-            {syncState === 'synced' ? t.workspace.synced : t.workspace.syncing}
-          </span>
+          <span className="otv-hide-label-md">{syncLabel}</span>
         </span>
 
         <Popover open={jobsMenuOpen} onOpenChange={setJobsMenuOpen}>
@@ -402,16 +407,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="plain"
                 className={cn('otv-badge otv-subbar-jobs-pill', totalRunningCount > 0 && 'otv-badge-accent')}
                 style={{ cursor: 'pointer', height: 28 }}
-                title={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
-                aria-label={totalRunningCount > 0 ? t.workspace.runningJobs : locale === 'zh-CN' ? '任务队列' : 'Jobs'}
+                title={jobsTitle}
+                aria-label={jobsTitle}
               >
                 <Activity size={12} aria-hidden="true" />
                 <span className="otv-hide-label-md">
-                  {totalRunningCount > 0
-                    ? t.workspace.runningJobs
-                    : locale === 'zh-CN'
-                      ? '任务队列'
-                      : 'Jobs'}
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
                 </span>
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
@@ -573,8 +574,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           className="otv-badge otv-badge-cyan otv-hide-tablet otv-subbar-icon-pill"
           style={{ height: 28, cursor: 'pointer' }}
           onClick={() => openModal('settings', 'models')}
-          title={t.workspace.budgetBadge}
-          aria-label={t.workspace.budgetBadge}
+          title={t.settings.modelManager}
+          aria-label={t.settings.modelManager}
         >
           <Sparkles size={12} aria-hidden="true" />
           <span className="otv-hide-label-md">{t.workspace.budgetBadge}</span>
@@ -844,6 +845,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="md"
             icon={<LogIn size={13} aria-hidden="true" />}
+            aria-label={locale === 'zh-CN' ? '登录' : 'Sign in'}
             data-testid="canvas-header-signin-btn"
             onClick={() => void loginOpenDesign({ hookId: 'canvas_avatar_signin' })}
           >
@@ -861,7 +863,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="accent"
                 fallback={avatarInitial}
                 title={avatarTitle}
-                aria-label={avatarTitle}
+                data-icon-tooltip={t.workspace.accountMenu}
+                aria-label={t.workspace.accountMenu}
               />
             }
           />

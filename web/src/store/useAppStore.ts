@@ -168,12 +168,23 @@ export interface ToastItem {
   message: ReactNode;
 }
 
+function parseLinkBilling(raw: unknown): LinkBilling | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const billing = raw as Partial<LinkBilling>;
+  if (billing.code !== 'insufficient_balance' && billing.code !== 'tier_limit_exceeded') return;
+  return {
+    code: billing.code,
+    ...(typeof billing.resetAt === 'string' && billing.resetAt ? { resetAt: billing.resetAt } : {}),
+    rechargeUrl: safeRechargeUrl(billing.rechargeUrl),
+  };
+}
+
 function linkBilling(error: unknown): LinkBilling | undefined {
   if (!(error instanceof ApiError)) return;
-  const billing = (error.body as { billing?: LinkBilling } | undefined)?.billing;
-  if (billing?.code !== 'insufficient_balance' && billing?.code !== 'tier_limit_exceeded') return;
-  return billing;
+  return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
+
+const blockingAgentSessions = new Map<string, number>();
 
 function billingNotice(billing: LinkBilling, zh: boolean) {
   const tier = billing.code === 'tier_limit_exceeded';
@@ -3377,6 +3388,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ??
       undefined;
 
+    blockingAgentSessions.set(sessionId, (blockingAgentSessions.get(sessionId) ?? 0) + 1);
     try {
       const res = await api.sendAgentMessage(projectId, sessionId, {
         ...payload,
@@ -3425,6 +3437,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return { sessions: { ...state.sessions, [projectId]: updated } };
       });
+    } finally {
+      const remaining = (blockingAgentSessions.get(sessionId) ?? 1) - 1;
+      if (remaining <= 0) blockingAgentSessions.delete(sessionId);
+      else blockingAgentSessions.set(sessionId, remaining);
     }
   },
 
@@ -3576,11 +3592,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const delta = typeof event.payload?.delta === 'string' ? event.payload.delta : '';
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
-      const rawBilling = event.payload?.billing as LinkBilling | undefined;
-      const billing =
-        rawBilling?.code === 'insufficient_balance' || rawBilling?.code === 'tier_limit_exceeded'
-          ? rawBilling
-          : undefined;
+      const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
 
       set((s) => {
         const list = s.sessions[event.projectId!] ?? [];
@@ -3612,8 +3624,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { sessions: { ...s.sessions, [event.projectId!]: updated } };
       });
 
-      if (event.type === 'agent:error' && billing) {
-        get().pushToast(errMsg || 'OpenDesign billing limit reached', 'error', billing);
+      if (event.type === 'agent:error' && billing && !blockingAgentSessions.has(event.sessionId)) {
+        state.pushToast(errMsg || 'Agent request failed', 'error', billing);
       }
 
       if (event.type === 'agent:done') {

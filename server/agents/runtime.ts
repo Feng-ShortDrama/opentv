@@ -3598,9 +3598,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         m.status === 'streaming' ? { ...m, status: 'completed', streaming: false } : m,
       );
       session.updatedAt = new Date().toISOString();
+      const billing = error instanceof LinkError ? error.billing : undefined;
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
-      const billing = error instanceof LinkError ? error.billing : undefined;
       emitEvent({
         type: 'agent:error',
         projectId,
