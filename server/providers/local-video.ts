@@ -943,6 +943,11 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       String(height),
       '--frames',
       String(frames),
+      '--layers',
+      '45',
+      '--reuse',
+      '2',
+      '--ssd-streaming',
       '-o',
       outPath,
     ];
@@ -954,13 +959,21 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       const first = await resolveInputMedia(opts.image, 'first.png', opts.signal);
       const firstPath = path.join(tmpDir, first.filename);
       await writeFile(firstPath, first.buffer);
-      args.push('--first', firstPath);
+      args.push('--first-frame', firstPath);
     }
     if (opts.lastImage) {
       const last = await resolveInputMedia(opts.lastImage, 'last.png', opts.signal);
       const lastPath = path.join(tmpDir, last.filename);
       await writeFile(lastPath, last.buffer);
-      args.push('--last', lastPath);
+      args.push('--last-frame', lastPath);
+    }
+    if (!opts.image && !opts.lastImage && opts.referenceImages?.length) {
+      for (let i = 0; i < opts.referenceImages.length; i++) {
+        const ref = await resolveInputMedia(opts.referenceImages[i], `ref-${i}.png`, opts.signal);
+        const refPath = path.join(tmpDir, ref.filename);
+        await writeFile(refPath, ref.buffer);
+        args.push('--ref-image', refPath);
+      }
     }
 
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);

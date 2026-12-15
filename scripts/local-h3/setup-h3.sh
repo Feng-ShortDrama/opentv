@@ -187,23 +187,37 @@ if [[ "$ENGINE" == "h3c" ]]; then
     link_offline_weights "$MODEL_DIR"
   else
     mkdir -p "$MODEL_DIR"
-    if [[ -z "$(ls -A "$MODEL_DIR" 2>/dev/null || true)" ]]; then
-      if command -v hf >/dev/null 2>&1; then
-        log "Downloading MiniMax-H3 weights with hf CLI (HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
-        hf download MiniMaxAI/MiniMax-H3 --local-dir "$MODEL_DIR" || log "Weight download interrupted — re-run to resume."
-      elif command -v huggingface-cli >/dev/null 2>&1; then
-        log "Downloading MiniMax-H3 weights with huggingface-cli (HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
-        huggingface-cli download MiniMaxAI/MiniMax-H3 --local-dir "$MODEL_DIR" || log "Weight download interrupted — re-run to resume."
+    if [[ ! -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+      FREE_GB="$(node -e 'const fs = require("node:fs"); const s = fs.statfsSync(process.argv[1]); process.stdout.write(String(Math.floor((s.bavail * s.bsize) / 1024 / 1024 / 1024)));' "$INSTALL_DIR" 2>/dev/null || echo 0)"
+      if [[ "$FREE_GB" -lt 140 ]]; then
+        log "h3.c Metal binary compiled cleanly at ${H3C_BIN} (zero external client needed)."
+        log "Skipping automatic weight download: MiniMaxAI/MiniMax-H3 FL2VA weights require ~135 GB SSD, but only ${FREE_GB} GB is free."
+        log "To use local weights on an external SSD, run:"
+        log "  bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir /Volumes/<YourSSD>/MiniMax-H3"
+        log "Or connect any remote/LAN ComfyUI or SGLang GPU server (e.g. via SSH tunnel to 127.0.0.1:8188)."
       else
-        log "huggingface-cli / hf not found. Download weights into ${MODEL_DIR} using:"
-        if [[ "$MIRROR" == "cn" ]]; then
-          log "  HF_ENDPOINT=https://hf-mirror.com huggingface-cli download MiniMaxAI/MiniMax-H3 --local-dir \"${MODEL_DIR}\""
+        HF_CMD=()
+        if command -v hf >/dev/null 2>&1; then
+          HF_CMD=(hf download)
+        elif command -v huggingface-cli >/dev/null 2>&1; then
+          HF_CMD=(huggingface-cli download)
+        elif command -v uvx >/dev/null 2>&1; then
+          HF_CMD=(uvx --from huggingface_hub hf download)
+        fi
+        if [[ ${#HF_CMD[@]} -gt 0 ]]; then
+          log "Downloading MiniMaxAI/MiniMax-H3 FL2VA weights (~134 GB, resumable, HF_ENDPOINT=${HF_ENDPOINT:-https://huggingface.co})..."
+          "${HF_CMD[@]}" MiniMaxAI/MiniMax-H3 --include "FL2VA/*" --local-dir "$MODEL_DIR" || log "Weight download interrupted — re-run to resume."
         else
-          log "  huggingface-cli download MiniMaxAI/MiniMax-H3 --local-dir \"${MODEL_DIR}\""
+          log "Neither hf, huggingface-cli, nor uvx was found. Install uv or huggingface_hub and run:"
+          if [[ "$MIRROR" == "cn" ]]; then
+            log "  HF_ENDPOINT=https://hf-mirror.com uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
+          else
+            log "  uvx --from huggingface_hub hf download MiniMaxAI/MiniMax-H3 --include \"FL2VA/*\" --local-dir \"${MODEL_DIR}\""
+          fi
         fi
       fi
     else
-      log "Found existing model files in ${MODEL_DIR}; skipping download."
+      log "Found verified MiniMax-H3 FL2VA weights in ${MODEL_DIR}; skipping download."
     fi
   fi
 
@@ -217,90 +231,10 @@ if [[ "$ENGINE" == "h3c" ]]; then
   exit 0
 fi
 
-# 4C. FreeVideo setup (macOS Apple Silicon DMG vs Linux NVIDIA Git repo)
+# 4C. macOS default -> pure headless Metal h3.c (never install third-party GUI wrapper apps)
 if [[ "$PLATFORM" == "Darwin" ]]; then
-  APP_PATH=""
-  for candidate in "/Applications/FreeVideo.app" "${HOME}/Applications/FreeVideo.app" "${INSTALL_DIR}/FreeVideo.app"; do
-    if [[ -d "$candidate" ]]; then
-      APP_PATH="$candidate"
-      break
-    fi
-  done
-
-  if [[ -n "$APP_PATH" ]]; then
-    log "Found existing FreeVideo app at ${APP_PATH} — skipping download."
-  else
-    DMG_PATH="${INSTALL_DIR}/FreeVideo-Mac-arm64.dmg"
-    DMG_PART="${DMG_PATH}.part"
-    DMG_URL="https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg"
-
-    # Verify any existing DMG with full checksum verification (imageinfo only checks headers);
-    # move truncated/corrupt DMGs into .part so curl -C - can resume seamlessly.
-    if [[ -f "$DMG_PATH" && ! -f "$DMG_PART" ]]; then
-      if ! hdiutil verify "$DMG_PATH" >/dev/null 2>&1; then
-        log "Detected incomplete DMG at ${DMG_PATH}; moving to ${DMG_PART} to resume download..."
-        mv "$DMG_PATH" "$DMG_PART"
-      fi
-    fi
-
-    DOWNLOAD_OK=0
-    if [[ -f "$DMG_PATH" ]]; then
-      log "Reusing verified local DMG: ${DMG_PATH}"
-      DOWNLOAD_OK=1
-    else
-      if [[ -f "$DMG_PART" ]]; then
-        log "Resuming FreeVideo macOS download from existing partial file (${DMG_PART})..."
-      else
-        log "Downloading FreeVideo for macOS Apple Silicon from GitHub Releases (resumable)..."
-      fi
-      if curl -fL -C - --retry 5 --retry-delay 2 --connect-timeout 15 --speed-time 30 --speed-limit 10240 -o "$DMG_PART" "$DMG_URL"; then
-        if hdiutil verify "$DMG_PART" >/dev/null 2>&1; then
-          mv "$DMG_PART" "$DMG_PATH"
-          DOWNLOAD_OK=1
-        else
-          log "Downloaded DMG failed integrity verification; keeping partial file at ${DMG_PART} for retry."
-        fi
-      fi
-    fi
-
-    if [[ "$DOWNLOAD_OK" == "1" ]]; then
-      log "Downloaded ${DMG_PATH}. Mounting disk image..."
-      MOUNT_POINT="$(hdiutil attach -nobrowse -readonly "$DMG_PATH" | awk '/\/Volumes\//{print substr($0, index($0, "/Volumes/"))}' | tail -n 1)"
-      if [[ -n "$MOUNT_POINT" && -d "${MOUNT_POINT}/FreeVideo.app" ]]; then
-        DEST_APPS="/Applications"
-        if [[ ! -w "$DEST_APPS" ]]; then
-          DEST_APPS="${HOME}/Applications"
-          mkdir -p "$DEST_APPS"
-        fi
-        log "Installing FreeVideo.app -> ${DEST_APPS}/FreeVideo.app..."
-        rm -rf "${DEST_APPS}/FreeVideo.app"
-        cp -R "${MOUNT_POINT}/FreeVideo.app" "${DEST_APPS}/FreeVideo.app"
-        hdiutil detach "$MOUNT_POINT" -quiet || true
-        APP_PATH="${DEST_APPS}/FreeVideo.app"
-        log "Installed FreeVideo.app successfully."
-      else
-        log "Opening DMG so you can drag FreeVideo.app to Applications..."
-        open "$DMG_PATH" || true
-      fi
-    else
-      log "Download interrupted — partial file preserved at ${DMG_PART}. Re-run to resume from where it stopped."
-      if [[ "$MIRROR" == "cn" ]]; then
-        log "CN fallback: download FreeVideo from ModelScope / Quark pack or build h3.c with:"
-        log "  bash scripts/local-h3/setup-h3.sh --engine h3c --mirror cn"
-      else
-        log "Fallback: download from https://github.com/FlashML-org/FreeVideo/releases or run --engine h3c."
-      fi
-      exit 1
-    fi
-  fi
-
-  if [[ -n "$OFFLINE_DIR" ]]; then
-    link_offline_weights "${INSTALL_DIR}/models/MiniMax-H3"
-  fi
-
-  node "$SCRIPT_DIR/register-h3.mjs" --base-url "http://127.0.0.1:${PORT}" --engine freevideo
-  log "Setup complete! Start FreeVideo with: bash scripts/local-h3/start-h3.sh"
-  exit 0
+  log "On macOS Apple Silicon, OpenTV uses pure headless Metal h3.c (no third-party GUI app required)."
+  exec bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR" --port "$PORT" ${OFFLINE_DIR:+--offline-dir "$OFFLINE_DIR"}
 fi
 
 # Linux NVIDIA FreeVideo source setup

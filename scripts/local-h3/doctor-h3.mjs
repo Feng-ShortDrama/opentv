@@ -407,12 +407,19 @@ function evaluateRecommendation(hardware, services) {
     if (byEngine.get('comfyui')?.running) {
       recommendedEngine = 'comfyui';
       summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with ComfyUI running — ready to connect.`;
-    } else if (byEngine.get('h3c')?.installed && !byEngine.get('freevideo')?.installed && !byEngine.get('freevideo')?.running) {
+    } else if (byEngine.get('sglang')?.running) {
+      recommendedEngine = 'sglang';
+      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) detected with SGLang running — ready to connect.`;
+    } else if (byEngine.get('h3c')?.running) {
       recommendedEngine = 'h3c';
-      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) with h3.c installed — ready for local MiniMax H3 inference.`;
+      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) with native Metal h3.c + weights ready — click Connect to generate locally.`;
     } else {
-      recommendedEngine = 'freevideo';
-      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) meets local MiniMax H3 requirements. FreeVideo (or h3.c) is recommended.`;
+      recommendedEngine = 'h3c';
+      const diskNote =
+        hardware.freeDiskGb < 140
+          ? ` Note: MiniMax-H3 FL2VA weights require ~135 GB SSD (${hardware.freeDiskGb} GB free — use an external SSD via --offline-dir or cloud MiniMax H3 at $0.015/s).`
+          : ' Native Metal h3.c (headless C binary, no external client app) is recommended.';
+      summary = `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB unified RAM) supports native Metal h3.c.${diskNote}`;
     }
   } else if (activeService) {
     canRunLocally = true;

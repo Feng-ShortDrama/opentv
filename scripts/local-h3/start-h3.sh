@@ -105,7 +105,8 @@ if [[ "$ENGINE" == "auto" || "$ENGINE" == "sglang" ]]; then
   done
 fi
 
-# 2. Check h3.c CLI path (on-demand binary, no daemon required)
+# 2. Check h3.c CLI path (pure headless Metal binary on macOS — no third-party GUI app)
+PLATFORM="$(uname -s)"
 H3C_BIN=""
 for candidate in "${INSTALL_DIR}/h3.c/h3" "${HOME}/h3.c/h3" "$(command -v h3 2>/dev/null || true)"; do
   if [[ -n "$candidate" && -x "$candidate" ]]; then
@@ -114,25 +115,28 @@ for candidate in "${INSTALL_DIR}/h3.c/h3" "${HOME}/h3.c/h3" "$(command -v h3 2>/
   fi
 done
 
-if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && -n "$H3C_BIN" && ! -d "${INSTALL_DIR}/FreeVideo" && ! -d "/Applications/FreeVideo.app" && ! -d "${HOME}/Applications/FreeVideo.app" ]]; then
-  if [[ -z "$H3C_BIN" ]]; then
-    log "h3.c is not installed yet — running setup-h3.sh --engine h3c..."
+if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && "$PLATFORM" == "Darwin" ]] || [[ "$ENGINE" == "auto" && -n "$H3C_BIN" && ! -d "${INSTALL_DIR}/FreeVideo" ]]; then
+  MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
+  if [[ -z "$H3C_BIN" || ! -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+    log "Preparing headless h3.c runtime & weights via setup-h3.sh --engine h3c..."
     bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR"
     H3C_BIN="${INSTALL_DIR}/h3.c/h3"
   fi
-  MODEL_DIR="${INSTALL_DIR}/models/MiniMax-H3"
   node "$SCRIPT_DIR/register-h3.mjs" \
     --base-url "h3c://${MODEL_DIR}" \
     --engine h3c \
     --h3c-bin "$H3C_BIN" \
     --h3c-model-dir "$MODEL_DIR"
-  print_ready_banner "h3c" "h3c://${MODEL_DIR}"
+  if [[ -f "${MODEL_DIR}/FL2VA/transformer/config.json" ]]; then
+    print_ready_banner "h3c" "h3c://${MODEL_DIR}"
+  else
+    log "h3.c Metal binary is compiled and registered at ${H3C_BIN}, waiting for MiniMax-H3 FL2VA weights in ${MODEL_DIR}."
+  fi
   exit 0
 fi
 
-# 3. Launch installed FreeVideo or ComfyUI server
+# 3. Launch installed FreeVideo or ComfyUI server (Linux headless)
 LAUNCHED_ENGINE="freevideo"
-PLATFORM="$(uname -s)"
 
 launch_python_server() {
   local workdir="$1"
