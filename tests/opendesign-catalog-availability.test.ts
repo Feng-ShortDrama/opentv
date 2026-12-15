@@ -397,6 +397,54 @@ test('routing and fallback skip unavailable models, reject explicit disabled req
     (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:nano-banana-3',
   );
 
+  // Explicit request for an OpenDesign model under the wrong modality is rejected.
+  await assert.rejects(
+    () => providers.resolveModel('opendesign:glm-5.4', 'image'),
+    /Invalid model modality/,
+  );
+
+  // When only disabled OpenDesign text models exist, explicit non-prefixed request returns ModelUnavailableError (not generic 500).
+  state.linkModels = [
+    {
+      id: 'claude-opus-4.8',
+      name: 'Claude Opus 4.8',
+      enabled: false,
+      disabled_reason: 'Pro plan required',
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    },
+  ];
+  clearOpenDesignCaches();
+  await assert.rejects(
+    () => providers.resolveModel('claude-opus-4.8', 'text'),
+    (err: unknown) => err instanceof ModelUnavailableError && err.modelId === 'opendesign:claude-opus-4.8',
+  );
+
+  // Restore full Link models for remaining assertions.
+  state.linkModels = [
+    {
+      id: 'claude-opus-4.8',
+      name: 'Claude Opus 4.8',
+      default: true,
+      enabled: false,
+      disabled_reason: 'Pro plan required',
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    },
+    {
+      id: 'deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash',
+      default: true,
+      enabled: true,
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    },
+    {
+      id: 'glm-5.4',
+      name: 'GLM 5.4',
+      enabled: true,
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    },
+  ];
+  clearOpenDesignCaches();
+
   // Stale saved default that later became disabled falls back cleanly on implicit generateText (with or without providerId).
   await providers.updateUserSettings({ defaultModels: { text: 'opendesign:claude-opus-4.8' } });
   const textResult = await providers.generateText({ messages: [{ role: 'user', content: 'hi' }] });
@@ -434,6 +482,30 @@ test('missing runtimeKey and Link failures emit safe warnings while preserving m
   assert.equal(linkFailed.warnings.length, 1);
   assert.equal(linkFailed.warnings[0].code, 'text_catalog_failed');
   assert.doesNotMatch(linkFailed.warnings[0].message, /private link diagnostic/);
+
+  // Signed in with runtimeKey, media catalog 503 -> untyped Link entries fail closed and text-only query surfaces media_catalog_failed warning.
+  state.linkStatus = 200;
+  state.mediaStatus = 503;
+  state.linkModels = [
+    { id: 'magi-2', name: 'Magi-2', enabled: true },
+    {
+      id: 'deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash',
+      enabled: true,
+      architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+    },
+  ];
+  clearOpenDesignCaches();
+  const degradedText = await providers.listModelsWithWarnings({
+    providerId: 'opendesign-account',
+    modality: 'text',
+    refresh: true,
+  });
+  assert.deepEqual(
+    degradedText.models.map((m) => m.id),
+    ['opendesign:deepseek-v4.1-flash'],
+  );
+  assert.ok(degradedText.warnings.some((w) => w.code === 'media_catalog_failed'));
 });
 
 test('Settings API rejects disabled default models and persists valid OpenDesign defaults', async (t) => {
@@ -458,6 +530,13 @@ test('Settings API rejects disabled default models and persists valid OpenDesign
     body: JSON.stringify({ defaultModels: { text: 'opendesign:claude-opus-4.8' } }),
   });
   assert.equal(badRes.status, 400);
+
+  const wrongModalityRes = await fetch(`${url}/api/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ defaultModels: { image: 'opendesign:glm-5.4' } }),
+  });
+  assert.equal(wrongModalityRes.status, 400);
 
   const okRes = await fetch(`${url}/api/settings`, {
     method: 'PATCH',

@@ -932,17 +932,22 @@ export class ProviderService {
         } else {
           const odStatus = await getOpenDesignAccountStatus(false);
           if (odStatus.signedIn) {
-            const { models: odMedia } = await listOpenDesignModelsWithWarnings(false);
-            const matched = odMedia.find((m) => m.id === resolvedId);
-            if (matched && !isModelAvailable(matched)) {
-              const suggestions = odMedia
-                .filter((m) => m.modality === fallbackModality && isModelAvailable(m))
-                .slice(0, 3)
-                .map((m) => `${m.displayName} (${m.id})`)
-                .join('、');
-              throw buildUnavailableModelError(matched, suggestions || undefined);
-            }
-            if (matched && matched.modality === fallbackModality) {
+            const { models: odCatalog } = await listOpenDesignModelsWithWarnings(false);
+            const matched = odCatalog.find((m) => m.id === resolvedId);
+            if (matched) {
+              if (matched.modality !== fallbackModality) {
+                throw new Error(
+                  `Invalid model modality: "${matched.id}" is a ${matched.modality} model and cannot be used for ${fallbackModality}. 模型「${matched.displayName}」属于 ${matched.modality} 分类，不能用于 ${fallbackModality} 生成。`,
+                );
+              }
+              if (!isModelAvailable(matched)) {
+                const suggestions = odCatalog
+                  .filter((m) => m.modality === fallbackModality && isModelAvailable(m))
+                  .slice(0, 3)
+                  .map((m) => `${m.displayName} (${m.id})`)
+                  .join('、');
+                throw buildUnavailableModelError(matched, suggestions || undefined);
+              }
               return { model: matched, provider };
             }
           }
@@ -1111,7 +1116,6 @@ export class ProviderService {
             `当前已登录 OpenDesign 账号目录不含模型「${label}」，且尚未配置 AtlasCloud API Key。请点击该节点切换为 OpenDesign 可用模型（如 ${suggestions}），或前往「设置 → 模型供应商」配置 AtlasCloud 密钥。`,
           );
         }
-        if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
         if (rawId && unavailableOdModels.length > 0) {
           const disabledMatch = matchOpenDesignModel(
             rawId,
@@ -1124,6 +1128,7 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
+        if (text) throw new Error('No OpenDesign text models available. 当前账户没有可用的文本模型。');
       }
     }
 

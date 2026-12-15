@@ -819,53 +819,63 @@ async function requireLinkProfile() {
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
 
+function buildOpenDesignTextModels(
+  data: Awaited<ReturnType<typeof loadCatalog>>['data'],
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+): ModelDescriptor[] {
+  const excluded = options?.excludeModelIds;
+  const failClosedUntyped = Boolean(options?.failClosedUntyped);
+  const models: ModelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const item of data) {
+    const rawId = item.id.trim();
+    if (!rawId) continue;
+    const prefixedId = `opendesign:${rawId}`;
+    if (seen.has(prefixedId)) continue;
+    if (!isLinkTextOutputModel(item)) continue;
+    if (excluded?.has(rawId) || excluded?.has(prefixedId)) continue;
+    const isUntyped = !item.architecture?.output_modalities?.length;
+    if (isUntyped && failClosedUntyped) continue;
+    seen.add(prefixedId);
+
+    const { available, disabledReason } = parseUpstreamAvailability(item as unknown as Record<string, unknown>);
+    models.push({
+      id: prefixedId,
+      name: item.name || rawId,
+      displayName: item.name || rawId,
+      providerId: 'opendesign-account',
+      providerKind: 'opendesign-account',
+      modality: 'text',
+      ...(available && item.default ? { isDefault: true } : {}),
+      categories: ['LLM'],
+      costTier: 'standard',
+      priceLabel: 'OpenDesign Cloud',
+      ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
+    });
+  }
+  return models;
+}
+
 export async function listOpenDesignTextModels(
   refresh = false,
   signal?: AbortSignal,
-  options?: { excludeModelIds?: ReadonlySet<string> },
+  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
 ): Promise<ModelDescriptor[]> {
   const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
   try {
     const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
-    const excluded = options?.excludeModelIds;
+    let excludeModelIds = options?.excludeModelIds;
+    let failClosedUntyped = Boolean(options?.failClosedUntyped);
     const hasUntypedEntry = data.some((item) => !item.architecture?.output_modalities?.length);
-    let untypedMediaIds: ReadonlySet<string> | undefined;
-    if (!excluded && hasUntypedEntry) {
-      const media = cachedModels?.models.length
-        ? cachedModels.models
-        : await listOpenDesignMediaModels(false).catch(() => []);
-      if (media.length > 0) {
-        untypedMediaIds = new Set(media.map((m) => m.id));
+    if (!excludeModelIds && hasUntypedEntry) {
+      const mediaResult = await listOpenDesignMediaModelsDetailed(false);
+      if (mediaResult.warning) {
+        failClosedUntyped = true;
+      } else if (mediaResult.models.length > 0) {
+        excludeModelIds = new Set(mediaResult.models.map((m) => m.id));
       }
     }
-    const models: ModelDescriptor[] = [];
-    const seen = new Set<string>();
-    for (const item of data) {
-      const rawId = item.id.trim();
-      if (!rawId) continue;
-      const prefixedId = `opendesign:${rawId}`;
-      if (seen.has(prefixedId)) continue;
-      if (!isLinkTextOutputModel(item)) continue;
-      if (excluded?.has(rawId) || excluded?.has(prefixedId)) continue;
-      if (!item.architecture?.output_modalities?.length && untypedMediaIds?.has(prefixedId)) continue;
-      seen.add(prefixedId);
-
-      const { available, disabledReason } = parseUpstreamAvailability(item as unknown as Record<string, unknown>);
-      models.push({
-        id: prefixedId,
-        name: item.name || rawId,
-        displayName: item.name || rawId,
-        providerId: 'opendesign-account',
-        providerKind: 'opendesign-account',
-        modality: 'text',
-        ...(available && item.default ? { isDefault: true } : {}),
-        categories: ['LLM'],
-        costTier: 'standard',
-        priceLabel: 'OpenDesign Cloud',
-        ...(available ? {} : { available: false, ...(disabledReason ? { disabledReason } : {}) }),
-      });
-    }
-    return models;
+    return buildOpenDesignTextModels(data, { excludeModelIds, failClosedUntyped });
   } catch (error) {
     signal?.throwIfAborted();
     throw error instanceof LinkError ? error : new LinkError();
@@ -878,13 +888,12 @@ export async function listOpenDesignModelsWithWarnings(
 ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
   const warnings: ModelCatalogWarning[] = [];
   const wantsText = !modality || modality === 'text';
-  const wantsMedia = !modality || modality !== 'text';
 
   const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh);
-  const textPromise: Promise<ModelDescriptor[]> = wantsText
+  const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
     ? (async () => {
         const profile = await getAgentLinkProfile();
-        if (!profile) return [];
+        if (!profile) return null;
         if (!profile.runtimeKey) {
           warnings.push({
             providerId: 'opendesign-account',
@@ -892,10 +901,11 @@ export async function listOpenDesignModelsWithWarnings(
             code: 'missing_runtime_key',
             message: 'OpenDesign credentials are missing runtimeKey; sign in again to sync text models.',
           });
-          return [];
+          return null;
         }
         try {
-          return await listOpenDesignTextModels(forceRefresh);
+          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, { refresh: forceRefresh });
+          return data;
         } catch (error) {
           warnings.push({
             providerId: 'opendesign-account',
@@ -903,18 +913,23 @@ export async function listOpenDesignModelsWithWarnings(
             code: 'text_catalog_failed',
             message: error instanceof LinkError ? error.message : 'Failed to load OpenDesign text models.',
           });
-          return [];
+          return null;
         }
       })()
-    : Promise.resolve([]);
+    : Promise.resolve(null);
 
-  const [mediaResult, textModels] = await Promise.all([mediaPromise, textPromise]);
-  if (wantsMedia && mediaResult.warning) {
+  const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
+  if (mediaResult.warning) {
     warnings.push(mediaResult.warning);
   }
 
   const mediaIds = new Set(mediaResult.models.map((m) => m.id));
-  const filteredText = textModels.filter((m) => !mediaIds.has(m.id));
+  const filteredText = linkData
+    ? buildOpenDesignTextModels(linkData, {
+        excludeModelIds: mediaIds,
+        failClosedUntyped: Boolean(mediaResult.warning),
+      })
+    : [];
   const combined = modality === 'text'
     ? filteredText
     : wantsText

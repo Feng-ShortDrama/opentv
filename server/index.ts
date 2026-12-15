@@ -1784,15 +1784,22 @@ export async function createServer(
       if (changed.length > 0) {
         const catalog = await providers.listModels({});
         for (const { modality, modelId } of changed) {
-          const matched =
-            catalog.find((m) => m.id === modelId && m.modality === modality) ??
-            catalog.find((m) => m.id === modelId);
-          if (matched && !isModelAvailable(matched)) {
+          const sameModality = catalog.find((m) => m.id === modelId && m.modality === modality);
+          const otherModality = sameModality ? undefined : catalog.find((m) => m.id === modelId);
+          if (otherModality) {
             return c.json(
               {
-                error: matched.disabledReason
-                  ? `模型「${matched.displayName}」当前不可用（${matched.disabledReason}），无法设为默认。`
-                  : `模型「${matched.displayName}」当前不可用，无法设为默认。`,
+                error: `模型「${otherModality.displayName}」属于 ${otherModality.modality} 分类，不能设为默认 ${modality} 模型。`,
+              },
+              400,
+            );
+          }
+          if (sameModality && !isModelAvailable(sameModality)) {
+            return c.json(
+              {
+                error: sameModality.disabledReason
+                  ? `模型「${sameModality.displayName}」当前不可用（${sameModality.disabledReason}），无法设为默认。`
+                  : `模型「${sameModality.displayName}」当前不可用，无法设为默认。`,
               },
               400,
             );
