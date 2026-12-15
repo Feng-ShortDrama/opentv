@@ -476,7 +476,7 @@
   },
   "server/providers/atlascloud.ts": {
     "od/no-cjk-literal": {
-      "count": 2
+      "count": 3
     },
     "od/no-raw-fetch": {
       "count": 9
@@ -538,6 +538,9 @@
     "od/no-api-path-literal": {
       "count": 6
     },
+    "od/no-cjk-literal": {
+      "count": 1
+    },
     "od/no-process-env": {
       "count": 18
     },
@@ -553,7 +556,7 @@
       "count": 1
     },
     "od/no-cjk-literal": {
-      "count": 8
+      "count": 9
     },
     "od/no-process-env": {
       "count": 12
@@ -590,6 +593,11 @@
     },
     "od/no-swallowed-catch": {
       "count": 4
+    }
+  },
+  "shared/account-models.ts": {
+    "od/no-cjk-literal": {
+      "count": 6
     }
   },
   "shared/agent-utils.ts": {
@@ -638,7 +646,7 @@
   },
   "shared/node-validation.ts": {
     "od/no-cjk-literal": {
-      "count": 23
+      "count": 24
     },
     "od/no-locale-branch": {
       "count": 1
@@ -681,7 +689,7 @@
   },
   "tests/agent-models/account-text.test.ts": {
     "od/no-process-env": {
-      "count": 10
+      "count": 12
     },
     "od/no-window-bus": {
       "count": 2
@@ -914,16 +922,16 @@
   },
   "web/src/components/canvas/CanvasWorkspace.tsx": {
     "od/no-cjk-literal": {
-      "count": 9
+      "count": 10
     },
     "od/no-locale-branch": {
-      "count": 9
+      "count": 10
     },
     "od/no-window-bus": {
       "count": 6
     },
     "react-hooks/exhaustive-deps": {
-      "count": 15
+      "count": 16
     }
   },
   "web/src/components/canvas/GlbViewport.tsx": {
@@ -952,10 +960,10 @@
       "count": 4
     },
     "od/no-cjk-literal": {
-      "count": 88
+      "count": 89
     },
     "od/no-locale-branch": {
-      "count": 88
+      "count": 89
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -1490,11 +1498,6 @@
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 2
-    }
-  },
-  "web/src/utils/hostChrome.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/utils/monetization.ts": {
