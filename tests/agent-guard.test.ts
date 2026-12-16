@@ -235,6 +235,8 @@ test('OPEND-7137 on B only the bound revision and matching edge are editable, no
 
 test('OPEND-7137 Studio shows a creation receipt and previews only text, preserving A and B drafts', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  // The isolated agent fixture hides all host commands. Linux Chrome's launcher needs coreutils.
+  const browserPath = process.env.PATH;
   const { server, providers, send, projectId, canvasId, store } = await templateFixture(t);
   // Bind the original conversation to a configured local recipient, not a legacy unbound session.
   const modelId = 'byok:mock:test';
@@ -263,7 +265,9 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
   assert.equal((await store.getProject(projectId)).activeCanvasId, canvasId);
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and local Chrome');
   const { default: puppeteer } = await import('puppeteer-core');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await puppeteer.launch({
+    executablePath, args: ['--no-sandbox', '--disable-gpu'], env: { ...process.env, PATH: browserPath },
+  });
   try {
     const { url } = await server.listen(0, '127.0.0.1');
     const page = await browser.newPage();
