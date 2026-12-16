@@ -123,7 +123,7 @@ for (const platform of ['linux', 'win32']) {
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
     assert.deepEqual(await simulate(options), checked);
-    assert.deepEqual(await simulate({ ...options, manual: true }), [...prompt, 'https://github.com/nexu-io/opendesign-tv/releases']);
+    assert.deepEqual(await simulate({ ...options, manual: true }), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate(options), checked);
     assert.deepEqual(await simulate({ ...options, choice: 'later', version: '1.2.4' }),
       [...checked, 'prompt 1.2.4']);
