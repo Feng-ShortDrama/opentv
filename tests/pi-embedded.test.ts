@@ -86,7 +86,12 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       setTimeout(() => res.destroy(), 100);
       return;
     }
-    if (input === 'script' || input === 'two scripts') {
+    if (['基于新的剧情，重新运行工作流', '运行全部节点', '运行选中节点', 'missing scope'].includes(input)) {
+      const args = input === '运行选中节点' ? { nodeIds: ['scene'] } : input === 'missing scope' ? {} : { all: true };
+      send({ tool_calls: [{ id: 'workflow', index: 0, type: 'function', function: {
+        name: 'opentv_run_workflow', arguments: JSON.stringify(args),
+      } }] }, 'tool_calls');
+    } else if (input === 'script' || input === 'two scripts') {
       const names = input === 'script' ? ['one'] : ['one', 'two'];
       send({ tool_calls: names.map((id, index) => ({
         id, index, type: 'function', function: {
@@ -301,6 +306,67 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.deepEqual(await readdir(pi, { recursive: true }), before);
     for (const [name, data] of Object.entries(files)) assert.equal(await readFile(path.join(pi, name), 'utf8'), data);
     await rm(path.join(home, '.pi'), { recursive: true });
+  });
+
+  await t.test('workflow scope precedes approval and only a valid request reaches the executor', async t => {
+    const rt = handle.agentRuntime;
+    const current = await handle.store.getCanvas(project.id, canvas.id);
+    const run = t.mock.method(handle.executor, 'runWorkflow', async () => ({
+      canvas: current, job: { id: 'mock-workflow', status: 'completed' },
+    }));
+    const original = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 120_000) expire = callback;
+      return original(callback, ms, ...args);
+    });
+    const rerun = '基于新的剧情，重新运行工作流';
+    const selected = '运行选中节点';
+    for (const permissionMode of ['auto', 'on-request'] as const) {
+      for (const selectedNodeIds of [[], ['scene']]) {
+        for (const content of [rerun, '运行全部节点', selected, 'missing scope']) {
+          const allowed = content === selected && selectedNodeIds.length > 0;
+          const extra = await rt.createSession(project.id, { permissionMode });
+          const before = run.mock.callCount();
+          let cards = 0;
+          const off = eventBus.subscribe(e => {
+            if (e.type !== 'agent:confirm' || e.sessionId !== extra.id) return;
+            cards++;
+            void rt.approveAction(project.id, extra.id, String(e.payload?.requestId), 'approve');
+          });
+          const result = await rt.sendMessage(project.id, extra.id, { content, selectedNodeIds });
+          off();
+          assert.equal(cards, Number(allowed && permissionMode === 'on-request'));
+          assert.equal(run.mock.callCount() - before, Number(allowed));
+          const last = result.messages.at(-1)!;
+          assert.equal(last.actionBlockReason, allowed ? undefined : content === selected ? 'selection' : 'scope');
+          assert.ok(!last.approvalDeclined);
+        }
+      }
+      for (const decision of permissionMode === 'auto' ? ['approve'] as const : ['approve', 'deny', 'expired'] as const) {
+        const extra = await rt.createSession(project.id, { permissionMode });
+        const before = run.mock.callCount();
+        const offset = events.length;
+        const confirmation = permissionMode === 'on-request' && next('agent:confirm');
+        const pendingTurn = rt.sendMessage(project.id, extra.id, {
+          content: rerun, explicitSettings: { executionScope: 'all' }, selectedNodeIds: ['scene'],
+        });
+        if (confirmation) {
+          const id = String((await confirmation).payload?.requestId);
+          assert.equal(run.mock.callCount(), before);
+          assert.ok((await rt.getSession(project.id, extra.id))?.approvals?.[0].expiresAt);
+          if (decision === 'expired') expire!();
+          else await rt.approveAction(project.id, extra.id, id, decision);
+          assert.equal(await rt.approveAction(project.id, extra.id, id, 'approve'), null);
+        }
+        const last = (await pendingTurn).messages.at(-1)!;
+        assert.equal(events.slice(offset).filter(e => e.type === 'agent:confirm').length, Number(!!confirmation));
+        assert.equal(run.mock.callCount() - before, Number(decision === 'approve'));
+        assert.equal(last.actionBlockReason, decision === 'deny' ? 'chargeDenied' : decision === 'expired' ? 'expired' : undefined);
+        assert.equal(Boolean(last.approvalDeclined), decision === 'deny');
+        if (decision === 'expired') assert.match(last.toolCalls?.[0].error ?? '', /timed out after 2 minutes/);
+      }
+    }
   });
 
   await t.test('declined confirmation is single use', async () => {

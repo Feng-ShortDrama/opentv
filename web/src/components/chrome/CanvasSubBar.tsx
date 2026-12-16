@@ -100,6 +100,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const accountStatus = useAppStore((s) => s.accountStatus);
   const accountAction = useAppStore(showAccountAction);
   const agentDock = useAppStore((s) => s.agentDock);
+  const waitingSession = useAppStore(s => agentDock === 'closed' && project && activeCanvasId
+    ? s.sessions[project.id]?.find(session => session.canvasId === activeCanvasId && session.approvals?.length)?.id
+    : undefined);
+  const reopenLabel = waitingSession
+    ? locale === 'zh-CN' ? '等待确认' : 'Awaiting approval'
+    : locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent';
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
@@ -1003,12 +1009,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             className="otv-subbar-agent-btn"
             icon={<Bot size={14} aria-hidden="true" />}
-            onClick={() => setAgentDock('sidebar')}
-            title={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
-            aria-label={locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent'}
+            onClick={() => {
+              if (waitingSession && project && activeCanvasId) useAppStore.getState().setActiveSession(project.id, waitingSession, activeCanvasId);
+              setAgentDock('sidebar');
+            }}
+            title={reopenLabel}
+            aria-label={reopenLabel}
             data-testid="reopen-agent-btn"
           >
-            <span className="otv-subbar-label-actions">Agent</span>
+            {waitingSession ? <span role="status">{reopenLabel}</span> : <span className="otv-subbar-label-actions">Agent</span>}
           </Button>
         )}
 

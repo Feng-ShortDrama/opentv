@@ -766,6 +766,7 @@ export interface AgentMessage {
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   approvalDeclined?: boolean;
+  actionBlockReason?: import('./agent-action.ts').ActionBlockReason;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
