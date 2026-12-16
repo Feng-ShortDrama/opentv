@@ -1,20 +1,18 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  Camera,
-  CheckCircle2,
-  Cpu,
-  Film,
-  Grid3x3,
-  Image as ImageIcon,
-  Layers,
-  Loader2,
-  Play,
-  Sparkles,
-  Sun,
-  X,
-} from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCameraLine from 'open-design-ui/icons/camera-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGridLine from 'open-design-ui/icons/grid-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -435,7 +433,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
             <span className="otv-brand-icon" style={{ width: 26, height: 26 }}>
-              <Box size={15} />
+              <RiBox3Line size={15} />
             </span>
             <div style={{ minWidth: 0 }}>
               <h2 className="otv-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
@@ -453,7 +451,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     }`}
                     title={status.hint}
                   >
-                    <Cpu size={11} />
+                    <RiCpuLine size={11} />
                     <span>
                       {status.mode === 'native'
                         ? `Native ${status.version ?? 'sculta'}`
@@ -501,7 +499,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
               size="md"
               onClick={closeModal}
               aria-label={isZh ? '关闭' : 'Close'}
-              icon={<X size={16} aria-hidden="true" />}
+              icon={<RiCloseLine size={16} aria-hidden="true" />}
             />
           </div>
         </div>
@@ -558,7 +556,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                       onClick={() => handleSelectPreset(preset)}
                       title={preset.description}
                     >
-                      <Sparkles size={11} aria-hidden="true" />
+                      <RiSparkling2Line size={11} aria-hidden="true" />
                       <span>{isZh ? preset.name : preset.nameEn}</span>
                     </Button>
                   );
@@ -672,9 +670,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={building || !project || status?.mode === 'missing'}
                   icon={
                     building ? (
-                      <Loader2 ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Play size={13} aria-hidden="true" />
+                      <RiPlayLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleBuild()}
@@ -731,7 +729,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   }}
                 >
                   <span className="otv-badge otv-badge-success">
-                    <CheckCircle2 size={11} />
+                    <RiCheckboxCircleLine size={11} />
                     <span>{lastResult.durationMs}ms</span>
                   </span>
                   {lastResult.lintSummary && (
@@ -837,7 +835,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     style={{ height: 26, padding: '0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }}
                     onClick={() => setLightingPreset(lt.id)}
                   >
-                    <Sun size={11} aria-hidden="true" />
+                    <RiSunLine size={11} aria-hidden="true" />
                     <span>{isZh ? lt.zh : lt.en}</span>
                   </Button>
                 ))}
@@ -849,12 +847,12 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   onClick={() => setShowGrid((v) => !v)}
                   title={isZh ? '显示/隐藏地面网格' : 'Toggle ground grid'}
                 >
-                  <Grid3x3 size={11} aria-hidden="true" />
+                  <RiGridLine size={11} aria-hidden="true" />
                   <span>{isZh ? '网格' : 'Grid'}</span>
                 </Button>
                 {meshStats.triangles > 0 && (
                   <span className="otv-badge otv-badge-accent">
-                    <Layers size={11} />
+                    <RiStackLine size={11} />
                     <span>
                       {meshStats.meshes}m · {meshStats.triangles.toLocaleString()} tris
                     </span>
@@ -913,9 +911,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'image' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Camera size={13} aria-hidden="true" />
+                      <RiCameraLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleCaptureToImageNode()}
@@ -937,9 +935,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={!activeGlbUrl || capturing !== null}
                   icon={
                     capturing === 'video' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Film size={13} aria-hidden="true" />
+                      <RiFilmLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleCaptureAndWireVideo()}
@@ -957,9 +955,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   disabled={(!lastResult?.previewAsset && !activeGlbPath) || capturing !== null}
                   icon={
                     capturing === 'sheet' ? (
-                      <Loader2 ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line ref={animateSpinner} size={13} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <ImageIcon size={13} aria-hidden="true" />
+                      <RiImageLine size={13} aria-hidden="true" />
                     )
                   }
                   onClick={() => void handleAddStudioSheet()}

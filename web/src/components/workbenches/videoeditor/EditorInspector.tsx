@@ -1,17 +1,15 @@
 import React from 'react';
-import {
-  Captions,
-  ChevronRight,
-  Film,
-  Image as ImageIcon,
-  Music,
-  RotateCcw,
-  Scissors,
-  SlidersHorizontal,
-  Trash2,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
@@ -165,7 +163,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
       size="xs"
       aria-label={isZh ? '返回工程设置' : 'Back to project settings'}
       title={isZh ? '工程设置' : 'Project settings'}
-      icon={<SlidersHorizontal size={13} aria-hidden="true" />}
+      icon={<RiEqualizerLine size={13} aria-hidden="true" />}
       onClick={() => onSelect(null)}
     />
   );
@@ -179,7 +177,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
       <div className="otv-ve-inspector" data-testid="inspector-subtitle">
         <div className="otv-ve-inspector-head">
           <div className="otv-ve-inspector-title">
-            <Captions size={15} aria-hidden="true" />
+            <RiClosedCaptioningLine size={15} aria-hidden="true" />
             <span className="otv-ve-inspector-title-text">
               {isZh ? '字幕属性' : 'Subtitle Cue'}
             </span>
@@ -236,7 +234,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                 <span className="otv-ve-disclosure-value">
                   {selectedSubtitle.startSec.toFixed(1)}s – {selectedSubtitle.endSec.toFixed(1)}s
                 </span>
-                <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+                <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
               </span>
             </summary>
             <div className="otv-ve-disclosure-body">
@@ -296,7 +294,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             type="button"
             variant="danger"
             size="sm"
-            icon={<Trash2 size={13} aria-hidden="true" />}
+            icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
             onClick={() => deleteSubtitle(selectedSubtitle.id)}
           >
             {isZh ? '删除字幕' : 'Delete Subtitle'}
@@ -338,7 +336,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
       <div className="otv-ve-inspector" data-testid="inspector-audio">
         <div className="otv-ve-inspector-head">
           <div className="otv-ve-inspector-title">
-            <Music size={15} aria-hidden="true" />
+            <RiMusic2Line size={15} aria-hidden="true" />
             <span className="otv-ve-inspector-title-text" title={selectedClip.label}>
               {selectedClip.label || (isZh ? '音频片段' : 'Audio Clip')}
             </span>
@@ -399,7 +397,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                 variant={selectedClip.muted ? 'primary' : 'secondary'}
                 aria-label={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                 title={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
-                icon={selectedClip.muted ? <VolumeX size={13} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}
+                icon={selectedClip.muted ? <RiVolumeMuteLine size={13} aria-hidden="true" /> : <RiVolumeUpLine size={13} aria-hidden="true" />}
                 onClick={() =>
                   updateClip(selectedClip.id, { muted: !selectedClip.muted }, true)
                 }
@@ -416,7 +414,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                 <span className="otv-ve-disclosure-value">
                   {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s
                 </span>
-                <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+                <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
               </span>
             </summary>
             <div className="otv-ve-disclosure-body">
@@ -581,7 +579,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             variant="secondary"
             size="sm"
             disabled={!canSplitHere}
-            icon={<Scissors size={13} aria-hidden="true" />}
+            icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
             onClick={() => splitSelectedClip(selectedClip.id)}
           >
             {isZh ? '分割' : 'Split'}
@@ -590,7 +588,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             type="button"
             variant="danger"
             size="sm"
-            icon={<Trash2 size={13} aria-hidden="true" />}
+            icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
             onClick={() => deleteClip(selectedClip.id)}
           >
             {isZh ? '删除' : 'Delete'}
@@ -658,7 +656,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
       <div className="otv-ve-inspector" data-testid="inspector-video">
         <div className="otv-ve-inspector-head">
           <div className="otv-ve-inspector-title">
-            {isVideo ? <Film size={15} aria-hidden="true" /> : <ImageIcon size={15} aria-hidden="true" />}
+            {isVideo ? <RiFilmLine size={15} aria-hidden="true" /> : <RiImageLine size={15} aria-hidden="true" />}
             <span className="otv-ve-inspector-title-text" title={selectedClip.label}>
               {selectedClip.label || (isVideo ? (isZh ? '视频片段' : 'Video Clip') : isZh ? '图片画面' : 'Image Clip')}
             </span>
@@ -778,7 +776,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                   variant={selectedClip.muted ? 'primary' : 'secondary'}
                   aria-label={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
                   title={selectedClip.muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
-                  icon={selectedClip.muted ? <VolumeX size={13} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}
+                  icon={selectedClip.muted ? <RiVolumeMuteLine size={13} aria-hidden="true" /> : <RiVolumeUpLine size={13} aria-hidden="true" />}
                   onClick={() =>
                     updateClip(selectedClip.id, { muted: !selectedClip.muted }, true)
                   }
@@ -795,7 +793,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
               </span>
               <span className="otv-ve-disclosure-meta">
                 <span className="otv-ve-disclosure-value">{colorSummary}</span>
-                <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+                <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
               </span>
             </summary>
             <div className="otv-ve-disclosure-body">
@@ -882,7 +880,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  icon={<RotateCcw size={12} aria-hidden="true" />}
+                  icon={<RiResetLeftLine size={12} aria-hidden="true" />}
                   onClick={() =>
                     updateClip(
                       selectedClip.id,
@@ -910,7 +908,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
               </span>
               <span className="otv-ve-disclosure-meta">
                 <span className="otv-ve-disclosure-value">{transitionSummary}</span>
-                <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+                <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
               </span>
             </summary>
             <div className="otv-ve-disclosure-body">
@@ -966,7 +964,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                 <span className="otv-ve-disclosure-value">
                   {selectedClip.startSec.toFixed(1)}s {isZh ? '起' : 'start'}
                 </span>
-                <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+                <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
               </span>
             </summary>
             <div className="otv-ve-disclosure-body">
@@ -1105,7 +1103,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             variant="secondary"
             size="sm"
             disabled={!canSplitHere}
-            icon={<Scissors size={13} aria-hidden="true" />}
+            icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
             onClick={() => splitSelectedClip(selectedClip.id)}
           >
             {isZh ? '分割片段' : 'Split'}
@@ -1114,7 +1112,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
             type="button"
             variant="danger"
             size="sm"
-            icon={<Trash2 size={13} aria-hidden="true" />}
+            icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
             onClick={() => deleteClip(selectedClip.id)}
           >
             {isZh ? '删除片段' : 'Delete'}
@@ -1151,7 +1149,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
     <div className="otv-ve-inspector" data-testid="inspector-project">
       <div className="otv-ve-inspector-head">
         <div className="otv-ve-inspector-title">
-          <SlidersHorizontal size={15} aria-hidden="true" />
+          <RiEqualizerLine size={15} aria-hidden="true" />
           <span className="otv-ve-inspector-title-text">
             {isZh ? '工程设置' : 'Project Settings'}
           </span>
@@ -1220,7 +1218,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
               <span className="otv-ve-disclosure-value">
                 {timeline.fps} fps · {timeline.resolution.toUpperCase()}
               </span>
-              <ChevronRight size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
+              <RiArrowRightSLine size={13} className="otv-ve-disclosure-chevron" aria-hidden="true" />
             </span>
           </summary>
           <div className="otv-ve-disclosure-body">

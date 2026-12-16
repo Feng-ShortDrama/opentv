@@ -1,18 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  FileText,
-  Film,
-  FolderOpen,
-  FolderPlus,
-  Image as ImageIcon,
-  LayoutGrid,
-  Loader2,
-  Music,
-  Plus,
-  Search,
-  Upload,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -271,7 +269,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           size="sm"
           loading={uploading}
           disabled={!activeProjectId}
-          icon={<Upload size={13} aria-hidden="true" />}
+          icon={<RiUpload2Line size={13} aria-hidden="true" />}
           onClick={() => fileInputRef.current?.click()}
         >
           <span>{uploading ? (isZh ? '上传中' : 'Uploading') : isZh ? '上传' : 'Upload'}</span>
@@ -279,7 +277,7 @@ export const AssetLibraryDrawer: React.FC = () => {
       </div>
 
       <div className="otv-search-wrap">
-        <Search size={14} className="otv-subtle" aria-hidden="true" />
+        <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
         <input
           type="text"
           value={query}
@@ -291,12 +289,12 @@ export const AssetLibraryDrawer: React.FC = () => {
       <div className="otv-chip-rail">
         {(
           [
-            { id: 'all', label: isZh ? '全部' : 'All', icon: <LayoutGrid size={12} aria-hidden="true" /> },
-            { id: 'image', label: isZh ? '图片' : 'Images', icon: <ImageIcon size={12} aria-hidden="true" /> },
-            { id: 'video', label: isZh ? '视频' : 'Videos', icon: <Film size={12} aria-hidden="true" /> },
-            { id: 'audio', label: isZh ? '音频' : 'Audio', icon: <Music size={12} aria-hidden="true" /> },
-            { id: 'script', label: isZh ? '文本/脚本' : 'Text', icon: <FileText size={12} aria-hidden="true" /> },
-            { id: 'model3d', label: isZh ? '3D 模型' : '3D', icon: <Box size={12} aria-hidden="true" /> },
+            { id: 'all', label: isZh ? '全部' : 'All', icon: <RiLayoutGridLine size={12} aria-hidden="true" /> },
+            { id: 'image', label: isZh ? '图片' : 'Images', icon: <RiImageLine size={12} aria-hidden="true" /> },
+            { id: 'video', label: isZh ? '视频' : 'Videos', icon: <RiFilmLine size={12} aria-hidden="true" /> },
+            { id: 'audio', label: isZh ? '音频' : 'Audio', icon: <RiMusic2Line size={12} aria-hidden="true" /> },
+            { id: 'script', label: isZh ? '文本/脚本' : 'Text', icon: <RiFileTextLine size={12} aria-hidden="true" /> },
+            { id: 'model3d', label: isZh ? '3D 模型' : '3D', icon: <RiBox3Line size={12} aria-hidden="true" /> },
           ] as const
         ).map((k) => (
           <Button
@@ -314,7 +312,7 @@ export const AssetLibraryDrawer: React.FC = () => {
 
       {filtered.length === 0 && !uploading ? (
         <div className="otv-muted otv-drawer-empty otv-asset-empty">
-          <FolderOpen size={24} strokeWidth={1.5} className="otv-subtle" aria-hidden="true" />
+          <RiFolderOpenLine size={24} className="otv-subtle" aria-hidden="true" />
           <div className="otv-asset-empty-title">
             {query.trim() || kindFilter !== 'all'
               ? isZh
@@ -344,7 +342,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                 variant="secondary"
                 size="sm"
                 disabled={!activeProjectId}
-                icon={<Upload size={13} aria-hidden="true" />}
+                icon={<RiUpload2Line size={13} aria-hidden="true" />}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <span>{isZh ? '上传本地文件' : 'Upload Local Files'}</span>
@@ -353,7 +351,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                icon={<FolderPlus size={13} aria-hidden="true" />}
+                icon={<RiFolderAddLine size={13} aria-hidden="true" />}
                 onClick={() => openModal('link-folder')}
               >
                 <span>{isZh ? '连接本地文件夹' : 'Link Local Folder'}</span>
@@ -366,7 +364,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           {uploading && (
             <div className="otv-asset-skeleton" aria-label={isZh ? '正在上传素材' : 'Uploading asset'}>
               <div className="otv-asset-skeleton-thumb">
-                <Loader2 size={20} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line size={20} className="otv-spin" aria-hidden="true" />
               </div>
               <div className="otv-asset-skeleton-label otv-subtle">
                 {isZh ? '正在导入本地素材…' : 'Uploading asset…'}
@@ -390,32 +388,32 @@ export const AssetLibraryDrawer: React.FC = () => {
                 <div className="otv-asset-thumb">
                   {asset.kind === 'image' && <img src={src} alt={asset.name} loading="lazy" draggable={false} />}
                   {asset.kind === 'video' && <video src={src} muted preload="metadata" />}
-                  {asset.kind === 'audio' && <Music size={22} className="otv-subtle" aria-hidden="true" />}
-                  {asset.kind === 'script' && <FileText size={22} className="otv-subtle" aria-hidden="true" />}
-                  {asset.kind === 'model3d' && <Box size={22} className="otv-accent-text" aria-hidden="true" />}
+                  {asset.kind === 'audio' && <RiMusic2Line size={22} className="otv-subtle" aria-hidden="true" />}
+                  {asset.kind === 'script' && <RiFileTextLine size={22} className="otv-subtle" aria-hidden="true" />}
+                  {asset.kind === 'model3d' && <RiBox3Line size={22} className="otv-accent-text" aria-hidden="true" />}
                   {asset.kind !== 'image' &&
                     asset.kind !== 'video' &&
                     asset.kind !== 'audio' &&
                     asset.kind !== 'script' &&
-                    asset.kind !== 'model3d' && <ImageIcon size={20} className="otv-subtle" aria-hidden="true" />}
+                    asset.kind !== 'model3d' && <RiImageLine size={20} className="otv-subtle" aria-hidden="true" />}
                   <span className="otv-badge otv-drawer-badge-abs">
                     {asset.kind === 'video' ? (
-                      <Film size={10} aria-hidden="true" />
+                      <RiFilmLine size={10} aria-hidden="true" />
                     ) : asset.kind === 'audio' ? (
-                      <Music size={10} aria-hidden="true" />
+                      <RiMusic2Line size={10} aria-hidden="true" />
                     ) : asset.kind === 'script' ? (
-                      <FileText size={10} aria-hidden="true" />
+                      <RiFileTextLine size={10} aria-hidden="true" />
                     ) : asset.kind === 'model3d' ? (
-                      <Box size={10} aria-hidden="true" />
+                      <RiBox3Line size={10} aria-hidden="true" />
                     ) : (
-                      <ImageIcon size={10} aria-hidden="true" />
+                      <RiImageLine size={10} aria-hidden="true" />
                     )}
                     {asset.kind === 'model3d' ? '3D GLB' : (asset.category ?? asset.kind)}
                   </span>
                 </div>
                 <div className="otv-asset-footer">
                   <span className="otv-asset-name">{asset.name}</span>
-                  <Plus size={12} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
+                  <RiAddLine size={12} className="otv-subtle otv-menu-item-plus" aria-hidden="true" />
                 </div>
               </div>
             );

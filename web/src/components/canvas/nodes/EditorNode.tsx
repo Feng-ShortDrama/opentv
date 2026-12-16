@@ -1,17 +1,15 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import {
-  Captions,
-  Clapperboard,
-  Film,
-  Loader2,
-  Pause,
-  Play,
-  RefreshCw,
-  Scissors,
-  Sparkles,
-} from 'lucide-react';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
@@ -318,7 +316,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               }}
               aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
-              {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+              {playing ? <RiPauseLine size={12} aria-hidden="true" /> : <RiPlayLine size={12} aria-hidden="true" />}
             </Button>
             <span className="otv-video-hud-time" style={{ flex: 1 }}>
               {isZh ? '成片已就绪' : 'Render Ready'}
@@ -346,9 +344,9 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 onClick={handleStitch}
               >
                 {isRunning ? (
-                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
+                  <RiLoader4Line ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <RefreshCw size={11} aria-hidden="true" />
+                  <RiRefreshLine size={11} aria-hidden="true" />
                 )}
               </Button>
               <Button
@@ -358,7 +356,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 data-testid="open-video-editor-btn"
                 onClick={handleOpenWorkbench}
               >
-                <Clapperboard size={11} aria-hidden="true" />
+                <RiClapperboardLine size={11} aria-hidden="true" />
                 <span>{isZh ? '打开剪辑工作台' : 'Open Editor'}</span>
               </Button>
             </div>
@@ -374,7 +372,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         >
           <div className="otv-editor-empty-head">
             <div className="otv-editor-empty-icon">
-              <Clapperboard size={19} strokeWidth={1.6} aria-hidden="true" />
+              <RiClapperboardLine size={19} aria-hidden="true" />
             </div>
             <div className="otv-editor-empty-summary">{trackSummary}</div>
           </div>
@@ -385,7 +383,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Film size={11} aria-hidden="true" />}
+              icon={<RiFilmLine size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'montage')}
             >
               <span>{isZh ? '混剪成片' : 'Montage'}</span>
@@ -395,7 +393,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Captions size={11} aria-hidden="true" />}
+              icon={<RiClosedCaptioningLine size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'talking-head')}
             >
               <span>{isZh ? '口播字幕' : 'Subtitles'}</span>
@@ -405,7 +403,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="secondary"
               size="xs"
               className="otv-editor-tpl-pill"
-              icon={<Sparkles size={11} aria-hidden="true" />}
+              icon={<RiSparkling2Line size={11} aria-hidden="true" />}
               onClick={(e) => handleApplyTemplate(e, 'drama-batch')}
             >
               <span>{isZh ? '批量短剧' : 'Short Drama'}</span>
@@ -418,7 +416,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="primary"
               size="sm"
               data-testid="open-video-editor-btn"
-              icon={<Clapperboard size={13} aria-hidden="true" />}
+              icon={<RiClapperboardLine size={13} aria-hidden="true" />}
               onClick={handleOpenWorkbench}
             >
               <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
@@ -431,7 +429,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 size="sm"
                 loading={isRunning}
                 disabled={isRunning}
-                icon={isRunning ? undefined : <Scissors size={12} aria-hidden="true" />}
+                icon={isRunning ? undefined : <RiScissorsCutLine size={12} aria-hidden="true" />}
                 onClick={handleStitch}
               >
                 <span>{isZh ? '快速合成' : 'Quick Stitch'}</span>

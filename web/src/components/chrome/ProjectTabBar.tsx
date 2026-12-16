@@ -1,14 +1,12 @@
 import { PortalContainer } from "../../productRoot";
 import { getHost, titleBar } from '../../host';
 import { use, useEffect, useState } from 'react';
-import {
-  ArrowRight,
-  ChevronDown,
-  GitBranch,
-  Home,
-  MessageSquare,
-  X,
-} from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiChat3Line from 'open-design-ui/icons/chat-3-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
@@ -141,7 +139,7 @@ export function ProjectTabBar() {
               onClick={() => void navigate('/')}
               title={t.app.backToCreate}
               aria-label={t.app.backToCreate}
-              icon={<Home size={14} strokeWidth={1.7} aria-hidden="true" />}
+              icon={<RiHome4Line size={14} aria-hidden="true" />}
               data-testid="tab-home-btn"
             />
           )}
@@ -165,7 +163,7 @@ export function ProjectTabBar() {
                 style={{ cursor: 'pointer' }}
                 title={proj.name}
               >
-                <GitBranch size={12} strokeWidth={1.7} aria-hidden="true" />
+                <RiGitBranchLine size={12} aria-hidden="true" />
                 {isActive ? (
                   <input
                     key={proj.name}
@@ -198,7 +196,7 @@ export function ProjectTabBar() {
                     handleCloseTab(pid);
                   }}
                 >
-                  <X size={11} aria-hidden="true" />
+                  <RiCloseLine size={11} aria-hidden="true" />
                 </Button>
               </div>
             );
@@ -217,7 +215,7 @@ export function ProjectTabBar() {
                 size="xs"
                 title={t.app.projectSwitcher}
                 aria-label={t.app.projectSwitcher}
-                icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
+                icon={<RiArrowDownSLine size={14} aria-hidden="true" />}
                 data-testid="tab-switcher-btn"
               />
             }
@@ -235,7 +233,7 @@ export function ProjectTabBar() {
             size="xs"
             onClick={() => openModal('settings', 'feedback')}
             aria-label={t.app.feedback}
-            icon={<MessageSquare size={14} strokeWidth={1.7} aria-hidden="true" />}
+            icon={<RiChat3Line size={14} aria-hidden="true" />}
           />
         )}
       </div>
@@ -257,7 +255,7 @@ export function ProjectTabBar() {
               onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
             >
               {t.home.viewModels}
-              <ArrowRight size={13} aria-hidden="true" />
+              <RiArrowRightLine size={13} aria-hidden="true" />
             </Button>
           </div>
           <IconButton
@@ -267,7 +265,7 @@ export function ProjectTabBar() {
             onClick={dismissAnnouncement}
             aria-label={t.home.dismissBanner}
             data-testid="dismiss-banner"
-            icon={<X size={14} aria-hidden="true" />}
+            icon={<RiCloseLine size={14} aria-hidden="true" />}
           />
         </aside>
       )}

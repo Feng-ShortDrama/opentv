@@ -1,22 +1,20 @@
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  Clapperboard,
-  Hand,
-  Laptop,
-  LayoutGrid,
-  Loader2,
-  Map as MapIcon,
-  Maximize2,
-  Mouse,
-  MousePointer2,
-  Play,
-  RefreshCw,
-  SlidersHorizontal,
-  Workflow,
-} from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCursorLine from 'open-design-ui/icons/cursor-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiHand from 'open-design-ui/icons/hand';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMacbookLine from 'open-design-ui/icons/macbook-line';
+import RiMap2Line from 'open-design-ui/icons/map-2-line';
+import RiMouseLine from 'open-design-ui/icons/mouse-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { getStaleNodeIds } from '@shared/canvas-graph';
 import { validateCanvasWorkflowInputs } from '@shared/node-validation';
 import { Button } from 'open-design-ui/button';
@@ -116,9 +114,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   })();
 
   const inputModes: Array<{ id: CanvasInputMode; label: string; icon: React.ReactNode }> = [
-    { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <SlidersHorizontal size={13} /> },
-    { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <Laptop size={13} /> },
-    { id: 'mouse', label: isZh ? '鼠标 (Win)' : 'Mouse (Win)', icon: <Mouse size={13} /> },
+    { id: 'auto', label: isZh ? '自动识别' : 'Auto', icon: <RiEqualizerLine size={13} /> },
+    { id: 'trackpad', label: isZh ? '触控板 (Mac)' : 'Trackpad (Mac)', icon: <RiMacbookLine size={13} /> },
+    { id: 'mouse', label: isZh ? '鼠标 (Win)' : 'Mouse (Win)', icon: <RiMouseLine size={13} /> },
   ];
 
   const anyMenuOpen = inputMenuOpen || viewMenuOpen || zoomMenuOpen;
@@ -134,7 +132,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         type="button"
         variant={activeTool === 'select' ? 'secondary' : 'ghost'}
         size="xs"
-        icon={<MousePointer2 size={14} strokeWidth={1.6} aria-hidden="true" />}
+        icon={<RiCursorLine size={14} aria-hidden="true" />}
         title={isZh ? '选择工具 (V)' : 'Select (V)'}
         aria-label={isZh ? '选择工具' : 'Select'}
         aria-pressed={activeTool === 'select'}
@@ -144,7 +142,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         type="button"
         variant={activeTool === 'pan' ? 'secondary' : 'ghost'}
         size="xs"
-        icon={<Hand size={14} strokeWidth={1.6} aria-hidden="true" />}
+        icon={<RiHand size={14} aria-hidden="true" />}
         title={isZh ? '抓手平移 (H / 按住空格)' : 'Pan (H / Hold Space)'}
         aria-label={isZh ? '抓手平移' : 'Pan'}
         aria-pressed={activeTool === 'pan'}
@@ -168,7 +166,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               type="button"
               variant="ghost"
               size="xs"
-              icon={<SlidersHorizontal size={14} strokeWidth={1.6} aria-hidden="true" />}
+              icon={<RiEqualizerLine size={14} aria-hidden="true" />}
               aria-label={isZh ? '操作方式' : 'Input Device'}
               data-testid="canvas-input-mode-btn"
             />
@@ -211,7 +209,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 {item.icon}
                 <span>{item.label}</span>
               </span>
-              {canvasInputMode === item.id && <Check size={13} aria-hidden="true" />}
+              {canvasInputMode === item.id && <RiCheckLine size={13} aria-hidden="true" />}
             </Button>
           ))}
         </PopoverContent>
@@ -241,9 +239,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
             >
               {viewMode === 'storyboard' ? (
-                <Clapperboard size={14} strokeWidth={1.6} aria-hidden="true" />
+                <RiClapperboardLine size={14} aria-hidden="true" />
               ) : (
-                <Workflow size={14} strokeWidth={1.6} aria-hidden="true" />
+                <RiFlowChart size={14} aria-hidden="true" />
               )}
               <span className="otv-bar-view-label otv-sr-only">
                 {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
@@ -273,10 +271,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => handleSwitchViewMode('canvas')}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Workflow size={14} aria-hidden="true" />
+              <RiFlowChart size={14} aria-hidden="true" />
               {isZh ? '节点画布' : 'Node Canvas'}
             </span>
-            {viewMode === 'canvas' && <Check size={13} aria-hidden="true" />}
+            {viewMode === 'canvas' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
           <Button
             type="button"
@@ -285,10 +283,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => handleSwitchViewMode('storyboard')}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Clapperboard size={14} aria-hidden="true" />
+              <RiClapperboardLine size={14} aria-hidden="true" />
               {isZh ? '故事板' : 'Storyboard'}
             </span>
-            {viewMode === 'storyboard' && <Check size={13} aria-hidden="true" />}
+            {viewMode === 'storyboard' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>
@@ -297,7 +295,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         type="button"
         variant="ghost"
         size="xs"
-        icon={<LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />}
+        icon={<RiLayoutGridLine size={14} aria-hidden="true" />}
         title={t.workspace.autoLayoutTooltip}
         aria-label={t.workspace.autoLayoutDesc}
         data-testid="canvas-auto-layout-btn"
@@ -321,7 +319,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           render={
             <Button type="button" variant="ghost" size="xs" className="otv-bar-zoom-btn">
               <span>{zoomPercent}%</span>
-              <ChevronDown size={11} className="otv-btn-chevron" aria-hidden="true" />
+              <RiArrowDownSLine size={11} className="otv-btn-chevron" aria-hidden="true" />
             </Button>
           }
         />
@@ -375,7 +373,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               }}
             >
               <span>{pct}%</span>
-              {zoomPercent === pct && <Check size={13} aria-hidden="true" />}
+              {zoomPercent === pct && <RiCheckLine size={13} aria-hidden="true" />}
             </Button>
           ))}
           <Divider hairline="subtle" className="my-1" />
@@ -389,7 +387,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <Maximize2 size={13} aria-hidden="true" />
+              <RiExpandDiagonalLine size={13} aria-hidden="true" />
               <span>{isZh ? '适应画布画面' : 'Fit to Canvas'}</span>
             </span>
           </Button>
@@ -402,10 +400,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <MapIcon size={13} aria-hidden="true" />
+              <RiMap2Line size={13} aria-hidden="true" />
               <span>{isZh ? '小地图导航' : 'MiniMap'}</span>
             </span>
-            {minimapVisible && <Check size={13} aria-hidden="true" />}
+            {minimapVisible && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>
@@ -419,7 +417,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="secondary"
               size="xs"
               className="otv-badge-stale"
-              icon={<RefreshCw size={12} aria-hidden="true" />}
+              icon={<RiRefreshLine size={12} aria-hidden="true" />}
               disabled={Boolean(staleDisabledReason)}
               onClick={() => void runStaleNodes()}
               title={staleDisabledReason ?? (isZh ? '仅重新运行上游已变更的节点' : 'Refresh outdated downstream nodes')}
@@ -435,9 +433,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             disabled={isWorkflowRunning || Boolean(workflowDisabledReason)}
             icon={
               isWorkflowRunning ? (
-                <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+                <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
               ) : (
-                <Play size={12} aria-hidden="true" />
+                <RiPlayLine size={12} aria-hidden="true" />
               )
             }
             onClick={() => void runWorkflow({ all: true })}

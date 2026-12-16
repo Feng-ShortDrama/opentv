@@ -1,4 +1,5 @@
-import { HelpCircle, X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiQuestionLine from 'open-design-ui/icons/question-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -13,7 +14,7 @@ export function HelpModal() {
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <HelpCircle size={16} />
+            <RiQuestionLine size={16} />
             <h2 className="otv-modal-title">{t.modals.helpTitle}</h2>
           </div>
           <IconButton
@@ -21,7 +22,7 @@ export function HelpModal() {
             variant="ghost"
             size="md"
             aria-label={t.app.close}
-            icon={<X size={16} aria-hidden="true" />}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
             onClick={closeModal}
           />
         </div>

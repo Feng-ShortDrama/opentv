@@ -1,21 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Captions,
-  Check,
-  Clapperboard,
-  Download,
-  Film,
-  FolderOpen,
-  Image as ImageIcon,
-  Layers,
-  Loader2,
-  Music,
-  Play,
-  Plus,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
@@ -847,7 +845,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             variant="ghost"
             size="sm"
             disabled={rendering}
-            icon={<X size={15} aria-hidden="true" />}
+            icon={<RiCloseLine size={15} aria-hidden="true" />}
             onClick={closeModal}
             data-testid="close-video-editor-btn"
           >
@@ -857,7 +855,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           <span className="otv-ve-header-sep" aria-hidden="true" />
 
           <div className="otv-ve-node-badge">
-            <Clapperboard size={14} aria-hidden="true" />
+            <RiClapperboardLine size={14} aria-hidden="true" />
             <span>{nodeTitle}</span>
           </div>
         </div>
@@ -899,9 +897,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         <div className="otv-ve-header-right">
           <span className="otv-ve-save-pill" data-saving={saveState === 'saving' ? 'true' : 'false'}>
             {saveState === 'saving' ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
             ) : (
-              <Check size={12} aria-hidden="true" />
+              <RiCheckLine size={12} aria-hidden="true" />
             )}
             <span>
               {saveState === 'saving'
@@ -919,7 +917,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               type="button"
               variant="secondary"
               size="sm"
-              icon={<Play size={13} aria-hidden="true" />}
+              icon={<RiPlayLine size={13} aria-hidden="true" />}
               onClick={() =>
                 openMediaLightbox({
                   kind: 'video',
@@ -939,7 +937,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             size="sm"
             loading={rendering}
             disabled={rendering}
-            icon={rendering ? undefined : <Download size={14} aria-hidden="true" />}
+            icon={rendering ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
             onClick={() => void handleRenderExport()}
             data-testid="render-export-btn"
           >
@@ -978,13 +976,13 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           >
             <TabsList className="otv-ve-bin-tablist">
               <TabsIndicator />
-              <TabsTrigger value="canvas" icon={<Layers size={13} aria-hidden="true" />}>
+              <TabsTrigger value="canvas" icon={<RiStackLine size={13} aria-hidden="true" />}>
                 {isZh ? '画布素材' : 'Canvas'}
               </TabsTrigger>
-              <TabsTrigger value="assets" icon={<FolderOpen size={13} aria-hidden="true" />}>
+              <TabsTrigger value="assets" icon={<RiFolderOpenLine size={13} aria-hidden="true" />}>
                 {isZh ? '资产库' : 'Assets'}
               </TabsTrigger>
-              <TabsTrigger value="subtitles" icon={<Captions size={13} aria-hidden="true" />}>
+              <TabsTrigger value="subtitles" icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}>
                 {isZh ? '字幕' : 'Subtitles'}
               </TabsTrigger>
             </TabsList>
@@ -993,7 +991,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {canvasMediaEntries.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <Layers size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <RiStackLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '画布中暂无已生成的视频、图片或音频节点'
@@ -1015,9 +1013,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                             ) : item.asset.kind === 'video' && thumbUrl ? (
                               <video src={thumbUrl} muted preload="metadata" />
                             ) : item.asset.kind === 'audio' ? (
-                              <Music size={18} aria-hidden="true" />
+                              <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (
-                              <ImageIcon size={18} aria-hidden="true" />
+                              <RiImageLine size={18} aria-hidden="true" />
                             )}
                           </div>
                           <div className="otv-ve-media-meta">
@@ -1054,7 +1052,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                             type="button"
                             variant="secondary"
                             size="xs"
-                            icon={<Plus size={12} aria-hidden="true" />}
+                            icon={<RiAddLine size={12} aria-hidden="true" />}
                             onClick={() =>
                               void addAssetToTimeline(item.asset, {
                                 label: item.node.data.label,
@@ -1090,7 +1088,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   size="sm"
                   loading={uploading}
                   disabled={!activeProjectId}
-                  icon={<Upload size={13} aria-hidden="true" />}
+                  icon={<RiUpload2Line size={13} aria-hidden="true" />}
                   className="otv-ve-full-btn"
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -1109,7 +1107,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {libraryMediaAssets.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <FolderOpen size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <RiFolderOpenLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '项目资产库暂无媒体文件，点击上方按钮上传'
@@ -1130,9 +1128,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                             ) : asset.kind === 'video' && thumbUrl ? (
                               <video src={thumbUrl} muted preload="metadata" />
                             ) : asset.kind === 'audio' ? (
-                              <Music size={18} aria-hidden="true" />
+                              <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (
-                              <Film size={18} aria-hidden="true" />
+                              <RiFilmLine size={18} aria-hidden="true" />
                             )}
                           </div>
                           <div className="otv-ve-media-meta">
@@ -1158,7 +1156,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                             type="button"
                             variant="secondary"
                             size="xs"
-                            icon={<Plus size={12} aria-hidden="true" />}
+                            icon={<RiAddLine size={12} aria-hidden="true" />}
                             onClick={() => void addAssetToTimeline(asset, { label: asset.name })}
                           >
                             {isZh ? '加入' : 'Add'}
@@ -1177,7 +1175,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<Plus size={12} aria-hidden="true" />}
+                  icon={<RiAddLine size={12} aria-hidden="true" />}
                   onClick={() => {
                     const startSec = roundSec(playheadSec);
                     const created = {
@@ -1203,7 +1201,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<Captions size={12} aria-hidden="true" />}
+                  icon={<RiClosedCaptioningLine size={12} aria-hidden="true" />}
                   onClick={handleImportScriptSubtitles}
                 >
                   {isZh ? '导入脚本' : 'From Script'}
@@ -1213,7 +1211,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {timeline.subtitles.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <Captions size={22} strokeWidth={1.5} aria-hidden="true" />
+                    <RiClosedCaptioningLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '暂无字幕，点击上方按钮添加或从脚本节点导入台词'
@@ -1255,7 +1253,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                                 variant="ghost"
                                 size="xs"
                                 aria-label={isZh ? '删除字幕' : 'Delete subtitle'}
-                                icon={<Trash2 size={12} aria-hidden="true" />}
+                                icon={<RiDeleteBinLine size={12} aria-hidden="true" />}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleChangeTimeline(

@@ -1,29 +1,27 @@
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import {
-  ArrowLeft,
-  ArrowUpRight,
-  Boxes,
-  Check,
-  Copy,
-  Cpu,
-  CreditCard,
-  Download,
-  HelpCircle,
-  Info,
-  Layers,
-  LogIn,
-  LogOut,
-  Monitor,
-  Palette,
-  Plug,
-  RefreshCw,
-  Search,
-  Shield,
-  SlidersHorizontal,
-  User,
-} from 'lucide-react';
+import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
+import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiComputerLine from 'open-design-ui/icons/computer-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiInformationLine from 'open-design-ui/icons/information-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
+import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiQuestionLine from 'open-design-ui/icons/question-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiShieldLine from 'open-design-ui/icons/shield-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import { Alert } from 'open-design-ui/alert';
 import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
@@ -66,7 +64,7 @@ interface NavItemDef {
   labelEn: string;
   keywords: string;
   testId?: string;
-  icon: typeof User;
+  icon: typeof RiUserLine;
 }
 
 interface NavGroupDef {
@@ -82,8 +80,8 @@ const NAV_GROUPS: NavGroupDef[] = [
     titleZh: '个人',
     titleEn: 'Personal',
     items: [
-      { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: User },
-      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: CreditCard },
+      { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: RiUserLine },
+      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: RiBankCardLine },
     ],
   },
   {
@@ -97,7 +95,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'Model providers',
         keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
         testId: 'settings-nav-models',
-        icon: Boxes,
+        icon: RiArchiveStackLine,
       },
       {
         id: 'local-h3',
@@ -105,7 +103,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'Local MiniMax H3',
         keywords: 'local h3 minimax video freevideo comfyui sglang h3c gpu 本地 视频 免费',
         testId: 'settings-nav-local-h3',
-        icon: Cpu,
+        icon: RiCpuLine,
       },
       {
         id: 'defaults',
@@ -113,7 +111,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'Default Agent & models',
         keywords: 'default agent model text image video audio 默认',
         testId: 'settings-nav-defaults',
-        icon: Layers,
+        icon: RiStackLine,
       },
       {
         id: 'local',
@@ -121,7 +119,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'Local Agents',
         keywords: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本地 本机',
         testId: 'settings-nav-agents',
-        icon: Monitor,
+        icon: RiComputerLine,
       },
       {
         id: 'mcp',
@@ -129,7 +127,7 @@ const NAV_GROUPS: NavGroupDef[] = [
         labelEn: 'MCP · Connect Agent',
         keywords: 'mcp server stdio http tools connect 插件 连接',
         testId: 'settings-nav-mcp',
-        icon: Plug,
+        icon: RiPlugLine,
       },
     ],
   },
@@ -138,9 +136,9 @@ const NAV_GROUPS: NavGroupDef[] = [
     titleZh: '偏好设置',
     titleEn: 'Preferences',
     items: [
-      { id: 'general', labelZh: '通用', labelEn: 'General', keywords: 'language locale canvas shortcuts followups 通用 语言 画布 快捷键', icon: SlidersHorizontal },
-      { id: 'appearance', labelZh: '外观', labelEn: 'Appearance', keywords: 'theme dark light system appearance 外观 主题 深色 浅色', icon: Palette },
-      { id: 'privacy', labelZh: '隐私与数据', labelEn: 'Privacy & data', keywords: 'privacy telemetry diagnostics zip ffmpeg local folder 隐私 数据 诊断', icon: Shield },
+      { id: 'general', labelZh: '通用', labelEn: 'General', keywords: 'language locale canvas shortcuts followups 通用 语言 画布 快捷键', icon: RiEqualizerLine },
+      { id: 'appearance', labelZh: '外观', labelEn: 'Appearance', keywords: 'theme dark light system appearance 外观 主题 深色 浅色', icon: RiPaletteLine },
+      { id: 'privacy', labelZh: '隐私与数据', labelEn: 'Privacy & data', keywords: 'privacy telemetry diagnostics zip ffmpeg local folder 隐私 数据 诊断', icon: RiShieldLine },
     ],
   },
   {
@@ -148,8 +146,8 @@ const NAV_GROUPS: NavGroupDef[] = [
     titleZh: '资源',
     titleEn: 'Resources',
     items: [
-      { id: 'help', labelZh: '帮助', labelEn: 'Help', keywords: 'help docs feedback support discord 帮助 反馈', icon: HelpCircle },
-      { id: 'about', labelZh: '关于 OpenTV', labelEn: 'About OpenTV', keywords: 'about version open source license 关于 版本', icon: Info },
+      { id: 'help', labelZh: '帮助', labelEn: 'Help', keywords: 'help docs feedback support discord 帮助 反馈', icon: RiQuestionLine },
+      { id: 'about', labelZh: '关于 OpenTV', labelEn: 'About OpenTV', keywords: 'about version open source license 关于 版本', icon: RiInformationLine },
     ],
   },
 ];
@@ -378,7 +376,7 @@ export function SettingsCenter() {
                     size="sm"
                     loading={accountBusy}
                     data-testid="account-refresh-btn"
-                    icon={accountBusy ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                    icon={accountBusy ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                     onClick={async () => {
                       setAccountBusy(true);
                       const updated = await refreshAccount(true);
@@ -406,7 +404,7 @@ export function SettingsCenter() {
                       size="sm"
                       disabled={!accountAction || accountBusy}
                       title={accountAction ? undefined : t.app.hostSignOutUnavailable}
-                      icon={<LogOut size={13} aria-hidden="true" />}
+                      icon={<RiLogoutBoxRLine size={13} aria-hidden="true" />}
                       onClick={() => void logoutOpenDesign()}
                     >
                       <span>{isZh ? '退出登录' : 'Sign out'}</span>
@@ -420,7 +418,7 @@ export function SettingsCenter() {
                       title={accountAction ? undefined : t.app.hostSignInUnavailable}
                       loading={accountBusy}
                       data-testid="opendesign-login"
-                      icon={accountBusy ? undefined : <LogIn size={13} aria-hidden="true" />}
+                      icon={accountBusy ? undefined : <RiLoginBoxLine size={13} aria-hidden="true" />}
                       onClick={() => void handleAccountLogin()}
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
@@ -607,7 +605,7 @@ export function SettingsCenter() {
                   variant="secondary"
                   size="sm"
                   testId="settings-opendesign-go-link"
-                  icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                  icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                 >
                   <span>
                     {accountStatus?.signedIn
@@ -708,7 +706,7 @@ export function SettingsCenter() {
                     variant="secondary"
                     size="sm"
                     testId="settings-subscription-plans-link"
-                    icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                    icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                   >
                     <span>
                       {accountStatus?.signedIn
@@ -729,7 +727,7 @@ export function SettingsCenter() {
                       variant="secondary"
                       size="sm"
                       testId="settings-subscription-recharge-link"
-                      icon={<ArrowUpRight size={13} aria-hidden="true" />}
+                      icon={<RiArrowRightUpLine size={13} aria-hidden="true" />}
                     >
                       <span>{isZh ? '充值积分' : 'Top up credits'}</span>
                     </AttributedOutboundLink>
@@ -965,7 +963,7 @@ export function SettingsCenter() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  icon={copiedId === 'endpoint' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  icon={copiedId === 'endpoint' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.endpoint ?? 'http://127.0.0.1:41730/mcp', 'endpoint')}
                 >
                   <span>{isZh ? '复制' : 'Copy'}</span>
@@ -982,7 +980,7 @@ export function SettingsCenter() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  icon={copiedId === 'stdio' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  icon={copiedId === 'stdio' ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                   onClick={() => copyText(mcpConfig?.stdioCommand ?? 'npm run mcp', 'stdio')}
                 >
                   <span>{isZh ? '复制' : 'Copy'}</span>
@@ -1007,7 +1005,7 @@ export function SettingsCenter() {
                       type="button"
                       variant="secondary"
                       size="sm"
-                      icon={copiedId === selectedClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                      icon={copiedId === selectedClient.id ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                       onClick={() => copyText(selectedClient.configText, selectedClient.id)}
                     >
                       <span>{isZh ? '复制配置' : 'Copy snippet'}</span>
@@ -1378,7 +1376,7 @@ export function SettingsCenter() {
                       </div>
                       <div className="otv-sc-theme-card-foot">
                         <span>{isZh ? opt.labelZh : opt.labelEn}</span>
-                        {active && <Check size={14} aria-hidden="true" />}
+                        {active && <RiCheckLine size={14} aria-hidden="true" />}
                       </div>
                     </Button>
                   );
@@ -1471,7 +1469,7 @@ export function SettingsCenter() {
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
-                  <Download size={13} aria-hidden="true" />
+                  <RiDownload2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
                 </a>
               </div>
@@ -1491,7 +1489,7 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
                     </div>
                     <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
-                      <Cpu size={11} />
+                      <RiCpuLine size={11} />
                       <span>{health.ffmpegAvailable
                         ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
                         : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
@@ -1543,7 +1541,7 @@ export function SettingsCenter() {
                     {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
                   </div>
                 </div>
-                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
               <a
@@ -1559,7 +1557,7 @@ export function SettingsCenter() {
                     {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
                   </div>
                 </div>
-                <ArrowUpRight size={15} color="var(--otv-text-3)" />
+                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
               <div className="otv-sc-row">
@@ -1575,7 +1573,7 @@ export function SettingsCenter() {
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
-                  <Download size={13} aria-hidden="true" />
+                  <RiDownload2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
                 </a>
               </div>
@@ -1651,7 +1649,7 @@ export function SettingsCenter() {
           variant="ghost"
           size="sm"
           style={{ alignSelf: 'flex-start' }}
-          icon={<ArrowLeft size={14} aria-hidden="true" />}
+          icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
           data-testid="settings-go-back"
           aria-label={isZh ? '返回' : 'Go back'}
           onClick={closeSettings}
@@ -1660,7 +1658,7 @@ export function SettingsCenter() {
         </Button>
 
         <div className="otv-sc-search-wrap">
-          <Search size={13} />
+          <RiSearchLine size={13} />
           <input
             className="otv-sc-search-input"
             value={navSearch}
