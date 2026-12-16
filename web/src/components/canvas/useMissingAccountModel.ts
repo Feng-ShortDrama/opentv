@@ -70,7 +70,7 @@ export function useMissingAccountModel() {
   );
 }
 
-export function useNodeModelAvailability(node: CanvasNode): NodeModelAvailability {
-  const evaluate = useNodeAvailabilityEvaluator();
+export function useNodeRunAvailability(node: CanvasNode): NodeModelAvailability {
+  const evaluate = useNodeAvailabilityEvaluator(true);
   return useMemo(() => evaluate(node), [evaluate, node]);
 }
