@@ -56,7 +56,8 @@ settings and browser storage separate from release builds. Signed release builds
 `update_channel=auto`, selecting test for the test API and stable for prod.
 You can also select test with prod. The test API cannot select stable.
 The test feed uses its own Electron profile, logs and updater cache.
-Use a separate machine or VM because the installer identity is shared.
+The Windows installers use separate app IDs and shortcuts. Both keep the
+same executable names for signing. Use a disposable VM for installer tests.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.

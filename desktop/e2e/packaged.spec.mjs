@@ -32,7 +32,12 @@ async function checkExport(origin, project, health, home) {
 }
 
 test('installed sidecar, MCP, media, saved project and clean restart', async ({ desktop }) => {
-  const { origin, page, health, ui, runtime, stop } = await desktop.start();
+  const { app, origin, page, health, ui, runtime, stop } = await desktop.start();
+  const profile = await app.evaluate(({ app }) => app.getPath('userData'));
+  const isolated = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+  expect(path.basename(profile)).toBe(isolated ? 'OpenTV Test' : 'OpenTV');
+  const layout = JSON.parse(readFileSync(path.join(profile, 'layout.json'), 'utf8'));
+  expect(layout).toMatchObject({ formatVersion: 1, profile, runtime: desktop.env.OPENTV_RUNTIME_PATH });
   if (process.platform === 'linux') {
     const proc = '/proc/' + runtime.pid;
     const [exe, script] = readFileSync(proc + '/cmdline', 'utf8').split('\0');
