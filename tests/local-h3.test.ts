@@ -88,7 +88,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     // Exercise the real launcher without starting a model or downloading weights.
     await writeFile(path.join(scripts, 'start-h3.ps1'), `
       param($Mirror, $Engine, [int]$Port)
-      Write-Output "fixture $Mirror $Engine $Port"
+      $result = "fixture $Mirror $Engine $Port"
+      [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'result.txt'), $result)
+      Write-Host $result
     `);
     const launch = await launchLocalH3StartScript(root, { mirror: 'cn', engine: 'h3c', port: 8199 });
     assert.equal(launch.started, true);
@@ -99,7 +101,9 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       status = await getLocalH3LaunchStatus();
     }
     assert.equal(status.exitCode, 0, status.lines.join('\n'));
-    assert.ok(status.lines.includes('fixture cn auto 8199'));
+    const result = await readFile(path.join(scripts, 'result.txt'), 'utf8');
+    assert.equal(result, 'fixture cn auto 8199');
+    assert.ok(status.lines.includes(result), JSON.stringify(await readFile(launch.logPath, 'utf8')));
   });
 
   it('OPEND-7356 stops before git, make or registration on low disk or an unusable SDK', {
@@ -217,7 +221,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     await mkdir(h3BinDir, { recursive: true });
     await mkdir(transformerDir, { recursive: true });
 
-    const fakeH3Bin = path.join(h3BinDir, 'h3');
+    const fakeH3Bin = path.join(h3BinDir, process.platform === 'win32' ? 'h3.exe' : 'h3');
     await writeFile(fakeH3Bin, '#!/bin/sh\nexit 0\n', 'utf8');
     await chmod(fakeH3Bin, 0o755);
     await writeFile(path.join(transformerDir, 'config.json'), '{}', 'utf8');
