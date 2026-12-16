@@ -1883,7 +1883,15 @@ async function listOpenDesignMediaModelsDetailed(
   }
   const staleModels = () => {
     if (!matchingCache) return [];
-    const models = matchingCache.models.map(model => isLiteModelId(model.id) ? withoutPrice(model) : model);
+    const models = matchingCache.models.map(model => {
+      const stale = isLiteModelId(model.id) ? withoutPrice(model) : model;
+      if (!stale.capabilities?.supportsOmniReferenceExtend) return stale;
+      return {
+        ...stale,
+        capabilities: { ...stale.capabilities, supportsOmniReferenceExtend: false },
+        supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
+      };
+    });
     if (cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
     return models;
   };

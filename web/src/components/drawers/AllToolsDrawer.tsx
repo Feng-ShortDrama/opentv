@@ -103,8 +103,7 @@ export const AllToolsDrawer: React.FC = () => {
   const spawnVideoExtend = () => {
     addNode('video', {
       data: {
-        label: isZh ? 'HappyWan 视频续写' : 'Video Extend',
-        model: 'alibaba/happywan/video-extend',
+        label: isZh ? '视频续写' : 'Video Extend',
         mode: 'video-extend',
         durationSec: 5,
         prompt: isZh ? '镜头继续平滑前推，延续人物动作与雨夜氛围' : 'Continue camera and character motion seamlessly',
@@ -267,7 +266,7 @@ export const AllToolsDrawer: React.FC = () => {
     {
       id: 'extend',
       title: isZh ? '视频续写' : 'Video Extend',
-      desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
+      desc: isZh ? '延续原片的镜头动作与景别' : 'Continue the motion and framing of the source clip',
       icon: <Plus size={16} />,
       onClick: spawnVideoExtend,
     },

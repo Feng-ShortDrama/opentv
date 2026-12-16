@@ -789,6 +789,33 @@ const extensionModel = {
   input_schema: { properties: { omni_reference_task_type: { type: 'string', enum: ['auto', 'reference', 'edit', 'extend'] } } },
 };
 
+test('OPEND-7190: the Extend tool and a mode-only MCP edit keep the same OpenDesign binding with Atlas configured', async t => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel];
+  await signIn();
+  await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
+  await providers.updateUserSettings({ defaultModels: { video: 'opendesign:happywan' } });
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
+  await choose('.otv-rail-btn', '全部功能');
+  await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'PUT' &&
+      response.request().postData()?.includes('"mode":"video-extend"') === true),
+    choose('.otv-menu-node-item', '视频续写'),
+  ]);
+  const [created] = (await studio.store.getCanvas(project.id, canvas.id)).nodes;
+  const deps = createDefaultMcpDeps({ projectsRoot: path.join(home, 'projects'), configPath: providers.configPath });
+  const result = await callOpenTvMcpTool('opentv_update_node', {
+    projectId: project.id, canvasId: canvas.id, nodeId: created.id, mode: 'extend',
+  }, deps);
+  assert.ok(!result.isError);
+  const [updated] = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes;
+  const binding = ['opendesign:happywan', 'opendesign-account'];
+  assert.deepEqual([created, updated].map(node => [node.data.model, node.data.providerId]), [binding, binding]);
+});
+
 test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
@@ -885,6 +912,24 @@ test('OPEND-7190: unsupported or unavailable catalogs block extension before upl
   await assert.rejects(() => providers.generateVideo(request), /video-extend/);
   assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
   assert.deepEqual(state.videoTasks, []);
+});
+
+test('OPEND-7190: an expired catalog cannot authorize extension when refresh fails', async t => {
+  const { state, signIn, providers } = await createCatalogFixture(t);
+  state.mediaModels = [extensionModel];
+  await signIn();
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const resolve = (mode: string) => providers.resolveModel(request.model, 'video', undefined, undefined, { mode });
+  await resolve(request.mode);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 16 * 60_000);
+  state.mediaStatus = 503;
+  await assert.rejects(resolve(request.mode), ModelUnavailableError);
+  await assert.rejects(generateOpenDesignVideo(request), /video-extend/);
+  assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
+  assert.equal((await resolve('video-to-video')).model.id, request.model);
+  state.mediaStatus = 200;
+  assert.equal((await resolve(request.mode)).model.id, request.model);
 });
 
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
