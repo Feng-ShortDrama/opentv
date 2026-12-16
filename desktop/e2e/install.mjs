@@ -90,6 +90,13 @@ async function smoke(installer) {
       await page.getByTestId('home-view').waitFor();
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
       assert.equal(info.appVersion, version);
+      if (win && !process.argv.includes('--public')) {
+        target.windows('VerifyProtocol');
+        const scheme = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test' ? 'opentv-update-candidate' : 'opentv-update';
+        const handler = await app.evaluate(async ({ app }, protocol) =>
+          (await app.getApplicationInfoForProtocol(protocol + '://restart/')).path, scheme);
+        assert.equal(handler.toLowerCase(), executable.toLowerCase(), 'Wrong effective update URI handler');
+      }
       assert.equal(info.projectsDir, env.OPENTV_PROJECTS_DIR);
       const origin = new URL(page.url()).origin;
       seed ??= await seedProject(origin);

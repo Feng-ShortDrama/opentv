@@ -16,6 +16,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
@@ -72,8 +73,12 @@ function resolveProjectsDir(): string {
   return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 }
 
-const singleLock = app.requestSingleInstanceLock();
-if (!singleLock) {
+const initialArgs = process.argv.slice(1);
+const toastLaunch = platform === 'win32' ? toastRequest(initialArgs) : undefined;
+const singleLock = toastLaunch ? app.requestSingleInstanceLock(toastLaunch) : app.requestSingleInstanceLock();
+// Only an existing instance can own this card. Exit after forwarding even
+// if we acquired the lock, before creating a sidecar, window or updater.
+if (!singleLock || toastLaunch) {
   app.quit();
   process.exit(0);
 }
@@ -139,7 +144,7 @@ function desktopTargetRoute(target: DesktopOpenTarget): string {
   return target.view && Object.hasOwn(viewPaths, target.view) ? viewPaths[target.view] : '/';
 }
 
-let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(process.argv.slice(1));
+let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
 
 const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
@@ -205,7 +210,7 @@ let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 const pending: Activation[] = [];
-const initial = pendingOpenTarget ? undefined : findActivation(process.argv.slice(1), isolated);
+const initial = pendingOpenTarget ? undefined : findActivation(initialArgs, isolated);
 if (initial) pending.push(initial);
 let draining = false;
 let opening: Promise<void> | undefined;
@@ -771,8 +776,16 @@ function focusMainWindow(win: BrowserWindow): void {
   applyFocus();
 }
 
-app.on('second-instance', (_event, argv, cwd) => {
+// Retain the Electron object too, so GC cannot detach live banner events.
+let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
+
+app.on('second-instance', (_event, argv, cwd, data) => {
   const args = argv.slice(1);
+  const request = platform === 'win32' ? toastRequest(args, data) : undefined;
+  if (request) {
+    if (request.updateToast && request.updateToast === windowsUpdateToast?.uri) windowsUpdateToast.restart();
+    return;
+  }
   const target = parseOpenTargetArgs(args);
   const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, isolated, cwd);
   if (activation) enqueue(activation);
@@ -857,6 +870,7 @@ function createUpdates() {
     channel: updateChannel,
     currentVersion: app.getVersion(),
     invalidated() {
+      windowsUpdateToast = undefined;
       if (menuUpdateVersion) {
         menuUpdateVersion = undefined;
         installMenu();
@@ -942,7 +956,7 @@ function createUpdates() {
       return response === 2 ? 'skip' : 'later';
     },
     nativeMacUpdater: autoUpdater,
-    showReady(version, restart, shown, failed) {
+    async showReady(version, restart, shown, failed) {
       if (shutdown.active) return;
       // On macOS isSupported() can be true even when the user hasn't granted
       // permission. Keep a passive command available even with no window open.
@@ -958,24 +972,33 @@ function createUpdates() {
         silent: true,
         ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: t.restart }] } : {}),
       });
+      let activate = restart;
       if (platform === 'win32') {
-        // Electron 43's default toast has no launch arguments. A click in
-        // Action Center can arrive via COM after the live banner times out.
+        // Use Windows protocol activation for both the banner and its retained
+        // card. Electron generates a fresh UUID for each Notification. Only
+        // this running instance can match it to the current staged update.
+        const updateProtocol = updateProtocolFor(isolated);
+        const useProtocol = await ownsUpdateProtocol(app, process.execPath, updateProtocol);
+        if (shutdown.active || updates.staged?.target !== version) return;
+        const launch = useProtocol ? `${updateProtocol}://restart/${notification.id}` : `type=click&tag=${notification.id}`;
+        activate = () => {
+          if (windowsUpdateToast?.notification === notification &&
+              !shutdown.active && updates.staged?.target === version) restart();
+        };
+        windowsUpdateToast = { notification, uri: useProtocol ? launch : undefined, restart: activate };
         const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-        notification.toastXml = `<toast launch="type=click&amp;tag=${notification.id}">` +
+        notification.toastXml = `<toast activationType="${useProtocol ? 'protocol' : 'foreground'}" launch="${xml(launch)}">` +
           `<visual><binding template="ToastGeneric"><text>${xml(notification.title)}</text>` +
           `<text>${xml(notification.body)}</text></binding></visual><audio silent="true"/></toast>`;
-        // Keep this notification alive and ignore other or stale activations.
-        // The live click and COM callback share the same one-shot restart.
+        // Keep Electron's COM path for installs without our protocol handler.
         Notification.handleActivation(details => {
-          if (details.type === 'click' && details.arguments === `type=click&tag=${notification.id}` &&
-              !shutdown.active && updates.staged?.target === version) restart();
+          if (details.type === 'click' && details.arguments === launch) activate();
         });
       }
       notification.once('show', shown);
       notification.once('failed', failed);
-      notification.once('click', restart);
-      notification.once('action', restart);
+      notification.once('click', activate);
+      notification.once('action', activate);
       notification.show();
     },
     async confirmRestart(version, shown) {

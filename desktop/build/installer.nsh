@@ -3,8 +3,10 @@
 !if "${APP_ID}" == "io.opentv.desktop.candidate"
   !define /redef APP_FILENAME "OpenDesignTV-Candidate"
   !define OPENTV_SCHEME "opendesign-tv-candidate"
+  !define UPDATE_PROTOCOL_KEY "Software\Classes\opentv-update-candidate"
 !else
   !define OPENTV_SCHEME "opendesign-tv"
+  !define UPDATE_PROTOCOL_KEY "Software\Classes\opentv-update"
 !endif
 
 # electron-builder generates NSIS file associations but no URL handler.
@@ -24,6 +26,24 @@
   WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}" "" "URL:OpenDesign TV"
   WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}" "URL Protocol" ""
   WriteRegStr SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}\shell\open\command" "" '"$appExe" -- "%1"'
+
+  # Notification Center can launch the installed app after the banner expires.
+  # Older uninstallers can preserve the HKCU association on --updated.
+  # Only remove a shadowing command belonging to the replaced installation.
+  ${If} $installMode == "all"
+  ${AndIf} $previousUserInstall != ""
+    Push $0
+    ReadRegStr $0 HKCU "${UPDATE_PROTOCOL_KEY}\shell\open\command" ""
+    ${If} $0 == '"$previousUserInstall\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+      DeleteRegKey HKCU "${UPDATE_PROTOCOL_KEY}"
+    ${EndIf}
+    Pop $0
+    ClearErrors
+  ${EndIf}
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "" "URL:OpenDesign TV Update"
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}\shell\open\command" "" '"$appExe" -- "%1"'
+  System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
 !macroend
 
 # The assisted installer appends APP_FILENAME to a selected directory.
@@ -60,6 +80,10 @@
 !macroend
 
 !macro customInit
+  # Capture the per-user owner before an all-users install uninstalls it.
+  Var /GLOBAL previousUserInstall
+  ReadRegStr $previousUserInstall HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ClearErrors
   !insertmacro openTvStage "install-init"
 !macroend
 !macro customUnInit
@@ -77,6 +101,14 @@
 
 # electron-builder invokes the old uninstaller during upgrades too.
 !macro customUnInstall
+  # --updated may switch hives. The new installer writes its own command.
+  Push $0
+  ReadRegStr $0 SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
+    DeleteRegKey SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}"
+  ${EndIf}
+  Pop $0
+  ClearErrors
   ${IfNot} ${isUpdated}
     Push $0
     ReadRegStr $0 SHELL_CONTEXT "Software\Classes\${OPENTV_SCHEME}\shell\open\command" ""
