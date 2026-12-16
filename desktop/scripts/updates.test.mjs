@@ -603,7 +603,11 @@ describe('desktop update entry points', () => {
             ? path.join(home, 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
           return true;
         },
-        quit() { actions.push('quit'); },
+        quit() {
+          let cancelled = false;
+          this.emit('before-quit', { preventDefault() { cancelled = true; } });
+          if (!cancelled) actions.push('quit');
+        },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
         setPath(key, value) {
@@ -664,7 +668,7 @@ describe('desktop update entry points', () => {
     const mocks = {
       electron,
       './desktopTracking.ts': { createDesktopTracker: () => ({
-        isActive: () => true, flush: async () => {},
+        isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
         capture: (event, facts) => healthEvents.push({ event, ...facts }),
       }) },
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
@@ -742,7 +746,8 @@ describe('desktop update entry points', () => {
   test('renderer crashes and OOM during load report only one launch failure', async t => {
     for (const reason of ['crashed', 'oom']) {
       const load = Promise.withResolvers();
-      const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load });
+      const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load, response: 0 });
+      f.window.webContents.executeJavaScript = async () => { throw new Error('Renderer gone'); };
       f.window.webContents.emit('render-process-gone', {}, { reason });
       assert.equal(f.healthEvents.length, 1);
       load.reject(new Error('ERR_ABORTED'));
@@ -750,6 +755,25 @@ describe('desktop update entry points', () => {
       assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
         ['desktop_launch_finished', 'failure', 'window'],
       ]);
+      assert.equal(existsSync(f.marker), false);
+      assert.deepEqual(f.dialogs, []);
+      assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+    }
+  });
+
+  test('a renderer crash after load but before reveal takes the fatal startup path exactly once', async t => {
+    for (const reason of ['crashed', 'oom']) {
+      const f = await desktopFixture(t, 'darwin', false, 'silent');
+      // The fixture has completed loadURL, but has not emitted ready-to-show.
+      assert.deepEqual(f.healthEvents, []);
+      f.window.webContents.emit('render-process-gone', {}, { reason });
+      f.window.webContents.emit('render-process-gone', {}, { reason });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
+        ['desktop_launch_finished', 'failure', 'window'],
+      ]);
+      assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+      assert.deepEqual(f.dialogs, []);
       assert.equal(existsSync(f.marker), false);
     }
   });
@@ -783,7 +807,8 @@ describe('desktop update entry points', () => {
       assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
         ['desktop_launch_finished', fail ? 'failure' : 'success', fail ? 'window' : undefined],
       ]);
-      assert.deepEqual(f.actions, fail ? ['error', 'quit'] : []);
+      assert.deepEqual(f.actions, fail ? ['flush:1000', 'error', 'stop', 'quit'] : []);
+      assert.equal(f.dialogs.length, 1);
     }
   });
 

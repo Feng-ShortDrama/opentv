@@ -157,8 +157,8 @@ export function createSessionHealth(
     loaded() { loaded = true; ready(); },
     rendererGone(reason: string) {
       if (reason !== 'crashed' && reason !== 'oom') return;
-      if (!finished) fail(new Error('Renderer crashed'));
-      else if (current.state === 'running') persist('crashed');
+      if (!finished) return new Error('Renderer crashed');
+      if (current.state === 'running') persist('crashed');
     },
     cancelLaunch,
     end() {

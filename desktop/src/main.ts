@@ -88,6 +88,7 @@ function usesChinese(): boolean {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
@@ -534,9 +535,13 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
-  win.webContents.on('render-process-gone', (_event, details) => health?.rendererGone(details.reason));
+  win.webContents.on('render-process-gone', (_event, details) => {
+    const error = health?.rendererGone(details.reason);
+    if (error) void failStartup(error);
+  });
   win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
+    if (startupFailed || shutdown.active) return;
     win.show();
     health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
@@ -644,7 +649,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
+  if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
   void afterCanvasSave('quit', () => {
@@ -780,15 +785,21 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow(startupPreferences);
-  if (shutdown.active) return;
+  if (startupFailed || shutdown.active) return;
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
   health?.loaded();
-}).catch(async error => {
-  if (shutdown.active) return;
+}).catch(failStartup);
+
+// A renderer crash can also reject loadURL, or arrive after it resolves but
+// before the first paint. Report and shut down once for either ordering.
+async function failStartup(error: unknown) {
+  if (startupFailed || shutdown.active) return;
+  startupFailed = true;
   await health?.failed(error);
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`
     : `Unable to start OpenDesign TV: ${String(error)}`);
-  app.quit();
-});
+  // The failed window cannot service a canvas save request.
+  await shutdown.quit();
+}
