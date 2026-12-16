@@ -1,6 +1,7 @@
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, appUpdates, desktopAppVersion, getHost } from '../../host';
+import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';

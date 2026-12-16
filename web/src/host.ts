@@ -52,12 +52,6 @@ export interface ProductHost extends UniversalHostBridge {
   insets?: { paddingLeft?: number; paddingRight?: number };
 }
 
-export async function desktopAppVersion(host: ProductHost): Promise<string | undefined> {
-  if (host.surface !== 'desktop' || !host.available(appInfo)) return;
-  const result = await host.invoke<{ appVersion?: unknown }>(appInfo, 'getAppInfo');
-  if (result.ok && typeof result.data?.appVersion === 'string') return result.data.appVersion.trim() || undefined;
-}
-
 function clientPlatform(nav?: HostWindow['navigator']): ClientPlatform {
   const raw = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`.toLowerCase();
   if (raw.includes('mac')) return 'darwin';

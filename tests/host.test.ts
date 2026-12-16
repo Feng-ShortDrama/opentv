@@ -3,10 +3,11 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
+import { desktopAppVersion } from '../web/src/components/settings/desktopVersion.ts';
 import { settingsNavFor } from '../web/src/i18n/settings-nav.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
-  appInfo, appUpdates, bindHost, createStandaloneHost, desktopAppVersion, external, folder, getHost, localPath, menu,
+  appInfo, appUpdates, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
   nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
