@@ -9,13 +9,13 @@ on:
         default: prod
         options: [prod, test]
       mac_arm64_runner:
-        description: Apple silicon runner (select macos-15 or macos-26 for GitHub-hosted runners)
+        description: Apple silicon runner (Blacksmith is opt-in until signed candidates pass)
         type: choice
-        default: blacksmith-6vcpu-macos-15
+        default: macos-15
         options:
-          - blacksmith-6vcpu-macos-15
           - macos-15
           - macos-26
+          - blacksmith-6vcpu-macos-15
       include_linux:
         description: Build the Linux x64 AppImage
         type: boolean
