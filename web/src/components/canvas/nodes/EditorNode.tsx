@@ -1,3 +1,5 @@
+import { useInlineVideo } from '@/components/common/InlineVideo';
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
@@ -39,7 +41,6 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (!selected) selectNode(id);
   };
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
@@ -110,6 +111,11 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, finalAsset)
     : '';
 
+  const { videoRef, mounted, togglePlay } = useInlineVideo(finalUrl);
+  const selectAndPlay = (e: React.MouseEvent) => {
+    ensureSelected();
+    togglePlay(e);
+  };
   const syncNaturalDimensions = useCallback((el: HTMLVideoElement | null, url: string) => {
     if (!el || !url) return;
     const width = el.videoWidth;
@@ -129,7 +135,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (el && finalUrl && el.readyState >= 1) {
       syncNaturalDimensions(el, finalUrl);
     }
-  }, [finalUrl, syncNaturalDimensions]);
+  }, [finalUrl, syncNaturalDimensions, videoRef]);
 
   const activeNatural = naturalDims?.url === finalUrl ? naturalDims : null;
   const { width, cssAspect } = resolveMediaStageLayout({
@@ -308,25 +314,21 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             openVideoEditor(id);
           }}
         >
-          <video
-            key={finalUrl}
-            ref={videoRef}
-            src={finalUrl}
-            playsInline
-            loop
-            preload="metadata"
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
-            onClick={(e) => {
-              e.stopPropagation();
-              ensureSelected();
-              const v = videoRef.current;
-              if (!v) return;
-              if (v.paused) void v.play().catch(() => {});
-              else v.pause();
-            }}
-          />
+          {mounted ? (
+            <video
+              key={finalUrl}
+              ref={videoRef}
+              src={finalUrl}
+              playsInline
+              loop
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
+              onClick={selectAndPlay}
+            />
+          ) : (
+            <MediaThumbnail src={finalUrl} kind="video" onClick={selectAndPlay} />
+          )}
 
           <div
             className="otv-video-hud nodrag"
@@ -339,13 +341,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               type="button"
               variant="plain"
               className="otv-video-hud-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                const v = videoRef.current;
-                if (!v) return;
-                if (v.paused) void v.play().catch(() => {});
-                else v.pause();
-              }}
+              onClick={togglePlay}
               aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             >
               {playing ? <RiPauseLine size={12} aria-hidden="true" /> : <RiPlayLine size={12} aria-hidden="true" />}

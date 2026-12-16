@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useMemo, useState } from 'react';
 import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiListView from 'open-design-ui/icons/list-view';
@@ -228,9 +229,9 @@ export const NodeListDrawer: React.FC = () => {
                 <div className="otv-node-row-lead">
                   <span className={cn('otv-node-thumb', compact && 'otv-node-thumb-compact')}>
                     {thumbUrl && firstAsset?.kind === 'image' ? (
-                      <img src={thumbUrl} alt="" loading="lazy" />
+                      <MediaThumbnail src={thumbUrl} alt="" />
                     ) : thumbUrl && firstAsset?.kind === 'video' ? (
-                      <video src={thumbUrl} muted preload="metadata" />
+                      <MediaThumbnail src={thumbUrl} kind="video" />
                     ) : (
                       getNodeTypeIcon(node.type)
                     )}

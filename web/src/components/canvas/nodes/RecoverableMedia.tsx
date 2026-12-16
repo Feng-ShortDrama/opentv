@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { isExternalAssetUrl, localAssetLocation } from '@shared/asset-urls';
 import type { AssetRef, CanvasNodeData } from '@shared/types';
+import { ThumbnailFallback } from '@/components/common/MediaThumbnail';
 import { api } from '@/api/client';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import { useAppStore } from '@/store/useAppStore';
@@ -53,6 +54,8 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
   const [state, setState] = useState<State>('loading');
   const [candidate, setCandidate] = useState<File>();
   const [unverified, setUnverified] = useState(false);
+  const preview = useRef<HTMLDivElement>(null);
+  const [fallback, setFallback] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const current = useRef<AbortController | null>(null);
   const location = localAssetLocation(asset);
@@ -63,9 +66,35 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
   useEffect(() => {
     onReady(state === 'ready' ? previewKey : '');
     if (state !== 'loading') return;
-    const timer = window.setTimeout(() => setState('timeout'), 15_000);
+    const timer = window.setTimeout(() => {
+      const thumb = preview.current?.querySelector<HTMLImageElement>('img[data-thumbnail]');
+      // A queued encode says nothing about the original. Give an image its
+      // own load budget, or check the video while keeping the play control.
+      if (thumb && !fallback) {
+        setFallback(true);
+        if (thumb.dataset.thumbnail === 'video') void posterUnavailable();
+      } else {
+        setState('timeout');
+      }
+    }, 15_000);
     return () => window.clearTimeout(timer);
-  }, [state, previewKey, onReady]);
+  }, [state, previewKey, onReady, fallback]);
+
+  async function posterUnavailable() {
+    // A missing encoder must not block playback or hash every clip on pan.
+    setState('ready');
+    if (!local) return;
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    try {
+      const exists = await api.assetFileExists(projectId, location.relativePath, signal);
+      if (!signal.aborted && !exists) void check(false);
+    } catch {
+      // A failed HEAD is inconclusive. Playback errors still trigger recovery.
+    }
+  }
 
   async function check(retry: boolean, file?: File) {
     if (!local) {
@@ -86,6 +115,7 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
       if (result === 'ready' || result === 'unverified') {
         // A readable file can still fail to decode. Only a deliberate retry may remount it.
         if (!retry) return setState('failed');
+        setFallback(false);
         retryPreview();
         setUnverified(result === 'unverified');
         setState('loading');
@@ -103,13 +133,20 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
     const loading = state === 'loading';
     return (
       <div
+        ref={preview}
         className="otv-original-preview"
         inert={loading}
-        onLoadCapture={event => { if (event.target instanceof HTMLImageElement) setState('ready'); }}
+        onLoadCapture={event => { if (event.target instanceof HTMLImageElement && !event.target.dataset.posterFailed) setState('ready'); }}
         onLoadedMetadataCapture={() => setState('ready')}
-        onErrorCapture={() => void check(false)}
+        onErrorCapture={event => {
+          const thumb = event.target instanceof HTMLImageElement && event.target.dataset.thumbnail;
+          // Image thumbnails retry the original. Only its failure needs recovery.
+          if (thumb) setFallback(true);
+          if (thumb === 'video') void posterUnavailable();
+          else if (!thumb) void check(false);
+        }}
       >
-        {children}
+        <ThumbnailFallback.Provider value={fallback}>{children}</ThumbnailFallback.Provider>
         {loading && <span role="status">{zh ? '加载素材中…' : 'Loading asset…'}</span>}
         {!loading && unverified && (
           <small role="status">{zh ? '已读取原路径，旧素材内容无法核验' : 'Loaded from the original path. Contents unverified.'}</small>

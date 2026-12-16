@@ -1,3 +1,5 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
+import { InlineVideo } from '@/components/common/InlineVideo';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import AlertTriangle from 'open-design-ui/icons/alert-line';
 import ArrowRight from 'open-design-ui/icons/arrow-right-line';
@@ -1169,9 +1171,9 @@ export function AdaptProductionStage({
               >
                 <div className="adp-prod-shot-media">
                   {vidUrl ? (
-                    <video src={vidUrl} controls playsInline muted loop />
+                    <InlineVideo src={vidUrl} label="播放" muted loop />
                   ) : imgUrl ? (
-                    <img src={imgUrl} alt={shot.title} />
+                    <MediaThumbnail src={imgUrl} alt={shot.title} />
                   ) : (
                     <div className="adp-prod-shot-placeholder">
                       {isRunning ? (
