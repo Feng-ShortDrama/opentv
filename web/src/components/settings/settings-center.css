@@ -1214,3 +1214,22 @@
   align-items: center;
   gap: var(--od-space-6);
 }
+
+/* Keep Settings toasts clear of detail headers, action bars, and top chrome. */
+.otv-app:has(.otv-sc) > .otv-toast-stack {
+  top: auto;
+  left: auto;
+  right: var(--od-space-24);
+  bottom: var(--od-space-20);
+  transform: none;
+  align-items: flex-end;
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .otv-app:has(.otv-sc) > .otv-toast-stack {
+    right: var(--od-space-12);
+    bottom: var(--od-space-12);
+    max-width: min(360px, calc(100vw - var(--od-space-24)));
+  }
+}

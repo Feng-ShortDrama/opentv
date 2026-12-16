@@ -64,7 +64,9 @@ export function resolveLocalH3RecommendationCode(
     if (byEngine.get('sglang')?.running) return 'apple_sglang_running';
     if (byEngine.get('freevideo')?.running) return 'apple_freevideo_running';
     if (byEngine.get('h3c')?.running) return 'apple_h3c_ready';
-    return hw.freeDiskGb < 140 ? 'apple_h3c_low_disk' : 'apple_h3c_recommended';
+    const h3cService = byEngine.get('h3c');
+    const isLowDisk = typeof h3cService?.lowDisk === 'boolean' ? h3cService.lowDisk : hw.freeDiskGb < 140;
+    return isLowDisk ? 'apple_h3c_low_disk' : 'apple_h3c_recommended';
   }
   if (activeService || (report.canRunLocally && report.activeEngine)) {
     return 'running_service_detected';

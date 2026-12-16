@@ -111,6 +111,7 @@ import {
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
   runLocalH3Doctor,
+  verifyLocalH3Engine,
 } from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
@@ -2606,6 +2607,9 @@ export async function createServer(
       (report.recommendedEngine !== 'cloud-fallback'
         ? report.recommendedEngine
         : 'freevideo');
+    if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
+      return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
+    }
     const baseUrl =
       body.baseUrl?.trim() ||
       report.activeEndpoint ||

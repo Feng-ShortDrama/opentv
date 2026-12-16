@@ -331,6 +331,8 @@
 
 /* ==================== Infinite Canvas & Onboarding ==================== */
 .otv-flow-wrap {
+  --otv-bar-bottom: var(--od-space-24);
+  --otv-bar-height: var(--od-space-32);
   width: 100%;
   height: 100%;
   position: relative;
@@ -1014,7 +1016,22 @@
   display: flex;
   align-items: flex-start;
   gap: var(--od-space-6);
-  word-break: break-word;
+}
+
+.otv-node-error-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-node.error .otv-media-empty-rich .otv-empty-stage-center {
+  visibility: hidden;
+}
+
+.otv-node:has(.otv-media-empty-rich) > .otv-node-error-strip {
+  position: absolute;
+  inset: var(--od-space-12) var(--od-space-12) auto;
+  margin-top: 0;
 }
 
 /* Subtle Handles: Hidden at rest, reveal on hover/select/connect */
@@ -1563,7 +1580,7 @@
 .otv-canvas-bottom-bar {
   position: absolute;
   left: var(--od-space-14);
-  bottom: var(--od-space-12);
+  bottom: var(--otv-bar-bottom);
   max-width: calc(100% - var(--od-space-28) - var(--agent-launcher-space, 0px));
   z-index: 24;
   overflow: visible;
@@ -1576,6 +1593,7 @@
 
 .otv-canvas-bottom-bar-track {
   display: flex;
+  min-height: var(--otv-bar-height);
   align-items: center;
   gap: var(--od-space-4);
   overflow-x: auto;
@@ -1643,7 +1661,6 @@
 @container canvas-stage (max-width: 560px) {
   .otv-canvas-bottom-bar {
     left: var(--od-space-10);
-    bottom: var(--od-space-12);
     max-width: calc(100% - var(--od-space-20) - var(--agent-launcher-space, 0px));
   }
   .otv-canvas-bottom-bar-track {
@@ -1920,16 +1937,17 @@
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-end;
   gap: var(--od-space-10);
   padding: var(--od-space-14) var(--od-space-2) var(--od-space-6);
-  text-align: center;
+  text-align: left;
 }
 
 .otv-agent-hero-icon {
   width: 36px;
   height: 36px;
+  margin-left: var(--od-space-8);
   border-radius: var(--otv-radius-md);
   background: var(--otv-grad-agent);
   color: var(--otv-on-brand);
@@ -1940,6 +1958,7 @@
 }
 
 .otv-agent-empty-title {
+  margin-left: var(--od-space-8);
   font-size: var(--od-text-md);
   font-weight: 600;
   color: var(--otv-text-1);
@@ -1990,17 +2009,17 @@
   flex: 1 1 auto;
 }
 
-.otv-agent-prompt-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--otv-text-3);
+.otv-agent-prompt-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--otv-text-3);
   flex-shrink: 0;
-  transition: color 120ms ease;
+  transition: background 120ms ease;
 }
 
-.otv-agent-prompt-card:hover .otv-agent-prompt-icon {
-  color: var(--otv-text-1);
+.otv-agent-prompt-card:hover .otv-agent-prompt-dot {
+  background: var(--otv-text-1);
 }
 
 .otv-agent-prompt-arrow {

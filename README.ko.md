@@ -94,9 +94,62 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 <a id="showcase"></a>
 
-## 🎬 실제 렌더링 사례, 내장 템플릿 & Studio 미리보기
+## 🎬 210+ 리믹스 영상 템플릿 & 실제 렌더링 사례
 
-실제 환경에서 완주한 완성본([`examples/`](examples/)), 원클릭 복제 가능한 8종 템플릿([`featuredCases.ts`](web/src/data/featuredCases.ts)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
+OpenDesign TV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 코믹·AI 단편 영화·뮤직비디오·상업 TVC·펫 IP), 실제 완성본([`examples/`](examples/)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
+
+### 210+ 영상 템플릿 엄선 미리보기
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="The Peephole — 서스펜스 반전 숏드라마"></a><br>
+<strong>The Peephole (고양이 눈)</strong> · <code>반전 서스펜스 숏드라마</code> · by Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="GRID — SF AI 단편 영화"></a><br>
+<strong>GRID (격자)</strong> · <code>AI 단편 영화 · 01:58</code> · by 星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">영상 미리보기 보기 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="환골 — 동양 기담 애니메이션"></a><br>
+<strong>환골 (Bone Swap)</strong> · <code>동양 기담 애니메이션 · 03:31</code> · by 都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI 뮤직비디오"></a><br>
+<strong>UnTouchable</strong> · <code>AI 뮤직비디오 · 02:38</code> · by Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">영상 미리보기 보기 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA Ep.4 — 에픽 판타지 모션 코믹"></a><br>
+<strong>GAEA 4화 · 승룡</strong> · <code>에픽 판타지 코믹 · 04:01</code> · by Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="박정 군주 — 사극 로맨스"></a><br>
+<strong>박정 군주 · 섭정왕의 계략</strong> · <code>사극 로맨스 · 00:59</code> · by 短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">영상 미리보기 보기 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="액션 카메라 TVC 광고"></a><br>
+<strong>액션 카메라 TVC</strong> · <code>상업 제품 광고 · 00:41</code> · by 小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">영상 미리보기 보기 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="치즈냥 두두네 가족 — 힐링 펫 IP 애니메이션"></a><br>
+<strong>치즈냥 두두네 가족</strong> · <code>힐링 펫 IP 시리즈</code> · by 大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">영상 미리보기 보기 →</a>
+</td>
+</tr>
+</table>
 
 ### 실제 완성 사례
 
@@ -117,54 +170,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 </tr>
 </table>
 
-> 추가로 **[Last Ferry](examples/last-ferry/README.md)**(즉시 임포트 가능한 3D 서스펜스 `.opentv.zip`) 및 **[GPU 불필요 Rust Sculta 3D 세트 5종](examples/sets/README.md)**도 함께 제공됩니다.
-
-### Studio 핵심 화면
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 무한 캔버스 DAG"><br>
-<strong>무한 캔버스 DAG</strong> · 8종 노드(<code>stage3d</code> 포함), A/B 비교, v1/v2 테이크 관리 및 실시간 노드별 비용 추적.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV 스토리보드"><br>
-<strong>스토리보드 &amp; 일관성 잠금</strong> · 샷 간 캐릭터·화풍을 고정하고 로컬 FFmpeg로 1080p + SRT 출력.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D"><br>
-<strong>Stage3D · Rust Sculta 3D 블로킹</strong> · GPU 없이 <code>A → B</code> 카메라 무빙을 잡고 키프레임·영상 생성에 직결.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV 원클릭 각색 스튜디오"><br>
-<strong>원클릭 숏드라마 각색 스튜디오</strong> · 바이럴 영상이나 단편 스토리를 넣으면 인물·템포 분석 후 캐스팅·각색·렌더링까지 원스톱 완성.
-</td>
-</tr>
-</table>
-
-<details>
-<summary><strong>추가 화면 6장 및 템플릿 / Skill 카탈로그 펼치기</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="홈 대시보드"><br><strong>홈 &amp; 추천 템플릿</strong> · 로컬 폴더 마운트, <code>.opentv.zip</code> 이식, 8종 템플릿 즉시 실행.</td>
-<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA 에이전트 패널"><br><strong>BYOA 에이전트 코파일럿</strong> · <code>@model / @node / @asset</code> 멘션 지원, 사이드바/플로팅 전환.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 파라미터 독"><br><strong>플로팅 파라미터 독</strong> · 모델, 화면비, 길이, 립싱크, Ref2V, 예상 비용을 즉시 미세 조정.</td>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="비용 분석"><br><strong>10배 절감 비용 분석</strong> · 플래그십 기준 대비 실제 절감액을 실시간 확인.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="모델 설정"><br><strong>기본 모델 &amp; 프로바이더</strong> · OpenDesign Go 로그인 + AtlasCloud / Fal / WaveSpeed BYOK.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="라이트 테마"><br><strong>다크 / 라이트 테마</strong> · 캔버스, 스토리보드, 각색 스튜디오, 설정 센터 전 화면 완벽 지원.</td>
-</tr>
-</table>
-
-> 전체 16종 내장 디렉터 Skills는 [`skills/catalog.json`](skills/catalog.json), 워크플로우 템플릿 정의는 [`server/projects/templates.ts`](server/projects/templates.ts)에서 확인할 수 있습니다.
-
-</details>
+> 추가로 **[Last Ferry](examples/last-ferry/README.md)**(즉시 임포트 가능한 3D 서스펜스 `.opentv.zip`), **[GPU 불필요 Rust Sculta 3D 세트 5종](examples/sets/README.md)**, **[16종 내장 디렉터 Skills](skills/catalog.json)**도 함께 제공됩니다.
 
 <a id="features"></a>
 

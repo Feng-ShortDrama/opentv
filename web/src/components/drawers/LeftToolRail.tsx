@@ -2,8 +2,8 @@ import React from 'react';
 import RiAddBoxLine from 'open-design-ui/icons/add-box-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFunctionLine from 'open-design-ui/icons/function-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
-import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
@@ -47,7 +47,7 @@ export const LeftToolRail: React.FC = () => {
     { id: 'materials', label: isZh ? '素材广场' : 'Materials', icon: <RiPaletteLine size={16} aria-hidden="true" /> },
     { id: 'assets', label: isZh ? '资产库' : 'Assets', icon: <RiFolderOpenLine size={16} aria-hidden="true" /> },
     { id: 'add', label: isZh ? '添加节点' : 'Add', icon: <RiAddBoxLine size={16} aria-hidden="true" /> },
-    { id: 'tools', label: isZh ? '全部功能' : 'Tools', icon: <RiLayoutGridLine size={16} aria-hidden="true" /> },
+    { id: 'tools', label: isZh ? '全部功能' : 'Tools', icon: <RiFunctionLine size={16} aria-hidden="true" /> },
   ];
 
   return (
