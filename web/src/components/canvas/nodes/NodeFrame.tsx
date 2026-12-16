@@ -1,4 +1,4 @@
-import { mediaLimitMessage } from '@shared/media-limit';
+import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -111,7 +111,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const tierFailure = data.errorCode === 'tier_limit_exceeded';
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
-  const errorMessage = tierFailure ? membership[locale].tierFailure : mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
+  const errorMessage = tierFailure
+    ? membership[locale].tierFailure
+    : mediaLimitMessage(data.errorCode, isZh) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),

@@ -38,6 +38,10 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const { url: videoUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
+  const videoSrc =
+    videoUrl && !videoUrl.startsWith('data:') && !videoUrl.includes('#')
+      ? `${videoUrl}#t=0.001`
+      : videoUrl;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileDuration = outputDuration(nodeData) ?? 0;
 
@@ -190,7 +194,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <video
             key={videoUrl}
             ref={videoRef}
-            src={videoUrl}
+            src={videoSrc}
             muted={muted}
             playsInline
             loop
