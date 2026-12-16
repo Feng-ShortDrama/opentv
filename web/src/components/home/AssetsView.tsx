@@ -30,15 +30,28 @@ export function AssetsView() {
     void refreshAllAssets();
   }, [refreshAllAssets]);
 
+  const visibleAssets = allAssets.filter((a) => {
+    const base = a.name.toLowerCase();
+    // Hide intermediate remake pipeline artifacts (raw shot cuts, intermediate keyframes/clips).
+    if (
+      /^(orig-shot-|orig-clip-|orig-audio-|remake-image-|remake-video-|remake-audio-|role-)/.test(
+        base,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+
   const counts = {
-    all: allAssets.length,
-    image: allAssets.filter((a) => a.kind === 'image').length,
-    video: allAssets.filter((a) => a.kind === 'video').length,
-    audio: allAssets.filter((a) => a.kind === 'audio').length,
-    script: allAssets.filter((a) => a.kind === 'script').length,
+    all: visibleAssets.length,
+    image: visibleAssets.filter((a) => a.kind === 'image').length,
+    video: visibleAssets.filter((a) => a.kind === 'video').length,
+    audio: visibleAssets.filter((a) => a.kind === 'audio').length,
+    script: visibleAssets.filter((a) => a.kind === 'script').length,
   };
 
-  const filtered = allAssets.filter((a) => {
+  const filtered = visibleAssets.filter((a) => {
     if (kindFilter !== 'all' && a.kind !== kindFilter) return false;
     if (!query.trim()) return true;
     const q = query.toLowerCase();

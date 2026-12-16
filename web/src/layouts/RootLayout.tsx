@@ -101,6 +101,8 @@ export function RootLayout() {
     }
   }, [openProject, navigate, createProject]);
 
+  // The remake studio polls its own workflow, including on background tabs.
+  const pauseWhenHidden = !hosted && !hostChrome && pathToHomeTab(location.pathname) === 'remake';
   useEffect(() => subscribeEvents((evt) => {
       handleAppEvent(evt);
       if (evt.type === 'studio:open') {
@@ -114,7 +116,7 @@ export function RootLayout() {
           void navigate(homeTabToPath(targetView as HomeTab));
         }
       }
-    }, activeProjectId), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings]);
+    }, activeProjectId, { pauseWhenHidden }), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings, pauseWhenHidden]);
 
   useEffect(() => {
     registerAppNavigate(navigate);

@@ -48,8 +48,6 @@ export function ModelPicker({
     .map(id => options.find(item => item.value === id && !item.disabled))]
     .filter((item): item is SelectDropdownOption => !!item);
   const overview = !term && !provider;
-  // Keep small catalogs directly selectable without a second navigation step.
-  const grouped = options.length > 6;
   const groups = useMemo(() => {
     const byProvider = new Map<string, SelectDropdownOption[]>();
     for (const item of options) {
@@ -60,6 +58,9 @@ export function ModelPicker({
     }
     return byProvider;
   }, [options, t.allModels]);
+
+  // A single provider would just put the entire catalog behind one more click.
+  const grouped = options.length > 6 && groups.size > 1;
 
   // Search always covers the entire catalog, even when browsing one provider.
   const items = term
